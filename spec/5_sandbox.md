@@ -7,17 +7,17 @@ Every sandbox belongs to a project, and optionally to a session. A sandbox runs 
 - **Interactive:** the session's hands, kept alive behind a sandbox endpoint so a harness can run commands and file operations in it.
 - **One-shot:** a bounded command (such as a test shard, build, or GPU job) that runs to completion, reports its result to the dispatcher, and is cleaned up.
 
-A session may use more than one sandbox—for example, a small interactive sandbox for editing plus one-shot sandboxes for heavy builds or parallel tests. An API client may also start a standalone one-shot sandbox directly in a project without a session.
+A session may use more than one sandbox—for example, a small interactive sandbox for editing plus one-shot sandboxes for heavy builds or parallel tests—or replace its interactive sandbox with a larger or specialized one (such as moving from an `owned` surface to an `elastic` surface after an approved [access request](6_capabilities.md#access-requests)). An API client may also start a standalone one-shot sandbox directly in a project without a session.
 
-Every sandbox in a project starts from that project's newest [snapshot](3_provisioner.md#snapshots) for its sandbox runtime, so dependencies and builds are already in its workspace.
+Every sandbox in a project starts from that project's newest [snapshot](3_provisioner.md#snapshots) for its sandbox runtime (or from the runtime's base when no snapshot exists on that surface yet), so dependencies and builds are already in its workspace.
 
-Workspace handoff between sandboxes happens only via Git: an additional sandbox checks out a repository ref through its git sandbox grant rather than mounting or copying another sandbox's filesystem.
+Workspace handoff between sandboxes—whether to an additional one-shot sandbox or to a replacement interactive sandbox—happens only via Git: the new sandbox checks out a repository ref through its git sandbox grant rather than mounting or copying another sandbox's filesystem.
 
 The sandbox runtime determines its OS access and isolation level. Every runtime keeps a sandbox out of other sandboxes' filesystems and processes (including other sandboxes belonging to the same session), out of every harness host, and out of the compute surface's own files and credentials. A template can turn off a sandbox's network access.
 
 ## Sandbox endpoint
 
-For an interactive sandbox, the harness reaches it only through its sandbox endpoint, which runs a command, reads a file, or writes a file in the workspace, and returns the result. It accepts calls only from its session's identity. A sandbox cannot call the harness, the dispatcher, or the gateways, and it cannot read the harness's context.
+For an interactive sandbox, the harness reaches it only through its sandbox endpoint, which runs a command, reads a file, or writes a file in the workspace, and returns the result. It accepts calls only from its session's identity. When an interactive sandbox is replaced, the harness keeps running and its next tool call reaches the replacement sandbox's endpoint. A sandbox cannot call the harness, the dispatcher, or the gateways, and it cannot read the harness's context.
 
 ## Sandbox identity
 

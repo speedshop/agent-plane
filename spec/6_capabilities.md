@@ -61,7 +61,7 @@ Every approval is an access request. A session's identity files one directly wit
 - Approving never changes the template. Adding a grant to a template is a separate, reviewed change to the template catalog.
 - The broker tells the dispatcher about each request and its outcome. The dispatcher's notification points the person to the broker's operator interface and approves nothing.
 
-An action that must never happen without a person, such as merging, deploying, or deleting, stays outside the dispatcher's ceiling, so a session reaches it only through an access request. The ceiling does not reach a stand-in grant, whose only limit is the credential the operator chose.
+An action that must never happen without a person, such as merging, deploying, or deleting, stays outside the dispatcher's ceiling, so a session reaches it only through an access request. The same holds for dispatcher MCP requests that exceed a session's template bounds—such as requesting an additional or replacement sandbox with more CPU or memory, another sandbox runtime or feature, or a compute surface (including an `elastic` surface) the template does not allow. For those requests, the access broker shows the exact resource shape, compute surface or tier, and lifetime, and an approved grant authorizes only that sandbox request for its approved lifetime. The ceiling does not reach a stand-in grant, whose only limit is the credential the operator chose.
 
 ## MCP gateway
 

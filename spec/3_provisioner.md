@@ -4,7 +4,7 @@ The provisioner owns where sessions and sandboxes run. For each launch from the 
 
 1. chooses a compute surface for the sandbox
 2. sets up a sandbox of the template's sandbox runtime there, with the sandbox's identity
-3. prepares the workspace from the project's newest snapshot for that sandbox runtime, checking out the requested refs through the sandbox's git grant, running the project's setup script again if any checked-out commit differs from the snapshot's, then running its resume script
+3. prepares the workspace from the project's newest snapshot for that sandbox runtime (or from the runtime's base when no snapshot exists on that surface yet), checking out the requested refs through the sandbox's git grant, running the project's setup script again if any checked-out commit differs from the snapshot's (or if starting from base), then running its resume script
 4. opens the sandbox endpoint
 5. and, for a hosted session, places the harness on a harness host, on a compute surface the template allows, and starts it through the harness adapter, with the session's identity and the sandbox endpoint.
 
@@ -37,7 +37,7 @@ Each compute surface declares its static capabilities—supported sandbox runtim
 2. Ask each candidate surface in order to place that specific request.
 3. If a surface has no capacity for that specific request, follow the template's overflow policy: try the next candidate surface (for example, spilling from an `owned` homelab cluster to an `elastic` cloud surface) or queue the request by priority until a qualifying surface can take it.
 
-A template that requires compute surfaces keeps its sandboxes and hosted harnesses on them. To keep a compartment on its own hardware, an operator names that hardware's compute surface in every template the compartment allows.
+A template that requires compute surfaces keeps its sandboxes and hosted harnesses on them. To keep a compartment on its own hardware, an operator names that hardware's compute surface in every template the compartment allows. When a session holds an operator-approved [access request](6_capabilities.md#access-requests) for a sandbox beyond its template's bounds, the provisioner uses the approved request's resource, feature, runtime, and compute-surface (or tier) requirements in step 1, and enforces the approved lifetime in addition to the surface's idle-suspend threshold—releasing the sandbox (or returning an interactive session to a default sandbox) when that lifetime expires.
 
 <!-- diagram: provisioner -->
 ```mermaid
