@@ -92,6 +92,10 @@ pub fn valid_commit(commit: &str) -> bool {
     commit.len() == 40 && commit.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
+pub fn setup_command(setup_override: Option<&str>) -> Result<String> {
+    crate::scripts::snapshot_setup_command(setup_override)
+}
+
 pub(crate) fn disk(dir: &Path, name: &str) -> Result<File> {
     let f = File::options()
         .read(true)

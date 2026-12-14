@@ -1,0 +1,20 @@
+#!/bin/sh
+set -eu
+
+missing=""
+for tool in mise cargo bundle go node; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    missing="$missing $tool"
+  fi
+done
+
+if [ -n "$missing" ]; then
+  echo "missing required toolchain binaries:$missing" >&2
+  exit 1
+fi
+
+mise --version >/dev/null
+cargo --version >/dev/null
+bundle --version >/dev/null
+go version >/dev/null
+node --version >/dev/null

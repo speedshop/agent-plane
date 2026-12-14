@@ -9,6 +9,8 @@ mod reservations;
 mod snapshot;
 mod workspace;
 
+use ap_runtime::scripts;
+
 use anyhow::{Context, Result, ensure};
 use axum::{
     Json, Router,

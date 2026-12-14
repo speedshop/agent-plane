@@ -429,10 +429,29 @@ printf '%s\n' "$new""#,
                 true
             };
             if changed {
-                self.hook(".agents/setup").await?;
+                self.hook(crate::scripts::DEFAULT_SETUP_PATH).await?;
             }
         }
-        self.hook(".agents/resume").await
+        self.start_services().await?;
+        self.hook(crate::scripts::DEFAULT_RESUME_PATH).await
+    }
+
+    async fn start_services(&self) -> Result<()> {
+        let result = self
+            .exec(
+                REPO,
+                &[
+                    "/bin/sh",
+                    "-ec",
+                    crate::scripts::workspace_services_bootstrap(),
+                    "sh",
+                    crate::scripts::DEFAULT_SERVICES_PATH,
+                ],
+                vec![],
+            )
+            .await?;
+        ensure!(result.exit_code == 0, "workspace services failed to start");
+        Ok(())
     }
 
     async fn stop(&self) -> Result<()> {
@@ -446,6 +465,7 @@ printf '%s\n' "$new""#,
     }
 
     async fn hook(&self, path: &str) -> Result<()> {
+        let path = crate::scripts::validate_relative_script_path(path)?;
         let result = self
             .exec(
                 REPO,
@@ -846,7 +866,7 @@ pub async fn standalone(
                 let setup = if base.is_some() && base == commit {
                     ""
                 } else {
-                    ".agents/setup"
+                    crate::scripts::DEFAULT_SETUP_PATH
                 };
                 guest
                     .exec(
@@ -864,16 +884,9 @@ pub async fn standalone(
                     )
                     .await?
             } else {
+                let setup_cmd = crate::snapshot::setup_command(None)?;
                 guest
-                    .exec(
-                        REPO,
-                        &[
-                            "/bin/sh",
-                            "-ec",
-                            r#"if test -f .agents/setup; then .agents/setup </dev/null; fi; sync"#,
-                        ],
-                        vec![],
-                    )
+                    .exec(REPO, &["/bin/sh", "-ec", &setup_cmd], vec![])
                     .await?
             };
             Ok::<_, anyhow::Error>((commit, output))
