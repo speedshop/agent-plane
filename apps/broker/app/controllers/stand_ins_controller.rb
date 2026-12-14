@@ -14,7 +14,7 @@ class StandInsController < ActionController::API
 
     compartment = payload.key?("compartment") ? payload["compartment"] : @settings.compartment
     return refuse("invalid_request", 400) unless compartment.is_a?(String)
-    return refuse("compartment_not_authorized", 403) unless @settings.authorized_compartment?(compartment)
+    return refuse("compartment_not_authorized", 403) unless compartment == @settings.compartment
 
     %w[sandbox_id env_var connection_name].each do |field|
       return refuse("invalid_request", 400) unless payload[field].is_a?(String)
