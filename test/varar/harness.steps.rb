@@ -89,7 +89,7 @@ module HarnessSteps
       id: "HARNESS-SANDBOX-ENDPOINT-TOOLS",
       spec: "spec/4_harness.md#tools",
       sentences: [
-        "**The sandbox capability (via the MCP gateway),** for every shell command, file read, file write, edit, and additional sandbox lifecycle call (`create_sandbox`, `wait_sandbox`, `sandbox_logs`, `cancel_sandbox`, `list_sandboxes`, `read_sandbox_artifact`).",
+        "**The sandbox capability (via the MCP gateway),** for every shell command, file read, file write, edit, and sandbox lifecycle call provided by the [provisioner](3_provisioner.md#sandbox-compute-tools).",
         "A harness has no local filesystem or shell tool; a harness adapter binds the session's default sandbox as the target for native workspace tools (`bash`, `read`, `write`, `edit`) and exposes the session's allowed features and compute bounds in its injected skills."
       ],
       status: :todo,

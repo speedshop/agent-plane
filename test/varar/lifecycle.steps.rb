@@ -107,7 +107,7 @@ module LifecycleSteps
       id: "LIFECYCLE-ADDITIONAL-SANDBOX-MCP",
       spec: "spec/7_session-lifecycle.md#session-lifecycle",
       sentences: [
-        "A session with a sandbox compute grant uses the unified [sandbox capability API](5_sandbox.md#sandbox-api-and-sandbox-endpoint) through the MCP gateway for both its default workspace and any additional sandboxes (`create_sandbox`, `wait_sandbox`, `sandbox_logs`, `cancel_sandbox`, `list_sandboxes`, `read_sandbox_artifact`) against its [compute grant](6_capabilities.md#leases).",
+        "A session with a sandbox compute grant uses the [provisioner's sandbox compute tools](3_provisioner.md#sandbox-compute-tools) through the MCP gateway for both its default workspace and any additional sandboxes against its [compute grant](6_capabilities.md#leases).",
         "When `create_sandbox` is authorized, the access broker mints a child sandbox identity parented to the session's identity (automatically invalidated if the session ends or is revoked) and checks out the requested Git ref or an ephemeral scratch workspace snapshot.",
         "The sandbox capability enforces any `supersede_key`, reports completion, failure, and captured artifacts to the session, and closes the sandbox identity when the resource is released."
       ],

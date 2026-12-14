@@ -1,7 +1,7 @@
 {
   "version": 3,
   "oathPath": "spec/5_sandbox.md",
-  "sourceHash": "fnv1a:6b328235",
+  "sourceHash": "fnv1a:d4ca5a2c",
   "examples": [
     {
       "name": "Sandbox",
@@ -15,48 +15,46 @@
       ]
     },
     {
-      "name": "Sandbox API and sandbox endpoint",
+      "name": "Sandbox endpoint",
       "status": "passed",
       "lines": [
         17,
-        19,
-        20,
-        22
+        19
       ]
     },
     {
       "name": "Artifact return",
       "status": "passed",
       "lines": [
-        26
+        23
       ]
     },
     {
       "name": "Sandbox identity",
       "status": "passed",
       "lines": [
+        27,
+        29,
         30,
-        32,
+        31,
         33,
-        34,
-        36,
-        38
+        35
       ]
     },
     {
       "name": "Commit identity",
       "status": "passed",
       "lines": [
-        42,
-        44
+        39,
+        41
       ]
     },
     {
       "name": "Preview tunnels",
       "status": "passed",
       "lines": [
-        48,
-        50
+        45,
+        47
       ]
     }
   ]

@@ -5,6 +5,22 @@ The provisioner supplies two [capabilities](6_capabilities.md#capability-provide
 - **Sandbox compute.** Choose a qualifying compute surface, start the requested runtime with the sandbox's own identity and prepare its workspace. Start from the project's newest snapshot for that runtime, check out the requested refs through the sandbox's git grant (or the session's ephemeral scratch Git store), rerun setup if any commit differs, start any declared services, and run resume. Run any requested command, stream live output (supporting `until` readiness matching), and report its state and output. Before teardown on exit or failure, collect any declared `artifacts` globs (within a size cap) into durable plane storage. Return a sandbox endpoint when interactive access is needed, and release the sandbox according to the requested lifetime rather than on every command exit.
 - **Hosted harness placement.** Place the harness on a harness host on an allowed surface. Start it through the adapter with the session's identity and only the configured endpoints. This operation neither creates nor requires a sandbox.
 
+## Sandbox compute tools
+
+Every sandbox—whether a session's default interactive workspace or an additional one-shot sandbox—is managed and used through the single sandbox capability API provided by the provisioner and authorized by the access broker.
+
+| Tool | Purpose |
+|---|---|
+| `create_sandbox` | Start an interactive or one-shot sandbox (`command`, `ref`, optional `name`, `features`, `resources`, `priority`, `artifacts`, `supersede_key`, and `wait_seconds` to return inline if fast). If `supersede_key` is set, cancels any older queued or running sandbox in the same session with that key. |
+| `list_sandboxes` | List active and recent sandboxes belonging to the calling session (optionally filtered by state). |
+| `cancel_sandbox` | Cancel or destroy a queued or running sandbox and close its identity. |
+| `exec` | Run a command inside an interactive sandbox via its sandbox endpoint. |
+| `read_file` | Read a file from an interactive sandbox workspace via its sandbox endpoint. |
+| `write_file` | Write or edit a file in an interactive sandbox workspace via its sandbox endpoint. |
+| `wait_sandbox` | Block until one or more sandboxes reach a terminal state (`finished`, `failed`, `cancelled`) so agents never poll. |
+| `sandbox_logs` | Read live or completed output from a sandbox, with optional `tail`/`offset` and `until` pattern matching. |
+| `read_sandbox_artifact` | Read a file captured from a sandbox's declared `artifacts` before teardown. |
+
 For leased work the provisioner checks the lease before starting or waking, places only within its constraints and stops work at expiry unless renewed. It reports failure, suspension and termination for release.
 
 It stops, suspends, wakes, and deletes sandboxes and hosted harnesses independently and releases their resources. Suspend and wake are available where the sandbox runtime supports them: suspending a sandbox stops the sandbox to free CPU and memory while keeping its disk on the compute surface with no live identity on disk (without stopping an attached hosted harness); waking opens a fresh sandbox identity, starts the sandbox from its saved disk, starts any declared services, runs the project's resume script, and reopens the sandbox endpoint. A hosted harness stops on its own idle threshold once no client is attached, closing its session identity and keeping its conversation state until woken or archived. When a suspended sandbox is archived—because it passed its configured archive threshold, because a compute surface crossed its configured disk-usage threshold (evicting least-recently-used suspended sandboxes first without touching running sandboxes), or on explicit request—the provisioner deletes its disk and any saved harness state. Before cleanup it preserves the transcript of a hosted harness in durable storage. For a native runtime, cleanup releases resources allocated to the sandbox; it does not destroy the host.

@@ -12,12 +12,9 @@ Workspace handoff between sandboxes happens only via Git: an additional sandbox 
 
 The sandbox runtime determines its OS access and isolation level. Every runtime keeps a sandbox out of other sandboxes' filesystems and processes (including other sandboxes belonging to the same session), out of every harness host, and out of the compute surface's own files and credentials. A template can disable a sandbox's direct outbound network access so only explicitly granted brokered endpoints remain reachable.
 
-## Sandbox API and sandbox endpoint
+## Sandbox endpoint
 
-Every sandbox—whether a session's default interactive workspace or an additional one-shot sandbox—is managed and used through the single sandbox capability API reached via the MCP gateway and authorized by the access broker under the session's compute grant:
-
-- **Lifecycle:** `create_sandbox` (accepting `command`, `ref`, optional `name`, `features`, `resources`, `priority`, `artifacts`, `supersede_key`, and `wait_seconds` to return inline if fast), `list_sandboxes`, and `cancel_sandbox` (or `destroy_sandbox`). If `supersede_key` is set, creating a sandbox cancels any older queued or running sandbox in the same session with that key.
-- **Interaction and observation:** `exec`, `read_file`, and `write_file` (on interactive sandboxes; bound by the harness adapter to native workspace tools for the session's default sandbox), `wait_sandbox` (blocks until one or more sandboxes reach a terminal state so agents never poll), `sandbox_logs` (reads live or completed output, with optional `until` pattern matching), and `read_sandbox_artifact`.
+Every sandbox—whether a session's default interactive workspace or an additional one-shot sandbox—is managed and used through the [provisioner's sandbox compute tools](3_provisioner.md#sandbox-compute-tools) reached via the MCP gateway and authorized by the access broker under the session's compute grant.
 
 Under the hood, a running sandbox is reached only through its authenticated sandbox endpoint, which runs a command, reads a file, or writes a file in the workspace, and returns the result. It accepts calls only from its session's identity (or broker-authorized sandbox capability token). A sandbox cannot call the harness, the dispatcher, or the gateways, and it cannot read the harness's context.
 
