@@ -275,9 +275,126 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "polls pane_token while harness is starting, fails immediately when exited, and fails on startup timeout" do
+    InvocationBridge.pane_ready_poll_interval_seconds = 0.05
+    InvocationBridge.pane_ready_timeout_seconds = 0.3
+
+    with_broker do
+      with_pane_server(unix: false) do |pane_url, pane_requests, pane_replies|
+        broker_url = Rails.application.config.x.dispatcher.broker_uri.to_s.sub(%r{/v1/sandboxes\z}, "")
+        configure(
+          broker_url,
+          "DISPATCHER_PANE_URL" => pane_url,
+          "DISPATCHER_HARNESS_BRIDGE_CMD" => PANE_BRIDGE_BIN
+        )
+
+        # 1. Harness starts in "starting", transitions to "running", and delivers prompt (including Pi error surfacing)
+        session_id = "7" * 32
+        harness_id = "8" * 32
+        create_running_session(
+          session_id: session_id,
+          harness_id: harness_id,
+          operation_id: "9" * 32,
+          harness: "pi",
+          interface: "rpc",
+          model_id: "openai/gpt-5.4",
+          status: "starting"
+        )
+
+        reply 200, {"harness_id" => harness_id, "status" => "starting"}
+        reply 200, {"harness_id" => harness_id, "status" => "starting"}
+        reply 200, {"harness_id" => harness_id, "status" => "running", "pane_token" => PANE_TOKEN}
+
+        pi_err_out = [
+          JSON.generate(type: "agent_start"),
+          JSON.generate(type: "message_end", message: {role: "assistant", stopReason: "error", errorMessage: "502 Bad Gateway"}),
+          JSON.generate(type: "agent_end", messages: [{role: "assistant", stopReason: "error", errorMessage: "502 Bad Gateway"}])
+        ].join("\n") + "\n"
+        pane_replies << [200, {"offset" => pi_err_out.bytesize, "data" => Base64.urlsafe_encode64(pi_err_out, padding: false), "closed" => false}]
+
+        post "/v1/sessions/#{session_id}/invocations",
+          params: {prompt: "Cold start prompt"},
+          headers: AUTH,
+          as: :json
+        assert_response :created
+
+        wait_until(timeout: 10.0) do
+          get "/v1/sessions/#{session_id}/state", headers: AUTH
+          response.parsed_body.dig("current", "state") == "finished"
+        end
+
+        assert_equal 1, pane_requests.size
+        pane_requests.pop(true)
+
+        events = SessionEvent.where(session_id: session_id).order(:sequence).to_a
+        starting_events = events.select { |e| e.event_type == "state_change" && e.payload["state"] == "starting" }
+        assert_equal 1, starting_events.size
+        error_events = events.select { |e| e.event_type == "error" }
+        assert_equal ["502 Bad Gateway"], error_events.map { |e| e.payload["message"] }
+
+        # 2. Harness already terminated ("exited") fails immediately without waiting for timeout
+        exited_session_id = "a" * 31 + "1"
+        exited_harness_id = "b" * 31 + "1"
+        create_running_session(
+          session_id: exited_session_id,
+          harness_id: exited_harness_id,
+          operation_id: "c" * 31 + "1",
+          harness: "pi",
+          interface: "rpc",
+          model_id: "openai/gpt-5.4",
+          status: "starting"
+        )
+        reply 200, {"harness_id" => exited_harness_id, "status" => "exited"}
+
+        post "/v1/sessions/#{exited_session_id}/invocations",
+          params: {prompt: "Dead harness prompt"},
+          headers: AUTH,
+          as: :json
+        assert_response :created
+
+        wait_until(timeout: 5.0) do
+          get "/v1/sessions/#{exited_session_id}/state", headers: AUTH
+          response.parsed_body.dig("current", "state") == "failed"
+        end
+        exited_errors = SessionEvent.where(session_id: exited_session_id, event_type: "error").order(:sequence).to_a
+        assert_match(/exited/, exited_errors.last.payload["message"])
+
+        # 3. Harness stuck in "starting" past timeout fails with timeout error
+        timeout_session_id = "d" * 31 + "1"
+        timeout_harness_id = "e" * 31 + "1"
+        create_running_session(
+          session_id: timeout_session_id,
+          harness_id: timeout_harness_id,
+          operation_id: "f" * 31 + "1",
+          harness: "pi",
+          interface: "rpc",
+          model_id: "openai/gpt-5.4",
+          status: "starting"
+        )
+        20.times { reply 200, {"harness_id" => timeout_harness_id, "status" => "starting"} }
+
+        post "/v1/sessions/#{timeout_session_id}/invocations",
+          params: {prompt: "Timeout prompt"},
+          headers: AUTH,
+          as: :json
+        assert_response :created
+
+        wait_until(timeout: 5.0) do
+          get "/v1/sessions/#{timeout_session_id}/state", headers: AUTH
+          response.parsed_body.dig("current", "state") == "failed"
+        end
+        timeout_errors = SessionEvent.where(session_id: timeout_session_id, event_type: "error").order(:sequence).to_a
+        assert_match(/Timed out waiting for harness/, timeout_errors.last.payload["message"])
+      end
+    end
+  ensure
+    InvocationBridge.pane_ready_poll_interval_seconds = nil
+    InvocationBridge.pane_ready_timeout_seconds = nil
+  end
+
   private
 
-  def create_running_session(session_id:, harness_id:, operation_id:, harness:, interface:, model_id:)
+  def create_running_session(session_id:, harness_id:, operation_id:, harness:, interface:, model_id:, status: "running")
     HostedPlacement.create!(
       owner: "operator",
       broker_id: "test-broker",
@@ -292,7 +409,7 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
       interface: interface,
       model_id: model_id,
       harness_id: harness_id,
-      status: "running"
+      status: status
     )
   end
 

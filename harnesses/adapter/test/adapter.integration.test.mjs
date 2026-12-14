@@ -158,6 +158,51 @@ test('CLI: Pi RPC stream normalizes events, unwraps meta-tools, preserves tool i
   assert.deepEqual(events[10], { type: 'state_change', state: 'finished' });
 });
 
+test('CLI: Pi RPC surfaces upstream errorMessage from message_end and agent_end without duplicating', () => {
+  const fromBoth = runAdapterCli('pi', [
+    { type: 'agent_start' },
+    {
+      type: 'message_end',
+      message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: '502 Bad Gateway' },
+    },
+    {
+      type: 'agent_end',
+      messages: [
+        { role: 'user', content: [{ type: 'text', text: 'hello' }] },
+        { role: 'assistant', content: [], stopReason: 'error', errorMessage: '502 Bad Gateway' },
+      ],
+    },
+  ]);
+
+  assert.deepEqual(fromBoth, [
+    { type: 'state_change', state: 'running' },
+    { type: 'error', message: '502 Bad Gateway' },
+    { type: 'invocation_complete' },
+    { type: 'state_change', state: 'finished' },
+  ]);
+
+  const fromAgentEndOnly = runAdapterCli('pi', [
+    { type: 'agent_start' },
+    {
+      type: 'message_end',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }], stopReason: 'stop' },
+    },
+    {
+      type: 'agent_end',
+      messages: [
+        { role: 'assistant', content: [], stopReason: 'error', errorMessage: '401 Unauthorized' },
+      ],
+    },
+  ]);
+
+  assert.deepEqual(fromAgentEndOnly, [
+    { type: 'state_change', state: 'running' },
+    { type: 'error', message: '401 Unauthorized' },
+    { type: 'invocation_complete' },
+    { type: 'state_change', state: 'finished' },
+  ]);
+});
+
 test('CLI: Claude Code stream-json normalizes MCP-prefixed tools, deduplicates deltas, retains identity, emits diffs', () => {
   const events = runAdapterCli('claude', [
     { type: 'system', subtype: 'init', session_id: 'sess-1' },

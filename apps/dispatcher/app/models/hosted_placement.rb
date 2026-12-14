@@ -8,7 +8,14 @@ class HostedPlacement < ActiveRecord::Base
     "stopping" => TERMINAL_STATUSES
   }.freeze
 
-  class Conflict < StandardError; end
+  class Conflict < StandardError
+    attr_reader :status
+
+    def initialize(message = nil, status: nil)
+      super(message)
+      @status = status
+    end
+  end
 
   scope :confirmed, -> { where.not(harness_id: nil) }
 

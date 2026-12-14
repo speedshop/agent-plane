@@ -7,12 +7,24 @@ class InvocationBridge
   end
   CANCEL_GRACE_SECONDS = 0.5
   MAX_STDERR_BYTES = 4096
+  PANE_READY_TIMEOUT_SECONDS = 30.0
+  PANE_READY_POLL_INTERVAL_SECONDS = 0.5
   STREAMED_EVENT_TYPES = %w[text_delta tool_call tool_result thread_title error].freeze
 
   @mutex = Mutex.new
   @active = {}
 
   class << self
+    attr_writer :pane_ready_timeout_seconds, :pane_ready_poll_interval_seconds
+
+    def pane_ready_timeout_seconds
+      @pane_ready_timeout_seconds || PANE_READY_TIMEOUT_SECONDS
+    end
+
+    def pane_ready_poll_interval_seconds
+      @pane_ready_poll_interval_seconds || PANE_READY_POLL_INTERVAL_SECONDS
+    end
+
     def enabled?(configuration = nil)
       !bridge_command(configuration).nil?
     end
@@ -129,9 +141,16 @@ class InvocationBridge
     def run_invocation(placement:, invocation:, bridge_cmd:, adapter_bin:, configuration:, entry:)
       return if cancelled?(entry)
 
+      last_recorded_state = "running"
       pane_token = nil
       if configuration&.pane_configured? && placement.harness_id.present?
-        pane_token = BrokerClient.new(configuration).pane_token(placement.harness_id)
+        pane_token = wait_for_pane_token(
+          placement: placement,
+          invocation: invocation,
+          configuration: configuration,
+          entry: entry
+        )
+        return if cancelled?(entry)
       end
 
       env = {
@@ -200,7 +219,6 @@ class InvocationBridge
       accumulated_text = +""
       accumulated_tool_calls = []
       saw_completion = false
-      last_recorded_state = "running"
 
       adapter_out_r.each_line do |raw_line|
         break if cancelled?(entry)
@@ -341,6 +359,44 @@ class InvocationBridge
       wait_pid(harness_pid) if harness_pid
       wait_pid(adapter_pid) if adapter_pid
       stderr_thread&.join(0.5)
+    end
+
+    def wait_for_pane_token(placement:, invocation:, configuration:, entry:)
+      broker = BrokerClient.new(configuration)
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + pane_ready_timeout_seconds
+      emitted_starting = false
+
+      loop do
+        return nil if cancelled?(entry)
+
+        begin
+          return broker.pane_token(placement.harness_id)
+        rescue HostedPlacement::Conflict => error
+          raise unless error.status == "starting"
+
+          unless emitted_starting
+            emitted_starting = true
+            with_db_connection do
+              SessionEvent.append!(
+                placement: placement,
+                event_type: "state_change",
+                invocation_id: invocation.invocation_id,
+                payload: {"state" => "starting"}
+              )
+            end
+          end
+
+          remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          if remaining <= 0
+            raise HostedPlacement::Conflict.new(
+              "Timed out waiting for harness #{placement.harness_id} to start",
+              status: "starting"
+            )
+          end
+
+          sleep([pane_ready_poll_interval_seconds, remaining].min)
+        end
+      end
     end
 
     def record_failure!(placement:, invocation:, reason:, exit_status:, last_recorded_state:)

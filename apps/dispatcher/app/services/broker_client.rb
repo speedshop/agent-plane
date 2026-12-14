@@ -99,7 +99,10 @@ class BrokerClient
   def pane_token(harness_id)
     status, body = exchange(:get, "#{@harness_uri}/#{harness_id}")
     result = harness_result(status, body, expected_id: harness_id)
-    raise HostedPlacement::Conflict unless result.fetch("status") == "running"
+    harness_status = result.fetch("status")
+    unless harness_status == "running"
+      raise HostedPlacement::Conflict.new("Harness #{harness_id} is #{harness_status}", status: harness_status)
+    end
     token = body["pane_token"]
     raise Unconfirmed unless token.is_a?(String) && /\A[A-Za-z0-9_-]{86}\z/.match?(token)
     token

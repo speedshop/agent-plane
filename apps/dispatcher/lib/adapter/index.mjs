@@ -348,8 +348,28 @@ export function createAdapter(harness) {
 
   const pendingCalls = new Map();
   const streamedItemIds = new Set();
+  const emittedPiErrors = new Set();
   let sawClaudeStreamDelta = false;
   let syntheticCallCounter = 0;
+
+  function extractPiMessageErrors(messages) {
+    const errors = [];
+    for (const msg of messages) {
+      if (
+        msg
+        && typeof msg === 'object'
+        && msg.stopReason === 'error'
+        && typeof msg.errorMessage === 'string'
+        && msg.errorMessage.length > 0
+      ) {
+        if (!emittedPiErrors.has(msg.errorMessage)) {
+          emittedPiErrors.add(msg.errorMessage);
+          errors.push({ type: 'error', message: msg.errorMessage });
+        }
+      }
+    }
+    return errors;
+  }
 
   function nextCallId() {
     syntheticCallCounter += 1;
@@ -420,9 +440,19 @@ export function createAdapter(harness) {
     const events = [];
     switch (ev.type) {
       case 'agent_start':
+        emittedPiErrors.clear();
+        events.push({ type: 'state_change', state: 'running' });
+        break;
+
       case 'turn_start':
         events.push({ type: 'state_change', state: 'running' });
         break;
+
+      case 'message_end': {
+        const msg = ev.message && typeof ev.message === 'object' ? ev.message : ev;
+        events.push(...extractPiMessageErrors([msg]));
+        break;
+      }
 
       case 'message_update': {
         const sub = ev.assistantMessageEvent ?? ev.delta ?? ev;
@@ -476,6 +506,17 @@ export function createAdapter(harness) {
 
       case 'agent_end':
       case 'invocation_complete': {
+        const candidateMessages = [];
+        if (Array.isArray(ev.messages)) {
+          candidateMessages.push(...ev.messages);
+        }
+        if (ev.message && typeof ev.message === 'object') {
+          candidateMessages.push(ev.message);
+        }
+        candidateMessages.push(ev);
+        events.push(...extractPiMessageErrors(candidateMessages));
+        emittedPiErrors.clear();
+
         const usage = normalizeUsage(ev.usage);
         events.push({
           type: 'invocation_complete',
