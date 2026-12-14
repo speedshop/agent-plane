@@ -312,6 +312,80 @@ class ModelsApiTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "supports canonical nested template format (harnesses, inference, grants)" do
+    canonical_dir = Dir.mktmpdir("canonical-catalog")
+    FileUtils.mkdir_p(File.join(canonical_dir, "templates"))
+    File.write(File.join(canonical_dir, "routes.yml"), File.read(File.join(@catalog_dir, "routes.yml")))
+    File.write(File.join(canonical_dir, "models.yml"), File.read(File.join(@catalog_dir, "models.yml")))
+    File.write(File.join(canonical_dir, "templates", "canonical.yml"), <<~YAML)
+      name: canonical
+      scope: compartment-pinned
+      project: acme/web-app
+      compartment: acme
+      repositories: [github.com/acme/web-app]
+
+      harnesses: [pi, claude, codex]
+      inference:
+        routes: [claude-code, chatgpt]
+        default: {model: claude-opus-5-5, thinking: medium}
+        models: ["*"]
+        policy: usa-no-train
+
+      grants:
+        sandbox:
+          granted: {cpu: 2, memory: 4GiB, surfaces: [homelab]}
+          requestable: {cpu: 16, memory: 32GiB, surfaces: [homelab]}
+        env:
+          GH_TOKEN:
+            connection: acme-github
+            repositories: [acme/web-app]
+            permissions: {contents: write, pull_requests: write}
+        mcp:
+          sentry:
+            connection: acme-sentry
+            granted: [list_issues]
+            requestable: [resolve_issue]
+    YAML
+    File.write(File.join(canonical_dir, "projects.yml"), <<~YAML)
+      default_template: canonical
+      projects:
+        - name: acme/web-app
+          compartment: acme
+          inference_policy: usa-no-train
+          repositories: [github.com/acme/web-app]
+          default_template: canonical
+    YAML
+    git(canonical_dir, "init", "-b", "main")
+    git(canonical_dir, "config", "user.name", "Test")
+    git(canonical_dir, "config", "user.email", "test@example.com")
+    git(canonical_dir, "add", ".")
+    git(canonical_dir, "commit", "-m", "canonical catalog")
+    rev = git(canonical_dir, "rev-parse", "HEAD").strip
+
+    configure("http://127.0.0.1:9",
+      "DISPATCHER_CATALOG_PATH" => canonical_dir,
+      "DISPATCHER_POLICY_REVISION" => rev)
+
+    get "/v1/models", params: {project: "acme/web-app", harness: "pi"}, headers: AUTH
+    assert_response :success
+    body = response.parsed_body
+    assert_equal "usa-no-train", body["inference_policy"]
+    assert_equal({"model" => "claude-opus-5-5", "thinking_level" => "medium"}, body["default"])
+    ids = body["models"].map { |m| m["id"] }
+    assert_includes ids, "claude-opus-5-5"
+    assert_includes ids, "gpt-6.3-astra"
+    refute_includes ids, "open-unrestricted"
+
+    # agy is not in template's `harnesses: [pi, claude, codex]` -> rejected
+    post "/v1/models/validate",
+      params: {project: "acme/web-app", harness: "agy", model: "gemini-4-neon"},
+      headers: AUTH, as: :json
+    assert_response :unprocessable_entity
+    assert_equal "harness_not_in_template", response.parsed_body["error"]
+  ensure
+    FileUtils.rm_rf(canonical_dir) if canonical_dir
+  end
+
   private
 
   def sign_hosted(claims)

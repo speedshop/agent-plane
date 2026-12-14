@@ -55,22 +55,17 @@ projects:
 const STARTER_DEFAULT_TEMPLATE_YML: &str = r#"name: default
 scope: reusable
 description: Starter template for single-machine agent-plane installations
-inference_policy: unrestricted
 
-harness: pi
+harnesses: [pi, claude, codex, agy]
+inference:
+  routes: [claude-code]
+  default: {model: claude-opus-5-5, thinking: medium}
+  models: ["*"]
+  policy: unrestricted
 
-sandbox:
-  runtime: smolvm
-  cpu: 1
-  memory_mb: 2048
-  surface_preferences: [local]
-  overflow: queue
-  network: unrestricted
-
-repositories: []
-toolkits: []
-grants: []
-sandbox_grants: []
+grants:
+  sandbox:
+    granted: {cpu: 1, memory: 2GiB, surfaces: [local]}
 "#;
 
 #[derive(Debug, Default)]

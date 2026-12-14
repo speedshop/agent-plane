@@ -42,8 +42,9 @@ class TemplateCatalog
   )
 
   Template = Data.define(
-    :name, :scope, :description, :inference_policy, :harness, :default_model,
-    :default_thinking_level, :model_set, :model_route, :allowed_projects, :allowed_compartments
+    :name, :scope, :description, :inference_policy, :harness, :harnesses,
+    :default_model, :default_thinking_level, :model_set, :model_route,
+    :allowed_routes, :allowed_projects, :allowed_compartments, :grants
   ) do
     def allowed_for?(project:, compartment:)
       return false if !allowed_projects.empty? && !allowed_projects.include?(project)
@@ -56,6 +57,18 @@ class TemplateCatalog
       return false unless model_id.is_a?(String) && !model_id.empty?
 
       model_set.any? { |pattern| pattern == model_id || File.fnmatch?(pattern, model_id) }
+    end
+
+    def allows_harness?(candidate)
+      return true if harnesses.empty?
+
+      harnesses.include?(candidate)
+    end
+
+    def allows_route?(route_name)
+      return true if allowed_routes.empty?
+
+      allowed_routes.include?(route_name)
     end
   end
 
@@ -92,7 +105,7 @@ class TemplateCatalog
     raise InvalidRepository, "Repository must be a string" unless raw.is_a?(String)
 
     cleaned = raw.strip
-    cleaned = cleaned.sub(%r{\Ahttps?://github\.com/}, "").sub(/\Agit@github\.com:/, "").sub(/\.git\z/, "")
+    cleaned = cleaned.sub(%r{\A(?:https?://)?github\.com/}, "").sub(/\Agit@github\.com:/, "").sub(/\.git\z/, "")
     parts = cleaned.split("/", -1)
     unless parts.length == 2
       raise InvalidRepository, "Invalid repository slug: #{raw}"
@@ -234,12 +247,18 @@ class TemplateCatalog
     @models.each_with_index do |entry, index|
       model_id = entry["id"]
       next unless tpl.allows_model?(model_id)
+      next if harness && !tpl.allows_harness?(harness)
       next if harness && entry["harnesses"].is_a?(Array) && !entry["harnesses"].empty? && !entry["harnesses"].include?(harness)
 
       route_name = entry["route"]
+      next unless tpl.allows_route?(route_name)
       route = routes_map[route_name]
       if !routes_map.empty? || !active_routes.nil?
         next unless route && route_accepts?(route, policy: policy, harness: harness)
+      end
+
+      if harness.nil? && !tpl.harnesses.empty?
+        next if (effective_harnesses(entry, route) & tpl.harnesses).empty?
       end
 
       priority = route_priority(route)
@@ -266,7 +285,7 @@ class TemplateCatalog
           "provider" => route&.dig("provider") || route&.dig("inference_provider"),
           "billing" => route&.dig("billing"),
           "priority" => item[:priority],
-          "harnesses" => effective_harnesses(entry, route),
+          "harnesses" => (tpl.harnesses.empty? ? effective_harnesses(entry, route) : (effective_harnesses(entry, route) & tpl.harnesses)),
           "thinking_levels" => model_thinking_levels(entry),
           "tags" => Array(entry["tags"])
         }
@@ -299,6 +318,12 @@ class TemplateCatalog
     end
 
     tpl = resolved.template
+    unless tpl.allows_harness?(harness)
+      raise InvalidModelSelection.new(
+        "Harness #{harness} is not allowed in template #{tpl.name}",
+        code: "harness_not_in_template"
+      )
+    end
     selected_model = blank?(model_id) ? tpl.default_model : model_id
     unless selected_model.is_a?(String) && !selected_model.strip.empty?
       raise InvalidModelSelection.new("Model must be a non-empty string", code: "invalid_model")
@@ -330,6 +355,7 @@ class TemplateCatalog
         next if entry["harnesses"].is_a?(Array) && !entry["harnesses"].empty? && !entry["harnesses"].include?(harness)
 
         route_name = entry["route"]
+        next unless tpl.allows_route?(route_name)
         route = routes_map[route_name]
         if !routes_map.empty? || !active_routes.nil?
           next unless route && route_accepts?(route, policy: policy, harness: harness)
@@ -482,6 +508,9 @@ class TemplateCatalog
 
   def verify_inference_binding!(resolved, harness:, model_id:, thinking_level: nil, active_routes: nil)
     tpl = resolved.template
+    if harness && !tpl.allows_harness?(harness)
+      raise InvalidBinding, "Harness #{harness} is not allowed in template #{tpl.name}"
+    end
     effective_model = blank?(model_id) ? tpl.default_model : model_id
     unless tpl.allows_model?(effective_model)
       raise InvalidBinding, "Model #{effective_model} is not in template #{tpl.name} model set"
@@ -497,6 +526,7 @@ class TemplateCatalog
     if !matching_entries.empty?
       accepted = matching_entries.select do |entry|
         next false if harness && entry["harnesses"].is_a?(Array) && !entry["harnesses"].empty? && !entry["harnesses"].include?(harness)
+        next false unless tpl.allows_route?(entry["route"])
 
         route = routes_map[entry["route"]]
         next true if routes_map.empty? && active_routes.nil?
@@ -706,10 +736,51 @@ class TemplateCatalog
     scope = data.fetch("scope", "reusable")
     raise InvalidCatalog, "Template #{name} has invalid scope: #{scope}" unless ALLOWED_SCOPES.include?(scope)
 
-    default_model = data["default_model"] || data["model"]
+    inference = data["inference"]
+    if !inference.nil? && !inference.is_a?(Hash)
+      raise InvalidCatalog, "Template #{name} inference must be a mapping"
+    end
+    inference ||= {}
+
+    raw_harnesses = data["harnesses"]
+    harnesses = if !raw_harnesses.nil?
+      unless raw_harnesses.is_a?(Array) && !raw_harnesses.empty? && raw_harnesses.all? { |item| item.is_a?(String) && !item.strip.empty? }
+        raise InvalidCatalog, "Template #{name} harnesses must be a non-empty array of harness names"
+      end
+      invalid_h = raw_harnesses - SUPPORTED_HARNESSES
+      unless invalid_h.empty?
+        raise InvalidCatalog, "Template #{name} has unsupported harnesses: #{invalid_h.join(", ")}"
+      end
+      raw_harnesses.uniq
+    else
+      []
+    end
+    if !blank?(data["harness"]) && !SUPPORTED_HARNESSES.include?(data["harness"])
+      raise InvalidCatalog, "Template #{name} has unsupported harness: #{data["harness"]}"
+    end
+    default_harness = !blank?(data["harness"]) ? data["harness"] : harnesses.first
+
+    raw_default = inference["default"]
+    default_model, default_thinking = if raw_default.is_a?(Hash)
+      [raw_default["model"], raw_default["thinking"] || raw_default["thinking_level"]]
+    elsif raw_default.is_a?(String)
+      [raw_default, nil]
+    elsif !raw_default.nil?
+      raise InvalidCatalog, "Template #{name} inference.default must be a mapping or model string"
+    else
+      [nil, nil]
+    end
+
+    default_model ||= data["default_model"] || data["model"]
     raise InvalidCatalog, "Template #{name} missing required model/default_model" if blank?(default_model)
 
-    raw_models = data.key?("model_set") ? data["model_set"] : data["models"]
+    raw_models = if inference.key?("models")
+      inference["models"]
+    elsif data.key?("model_set")
+      data["model_set"]
+    else
+      data["models"]
+    end
     model_set = if raw_models.nil?
       [default_model]
     else
@@ -723,10 +794,21 @@ class TemplateCatalog
       raise InvalidCatalog, "Template #{name} default model #{default_model} is not in its model set"
     end
 
-    default_thinking = data["default_thinking_level"] || data["thinking_level"]
+    default_thinking ||= data["default_thinking_level"] || data["thinking_level"]
     if !default_thinking.nil? && blank?(default_thinking)
       raise InvalidCatalog, "Template #{name} default_thinking_level must be a non-blank string"
     end
+
+    raw_routes = inference.key?("routes") ? inference["routes"] : data["model_routes"]
+    allowed_routes = if !raw_routes.nil?
+      unless raw_routes.is_a?(Array) && !raw_routes.empty? && raw_routes.all? { |item| item.is_a?(String) && !item.strip.empty? }
+        raise InvalidCatalog, "Template #{name} inference.routes must be a non-empty array of route names"
+      end
+      raw_routes.uniq
+    else
+      []
+    end
+    default_route = !blank?(data["model_route"]) ? data["model_route"] : allowed_routes.first
 
     singular_project = (scope == "project-pinned" || data["compartment"].nil?) ? data["project"] : nil
     allowed_projects = normalize_string_list(data["allowed_projects"], singular: singular_project, field: "allowed_projects", source: name)
@@ -739,21 +821,54 @@ class TemplateCatalog
       raise InvalidCatalog, "Compartment-pinned template #{name} must declare compartment or allowed_compartments"
     end
 
-    inference_policy = blank?(data["inference_policy"]) ? "unrestricted" : data["inference_policy"]
+    raw_policy = inference["policy"] || data["inference_policy"]
+    inference_policy = blank?(raw_policy) ? "unrestricted" : raw_policy
+
+    grants = validate_template_grants(data["grants"], template_name: name)
 
     Template.new(
       name: name.freeze,
       scope: scope.freeze,
       description: data["description"]&.to_s&.freeze,
       inference_policy: inference_policy.freeze,
-      harness: data["harness"]&.to_s&.freeze,
+      harness: default_harness&.to_s&.freeze,
+      harnesses: harnesses.map(&:freeze).freeze,
       default_model: default_model.freeze,
       default_thinking_level: default_thinking&.to_s&.freeze,
       model_set: model_set.map(&:freeze).freeze,
-      model_route: data["model_route"]&.to_s&.freeze,
+      model_route: default_route&.to_s&.freeze,
+      allowed_routes: allowed_routes.map(&:freeze).freeze,
       allowed_projects: allowed_projects.freeze,
-      allowed_compartments: allowed_compartments.freeze
+      allowed_compartments: allowed_compartments.freeze,
+      grants: grants.freeze
     )
+  end
+
+  def validate_template_grants(raw_grants, template_name:)
+    return {} if raw_grants.nil?
+    return {"legacy" => raw_grants} if raw_grants.is_a?(Array)
+    raise InvalidCatalog, "Template #{template_name} grants must be a mapping" unless raw_grants.is_a?(Hash)
+
+    env_grants = raw_grants["env"]
+    if !env_grants.nil?
+      raise InvalidCatalog, "Template #{template_name} grants.env must be a mapping" unless env_grants.is_a?(Hash)
+      env_grants.each do |var_name, entry|
+        raise InvalidCatalog, "Template #{template_name} grants.env.#{var_name} must be a mapping" unless entry.is_a?(Hash)
+        if entry.key?("requestable")
+          raise InvalidCatalog, "Template #{template_name} grants.env.#{var_name} cannot declare requestable"
+        end
+      end
+    end
+
+    mcp_grants = raw_grants["mcp"]
+    if !mcp_grants.nil?
+      raise InvalidCatalog, "Template #{template_name} grants.mcp must be a mapping" unless mcp_grants.is_a?(Hash)
+      mcp_grants.each do |toolkit, entry|
+        raise InvalidCatalog, "Template #{template_name} grants.mcp.#{toolkit} must be a mapping" unless entry.is_a?(Hash)
+      end
+    end
+
+    raw_grants
   end
 
   def load_projects
@@ -845,11 +960,22 @@ class TemplateCatalog
 
   def validate!
     @templates.each_value do |tpl|
-      if tpl.model_route && !@routes.empty? && !@routes.key?(tpl.model_route)
-        raise InvalidCatalog, "Template #{tpl.name} references unknown model_route: #{tpl.model_route}"
+      if !@routes.empty?
+        routes_to_check = tpl.allowed_routes.empty? ? [tpl.model_route].compact : tpl.allowed_routes
+        routes_to_check.each do |route_name|
+          route = @routes[route_name]
+          unless route
+            raise InvalidCatalog, "Template #{tpl.name} references unknown model_route: #{route_name}"
+          end
+          if !tpl.allowed_routes.empty? && !route_accepts?(route, policy: tpl.inference_policy, harness: nil)
+            raise InvalidCatalog, "Template #{tpl.name} route #{route_name} does not accept policy #{tpl.inference_policy}"
+          end
+        end
       end
 
       next if @models.empty?
+
+      candidate_harnesses = tpl.harnesses.empty? ? [tpl.harness].compact : tpl.harnesses
 
       tpl.model_set.each do |pattern|
         candidates = @models.select { |entry| pattern == entry["id"] || File.fnmatch?(pattern, entry["id"]) }
@@ -858,16 +984,22 @@ class TemplateCatalog
         end
 
         allowed = candidates.any? do |entry|
-          next false if tpl.model_route && entry["route"] != tpl.model_route
-          next false if tpl.harness && entry["harnesses"].is_a?(Array) && !entry["harnesses"].empty? && !entry["harnesses"].include?(tpl.harness)
-          next true if @routes.empty?
-
+          next false unless tpl.allows_route?(entry["route"])
           route = @routes[entry["route"]]
-          route && route_accepts?(route, policy: tpl.inference_policy, harness: tpl.harness)
+          if candidate_harnesses.empty?
+            next true if @routes.empty?
+            route && route_accepts?(route, policy: tpl.inference_policy, harness: nil)
+          else
+            candidate_harnesses.any? do |h|
+              next false if entry["harnesses"].is_a?(Array) && !entry["harnesses"].empty? && !entry["harnesses"].include?(h)
+              next true if @routes.empty?
+              route && route_accepts?(route, policy: tpl.inference_policy, harness: h)
+            end
+          end
         end
 
         unless allowed
-          raise InvalidCatalog, "Template #{tpl.name} model #{pattern} has no allowed route for harness #{tpl.harness} and policy #{tpl.inference_policy}"
+          raise InvalidCatalog, "Template #{tpl.name} model #{pattern} has no allowed route for harnesses #{candidate_harnesses.join(",")} and policy #{tpl.inference_policy}"
         end
       end
 
@@ -876,15 +1008,21 @@ class TemplateCatalog
         raise InvalidCatalog, "Template #{tpl.name} default model #{tpl.default_model} is not defined in models.yml"
       end
       default_allowed = default_candidates.any? do |entry|
-        next false if tpl.model_route && entry["route"] != tpl.model_route
-        next false if tpl.harness && entry["harnesses"].is_a?(Array) && !entry["harnesses"].empty? && !entry["harnesses"].include?(tpl.harness)
-        next true if @routes.empty?
-
+        next false unless tpl.allows_route?(entry["route"])
         route = @routes[entry["route"]]
-        route && route_accepts?(route, policy: tpl.inference_policy, harness: tpl.harness)
+        if candidate_harnesses.empty?
+          next true if @routes.empty?
+          route && route_accepts?(route, policy: tpl.inference_policy, harness: nil)
+        else
+          candidate_harnesses.any? do |h|
+            next false if entry["harnesses"].is_a?(Array) && !entry["harnesses"].empty? && !entry["harnesses"].include?(h)
+            next true if @routes.empty?
+            route && route_accepts?(route, policy: tpl.inference_policy, harness: h)
+          end
+        end
       end
       unless default_allowed
-        raise InvalidCatalog, "Template #{tpl.name} default model #{tpl.default_model} has no allowed route for harness #{tpl.harness} and policy #{tpl.inference_policy}"
+        raise InvalidCatalog, "Template #{tpl.name} default model #{tpl.default_model} has no allowed route for harnesses #{candidate_harnesses.join(",")} and policy #{tpl.inference_policy}"
       end
     end
 
