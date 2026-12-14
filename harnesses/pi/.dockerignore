@@ -6,3 +6,5 @@
 !run-pi.mjs
 !hosted-extension.mjs
 !sandbox.mjs
+
+!mcp.mjs
