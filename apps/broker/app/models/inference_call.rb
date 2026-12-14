@@ -7,7 +7,7 @@ class InferenceCall < ActiveRecord::Base
   ROUTES = {
     "pi" => "chat/completions",
     "claude" => "messages",
-    "codex" => "chat/completions",
+    "codex" => "responses",
     "agy" => "chat/completions"
   }.freeze
   PROOF = /\Av1\.(\d{1,12})\.([a-f0-9]{32})\.([a-f0-9]{64})\z/

@@ -199,7 +199,7 @@ func hasRemoteContentSource(value any) bool {
 	return false
 }
 
-func unsupportedRequest(request map[string]any) bool {
+func unsupportedRequest(request map[string]any, route string) bool {
 	for key, value := range request {
 		field := strings.ToLower(key)
 		switch field {
@@ -209,10 +209,20 @@ func unsupportedRequest(request map[string]any) bool {
 			if key != field {
 				return true
 			}
-		case "messages", "system":
+		case "messages", "system", "input", "instructions":
 			if hasRemoteContentSource(value) {
 				return true
 			}
+		}
+	}
+	if route == "responses" {
+		switch v := request["input"].(type) {
+		case []any:
+			return len(v) == 0
+		case string:
+			return strings.TrimSpace(v) == ""
+		default:
+			return true
 		}
 	}
 	_, ok := request["messages"].([]any)
@@ -273,8 +283,23 @@ func (g *gateway) ingress(p protocol) http.HandlerFunc {
 			return
 		}
 		wireModel := strings.TrimPrefix(model, p.provider+"/")
-		if !modelID.MatchString(wireModel) || unsupportedRequest(request) {
+		if !modelID.MatchString(wireModel) || unsupportedRequest(request, p.route) {
 			refuse(w, 400)
+			return
+		}
+		if p.route == "responses" {
+			data, ok := encodeRequest(w, request, model)
+			if !ok {
+				return
+			}
+			grant, status := g.authorize(r.Context(), id, p.route, model, signed)
+			if status != 200 {
+				refuse(w, status)
+				return
+			}
+			log.Printf("session=%s request=%d limit=%d", grant.Session, grant.Number, grant.Limit)
+			response, err := post(r.Context(), g.upstream, brokerInferenceBaseURL()+p.route, data, g.token, map[string]string{"X-Agent-Plane-Ticket": grant.Ticket})
+			stream(w, response, err, p, func() bool { return true })
 			return
 		}
 		data, ok := encodeRequest(w, request, p.provider+"/"+wireModel)
@@ -362,10 +387,12 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	for _, p := range []protocol{{"chat/completions", "openai"}, {"messages", "anthropic"}} {
+	for _, p := range []protocol{{"chat/completions", "openai"}, {"messages", "anthropic"}, {"responses", "openai"}} {
 		ingress.HandleFunc("POST /v1/harnesses/{id}/"+p.route, g.ingress(p))
 		ingress.Handle("POST /v1/route/"+p.route, dynamicRouter)
-		egress.HandleFunc("POST /v1/"+p.route, g.egress(p))
+		if p.route != "responses" {
+			egress.HandleFunc("POST /v1/"+p.route, g.egress(p))
+		}
 	}
 	ingress.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		if subtle.ConstantTimeCompare([]byte(g.token), []byte(bearer(r))) != 1 {

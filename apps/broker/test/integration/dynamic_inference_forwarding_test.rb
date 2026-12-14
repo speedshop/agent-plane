@@ -89,10 +89,13 @@ class DynamicInferenceForwardingTest < PlacementsTest
     end
   end
 
-  test "streams codex chat/completions via dynamic route with env base URL override and blocks reflected secret" do
-    reflected = "data: {\"choices\":[{\"delta\":{\"content\":\"leaked #{@baseten_key}\"}}]}\n\ndata: [DONE]\n\n"
+  test "streams codex responses via dynamic route with env base URL override and blocks reflected secret" do
+    reflected = [
+      "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"leaked #{@baseten_key}\"}\n\n",
+      "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\"}}\n\n"
+    ].join
 
-    with_stub_upstream(reflected, expected_path: "/v1/chat/completions", expected_headers: {"authorization" => "Bearer #{@baseten_key}"}) do |base_url, peer|
+    with_stub_upstream(reflected, expected_path: "/v1/responses", expected_headers: {"authorization" => "Bearer #{@baseten_key}"}) do |base_url, peer|
       configure_dynamic_catalog(
         default_model: "qwen-coder",
         default_harness: "codex",
@@ -126,8 +129,8 @@ class DynamicInferenceForwardingTest < PlacementsTest
         model_id: "qwen-coder"
       )
 
-      ticket = exchange_ticket(lease, route: "chat/completions", model: "qwen-coder")
-      invoke_stream(ticket, route: "chat/completions", model: "qwen-coder")
+      ticket = exchange_ticket(lease, route: "responses", model: "qwen-coder")
+      invoke_stream(ticket, route: "responses", model: "qwen-coder", input: "hello")
       assert_error 502, "inference_unavailable"
       refute_includes response.body, @baseten_key
       assert_equal "qwen-coder", peer.value.fetch("model")
@@ -615,8 +618,12 @@ class DynamicInferenceForwardingTest < PlacementsTest
     response.parsed_body.fetch("ticket")
   end
 
-  def invoke_stream(ticket, route:, model:, messages: [], tools: nil, tool_choice: nil)
-    body = {model: model, stream: true, messages: messages}
+  def invoke_stream(ticket, route:, model:, messages: [], input: nil, tools: nil, tool_choice: nil)
+    body = if route == "responses"
+      {model: model, stream: true, input: input || [{"role" => "user", "content" => "hi"}]}
+    else
+      {model: model, stream: true, messages: messages}
+    end
     body[:tools] = tools unless tools.nil?
     body[:tool_choice] = tool_choice unless tool_choice.nil?
     post "/v1/inference/#{route}",

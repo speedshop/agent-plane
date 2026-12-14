@@ -59,6 +59,10 @@ class InferenceController < ActionController::API
     forward("messages")
   end
 
+  def responses
+    forward("responses")
+  end
+
   private
 
   def authenticate_gateway
@@ -94,7 +98,12 @@ class InferenceController < ActionController::API
 
   def forward(route)
     data = read_json(8 * 1024 * 1024)
-    raise JSON::ParserError unless data["model"].is_a?(String) && data["stream"] == true && data["messages"].is_a?(Array)
+    valid_body = if route == "responses"
+      (data["input"].is_a?(Array) || data["input"].is_a?(String)) && data["input"].present?
+    else
+      data["messages"].is_a?(Array)
+    end
+    raise JSON::ParserError unless data["model"].is_a?(String) && data["stream"] == true && valid_body
     upstream = InferenceStream.reserve(@settings, route, request.headers["X-Agent-Plane-Ticket"], data.fetch("model"))
     return refuse("inference_busy", 503) unless upstream
     @harness = upstream.harness_id

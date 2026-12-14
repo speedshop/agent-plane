@@ -66,7 +66,11 @@ class InferenceStream
   def harness_id = @call.harness_id
 
   def open(data)
-    if @provider.wire_protocol == :codex_responses
+    if @call.route == "responses"
+      data["model"] = @provider.model
+      data["stream"] = true
+      data["store"] = false if @provider.codex_responses_upstream?
+    elsif @provider.wire_protocol == :codex_responses
       data = translate_codex_responses_request(data)
     else
       data["model"] = @provider.model

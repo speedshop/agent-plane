@@ -92,14 +92,14 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
         harness: "claude",
         interface: "stream-json",
         model: "anthropic/claude-opus-4-6",
-        expected_eof: false,
-        expected_input: ->(prompt) { "#{JSON.generate(type: "user", message: {role: "user", content: prompt})}\n" },
+        expected_eof: true,
+        expected_input: ->(prompt) { "#{prompt}\n" },
         chunks: [
           "#{JSON.generate(type: "system", subtype: "init")}\n",
           "#{JSON.generate(type: "stream_event", event: {type: "content_block_delta", delta: {type: "text_delta", text: "Hello from claude!"}})}\n",
           "#{JSON.generate(type: "result", is_error: false, usage: {input_tokens: 20, output_tokens: 8})}\n"
         ],
-        close_on_last: false
+        close_on_last: true
       },
       {
         harness: "codex",

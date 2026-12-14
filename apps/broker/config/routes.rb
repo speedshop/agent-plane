@@ -11,6 +11,7 @@ Rails.application.routes.draw do
     post "inference/resolve", to: "inference#resolve"
     post "inference/chat/completions", to: "inference#chat"
     post "inference/messages", to: "inference#messages"
+    post "inference/responses", to: "inference#responses"
     resources :harnesses, only: %i[create show], constraints: {id: /[a-f0-9]{32}/} do
       post :suspend, on: :member
       post :workspace, on: :member

@@ -6,6 +6,7 @@ class InferenceEvents
 
   def initialize(route, wire_protocol: :passthrough, model: nil)
     @chat = route == "chat/completions"
+    @responses = route == "responses"
     @codex_responses = wire_protocol == :codex_responses
     @pending = +"".b
     @usage = {}
@@ -57,7 +58,11 @@ class InferenceEvents
       return
     end
     data = JSON.parse(raw, allow_duplicate_key: false)
-    raise InferenceStream::Interrupted unless data.is_a?(Hash) && !data.key?("error")
+    raise InferenceStream::Interrupted unless data.is_a?(Hash) && (!data.key?("error") || data["error"].nil?)
+    if @responses
+      parse_responses_passthrough(name, data, &block)
+      return
+    end
     if @codex_responses
       parse_codex_responses(name, data, &block)
       return
@@ -79,6 +84,21 @@ class InferenceEvents
     record_usage(data["usage"] || (data["message"]["usage"] if data["message"].is_a?(Hash)))
     prefix = name ? "event: #{name}\n" : ""
     yield "#{prefix}data: #{JSON.generate(data)}\n\n"
+  end
+
+  def parse_responses_passthrough(name, data)
+    type = data["type"] || name
+    raise InferenceStream::Interrupted unless type.is_a?(String) && !type.empty?
+    raise InferenceStream::Interrupted if name && data["type"] && name != data["type"]
+    raise InferenceStream::Interrupted if type == "response.failed" || type == "error" || !type.start_with?("response.")
+
+    @started = true
+    if type == "response.completed" || type == "response.incomplete"
+      @done = true
+      response = data["response"].is_a?(Hash) ? data["response"] : {}
+      record_usage(response["usage"])
+    end
+    yield "event: #{type}\ndata: #{JSON.generate(data)}\n\n"
   end
 
   def parse_codex_responses(name, data)

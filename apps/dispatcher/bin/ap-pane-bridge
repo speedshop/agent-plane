@@ -39,8 +39,8 @@ function formatPrompt(harness, iface, prompt) {
       };
     case 'claude':
       return {
-        input: `${JSON.stringify({ type: 'user', message: { role: 'user', content: prompt } })}\n`,
-        eof: false,
+        input: `${prompt}\n`,
+        eof: true,
       };
     case 'codex':
       return {

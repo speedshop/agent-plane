@@ -47,11 +47,12 @@ func (e *streamEvent) frame(p protocol) (frame []byte, terminal, content bool) {
 		return []byte("data: [DONE]\n\n"), true, false
 	}
 	var fields map[string]json.RawMessage
-	if json.Unmarshal(data, &fields) != nil || fields == nil || fields["error"] != nil {
+	if json.Unmarshal(data, &fields) != nil || fields == nil || (fields["error"] != nil && !bytes.Equal(bytes.TrimSpace(fields["error"]), []byte("null"))) {
 		return nil, false, false
 	}
 	var out bytes.Buffer
-	if p.route == "messages" {
+	switch p.route {
+	case "messages":
 		var kind string
 		if json.Unmarshal(fields["type"], &kind) != nil || e.name != kind {
 			return nil, false, false
@@ -64,7 +65,19 @@ func (e *streamEvent) frame(p protocol) (frame []byte, terminal, content bool) {
 			return nil, false, false
 		}
 		out.WriteString("event: " + kind + "\n")
-	} else {
+	case "responses":
+		var kind string
+		if json.Unmarshal(fields["type"], &kind) != nil || kind == "" || (e.name != "" && e.name != kind) {
+			return nil, false, false
+		}
+		if kind == "error" || kind == "response.failed" || !strings.HasPrefix(kind, "response.") {
+			return nil, false, false
+		}
+		if kind == "response.completed" || kind == "response.incomplete" {
+			terminal = true
+		}
+		out.WriteString("event: " + kind + "\n")
+	default:
 		if (e.name != "" && e.name != "message") || !bytes.Equal(fields["object"], []byte(`"chat.completion.chunk"`)) || !bytes.HasPrefix(fields["choices"], []byte("[")) {
 			return nil, false, false
 		}
@@ -148,6 +161,8 @@ func stream(w http.ResponseWriter, response *http.Response, err error, p protoco
 	}
 	if p.route == "messages" {
 		write([]byte("event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"inference stream failed\"}}\n\n"))
+	} else if p.route == "responses" {
+		write([]byte("event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"upstream_error\",\"message\":\"inference stream failed\"}}\n\n"))
 	} else {
 		write([]byte("data: {\"error\":{\"type\":\"upstream_error\",\"message\":\"inference stream failed\"}}\n\n"))
 	}

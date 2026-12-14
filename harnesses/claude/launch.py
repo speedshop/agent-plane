@@ -43,7 +43,7 @@ def session():
     value = json.loads((CONFIG / "session.json").read_text())
     required = {"session_id", "sandbox", "model_id", "model_url"}
     allowed = required | {"mcp_url", "mcp_servers"}
-    if not isinstance(value, dict) or not required.issubset(value.keys()) or not value.keys().issubset(allowed):
+    if not isinstance(value, dict) or not required.issubset(value.keys()) or not set(value.keys()).issubset(allowed):
         raise ValueError("expected session_id, sandbox, model_id and model_url")
     session_id = value["session_id"]
     if not isinstance(session_id, str) or str(UUID(session_id)) != session_id:

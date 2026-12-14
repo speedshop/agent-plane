@@ -76,7 +76,7 @@ function buildConfigToml(modelUrl, enableSandboxMcp, mcpUrl, mcpServers) {
     'name = "Agent Plane Model Gateway"',
     `base_url = ${JSON.stringify(modelUrl)}`,
     'env_key = "OPENAI_API_KEY"',
-    'wire_api = "chat"',
+    'wire_api = "responses"',
   ];
   if (enableSandboxMcp) {
     lines.push(
@@ -116,7 +116,7 @@ const codexStateDir = '/data/codex';
 mkdirSync(codexStateDir, { recursive: true, mode: 0o700 });
 const runtime = mkdtempSync('/tmp/hosted-codex-');
 writeFileSync(
-  join(runtime, 'config.toml'),
+  join(codexStateDir, 'config.toml'),
   buildConfigToml(session.modelUrl, hasSandboxToken, session.mcpUrl, session.mcpServers),
   { mode: 0o600 },
 );
@@ -145,7 +145,7 @@ const child = spawn(
     cwd: '/work',
     env: {
       HOME: codexStateDir,
-      CODEX_HOME: runtime,
+      CODEX_HOME: codexStateDir,
       TMPDIR: runtime,
       XDG_CACHE_HOME: runtime,
       XDG_CONFIG_HOME: runtime,

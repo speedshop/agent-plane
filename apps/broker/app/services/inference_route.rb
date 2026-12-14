@@ -23,6 +23,8 @@ class InferenceRoute
 
   def wire_protocol = :passthrough
 
+  def codex_responses_upstream? = false
+
   def disclosed_in?(event) = @key && event.include?(@key)
 
   def headers
@@ -73,8 +75,8 @@ class InferenceRoute
       route_name = resolved["route_name"]
       provider = resolved["provider"]
       auth_mode = resolved["auth_mode"]
-      @wire_protocol = if route == "chat/completions" &&
-          ModelRouteResolver.codex_responses_route?(route_name: route_name, provider: provider, auth_mode: auth_mode)
+      @codex_responses_upstream = ModelRouteResolver.codex_responses_route?(route_name: route_name, provider: provider, auth_mode: auth_mode)
+      @wire_protocol = if route == "chat/completions" && @codex_responses_upstream
         :codex_responses
       else
         :passthrough
@@ -110,6 +112,8 @@ class InferenceRoute
 
     def inspect = "#<InferenceRoute::Dynamic url=#{url.inspect} model=#{model.inspect}>"
 
+    def codex_responses_upstream? = @codex_responses_upstream
+
     def disclosed_in?(event) = !@secret.empty? && event.include?(@secret)
 
     def headers
@@ -133,12 +137,14 @@ class InferenceRoute
       end
 
       clean_path = uri.path.chomp("/")
-      if @wire_protocol == :codex_responses
+      if @codex_responses_upstream
         uri.path = "/backend-api/codex/responses" if ["", "/"].include?(uri.path)
       elsif clean_path.end_with?("/endpoints/openapi") || provider == "google-vertex" || route_name == "google-vertex"
         uri.path = "#{clean_path}/#{route}" unless clean_path.end_with?("/#{route}")
       elsif ["", "/"].include?(uri.path) || ["/v1", "/v1/"].include?(uri.path)
         uri.path = "/v1/#{route}"
+      elsif route == "responses" && clean_path.end_with?("/chat/completions")
+        uri.path = "#{clean_path.delete_suffix("/chat/completions")}/responses"
       elsif route == "chat/completions" && ModelRouteResolver::ANTHROPIC_API_KEY_PROVIDERS.include?(provider) && uri.path == "/v1/messages"
         uri.path = "/v1/chat/completions"
       end
