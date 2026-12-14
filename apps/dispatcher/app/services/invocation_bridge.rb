@@ -82,14 +82,18 @@ class InvocationBridge
 
       thread = Thread.new do
         Thread.current.report_on_exception = false
-        run_invocation(
-          placement: placement,
-          invocation: invocation,
-          bridge_cmd: cmd,
-          adapter_bin: adapter,
-          configuration: configuration,
-          entry: entry
-        )
+        begin
+          run_invocation(
+            placement: placement,
+            invocation: invocation,
+            bridge_cmd: cmd,
+            adapter_bin: adapter,
+            configuration: configuration,
+            entry: entry
+          )
+        rescue => error
+          Rails.logger&.error("[InvocationBridge] unhandled error for invocation=#{invocation.invocation_id}: #{error.class}: #{error.message}")
+        end
       ensure
         @mutex.synchronize { @active.delete(invocation.invocation_id) }
         ActiveRecord::Base.connection_handler.clear_active_connections!

@@ -614,7 +614,10 @@ fn harness_suspend_fences_ready_relays_and_cleans_up_stalled_guest() {
             .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();
         let token = URL_SAFE_NO_PAD.encode([3; 64]);
-        write!(stream, "POST {path} HTTP/1.1\r\nHost: guest\r\nAuthorization: Bearer {token}\r\nExpect: 100-continue\r\nContent-Length: 4\r\n\r\n").unwrap();
+        let request = format!(
+            "POST {path} HTTP/1.1\r\nHost: guest\r\nAuthorization: Bearer {token}\r\nExpect: 100-continue\r\nContent-Length: 4\r\n\r\n"
+        );
+        stream.write_all(request.as_bytes()).unwrap();
         let mut continued = [0; 25];
         stream.read_exact(&mut continued).unwrap();
         assert_eq!(&continued, b"HTTP/1.1 100 Continue\r\n\r\n");

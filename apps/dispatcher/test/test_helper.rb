@@ -52,6 +52,7 @@ module SandboxFixtures
       configure(unix ? "unix://#{path}" : "http://127.0.0.1:#{server.addr[1]}")
       @broker_requests = Queue.new
       @broker_replies = Queue.new
+      server_error = nil
       thread = Thread.new do
         loop do
           server.accept.tap do |socket|
@@ -77,13 +78,16 @@ module SandboxFixtures
           end
         end
       rescue IOError, Errno::EBADF
-        raise unless server.closed?
+        server_error = $! unless server.closed?
+      rescue => error
+        server_error = error
       end
       yield
     ensure
+      server&.close unless server&.closed?
       thread&.kill
       thread&.join
-      server&.close
+      raise server_error if server_error && $!.nil?
     end
   end
 

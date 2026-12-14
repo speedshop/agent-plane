@@ -160,11 +160,15 @@ services:
 
     let ready_file = repo.path().join("apps/worker/ready.txt");
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !ready_file.exists() {
+    let ready = loop {
+        if let Ok(contents) = fs::read_to_string(&ready_file)
+            && !contents.trim().is_empty()
+        {
+            break contents;
+        }
         assert!(Instant::now() < deadline, "service did not write ready.txt");
         tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    let ready = fs::read_to_string(&ready_file).unwrap();
+    };
     let canonical_worker = fs::canonicalize(repo.path().join("apps/worker")).unwrap();
     assert_eq!(
         ready.trim(),

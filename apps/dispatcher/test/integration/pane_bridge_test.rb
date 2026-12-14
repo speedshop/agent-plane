@@ -170,7 +170,7 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
             as: :json
           assert_response :created
 
-          wait_until(timeout: 20.0) do
+          wait_until(timeout: 20.0, context: -> { "harness=#{spec[:harness]} pane_requests=#{pane_requests.size} events=#{SessionEvent.where(session_id: session_id).pluck(:event_type).inspect}" }) do
             get "/v1/sessions/#{session_id}/state", headers: AUTH
             response.parsed_body.dig("current", "state") == "finished"
           end
@@ -421,6 +421,7 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
       target = unix ? path : "http://127.0.0.1:#{server.addr[1]}"
       requests = Queue.new
       replies = Queue.new
+      server_error = nil
       thread = Thread.new do
         loop do
           client = server.accept
@@ -444,23 +445,27 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
           end
         end
       rescue IOError, Errno::EBADF
-        raise unless server.closed?
+        server_error = $! unless server.closed?
+      rescue => error
+        server_error = error
       end
       yield target, requests, replies
     ensure
+      server&.close unless server&.closed?
       thread&.kill
       thread&.join
-      server&.close
+      raise server_error if server_error && $!.nil?
     end
   end
 
-  def wait_until(timeout: 5.0)
+  def wait_until(timeout: 5.0, context: nil)
     deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
     loop do
       ActiveRecord::Base.connection.clear_query_cache
       return if yield
       if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
-        raise "Timed out waiting for condition after #{timeout}s (last status=#{response&.status}, body=#{response&.body.inspect})"
+        extra = context ? " #{context.call}" : ""
+        raise "Timed out waiting for condition after #{timeout}s (last status=#{response&.status}, body=#{response&.body.inspect}#{extra})"
       end
 
       sleep 0.05

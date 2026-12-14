@@ -229,7 +229,11 @@ fn respond(stream: impl Write, status: &str, headers: &str, body: Value) {
 }
 
 fn respond_raw(mut stream: impl Write, status: &str, headers: &str, body: &str) {
-    write!(stream, "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{headers}\r\n{body}", body.len()).unwrap();
+    let response = format!(
+        "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{headers}\r\n{body}",
+        body.len()
+    );
+    stream.write_all(response.as_bytes()).unwrap();
 }
 
 fn failure(output: Output, message: &str) {

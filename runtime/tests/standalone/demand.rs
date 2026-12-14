@@ -40,7 +40,11 @@ fn reply(listener: &UnixListener, harness: &str, after: &str, id: &str, status: 
     mac.update(format!("ap-workspace-demand-v1\n{harness}\n{after}\n{}", fields[1]).as_bytes());
     assert_eq!(format!("{:x}", mac.finalize().into_bytes()), fields[3]);
     let body = json!({"sandbox_id":id,"status":status}).to_string();
-    write!(peer, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    peer.write_all(response.as_bytes()).unwrap();
 }
 
 fn place(server: &Server, id: &str, previous: Option<&str>) {

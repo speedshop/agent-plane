@@ -8,7 +8,7 @@ typos = "1.51.1"
 
 [tasks.lint]
 description = "Run every linter"
-depends = ["lint:links", "lint:typos", "lint:secrets", "lint:test-layout"]
+depends = ["lint:links", "lint:typos", "lint:secrets", "lint:test-layout", "lint:test-hygiene"]
 
 [tasks."lint:links"]
 description = "Check that local Markdown links and anchors resolve"
@@ -29,6 +29,11 @@ run = "gitleaks dir --redact=75 --no-banner --no-color --max-target-megabytes 5 
 description = "Ban unit tests across Rails, Rust, and Go sub-packages (E2E and integration tests only)"
 sources = ["script/lint_test_layout.rb", "apps/*/test/**/*", "ap/src/**/*.rs", "runtime/src/**/*.rs", "harnesses/guest/src/**/*.rs", "gateways/**/*_test.go"]
 run = "ruby script/lint_test_layout.rb"
+
+[tasks."lint:test-hygiene"]
+description = "Ban known flaky test patterns across Rust and Rails test suites"
+sources = ["script/lint_test_hygiene.rb", "apps/*/test/**/*.rb", "ap/tests/**/*.rs", "runtime/tests/**/*.rs", "runtime/src/scripts.rs", "harnesses/guest/tests/**/*.rs"]
+run = "ruby script/lint_test_hygiene.rb"
 
 [tasks."spec:test"]
 description = "Verify Varar spec traceability steps against README.md, SECURITY.md, PERF.md, and spec/*.md"
