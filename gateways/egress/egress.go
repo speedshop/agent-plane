@@ -202,7 +202,14 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	auth, ok := extractStandIn(r.Header.Get("Authorization"))
+	authHeader := r.Header.Get("Authorization")
+	if strings.TrimSpace(authHeader) == "" && isGitSmartHTTPPath(r.URL.Path) {
+		w.Header().Set("WWW-Authenticate", `Basic realm="agent-plane"`)
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	auth, ok := extractStandIn(authHeader)
 	if !ok {
 		h.logger.Printf("egress denied method=%s reason=missing_or_invalid_stand_in", r.Method)
 		http.Error(w, "forbidden", http.StatusForbidden)
@@ -250,6 +257,12 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(resp.StatusCode)
 	_, _ = io.Copy(w, resp.Body)
 	h.logger.Printf("egress forwarded method=%s host=%s status=%d", r.Method, targetHost, resp.StatusCode)
+}
+
+func isGitSmartHTTPPath(rawPath string) bool {
+	return strings.HasSuffix(rawPath, "/info/refs") ||
+		strings.HasSuffix(rawPath, "/git-upload-pack") ||
+		strings.HasSuffix(rawPath, "/git-receive-pack")
 }
 
 func extractStandIn(header string) (authInfo, bool) {

@@ -339,6 +339,20 @@ func TestFailsClosedOnBrokerRefusalUnreachableAndBadAuth(t *testing.T) {
 	if upstreamHits.Load() != 0 {
 		t.Fatalf("upstream should never have been contacted, got %d hits", upstreamHits.Load())
 	}
+
+	// Unauthenticated git smart HTTP request -> 401 + WWW-Authenticate: Basic so `git push` sends Basic auth
+	req, _ = http.NewRequest(http.MethodGet, proxy.URL+"/acme/web-app.git/info/refs?service=git-receive-pack", nil)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("Do git info/refs: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated git info/refs, got %d", resp.StatusCode)
+	}
+	if !strings.HasPrefix(resp.Header.Get("WWW-Authenticate"), "Basic ") {
+		t.Fatalf("expected WWW-Authenticate Basic header, got %q", resp.Header.Get("WWW-Authenticate"))
+	}
 }
 
 func TestDoesNotFollowUpstreamRedirects(t *testing.T) {
