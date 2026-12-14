@@ -58,7 +58,7 @@ The session's head: the trusted agent loop that talks to the model and calls too
 
 **Harness adapter**
 
-Our per-harness interface to a harness. It points the harness's tools at the sandbox endpoint and the gateways, and turns every harness into the one structured protocol that the dispatcher and GUI clients use.
+Our per-harness interface to a harness. It points the harness's tools at the gateways (binding the session's default sandbox through the unified sandbox capability API), and turns every harness into the one structured protocol that the dispatcher and GUI clients use.
 
 **Harness host**
 
@@ -139,7 +139,7 @@ _Avoid_: worker, container, VM
 
 **Sandbox endpoint**
 
-The interface a harness uses to work in a sandbox: run a command, read a file, write a file. Only its session's identity can call it.
+The authenticated transport interface backing the unified sandbox capability API for a running sandbox: run a command, read a file, write a file. Only its session's identity (or a broker-authorized sandbox capability token) can call it.
 
 **Sandbox grant**
 

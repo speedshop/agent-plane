@@ -65,24 +65,24 @@ module CapabilitiesSteps
       id: "CAP-MCP-SANDBOX-COMPUTE-TOOL",
       spec: "spec/6_capabilities.md#capability-providers",
       sentences: [
-        "A session can also invoke the sandbox compute tool through the MCP gateway.",
-        "The broker reserves capacity and authorizes the allocation under the calling session, not the gateway.",
-        "It reports the operation and its outcome to the dispatcher for tracking."
+        "All sandbox operations—creating, listing, cancelling, running commands, reading and writing files, waiting, streaming logs, and reading artifacts—belong to the single sandbox capability API reached through the MCP gateway and authorized by the access broker under the calling session's compute grant.",
+        "A harness adapter may bind the session's default sandbox as the target for native `bash`, `read`, `write`, and `edit` tools, but every sandbox (initial, additional, interactive, or one-shot) uses the same API and grant model.",
+        "When the broker authorizes sandbox creation for a session, it mints the new sandbox's identity parented to that session's identity (within the template's sandbox grants or a narrower subset), so closing or revoking the session automatically invalidates every sandbox identity it spawned, and reports lifecycle outcomes to the dispatcher for tracking."
       ],
-      status: :someday,
-      note: "Deferred (Someday/Maybe): requesting additional sandboxes via MCP compute tool."
+      status: :todo,
+      note: "Needs unified sandbox capability MCP API (interactive + one-shot) with parented child sandbox identities."
     ),
     Rule.new(
       id: "CAP-PROVIDER-OWNERSHIP-AND-DIRECT-ENDPOINT",
       spec: "spec/6_capabilities.md#capability-providers",
       sentences: [
-        "The provider owns placement and reports resource state.",
+        "The provider owns placement, artifact capture, and resource state.",
         "The broker owns authorization, not scheduling.",
-        "Tool calls to a running sandbox still go directly to its endpoint."
+        "Under the hood, the sandbox capability reaches running sandboxes over their authenticated sandbox endpoints."
       ],
-      status: :implemented,
+      status: :todo,
       files: ["apps/provisioner/app/services/signed_lease.rb", "runtime/src/workspace.rs"],
-      note: "Provisioner handles placement with Broker-signed leases; harnesses call sandbox endpoints directly."
+      note: "Provisioner handles placement with Broker-signed leases and sandbox endpoints; needs artifact capture and unified capability routing."
     ),
     Rule.new(
       id: "CAP-SESSION-IDENTITY",

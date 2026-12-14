@@ -1,7 +1,7 @@
 {
   "version": 3,
   "oathPath": "spec/7_session-lifecycle.md",
-  "sourceHash": "fnv1a:a8d9bd3a",
+  "sourceHash": "fnv1a:16afec9c",
   "examples": [
     {
       "name": "Session lifecycle",

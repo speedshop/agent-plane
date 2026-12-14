@@ -2,7 +2,7 @@
 
 The provisioner supplies two [capabilities](6_capabilities.md#capability-providers). It receives an authorized operation, not a launch. It does not select a grant policy, route inference or decide whether a session needs a sandbox.
 
-- **Sandbox compute.** Choose a qualifying compute surface, start the requested runtime with the sandbox's own identity and prepare its workspace. Start from the project's newest snapshot for that runtime, check out the requested refs through the sandbox's git grant, rerun setup if any commit differs, start any declared services, and run resume. Run any requested command and report its state and output. Return an endpoint if a harness needs access. Release the sandbox according to the requested lifetime, not on every command exit.
+- **Sandbox compute.** Choose a qualifying compute surface, start the requested runtime with the sandbox's own identity and prepare its workspace. Start from the project's newest snapshot for that runtime, check out the requested refs through the sandbox's git grant (or the session's ephemeral scratch Git store), rerun setup if any commit differs, start any declared services, and run resume. Run any requested command, stream live output (supporting `until` readiness matching), and report its state and output. Before teardown on exit or failure, collect any declared `artifacts` globs (within a size cap) into durable plane storage. Return a sandbox endpoint when interactive access is needed, and release the sandbox according to the requested lifetime rather than on every command exit.
 - **Hosted harness placement.** Place the harness on a harness host on an allowed surface. Start it through the adapter with the session's identity and only the configured endpoints. This operation neither creates nor requires a sandbox.
 
 For leased work the provisioner checks the lease before starting or waking, places only within its constraints and stops work at expiry unless renewed. It reports failure, suspension and termination for release.
@@ -35,7 +35,7 @@ On an existing Nomad cluster:
 
 ### Per-request placement and overflow
 
-Each compute surface declares its static capabilities—supported sandbox runtimes, OS and architecture, features (such as GPUs or browsers), and tier (`owned` or `elastic`). The provisioner does not reimplement cluster scheduling or track global capacity across heterogeneous surfaces. Instead, placement is a per-request check:
+Each compute surface declares its static capabilities—supported sandbox runtimes, OS and architecture, features (such as GPUs, Xcode, or browsers), and tier (`owned` or `elastic`). The provisioner does not reimplement cluster scheduling, historical resource learning, or global capacity tracking across heterogeneous surfaces; compute surfaces handle lazy allocation (requests versus limits) and bin-packing natively. Instead, placement is a per-request check:
 
 1. Filter compute surfaces by the request's hard requirements (sandbox runtime, resources, features, and the compute surfaces the template requires, if it names any) and order them by the template's preference.
 2. Ask each candidate surface in order to place that specific request.

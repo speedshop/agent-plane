@@ -207,12 +207,12 @@ module DispatcherSteps
       id: "DISP-ADDITIONAL-SANDBOX-TOOL",
       spec: "spec/2_dispatcher.md#launching-by-repository",
       sentences: [
-        "The sandbox compute tool is a separate capability, not a dispatcher tool.",
-        "An additional sandbox requires a [compute lease](6_capabilities.md#leases) against the requesting session's grant, gets its own sandbox identity in the same compartment with the template's sandbox grants or a narrower subset, and checks out its code via Git.",
-        "The dispatcher reports completion or failure to the requesting session."
+        "The sandbox compute tool is a separate unified capability reached through the MCP gateway and authorized by the access broker, not a dispatcher tool—covering both a session's default workspace and any additional sandboxes.",
+        "An additional sandbox requires a [compute lease](6_capabilities.md#leases) against the requesting session's grant, receives a child sandbox identity parented to that session in the same compartment (with the template's sandbox grants or a narrower subset), and checks out its code via Git (from the project's remote or the session's ephemeral scratch Git store).",
+        "The dispatcher tracks lifecycle state, enforces optional `supersede_key` cancellation per session, and reports completion, failure, and artifact manifests to the requesting session."
       ],
-      status: :someday,
-      note: "Deferred (Someday/Maybe): multi-sandbox compute tool per session."
+      status: :todo,
+      note: "Needs unified sandbox capability lifecycle tracking, supersede_key cancellation, and artifact manifest reporting."
     )
   ])
 end

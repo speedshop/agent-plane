@@ -10,9 +10,9 @@ A harness host runs harnesses and nothing a session asks it to run. It holds no 
 
 ## Tools
 
-The harness uses its session identity for inference. Sandbox and MCP tools are optional and independent. Without a sandbox endpoint the adapter omits shell and workspace tools; it never falls back to local execution. Without a toolkit it exposes no MCP tools.
+The harness uses its session identity for inference. Sandbox and MCP tools are optional and independent. Without a sandbox grant the adapter omits shell and workspace tools; it never falls back to local execution. Without a toolkit it exposes no MCP tools.
 
-- **The sandbox endpoint,** for every shell command, file read, file write and edit. A harness has no local filesystem or shell tool; a harness adapter turns those tools into sandbox calls.
+- **The sandbox capability (via the MCP gateway),** for every shell command, file read, file write, edit, and additional sandbox lifecycle call (`create_sandbox`, `wait_sandbox`, `sandbox_logs`, `cancel_sandbox`, `list_sandboxes`, `read_sandbox_artifact`). A harness has no local filesystem or shell tool; a harness adapter binds the session's default sandbox as the target for native workspace tools (`bash`, `read`, `write`, `edit`) and exposes the session's allowed features and compute bounds in its injected skills.
 - **The MCP gateway,** for upstream tools under the session's grants (including web search and scheduling tools when granted by the template).
 - **The model gateway,** for inference.
 

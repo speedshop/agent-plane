@@ -24,13 +24,13 @@ module ProvisionerSteps
       spec: "spec/3_provisioner.md#provisioner",
       sentences: [
         "**Sandbox compute.** Choose a qualifying compute surface, start the requested runtime with the sandbox's own identity and prepare its workspace.",
-        "Start from the project's newest snapshot for that runtime, check out the requested refs through the sandbox's git grant, rerun setup if any commit differs, start any declared services, and run resume.",
-        "Run any requested command and report its state and output.",
-        "Return an endpoint if a harness needs access.",
-        "Release the sandbox according to the requested lifetime, not on every command exit."
+        "Start from the project's newest snapshot for that runtime, check out the requested refs through the sandbox's git grant (or the session's ephemeral scratch Git store), rerun setup if any commit differs, start any declared services, and run resume.",
+        "Run any requested command, stream live output (supporting `until` readiness matching), and report its state and output.",
+        "Before teardown on exit or failure, collect any declared `artifacts` globs (within a size cap) into durable plane storage.",
+        "Return a sandbox endpoint when interactive access is needed, and release the sandbox according to the requested lifetime rather than on every command exit."
       ],
-      status: :someday,
-      note: "Core sandbox execution and snapshot start exist in runtime/src/workspace.rs; needs multi-surface selection, git grant checkout, setup/resume rerun, and full lifetime control."
+      status: :todo,
+      note: "Core sandbox execution and snapshot start exist in runtime/src/workspace.rs; needs multi-surface selection, scratch Git checkout, live log streaming with until, artifact capture, and full lifetime control."
     ),
     Rule.new(
       id: "PROV-HOSTED-HARNESS-PLACEMENT",
@@ -173,8 +173,8 @@ module ProvisionerSteps
       id: "PROV-SURFACE-CAPABILITIES-AND-FILTERING",
       spec: "spec/3_provisioner.md#per-request-placement-and-overflow",
       sentences: [
-        "Each compute surface declares its static capabilities—supported sandbox runtimes, OS and architecture, features (such as GPUs or browsers), and tier (`owned` or `elastic`).",
-        "The provisioner does not reimplement cluster scheduling or track global capacity across heterogeneous surfaces.",
+        "Each compute surface declares its static capabilities—supported sandbox runtimes, OS and architecture, features (such as GPUs, Xcode, or browsers), and tier (`owned` or `elastic`).",
+        "The provisioner does not reimplement cluster scheduling, historical resource learning, or global capacity tracking across heterogeneous surfaces; compute surfaces handle lazy allocation (requests versus limits) and bin-packing natively.",
         "Filter compute surfaces by the request's hard requirements (sandbox runtime, resources, features, and the compute surfaces the template requires, if it names any) and order them by the template's preference.",
         "Ask each candidate surface in order to place that specific request.",
         "A template that requires compute surfaces keeps its sandboxes and hosted harnesses on them.",

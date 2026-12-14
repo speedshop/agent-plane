@@ -1,7 +1,7 @@
 {
   "version": 3,
   "oathPath": "README.md",
-  "sourceHash": "fnv1a:cffb60fb",
+  "sourceHash": "fnv1a:4be4f43f",
   "examples": [
     {
       "name": "agent-plane › **Access to your configured secrets and MCP servers**",

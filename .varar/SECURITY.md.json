@@ -1,7 +1,7 @@
 {
   "version": 3,
   "oathPath": "SECURITY.md",
-  "sourceHash": "fnv1a:1336e759",
+  "sourceHash": "fnv1a:260e0e75",
   "examples": [
     {
       "name": "Credentials",

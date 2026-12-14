@@ -8,13 +8,22 @@ A command finishing and a sandbox ending are separate events. A launch can reque
 
 Every sandbox in a project starts from that project's newest [snapshot](3_provisioner.md#snapshots) for its sandbox runtime (or from a sealed prepared base when no snapshot exists), so dependencies and builds are already in its workspace. Hosted sessions authorized for workspace tools may also launch with a deferred workspace—starting inference before any sandbox exists and waiting for on-demand placement on the first workspace tool call—while sessions without workspace authority receive no workspace tools.
 
-Workspace handoff between sandboxes happens only via Git: an additional sandbox checks out a repository ref through its git sandbox grant rather than mounting or copying another sandbox's filesystem.
+Workspace handoff between sandboxes happens only via Git: an additional sandbox checks out a repository ref through its git sandbox grant rather than mounting or copying another sandbox's filesystem. To run a sandbox against uncommitted edits without polluting upstream remotes or requiring upstream push grants, a session may snapshot its current workspace as a detached Git tree pushed to a plane-internal ephemeral Git store scoped to that session (explicitly or automatically when `create_sandbox` omits `ref`).
 
 The sandbox runtime determines its OS access and isolation level. Every runtime keeps a sandbox out of other sandboxes' filesystems and processes (including other sandboxes belonging to the same session), out of every harness host, and out of the compute surface's own files and credentials. A template can disable a sandbox's direct outbound network access so only explicitly granted brokered endpoints remain reachable.
 
-## Sandbox endpoint
+## Sandbox API and sandbox endpoint
 
-A harness reaches a sandbox only through its sandbox endpoint, which runs a command, reads a file, or writes a file in the workspace, and returns the result. It accepts calls only from its session's identity. A sandbox cannot call the harness, the dispatcher, or the gateways, and it cannot read the harness's context.
+Every sandbox—whether a session's default interactive workspace or an additional one-shot sandbox—is managed and used through the single sandbox capability API reached via the MCP gateway and authorized by the access broker under the session's compute grant:
+
+- **Lifecycle:** `create_sandbox` (accepting `command`, `ref`, optional `name`, `features`, `resources`, `priority`, `artifacts`, `supersede_key`, and `wait_seconds` to return inline if fast), `list_sandboxes`, and `cancel_sandbox` (or `destroy_sandbox`). If `supersede_key` is set, creating a sandbox cancels any older queued or running sandbox in the same session with that key.
+- **Interaction and observation:** `exec`, `read_file`, and `write_file` (on interactive sandboxes; bound by the harness adapter to native workspace tools for the session's default sandbox), `wait_sandbox` (blocks until one or more sandboxes reach a terminal state so agents never poll), `sandbox_logs` (reads live or completed output, with optional `until` pattern matching), and `read_sandbox_artifact`.
+
+Under the hood, a running sandbox is reached only through its authenticated sandbox endpoint, which runs a command, reads a file, or writes a file in the workspace, and returns the result. It accepts calls only from its session's identity (or broker-authorized sandbox capability token). A sandbox cannot call the harness, the dispatcher, or the gateways, and it cannot read the harness's context.
+
+## Artifact return
+
+A `create_sandbox` call may declare `artifacts` (a list of path globs such as `tmp/screenshots/**` or `junit.xml`). Right before the provisioner tears down a sandbox—whether its command passed or failed—it copies matching files (within an operator-configured size cap) into durable plane storage keyed by sandbox ID and records their manifest on the sandbox result. The harness inspects captured files through `read_sandbox_artifact`, treating them as untrusted data without ever mounting or sharing filesystems between sandboxes.
 
 ## Sandbox identity
 
@@ -26,7 +35,7 @@ Each sandbox has its own identity, apart from any session's. It holds only the g
 
 An app running without a session uses these same sandbox grants. It receives no session identity or session grants. A sandbox identity files no access requests and reaches neither gateway.
 
-The sandbox is disposable. A sandbox may be suspended (stopped with its workspace disk preserved on the compute surface and no live identity) and woken on demand; its workspace is deleted when the sandbox is archived or ends. Unpushed workspace changes are lost with it unless pushed through its git grant, and the transcript or the command output reported to the dispatcher says what happened in it.
+The sandbox is disposable. A sandbox may be suspended (stopped with its workspace disk preserved on the compute surface and no live identity) and woken on demand; its workspace is deleted when the sandbox is archived or ends. Unpushed workspace changes are lost with it unless pushed through its git grant or captured as declared artifacts, and the transcript or the command output reported to the dispatcher says what happened in it.
 
 ## Commit identity
 

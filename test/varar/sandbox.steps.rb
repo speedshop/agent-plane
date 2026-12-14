@@ -70,10 +70,11 @@ module SandboxSteps
       id: "SANDBOX-GIT-ONLY-HANDOFF",
       spec: "spec/5_sandbox.md#sandbox",
       sentences: [
-        "Workspace handoff between sandboxes happens only via Git: an additional sandbox checks out a repository ref through its git sandbox grant rather than mounting or copying another sandbox's filesystem."
+        "Workspace handoff between sandboxes happens only via Git: an additional sandbox checks out a repository ref through its git sandbox grant rather than mounting or copying another sandbox's filesystem.",
+        "To run a sandbox against uncommitted edits without polluting upstream remotes or requiring upstream push grants, a session may snapshot its current workspace as a detached Git tree pushed to a plane-internal ephemeral Git store scoped to that session (explicitly or automatically when `create_sandbox` omits `ref`)."
       ],
-      status: :someday,
-      note: "Deferred (Someday/Maybe): multi-sandbox workspace handoff via Git."
+      status: :todo,
+      note: "Needs multi-sandbox Git handoff and plane-internal ephemeral scratch Git store for uncommitted workspace snapshots."
     ),
     Rule.new(
       id: "SANDBOX-ISOLATION-BOUNDARY",
@@ -95,16 +96,39 @@ module SandboxSteps
       note: "Needs template-level network policy to disable direct outbound sandbox egress."
     ),
     Rule.new(
-      id: "SANDBOX-ENDPOINT-ISOLATION",
-      spec: "spec/5_sandbox.md#sandbox-endpoint",
+      id: "SANDBOX-UNIFIED-API",
+      spec: "spec/5_sandbox.md#sandbox-api-and-sandbox-endpoint",
       sentences: [
-        "A harness reaches a sandbox only through its sandbox endpoint, which runs a command, reads a file, or writes a file in the workspace, and returns the result.",
-        "It accepts calls only from its session's identity.",
+        "Every sandbox—whether a session's default interactive workspace or an additional one-shot sandbox—is managed and used through the single sandbox capability API reached via the MCP gateway and authorized by the access broker under the session's compute grant:",
+        "**Lifecycle:** `create_sandbox` (accepting `command`, `ref`, optional `name`, `features`, `resources`, `priority`, `artifacts`, `supersede_key`, and `wait_seconds` to return inline if fast), `list_sandboxes`, and `cancel_sandbox` (or `destroy_sandbox`).",
+        "If `supersede_key` is set, creating a sandbox cancels any older queued or running sandbox in the same session with that key.",
+        "**Interaction and observation:** `exec`, `read_file`, and `write_file` (on interactive sandboxes; bound by the harness adapter to native workspace tools for the session's default sandbox), `wait_sandbox` (blocks until one or more sandboxes reach a terminal state so agents never poll), `sandbox_logs` (reads live or completed output, with optional `until` pattern matching), and `read_sandbox_artifact`."
+      ],
+      status: :todo,
+      note: "Needs unified sandbox capability MCP API covering both interactive and one-shot sandboxes."
+    ),
+    Rule.new(
+      id: "SANDBOX-ENDPOINT-ISOLATION",
+      spec: "spec/5_sandbox.md#sandbox-api-and-sandbox-endpoint",
+      sentences: [
+        "Under the hood, a running sandbox is reached only through its authenticated sandbox endpoint, which runs a command, reads a file, or writes a file in the workspace, and returns the result.",
+        "It accepts calls only from its session's identity (or broker-authorized sandbox capability token).",
         "A sandbox cannot call the harness, the dispatcher, or the gateways, and it cannot read the harness's context."
       ],
       status: :implemented,
       files: ["runtime/src/workspace.rs", "runtime/src/tool.py"],
       note: "Harnesses invoke workspace commands and file ops exclusively through the authenticated sandbox endpoint."
+    ),
+    Rule.new(
+      id: "SANDBOX-ARTIFACT-RETURN",
+      spec: "spec/5_sandbox.md#artifact-return",
+      sentences: [
+        "A `create_sandbox` call may declare `artifacts` (a list of path globs such as `tmp/screenshots/**` or `junit.xml`).",
+        "Right before the provisioner tears down a sandbox—whether its command passed or failed—it copies matching files (within an operator-configured size cap) into durable plane storage keyed by sandbox ID and records their manifest on the sandbox result.",
+        "The harness inspects captured files through `read_sandbox_artifact`, treating them as untrusted data without ever mounting or sharing filesystems between sandboxes."
+      ],
+      status: :todo,
+      note: "Needs pre-teardown artifact capture in provisioner/runtime and read_sandbox_artifact tool."
     ),
     Rule.new(
       id: "SANDBOX-SEPARATE-IDENTITY",
@@ -155,7 +179,7 @@ module SandboxSteps
       sentences: [
         "The sandbox is disposable.",
         "A sandbox may be suspended (stopped with its workspace disk preserved on the compute surface and no live identity) and woken on demand; its workspace is deleted when the sandbox is archived or ends.",
-        "Unpushed workspace changes are lost with it unless pushed through its git grant, and the transcript or the command output reported to the dispatcher says what happened in it."
+        "Unpushed workspace changes are lost with it unless pushed through its git grant or captured as declared artifacts, and the transcript or the command output reported to the dispatcher says what happened in it."
       ],
       status: :someday,
       note: "Needs sandbox suspend/wake with preserved disk and archive/end disk reclamation."
