@@ -1,11 +1,10 @@
 class StandInsController < ActionController::API
   MAX_BODY_BYTES = 32_768
   CREATE_KEYS = %w[sandbox_id compartment env_var connection_name repository ttl_seconds].freeze
-  EGRESS_KEYS = %w[repository].freeze
+  EGRESS_KEYS = %w[repository stand_in_token host].freeze
 
   before_action :set_no_store
   before_action :authenticate_dispatcher, only: %i[create revoke]
-  before_action :authenticate_stand_in, only: %i[egress]
 
   def create
     payload = read_json
@@ -43,34 +42,43 @@ class StandInsController < ActionController::API
     render json: stand_in.to_api_hash.merge("token" => raw_token), status: :created
   rescue Connection::NotFound
     refuse("connection_unavailable", 404)
+  rescue StandIn::UnscopedTokenDisallowed
+    refuse("unscoped_token_disallowed", 422)
   rescue ActiveRecord::RecordInvalid
     refuse("invalid_stand_in", 422)
   end
 
   def egress
+    candidate = bearer_token
+    egress_proxy = egress_service_token?(candidate)
+
     payload = read_json(allow_empty: true)
     return unless payload
 
     return refuse("invalid_request", 400) unless (payload.keys - EGRESS_KEYS).empty?
-    if payload.key?("repository") && !payload["repository"].nil? && !payload["repository"].is_a?(String)
-      return refuse("invalid_request", 400)
+    %w[repository stand_in_token host].each do |field|
+      if payload.key?(field) && !payload[field].nil? && !payload[field].is_a?(String)
+        return refuse("invalid_request", 400)
+      end
     end
+
+    stand_in_candidate = egress_proxy ? (payload["stand_in_token"] || request.headers["X-Stand-In-Token"]) : candidate
+    return unless authenticate_stand_in_token(stand_in_candidate)
 
     unless @stand_in.repository_allowed?(payload["repository"])
       return refuse("repository_not_authorized", 403)
     end
 
     connection = @stand_in.resolve_connection!
+    target_repository = payload["repository"] || @stand_in.repository
 
-    Rails.logger.info(
-      "stand_in egress authorized sandbox_id=#{@stand_in.sandbox_id} env_var=#{@stand_in.env_var} connection=#{connection.name} service=#{connection.service} compartment=#{@stand_in.compartment}"
-    )
-    render json: {
+    response_payload = {
       authorized: true,
       sandbox_id: @stand_in.sandbox_id,
       compartment: @stand_in.compartment,
       env_var: @stand_in.env_var,
-      repository: @stand_in.repository,
+      repository: target_repository,
+      connection_name: connection.name,
       connection: {
         name: connection.name,
         kind: connection.kind,
@@ -78,8 +86,24 @@ class StandInsController < ActionController::API
         secret_configured: connection.secret_digest.present?
       }
     }
+
+    if egress_proxy
+      credential = resolve_egress_credential!(connection, repository: target_repository)
+      response_payload[:authorization] = credential.fetch(:authorization)
+      response_payload[:expires_at] = credential[:expires_at]
+      response_payload[:repositories] = credential[:repositories] if credential.key?(:repositories)
+      response_payload[:permissions] = credential[:permissions] if credential.key?(:permissions)
+    end
+
+    Rails.logger.info(
+      "stand_in egress authorized sandbox_id=#{@stand_in.sandbox_id} env_var=#{@stand_in.env_var} connection=#{connection.name} service=#{connection.service} compartment=#{@stand_in.compartment}"
+    )
+    render json: response_payload
   rescue Connection::NotFound
     refuse("connection_unavailable", 403)
+  rescue GithubAppMinter::MintError => e
+    Rails.logger.warn("stand_in egress mint failed sandbox_id=#{@stand_in&.sandbox_id} error=#{e.message}")
+    refuse("credential_mint_failed", 502)
   end
 
   def revoke
@@ -112,25 +136,60 @@ class StandInsController < ActionController::API
     refuse("unauthorized", 401)
   end
 
-  def authenticate_stand_in
-    candidate = bearer_token
+  def egress_service_token?(candidate)
+    return false unless candidate.is_a?(String) && !candidate.empty?
+
+    return true if @settings.egress_token && ActiveSupport::SecurityUtils.secure_compare(@settings.egress_token, candidate)
+    ActiveSupport::SecurityUtils.secure_compare(@settings.dispatcher_token, candidate)
+  end
+
+  def authenticate_stand_in_token(candidate)
     stand_in = StandIn.authenticate(candidate)
     unless stand_in && stand_in.compartment == @settings.compartment
       response.headers["WWW-Authenticate"] = "Bearer"
-      return refuse("unauthorized", 401)
+      refuse("unauthorized", 401)
+      return false
     end
 
     if stand_in.revoked?
       response.headers["WWW-Authenticate"] = "Bearer"
-      return refuse("stand_in_revoked", 401)
+      refuse("stand_in_revoked", 401)
+      return false
     end
 
     if stand_in.expired?
       response.headers["WWW-Authenticate"] = "Bearer"
-      return refuse("stand_in_expired", 401)
+      refuse("stand_in_expired", 401)
+      return false
     end
 
     @stand_in = stand_in
+    true
+  end
+
+  def resolve_egress_credential!(connection, repository:)
+    if connection.kind == "github_app"
+      minted = GithubAppMinter.mint!(connection, repository: repository)
+      @stand_in.record_minted_token!(
+        token: minted.fetch(:token),
+        expires_at: minted[:expires_at],
+        api_base_url: minted.fetch(:api_base_url)
+      )
+      {
+        authorization: "Bearer #{minted.fetch(:token)}",
+        expires_at: minted[:expires_at],
+        repositories: minted[:repositories],
+        permissions: minted[:permissions]
+      }
+    else
+      raw_secret = connection.secret
+      raise Connection::NotFound, "connection secret missing" if raw_secret.blank?
+
+      {
+        authorization: "Bearer #{raw_secret}",
+        expires_at: @stand_in.expires_at.utc.iso8601
+      }
+    end
   end
 
   def bearer_token

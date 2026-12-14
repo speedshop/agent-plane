@@ -11,6 +11,10 @@ class StandIn < ActiveRecord::Base
   MIN_TTL_SECONDS = 1
   MAX_TTL_SECONDS = 86_400
 
+  class UnscopedTokenDisallowed < StandardError; end
+
+  self.filter_attributes += [:minted_token]
+
   scope :active, ->(at: Time.current) { where(revoked_at: nil).where("expires_at > ?", at) }
   scope :for_sandbox, ->(sandbox_id) { where(sandbox_id: sandbox_id) }
   scope :for_compartment, ->(compartment) { where(compartment: compartment) }
@@ -32,7 +36,8 @@ class StandIn < ActiveRecord::Base
   end
 
   def self.issue!(sandbox_id:, compartment:, env_var:, connection_name:, repository: nil, ttl_seconds: nil, max_ttl_seconds: MAX_TTL_SECONDS)
-    Connection.resolve!(name: connection_name, compartment: compartment)
+    connection = Connection.resolve!(name: connection_name, compartment: compartment)
+    raise UnscopedTokenDisallowed, "unscoped personal tokens cannot be issued as sandbox stand-ins" if connection.unscoped_for_sandbox?
 
     ttl = ttl_seconds.nil? ? [DEFAULT_TTL_SECONDS, max_ttl_seconds].min : ttl_seconds
     unless ttl.is_a?(Integer) && ttl.between?(MIN_TTL_SECONDS, max_ttl_seconds)
@@ -64,8 +69,39 @@ class StandIn < ActiveRecord::Base
 
   def self.revoke_sandbox!(sandbox_id:, compartment:)
     now = Time.current
-    where(sandbox_id: sandbox_id, compartment: compartment, revoked_at: nil)
-      .update_all(revoked_at: now, updated_at: now)
+    active_records = where(sandbox_id: sandbox_id, compartment: compartment, revoked_at: nil).to_a
+    return 0 if active_records.empty?
+
+    active_records.each do |record|
+      next if record.minted_token.blank?
+
+      GithubAppMinter.revoke!(
+        token: record.minted_token,
+        api_base_url: record.minted_api_base_url.presence || GithubAppMinter::DEFAULT_API_BASE_URL
+      )
+    rescue GithubAppMinter::MintError => e
+      Rails.logger.warn("stand_in minted token revocation failed sandbox_id=#{record.sandbox_id} error=#{e.message}")
+    end
+
+    where(id: active_records.map(&:id), revoked_at: nil)
+      .update_all(revoked_at: now, minted_token: nil, minted_token_expires_at: nil, updated_at: now)
+  end
+
+  def record_minted_token!(token:, expires_at:, api_base_url:)
+    parsed_expiry = expires_at.is_a?(String) ? Time.iso8601(expires_at) : expires_at
+    update_columns(
+      minted_token: token,
+      minted_token_expires_at: parsed_expiry,
+      minted_api_base_url: api_base_url,
+      updated_at: Time.current
+    )
+  rescue ArgumentError
+    update_columns(
+      minted_token: token,
+      minted_token_expires_at: nil,
+      minted_api_base_url: api_base_url,
+      updated_at: Time.current
+    )
   end
 
   def revoked?

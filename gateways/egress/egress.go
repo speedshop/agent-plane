@@ -1,0 +1,434 @@
+package egress
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+const (
+	standInPrefix    = "ap_si_"
+	maxBrokerRespLen = 64 << 10
+	defaultTimeout   = 30 * time.Second
+)
+
+var defaultAllowedHosts = []string{"api.github.com", "github.com"}
+
+var hopByHopHeaders = map[string]struct{}{
+	"Connection":          {},
+	"Keep-Alive":          {},
+	"Proxy-Authenticate":  {},
+	"Proxy-Authorization": {},
+	"Proxy-Connection":    {},
+	"Te":                  {},
+	"Trailers":            {},
+	"Transfer-Encoding":   {},
+	"Upgrade":             {},
+}
+
+// Config configures the stand-in egress proxy handler.
+type Config struct {
+	BrokerURL      string
+	BrokerToken    string
+	UpstreamURL    string
+	AllowedHosts   []string
+	BrokerClient   *http.Client
+	UpstreamClient *http.Client
+	Logger         *log.Logger
+}
+
+type handler struct {
+	brokerEndpoint string
+	brokerToken    string
+	upstreamBase   *url.URL
+	allowedHosts   map[string]struct{}
+	brokerClient   *http.Client
+	upstreamClient *http.Client
+	logger         *log.Logger
+}
+
+type brokerEgressRequest struct {
+	StandInToken string `json:"stand_in_token"`
+	Repository   string `json:"repository,omitempty"`
+	Host         string `json:"host,omitempty"`
+}
+
+type brokerEgressResponse struct {
+	Authorized    bool   `json:"authorized"`
+	Authorization string `json:"authorization"`
+	ExpiresAt     string `json:"expires_at"`
+	Repository    string `json:"repository"`
+	Connection    string `json:"connection_name"`
+}
+
+type authInfo struct {
+	mode  string // "bearer" or "basic"
+	token string
+}
+
+// NewHandler builds a fail-closed HTTP stand-in egress proxy handler.
+func NewHandler(cfg Config) (http.Handler, error) {
+	if strings.TrimSpace(cfg.BrokerURL) == "" {
+		return nil, errors.New("broker URL is required")
+	}
+	if strings.TrimSpace(cfg.BrokerToken) == "" {
+		return nil, errors.New("broker token is required")
+	}
+
+	brokerEndpoint, brokerClient, err := configureBrokerClient(cfg.BrokerURL, cfg.BrokerClient)
+	if err != nil {
+		return nil, err
+	}
+
+	var upstreamBase *url.URL
+	if strings.TrimSpace(cfg.UpstreamURL) != "" {
+		parsed, err := url.Parse(cfg.UpstreamURL)
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+			return nil, fmt.Errorf("invalid upstream URL: %q", cfg.UpstreamURL)
+		}
+		upstreamBase = parsed
+	}
+
+	hosts := cfg.AllowedHosts
+	if len(hosts) == 0 {
+		hosts = defaultAllowedHosts
+	}
+	allowed := make(map[string]struct{}, len(hosts))
+	for _, host := range hosts {
+		normalized := strings.ToLower(strings.TrimSpace(host))
+		if normalized != "" {
+			allowed[normalized] = struct{}{}
+		}
+	}
+
+	upstreamClient := cfg.UpstreamClient
+	if upstreamClient == nil {
+		upstreamClient = &http.Client{
+			Timeout: defaultTimeout,
+			Transport: &http.Transport{
+				Proxy:                 nil,
+				ResponseHeaderTimeout: defaultTimeout,
+			},
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
+	}
+
+	logger := cfg.Logger
+	if logger == nil {
+		logger = log.Default()
+	}
+
+	return &handler{
+		brokerEndpoint: brokerEndpoint,
+		brokerToken:    cfg.BrokerToken,
+		upstreamBase:   upstreamBase,
+		allowedHosts:   allowed,
+		brokerClient:   brokerClient,
+		upstreamClient: upstreamClient,
+		logger:         logger,
+	}, nil
+}
+
+func configureBrokerClient(rawURL string, override *http.Client) (string, *http.Client, error) {
+	if strings.HasPrefix(rawURL, "unix://") {
+		sockPath := strings.TrimPrefix(rawURL, "unix://")
+		if sockPath == "" || !strings.HasPrefix(sockPath, "/") {
+			return "", nil, errors.New("invalid unix broker URL")
+		}
+		client := override
+		if client == nil {
+			transport := &http.Transport{
+				Proxy: nil,
+				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+					var dialer net.Dialer
+					return dialer.DialContext(ctx, "unix", sockPath)
+				},
+				DisableKeepAlives:     true,
+				ResponseHeaderTimeout: defaultTimeout,
+			}
+			client = &http.Client{
+				Transport: transport,
+				Timeout:   defaultTimeout,
+				CheckRedirect: func(*http.Request, []*http.Request) error {
+					return http.ErrUseLastResponse
+				},
+			}
+		}
+		return "http://localhost/v1/stand_ins/egress", client, nil
+	}
+
+	parsed, err := url.Parse(rawURL)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return "", nil, fmt.Errorf("invalid broker URL: %q", rawURL)
+	}
+	basePath := strings.TrimRight(parsed.Path, "/")
+	endpoint := fmt.Sprintf("%s://%s%s/v1/stand_ins/egress", parsed.Scheme, parsed.Host, basePath)
+
+	client := override
+	if client == nil {
+		client = &http.Client{
+			Timeout: defaultTimeout,
+			Transport: &http.Transport{
+				Proxy:                 nil,
+				ResponseHeaderTimeout: defaultTimeout,
+			},
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
+	}
+	return endpoint, client, nil
+}
+
+func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+
+	auth, ok := extractStandIn(r.Header.Get("Authorization"))
+	if !ok {
+		h.logger.Printf("egress denied method=%s reason=missing_or_invalid_stand_in", r.Method)
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+
+	targetURL, targetHost, err := h.resolveTarget(r)
+	if err != nil {
+		h.logger.Printf("egress denied method=%s host=%s reason=target_not_allowed", r.Method, targetHost)
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+
+	repo := extractRepository(r, targetURL.Path)
+	cred, statusCode, err := h.authorizeWithBroker(r.Context(), auth.token, repo, targetHost)
+	if err != nil {
+		h.logger.Printf("egress denied method=%s host=%s status=%d reason=%s", r.Method, targetHost, statusCode, err.Error())
+		http.Error(w, strings.ToLower(http.StatusText(statusCode)), statusCode)
+		return
+	}
+
+	upstreamReq, err := http.NewRequestWithContext(r.Context(), r.Method, targetURL.String(), r.Body)
+	if err != nil {
+		h.logger.Printf("egress failed method=%s host=%s status=502 reason=build_request", r.Method, targetHost)
+		http.Error(w, "bad gateway", http.StatusBadGateway)
+		return
+	}
+	upstreamReq.ContentLength = r.ContentLength
+
+	copySafeHeaders(upstreamReq.Header, r.Header)
+	upstreamReq.Header.Del("Authorization")
+	upstreamReq.Header.Del("Proxy-Authorization")
+	upstreamReq.Header.Del("X-Agent-Plane-Repository")
+	upstreamReq.Header.Set("Authorization", formatUpstreamAuth(auth.mode, cred.Authorization))
+
+	resp, err := h.upstreamClient.Do(upstreamReq)
+	if err != nil {
+		h.logger.Printf("egress failed method=%s host=%s status=502 reason=upstream_unreachable", r.Method, targetHost)
+		http.Error(w, "bad gateway", http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+
+	copySafeHeaders(w.Header(), resp.Header)
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, resp.Body)
+	h.logger.Printf("egress forwarded method=%s host=%s status=%d", r.Method, targetHost, resp.StatusCode)
+}
+
+func extractStandIn(header string) (authInfo, bool) {
+	if header == "" {
+		return authInfo{}, false
+	}
+	parts := strings.SplitN(strings.TrimSpace(header), " ", 2)
+	if len(parts) != 2 {
+		return authInfo{}, false
+	}
+	scheme := strings.ToLower(parts[0])
+	value := strings.TrimSpace(parts[1])
+	if value == "" {
+		return authInfo{}, false
+	}
+
+	switch scheme {
+	case "bearer":
+		if !validStandInToken(value) {
+			return authInfo{}, false
+		}
+		return authInfo{mode: "bearer", token: value}, true
+	case "basic":
+		decoded, err := base64.StdEncoding.DecodeString(value)
+		if err != nil {
+			return authInfo{}, false
+		}
+		user, pass, hasColon := strings.Cut(string(decoded), ":")
+		if !hasColon {
+			return authInfo{}, false
+		}
+		if validStandInToken(pass) {
+			return authInfo{mode: "basic", token: pass}, true
+		}
+		if pass == "" && validStandInToken(user) {
+			return authInfo{mode: "basic", token: user}, true
+		}
+		return authInfo{}, false
+	default:
+		return authInfo{}, false
+	}
+}
+
+func validStandInToken(token string) bool {
+	if !strings.HasPrefix(token, standInPrefix) || len(token) <= len(standInPrefix) {
+		return false
+	}
+	return !strings.ContainsAny(token, " \t\r\n")
+}
+
+func (h *handler) resolveTarget(r *http.Request) (*url.URL, string, error) {
+	if h.upstreamBase != nil {
+		target := *h.upstreamBase
+		basePath := strings.TrimRight(h.upstreamBase.Path, "/")
+		reqPath := r.URL.Path
+		if !strings.HasPrefix(reqPath, "/") {
+			reqPath = "/" + reqPath
+		}
+		target.Path = basePath + reqPath
+		target.RawQuery = r.URL.RawQuery
+		return &target, target.Host, nil
+	}
+
+	if r.URL.IsAbs() && (r.URL.Scheme == "http" || r.URL.Scheme == "https") && r.URL.Host != "" {
+		host := strings.ToLower(r.URL.Hostname())
+		if _, ok := h.allowedHosts[host]; !ok {
+			return nil, r.URL.Host, errors.New("host not allowed")
+		}
+		target := *r.URL
+		return &target, target.Host, nil
+	}
+
+	return nil, r.Host, errors.New("missing upstream target")
+}
+
+func extractRepository(r *http.Request, reqPath string) string {
+	if explicit := strings.TrimSpace(r.Header.Get("X-Agent-Plane-Repository")); explicit != "" {
+		return explicit
+	}
+
+	trimmed := strings.TrimPrefix(reqPath, "/")
+	segments := strings.Split(trimmed, "/")
+
+	// GitHub REST API: /repos/{owner}/{repo}...
+	if len(segments) >= 3 && segments[0] == "repos" && segments[1] != "" && segments[2] != "" {
+		return segments[1] + "/" + segments[2]
+	}
+
+	// Git HTTP smart protocol: /{owner}/{repo}.git/... or /{owner}/{repo}/info/refs or /git-receive-pack or /git-upload-pack
+	if len(segments) >= 2 && segments[0] != "" && segments[1] != "" {
+		owner := segments[0]
+		repo := segments[1]
+		if strings.HasSuffix(repo, ".git") {
+			repo = strings.TrimSuffix(repo, ".git")
+			if repo != "" {
+				return owner + "/" + repo
+			}
+		}
+		if len(segments) >= 3 && (segments[2] == "info" || segments[2] == "git-receive-pack" || segments[2] == "git-upload-pack") {
+			return owner + "/" + repo
+		}
+	}
+
+	return ""
+}
+
+func (h *handler) authorizeWithBroker(ctx context.Context, standInToken, repo, host string) (brokerEgressResponse, int, error) {
+	payload, err := json.Marshal(brokerEgressRequest{
+		StandInToken: standInToken,
+		Repository:   repo,
+		Host:         host,
+	})
+	if err != nil {
+		return brokerEgressResponse{}, http.StatusBadGateway, errors.New("marshal_error")
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.brokerEndpoint, bytes.NewReader(payload))
+	if err != nil {
+		return brokerEgressResponse{}, http.StatusBadGateway, errors.New("broker_request_error")
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Authorization", "Bearer "+h.brokerToken)
+
+	resp, err := h.brokerClient.Do(req)
+	if err != nil {
+		return brokerEgressResponse{}, http.StatusBadGateway, errors.New("broker_unreachable")
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBrokerRespLen))
+	if err != nil {
+		return brokerEgressResponse{}, http.StatusBadGateway, errors.New("broker_read_error")
+	}
+
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return brokerEgressResponse{}, http.StatusForbidden, errors.New("broker_refused")
+	}
+	if resp.StatusCode != http.StatusOK {
+		return brokerEgressResponse{}, http.StatusBadGateway, fmt.Errorf("broker_http_%d", resp.StatusCode)
+	}
+
+	var parsed brokerEgressResponse
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return brokerEgressResponse{}, http.StatusBadGateway, errors.New("broker_invalid_json")
+	}
+	if !parsed.Authorized || strings.TrimSpace(parsed.Authorization) == "" {
+		return brokerEgressResponse{}, http.StatusForbidden, errors.New("broker_unauthorized")
+	}
+
+	return parsed, http.StatusOK, nil
+}
+
+func formatUpstreamAuth(mode, brokerAuthorization string) string {
+	if mode != "basic" {
+		return brokerAuthorization
+	}
+
+	raw := strings.TrimSpace(brokerAuthorization)
+	if len(raw) >= 7 && strings.EqualFold(raw[:7], "Bearer ") {
+		raw = strings.TrimSpace(raw[7:])
+	}
+	encoded := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + raw))
+	return "Basic " + encoded
+}
+
+func copySafeHeaders(dst, src http.Header) {
+	connectionTokens := map[string]struct{}{}
+	for _, val := range src.Values("Connection") {
+		for _, token := range strings.Split(val, ",") {
+			if t := http.CanonicalHeaderKey(strings.TrimSpace(token)); t != "" {
+				connectionTokens[t] = struct{}{}
+			}
+		}
+	}
+
+	for key, values := range src {
+		canon := http.CanonicalHeaderKey(key)
+		if _, skip := hopByHopHeaders[canon]; skip {
+			continue
+		}
+		if _, skip := connectionTokens[canon]; skip {
+			continue
+		}
+		for _, v := range values {
+			dst.Add(key, v)
+		}
+	}
+}

@@ -10,7 +10,7 @@ class BrokerSettings
   LEASE_RANGE = 1..3600
   TOKEN = /\A[A-Za-z0-9._~+\/-]+={0,2}\z/
 
-  attr_reader :preview_token, :host_key, :models, :gateway_token, :inference, :request_limit
+  attr_reader :preview_token, :host_key, :models, :gateway_token, :inference, :request_limit, :egress_token
   attr_reader :broker_id, :project, :compartment, :policy_revision, :repository, :catalog,
     :max_cpus, :max_memory_mib, :max_lease_seconds, :dispatcher_token,
     :provisioner_token, :provisioner_uri, :runtime_id, :operator_key, :lease_key, :nomad_dispatch
@@ -69,6 +69,9 @@ class BrokerSettings
       unless /\A[0-9a-f]{64}\z/.match?(@preview_token) && ![@dispatcher_token, @provisioner_token, @gateway_token].include?(@preview_token)
         raise ArgumentError, "Invalid or reused preview gateway token"
       end
+    end
+    if env.key?("BROKER_EGRESS_TOKEN")
+      @egress_token = service_token(env, "BROKER_EGRESS_TOKEN")
     end
     @provisioner_uri = provisioner_uri_for(required(env, "BROKER_PROVISIONER_URL")).freeze
     @nomad_dispatch = NomadDispatch.new(env.fetch("BROKER_NOMAD_FILE")) if env.key?("BROKER_NOMAD_FILE")

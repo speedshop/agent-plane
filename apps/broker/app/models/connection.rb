@@ -13,6 +13,8 @@ class Connection < ActiveRecord::Base
 
   class NotFound < ActiveRecord::RecordNotFound; end
 
+  self.filter_attributes += [:secret_value]
+
   scope :active, -> { where(revoked_at: nil) }
   scope :for_compartment, ->(compartment) { where(compartment: compartment) }
 
@@ -37,16 +39,31 @@ class Connection < ActiveRecord::Base
     connection
   end
 
+  def secret
+    secret_value
+  end
+
   def secret=(value)
     @invalid_secret = false
     if value.nil?
       self.secret_digest = nil
+      self.secret_value = nil
     elsif value.is_a?(String) && !value.empty? && value.valid_encoding?
       self.secret_digest = Digest::SHA256.hexdigest(value)
+      self.secret_value = value
     else
       @invalid_secret = true
       self.secret_digest = nil
+      self.secret_value = nil
     end
+  end
+
+  def unscoped_for_sandbox?
+    meta = metadata
+    return true if meta["unscoped"] == true || meta["personal_token"] == true
+    return false unless kind == "static_token"
+
+    !explicit_scope_list?(meta["scopes"]) && !explicit_scope_list?(meta["repositories"])
   end
 
   def metadata
@@ -83,12 +100,13 @@ class Connection < ActiveRecord::Base
   end
 
   def to_api_hash
+    safe_metadata = metadata.except("private_key_pem")
     {
       "name" => name,
       "compartment" => compartment,
       "kind" => kind,
       "service" => service,
-      "metadata" => metadata,
+      "metadata" => safe_metadata,
       "secret_configured" => secret_digest.present?,
       "status" => revoked? ? "revoked" : "active",
       "revoked_at" => revoked_at&.utc&.iso8601,
@@ -132,5 +150,11 @@ class Connection < ActiveRecord::Base
 
   def validate_secret_input
     errors.add(:secret_digest, "must be derived from a non-empty string") if @invalid_secret
+  end
+
+  def explicit_scope_list?(value)
+    return false unless value.is_a?(Array) && !value.empty?
+
+    value.all? { |item| item.is_a?(String) && !item.strip.empty? && !%w[* all].include?(item.strip.downcase) }
   end
 end

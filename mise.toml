@@ -66,6 +66,7 @@ run = """
 set -euo pipefail
 (cd gateways/model && go test ./...)
 (cd gateways/preview && go test ./...)
+(cd gateways/egress && go test ./...)
 """
 
 [tasks."test:pi"]
