@@ -25,10 +25,11 @@ import (
 )
 
 const (
-	maxRequest = 8 << 20
-	maxStream  = 16 << 20
-	bifrost    = "http://127.0.0.1:18080"
-	broker     = "http://localhost/v1/inference/"
+	maxRequest        = 8 << 20
+	maxStream         = 16 << 20
+	agentgateway      = "http://127.0.0.1:18080"
+	agentgatewayReady = "http://127.0.0.1:18083/healthz/ready"
+	broker            = "http://localhost/v1/inference/"
 )
 
 var (
@@ -64,6 +65,34 @@ type exchange struct {
 	Session string `json:"session_id"`
 	Number  int64  `json:"request_number"`
 	Limit   int64  `json:"request_limit"`
+}
+
+func gatewayTokenPath() string {
+	if path := strings.TrimSpace(os.Getenv("GATEWAY_TOKEN_FILE")); path != "" {
+		return path
+	}
+	return "/config/gateway.token"
+}
+
+func gatewaySocketPath() string {
+	if sock := strings.TrimSpace(os.Getenv("GATEWAY_SOCKET")); sock != "" {
+		return sock
+	}
+	return "/tmp/gateway.sock"
+}
+
+func agentgatewayBinaryPath() string {
+	if bin := strings.TrimSpace(os.Getenv("GATEWAY_AGENTGATEWAY_BIN")); bin != "" {
+		return bin
+	}
+	return "/app/agentgateway"
+}
+
+func agentgatewayConfigPath() string {
+	if cfg := strings.TrimSpace(os.Getenv("GATEWAY_AGENTGATEWAY_CONFIG")); cfg != "" {
+		return cfg
+	}
+	return "/app/ap/config.yaml"
 }
 
 func brokerSocketPath() string {
@@ -264,11 +293,11 @@ func (g *gateway) ingress(p protocol) http.HandlerFunc {
 		}
 		defer g.calls.Delete(grant.Ticket)
 		log.Printf("session=%s request=%d limit=%d", grant.Session, grant.Number, grant.Limit)
-		headers := map[string]string{"X-Bf-Direct-Key": "true", "Accept": "text/event-stream"}
+		headers := map[string]string{"Accept": "text/event-stream"}
 		if p.route == "messages" {
 			headers["Anthropic-Version"] = "2023-06-01"
 		}
-		response, err := post(r.Context(), g.local, bifrost+"/"+p.provider+"/v1/"+p.route, data, grant.Ticket, headers)
+		response, err := post(r.Context(), g.local, agentgateway+"/v1/"+p.route, data, grant.Ticket, headers)
 		stream(w, response, err, p, call.completed.Load)
 	}
 }
@@ -315,7 +344,7 @@ func serve(listener net.Listener, mux *http.ServeMux) error {
 }
 
 func run() error {
-	token, err := os.ReadFile("/config/gateway.token")
+	token, err := os.ReadFile(gatewayTokenPath())
 	if err != nil {
 		return err
 	}
@@ -345,7 +374,7 @@ func run() error {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), time.Second)
 		defer cancel()
-		req, err := http.NewRequestWithContext(ctx, "GET", bifrost+"/health", nil)
+		req, err := http.NewRequestWithContext(ctx, "GET", agentgatewayReady, nil)
 		if err != nil {
 			refuse(w, 500)
 			return
@@ -367,15 +396,19 @@ func run() error {
 		return err
 	}
 	defer back.Close()
-	front, err := net.Listen("unix", "/tmp/gateway.sock")
+	front, err := net.Listen("unix", gatewaySocketPath())
 	if err != nil {
 		return err
 	}
 	defer front.Close()
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/app/main", "-app-dir", "/app/ap", "-host", "127.0.0.1", "-port", "18080", "-log-level", "error")
-	cmd.Env = []string{"HOME=/tmp", "GOMAXPROCS=1", "GOMEMLIMIT=256MiB"}
+	configBytes, err := os.ReadFile(agentgatewayConfigPath())
+	if err != nil {
+		return err
+	}
+	cmd := exec.CommandContext(ctx, agentgatewayBinaryPath(), "-c", string(configBytes))
+	cmd.Env = []string{"HOME=/tmp"}
 	if err := cmd.Start(); err != nil {
 		return err
 	}

@@ -4,8 +4,8 @@ COPY go.mod main.go stream.go ./
 COPY routing ./routing
 RUN CGO_ENABLED=0 go build -trimpath -o /gateway .
 
-FROM maximhq/bifrost:v2.9.0@sha256:39bd5dd8eb9c827e23521d8814b7b620e68b6a85e5ba6c6f49f59180893870f5
+FROM ghcr.io/agentgateway/agentgateway:v1.8.1@sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695
 COPY --from=build /gateway /app/gateway
-COPY config.json catalog.json /app/ap/
+COPY config.yaml /app/ap/config.yaml
 USER 1000:0
 ENTRYPOINT ["/app/gateway"]

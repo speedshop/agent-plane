@@ -1,0 +1,34 @@
+config:
+  adminAddr: "off"
+  statsAddr: "127.0.0.1:18082"
+  readinessAddr: "127.0.0.1:18083"
+  workerThreads: 1
+  logging:
+    level: error
+
+gateways:
+  default:
+    port: 18080
+    bindAddress: "127.0.0.1"
+
+llm:
+  gateways:
+    - default
+  models:
+    - name: "openai/*"
+      provider: openAI
+      params:
+        baseUrl: "http://127.0.0.1:18081/v1"
+      auth:
+        passthrough: {}
+      transformation:
+        model: 'llmRequest.model.stripPrefix("openai/")'
+
+    - name: "anthropic/*"
+      provider: anthropic
+      params:
+        baseUrl: "http://127.0.0.1:18081/v1"
+      auth:
+        passthrough: {}
+      transformation:
+        model: 'llmRequest.model.stripPrefix("anthropic/")'
