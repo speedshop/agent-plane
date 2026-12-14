@@ -81,8 +81,12 @@ class InferenceRoute
       end
       @claude_oauth = ModelRouteResolver.claude_oauth_route?(provider: provider, auth_mode: auth_mode)
 
-      @url = normalize_url(raw_url.strip, route, provider).freeze
-      @model = (resolved["upstream_model"] || model_id).to_s.freeze
+      @url = normalize_url(raw_url.strip, route, provider, route_name).freeze
+      raw_model = (resolved["upstream_model"] || model_id).to_s
+      if (provider == "google-vertex" || route_name == "google-vertex") && !raw_model.empty? && !raw_model.include?("/")
+        raw_model = "google/#{raw_model}"
+      end
+      @model = raw_model.freeze
       raise ArgumentError, "Invalid upstream model" unless /\A[A-Za-z0-9][A-Za-z0-9_.:\/-]{0,199}\z/.match?(@model)
 
       @messages = route == "messages"
@@ -121,15 +125,18 @@ class InferenceRoute
 
     private
 
-    def normalize_url(raw_url, route, provider)
+    def normalize_url(raw_url, route, provider, route_name = nil)
       uri = URI.parse(raw_url)
       secure = uri.is_a?(URI::HTTPS) || (uri.is_a?(URI::HTTP) && %w[127.0.0.1 ::1 localhost].include?(uri.hostname))
       unless secure && uri.hostname.present? && !uri.userinfo && !uri.fragment && !uri.hostname.include?("%")
         raise ArgumentError, "Invalid dynamic inference route URL"
       end
 
+      clean_path = uri.path.chomp("/")
       if @wire_protocol == :codex_responses
         uri.path = "/backend-api/codex/responses" if ["", "/"].include?(uri.path)
+      elsif clean_path.end_with?("/endpoints/openapi") || provider == "google-vertex" || route_name == "google-vertex"
+        uri.path = "#{clean_path}/#{route}" unless clean_path.end_with?("/#{route}")
       elsif ["", "/"].include?(uri.path) || ["/v1", "/v1/"].include?(uri.path)
         uri.path = "/v1/#{route}"
       elsif route == "chat/completions" && ModelRouteResolver::ANTHROPIC_API_KEY_PROVIDERS.include?(provider) && uri.path == "/v1/messages"

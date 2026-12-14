@@ -84,7 +84,7 @@ class ModelRouteResolver
       "provider" => provider,
       "billing" => billing,
       "upstream_url" => resolve_upstream_url(winner[:name], provider, route, auth_mode),
-      "upstream_model" => winner[:upstream_model] || model_id,
+      "upstream_model" => resolve_upstream_model(winner[:name], provider, winner[:upstream_model] || model_id),
       "auth_header" => resolve_auth_header(winner[:name], provider, auth_mode),
       "auth_mode" => auth_mode,
       "allowed_harnesses" => winner[:allowed_harnesses],
@@ -292,28 +292,70 @@ class ModelRouteResolver
   end
 
   def resolve_upstream_url(name, provider, route, auth_mode)
-    explicit_route_url = non_empty(route["upstream_url"]) || non_empty(route["base_url"])
-    return explicit_route_url if explicit_route_url
-
-    env_route_url = non_empty(@env["BROKER_ROUTE_#{env_slug(name)}_UPSTREAM_URL"]) ||
+    url = non_empty(route["upstream_url"]) || non_empty(route["base_url"]) ||
+      non_empty(@env["BROKER_ROUTE_#{env_slug(name)}_UPSTREAM_URL"]) ||
       non_empty(@env["BROKER_ROUTE_#{env_slug(name)}_BASE_URL"])
-    return env_route_url if env_route_url
 
-    return nil if auth_mode == "host_auth"
+    if url.nil?
+      return nil if auth_mode == "host_auth"
 
-    env_provider_url = non_empty(@env["BROKER_#{env_slug(provider)}_UPSTREAM_URL"]) ||
-      non_empty(@env["BROKER_#{env_slug(provider)}_BASE_URL"])
-    return env_provider_url if env_provider_url
-
-    if self.class.codex_responses_route?(route_name: name, provider: provider, auth_mode: auth_mode)
-      return DEFAULT_UPSTREAM_URLS["chatgpt"]
+      url = non_empty(@env["BROKER_#{env_slug(provider)}_UPSTREAM_URL"]) ||
+        non_empty(@env["BROKER_#{env_slug(provider)}_BASE_URL"])
     end
 
-    DEFAULT_UPSTREAM_URLS[provider]
+    if url.nil?
+      url = if self.class.codex_responses_route?(route_name: name, provider: provider, auth_mode: auth_mode)
+        DEFAULT_UPSTREAM_URLS["chatgpt"]
+      else
+        DEFAULT_UPSTREAM_URLS[provider]
+      end
+    end
+
+    return nil unless url
+
+    if google_vertex?(name, provider) || url.chomp("/").end_with?("/endpoints/openapi")
+      clean = url.chomp("/")
+      return clean.end_with?("/chat/completions") ? clean : "#{clean}/chat/completions"
+    end
+
+    url
+  end
+
+  def resolve_upstream_model(name, provider, model)
+    return model unless model.is_a?(String) && !model.empty?
+
+    if google_vertex?(name, provider) && !model.include?("/")
+      "google/#{model}"
+    else
+      model
+    end
   end
 
   def resolve_auth_header(name, provider, auth_mode)
     return nil if auth_mode == "host_auth"
+
+    if google_vertex?(name, provider)
+      raw = read_secret_value(
+        file_keys: [
+          "BROKER_ROUTE_#{env_slug(name)}_API_KEY_FILE",
+          "BROKER_#{env_slug(provider)}_API_KEY_FILE",
+          "BROKER_ROUTE_#{env_slug(name)}_OAUTH_TOKEN_FILE",
+          "BROKER_#{env_slug(provider)}_OAUTH_TOKEN_FILE"
+        ],
+        value_keys: [
+          "BROKER_ROUTE_#{env_slug(name)}_API_KEY",
+          "BROKER_#{env_slug(provider)}_API_KEY",
+          "BROKER_ROUTE_#{env_slug(name)}_OAUTH_TOKEN",
+          "BROKER_#{env_slug(provider)}_OAUTH_TOKEN"
+        ]
+      )
+      return nil unless raw
+
+      token = GoogleVertexAuth.resolve_bearer_token(raw, env: @env)
+      return nil unless token
+
+      return "Authorization: Bearer #{token}"
+    end
 
     if auth_mode == "api_key"
       key = read_secret_value(
@@ -336,6 +378,10 @@ class ModelRouteResolver
 
       "Authorization: Bearer #{token}"
     end
+  end
+
+  def google_vertex?(name, provider)
+    provider == "google-vertex" || name == "google-vertex"
   end
 
   def read_secret_value(file_keys:, value_keys:)
