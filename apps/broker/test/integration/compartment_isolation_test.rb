@@ -229,7 +229,22 @@ class CompartmentIsolationTest < PlacementsTest
       headers: headers
     assert_response :created
 
-    # Attempting to create or list connections for Globex compartment is refused
+    # Undeclared compartments are refused with 403
+    post "/v1/connections",
+      params: JSON.generate(
+        name: "unlisted-sentry",
+        compartment: "unlisted",
+        kind: "static_token",
+        service: "sentry",
+        secret: "sentry-unlisted-token-1234567890"
+      ),
+      headers: headers
+    assert_error 403, "compartment_not_authorized"
+
+    get "/v1/connections?compartment=unlisted", headers: headers
+    assert_error 403, "compartment_not_authorized"
+
+    # Declared catalog compartment Globex can hold its own connections isolated from Acme
     post "/v1/connections",
       params: JSON.generate(
         name: "globex-sentry",
@@ -239,10 +254,15 @@ class CompartmentIsolationTest < PlacementsTest
         secret: "sentry-globex-token-1234567890"
       ),
       headers: headers
-    assert_error 403, "compartment_not_authorized"
+    assert_response :created
 
     get "/v1/connections?compartment=globex", headers: headers
-    assert_error 403, "compartment_not_authorized"
+    assert_response :success
+    assert_equal ["globex-sentry"], JSON.parse(response.body).fetch("connections").map { |c| c["name"] }
+
+    get "/v1/connections?compartment=acme", headers: headers
+    assert_response :success
+    assert_equal ["acme-sentry"], JSON.parse(response.body).fetch("connections").map { |c| c["name"] }
 
     # Attempting to issue a stand-in for Globex compartment is refused
     post "/v1/stand_ins",
