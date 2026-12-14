@@ -86,6 +86,15 @@ impl GitIdentity {
     }
 }
 
+fn valid_stand_in_token(value: &str) -> bool {
+    value.starts_with("ap_si_")
+        && value.len() > "ap_si_".len()
+        && value.len() <= 256
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct GitConfig {
@@ -95,11 +104,13 @@ pub struct GitConfig {
     pub committer: Option<GitIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub co_author: Option<GitIdentity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stand_in_token: Option<String>,
 }
 
 impl GitConfig {
     fn validate(&self) -> bool {
-        if self.author.is_none() && self.co_author.is_none() {
+        if self.author.is_none() && self.co_author.is_none() && self.stand_in_token.is_none() {
             return false;
         }
         if self.committer.is_some() && self.author.is_none() {
@@ -108,6 +119,10 @@ impl GitConfig {
         self.author.as_ref().is_none_or(GitIdentity::validate)
             && self.committer.as_ref().is_none_or(GitIdentity::validate)
             && self.co_author.as_ref().is_none_or(GitIdentity::validate)
+            && self
+                .stand_in_token
+                .as_deref()
+                .is_none_or(valid_stand_in_token)
     }
 }
 

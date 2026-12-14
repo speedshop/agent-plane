@@ -19,6 +19,10 @@ class SandboxLease < ActiveRecord::Base
       workspace_claims = {"session_id" => session_id, "resume_from" => resume_from, "id" => workspace_id,
         "project" => project, "compartment" => compartment, "token_sha256" => Digest::SHA256.hexdigest(token)}
       git = GitIdentity.for_workspace(settings: settings, lease: self)
+      if (stand_in_token = issue_git_stand_in(settings, now))
+        git ||= {}
+        git["stand_in_token"] = stand_in_token
+      end
       workspace_claims["git"] = git if git
       claims["workspace"] = workspace_claims
     else
@@ -98,5 +102,39 @@ class SandboxLease < ActiveRecord::Base
       candidates.update_all(changes)
       reload
     end
+  end
+
+  private
+
+  def issue_git_stand_in(settings, now)
+    catalog = settings.catalog
+    return nil unless catalog
+
+    resolved = begin
+      catalog.resolve_project(project: project, repository: repository, visibility: "private")
+    rescue TemplateCatalog::UnmatchedRepository
+      catalog.resolve_project(project: project, repository: repository, visibility: "public")
+    rescue TemplateCatalog::Error
+      nil
+    end
+    return nil unless resolved&.template
+
+    gh_grant = resolved.template.grants.is_a?(Hash) ? resolved.template.grants.dig("env", "GH_TOKEN") : nil
+    connection_name = gh_grant.is_a?(Hash) ? gh_grant["connection"] : nil
+    return nil unless connection_name.is_a?(String) && !connection_name.strip.empty?
+
+    ttl = [[expires_at - now, StandIn::MIN_TTL_SECONDS].max, settings.max_lease_seconds].min
+    _stand_in, raw_token = StandIn.issue!(
+      sandbox_id: sandbox_id,
+      compartment: compartment,
+      env_var: "GH_TOKEN",
+      connection_name: connection_name,
+      repository: repository,
+      ttl_seconds: ttl,
+      max_ttl_seconds: settings.max_lease_seconds
+    )
+    raw_token
+  rescue Connection::NotFound, StandIn::UnscopedTokenDisallowed, ActiveRecord::RecordInvalid
+    nil
   end
 end

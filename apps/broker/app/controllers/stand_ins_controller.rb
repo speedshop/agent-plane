@@ -14,7 +14,7 @@ class StandInsController < ActionController::API
 
     compartment = payload.key?("compartment") ? payload["compartment"] : @settings.compartment
     return refuse("invalid_request", 400) unless compartment.is_a?(String)
-    return refuse("compartment_not_authorized", 403) unless compartment == @settings.compartment
+    return refuse("compartment_not_authorized", 403) unless @settings.authorized_compartment?(compartment)
 
     %w[sandbox_id env_var connection_name].each do |field|
       return refuse("invalid_request", 400) unless payload[field].is_a?(String)
@@ -145,7 +145,7 @@ class StandInsController < ActionController::API
 
   def authenticate_stand_in_token(candidate)
     stand_in = StandIn.authenticate(candidate)
-    unless stand_in && stand_in.compartment == @settings.compartment
+    unless stand_in && @settings.authorized_compartment?(stand_in.compartment)
       response.headers["WWW-Authenticate"] = "Bearer"
       refuse("unauthorized", 401)
       return false

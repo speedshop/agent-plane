@@ -59,6 +59,8 @@ struct Config {
     mcp_gateway_url: Option<String>,
     #[serde(default)]
     broker_url: Option<String>,
+    #[serde(default)]
+    egress_gateway_url: Option<String>,
 }
 
 impl Config {
@@ -367,8 +369,8 @@ async fn serve(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()>
         config.smolvm.is_absolute()
             && config.smolvm.is_file()
             && !config.host_id.is_empty()
-            && (1..=MAX_CPUS).contains(&config.max_cpus.unwrap_or(MAX_CPUS))
-            && (1..=MAX_MEMORY_MIB).contains(&config.max_memory_mib.unwrap_or(MAX_MEMORY_MIB))
+            && (1..=64).contains(&config.max_cpus.unwrap_or(MAX_CPUS))
+            && (1..=128 * 1024).contains(&config.max_memory_mib.unwrap_or(MAX_MEMORY_MIB))
             && config
                 .mcp_gateway_url
                 .as_deref()
@@ -380,7 +382,11 @@ async fn serve(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()>
                     url.starts_with("http://")
                         || url.starts_with("https://")
                         || url.starts_with("unix:///")
-                }),
+                })
+            && config
+                .egress_gateway_url
+                .as_deref()
+                .is_none_or(|url| url.starts_with("http://") || url.starts_with("https://")),
         "invalid runtime configuration"
     );
     let mode = args.next();
