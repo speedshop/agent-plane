@@ -36,7 +36,7 @@ Deciding an access request also trusts:
 
 Notification services only say that a request is waiting. They are trusted with nothing but its metadata.
 
-The broker verifies launch authority and policy independently of the dispatcher. Catalog reviewers are trusted to choose policy within operator-set compartment ceilings, not to change those ceilings. The following components are assumed compromisable: the dispatcher, the provisioner, the MCP and model gateways, harness hosts, sandboxes and the compute surfaces that run them.
+The broker verifies launch authority and policy independently of the dispatcher. Catalog reviewers are trusted to choose policy within operator-set compartment ceilings, not to change those ceilings. The following components are assumed compromisable: the dispatcher, the provisioner, the MCP, model and preview gateways, harness hosts, sandboxes and the compute surfaces that run them.
 
 A harness is trusted to carry out the agent's requests only as tool calls, and to keep its identity out of the sandbox. A harness that does not, through a malicious release or a bug, can do whatever its session's grants allow, and no more.
 
@@ -111,7 +111,7 @@ Each promise holds even when every untrusted component is compromised, unless it
 ### Clients
 
 28. Each client signs in as one operator.
-29. Revoking an operator, a device or a message account's link closes every session and sandbox identity it started within one minute. The dispatcher also ends those sessions and sandboxes, but only the loss of access is guaranteed, because a compromised provisioner or compute surface can keep a sandbox or hosted harness running.
+29. Revoking an operator, a device or a message account's link closes every session and sandbox identity it started within one minute. It also invalidates any active preview tunnels and preview browser sessions that operator or device opened within one minute. The dispatcher also ends those sessions and sandboxes, but only the loss of access is guaranteed, because a compromised provisioner or compute surface can keep a sandbox or hosted harness running.
 
 ## Deployment and exposure boundaries
 
@@ -122,12 +122,12 @@ agent-plane separates strictly internal listeners from listeners intended to be 
 | `access broker` API, `provisioner`, `runtime`, `model` and `MCP` gateways, `ap daemon` | Strictly internal: private `0600` Unix sockets on a laptop, or VPC / cluster-internal mTLS only on Kubernetes and Nomad | Never `0.0.0.0` on a laptop; never on a client ingress or the public internet | Private `0700` home directory locally; cluster-internal mTLS and firewall / `NetworkPolicy` isolation on clusters |
 | `access broker` operator UI | Operators only: loopback on a laptop, or private VPN / tailnet on a cluster | Never the public internet; never the same origin or ingress as `dispatcher` or `preview` | Private network + HTTPS + enrolled WebAuthn hardware authenticator |
 | `dispatcher` (session API and pane tunnel) | Clients only: Unix socket or loopback on a laptop, or private VPN / tailnet on a cluster | Never the public internet directly without an authenticating edge | HTTPS + operator sign-in + Ed25519-signed launches |
-| `preview` gateway | Intentionally browser-facing: loopback on a laptop, or behind an operator-managed HTTPS reverse proxy | Never on the same root domain or origin as the `access broker` operator UI or `dispatcher` | Dedicated wildcard domain (for example `*.preview.example.com`) for origin isolation, plus operator-provided browser auth (such as Cloudflare Access, Tailscale, or SSO reverse proxy), TLS termination, and rate limiting |
+| `preview` gateway | Intentionally browser-facing: loopback on a laptop, or behind an operator-managed HTTPS reverse proxy | Never on the same root domain or origin as the `access broker` operator UI or `dispatcher` | Dedicated wildcard domain (for example `*.preview.example.com`) for origin isolation, built-in Ed25519 challenge-response login (`ap preview login`), and edge TLS termination, rate limiting, and optional edge SSO (such as Cloudflare Access, Tailscale, or SSO reverse proxy) |
 | Inbound webhooks and channel adapters *(when enabled)* | Public HTTPS behind a reverse proxy | Never directly on `dispatcher` without signature checks | Upstream HMAC / Ed25519 signature verification, replay fencing, and explicit project/template allowlist |
 
 On a single machine, nothing in agent-plane binds to `0.0.0.0` by default; all local listeners use `0600` Unix sockets or `127.0.0.1` inside a `0700` appliance directory.
 
-On clusters, agent-plane assumes a private network perimeter (VPC, VPN, or tailnet) and an operator-managed edge proxy for any browser- or internet-facing surface. Browser authentication for previews, public TLS termination, and DDoS / rate limiting belong at the operator's edge (such as Cloudflare Access, Tailscale, or nginx), not inside agent-plane. Because preview URLs serve untrusted code from sandboxes, they must always live on a separate origin from the `access broker` operator UI.
+On clusters, agent-plane assumes a private network perimeter (VPC, VPN, or tailnet) and an operator-managed edge proxy for any browser- or internet-facing surface. Public TLS termination, DDoS / rate limiting, and optional edge SSO (such as Cloudflare Access, Tailscale, or nginx) belong at the operator's edge, complementing the preview gateway's built-in Ed25519 challenge-response login (`ap preview login`). Because preview URLs serve untrusted code from sandboxes, they must always live on a separate origin from the `access broker` operator UI and `dispatcher`.
 
 ## Out of scope
 

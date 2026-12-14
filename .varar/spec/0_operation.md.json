@@ -1,7 +1,7 @@
 {
   "version": 3,
   "oathPath": "spec/0_operation.md",
-  "sourceHash": "fnv1a:84b220d3",
+  "sourceHash": "fnv1a:b5e60045",
   "examples": [
     {
       "name": "Single-machine installation",

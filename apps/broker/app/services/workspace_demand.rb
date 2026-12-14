@@ -64,9 +64,14 @@ class WorkspaceDemand
 
   def authorize!(now)
     @harness.reload
+    model_allowed = if @settings.catalog
+      @settings.host_key && HarnessLaunch::MODEL_ID.match?(@harness.model_id.to_s)
+    else
+      @settings.models[@harness.harness] == @harness.model_id
+    end
     unless @harness.status == "running" && @harness.expires_at > now && @issued.to_i.between?(now - 25, now + 2) &&
         @harness.workspace_seconds&.between?(1, @settings.max_lease_seconds) &&
-        HarnessLease.authorized(@settings).exists?(@harness.id) && @settings.models[@harness.harness] == @harness.model_id
+        HarnessLease.authorized(@settings).exists?(@harness.id) && model_allowed
       raise LaunchAuthorization::Invalid
     end
   end

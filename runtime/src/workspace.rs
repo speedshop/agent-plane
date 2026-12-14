@@ -320,28 +320,48 @@ impl Guest {
         } else {
             (config.sandbox_image()?, None)
         };
-        self.manage(
-            "create",
-            &[
-                "--image",
-                &image,
-                "--block-private",
-                "--allow-host",
-                "github.com",
-                "--storage",
-                "2",
-                "--overlay",
-                "2",
-                "--cpus",
-                &lease.cpus.to_string(),
-                "--mem",
-                &lease.memory_mib.to_string(),
-                "--",
-                "/bin/sleep",
-                "infinity",
-            ],
-        )
-        .await?;
+        let mut args = vec![
+            "--image".to_owned(),
+            image,
+            "--block-private".to_owned(),
+            "--allow-host".to_owned(),
+            "github.com".to_owned(),
+        ];
+        if let Some(host) = config
+            .egress_gateway_url
+            .as_deref()
+            .and_then(egress_gateway_host)
+        {
+            match host.parse::<std::net::IpAddr>() {
+                Ok(ip) => {
+                    let cidr = format!("{ip}/{}", if ip.is_ipv4() { 32 } else { 128 });
+                    args.push("--allow-private".to_owned());
+                    args.push(cidr.clone());
+                    args.push("--allow-cidr".to_owned());
+                    args.push(cidr);
+                }
+                Err(_) if !host.eq_ignore_ascii_case("github.com") => {
+                    args.push("--allow-host".to_owned());
+                    args.push(host.to_owned());
+                }
+                Err(_) => {}
+            }
+        }
+        args.extend([
+            "--storage".to_owned(),
+            "2".to_owned(),
+            "--overlay".to_owned(),
+            "2".to_owned(),
+            "--cpus".to_owned(),
+            lease.cpus.to_string(),
+            "--mem".to_owned(),
+            lease.memory_mib.to_string(),
+            "--".to_owned(),
+            "/bin/sleep".to_owned(),
+            "infinity".to_owned(),
+        ]);
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.manage("create", &arg_refs).await?;
 
         if snapshot || disks.is_some() {
             crate::snapshot::restore(&self.job, &self.state, lease, disks)?;
@@ -349,23 +369,62 @@ impl Guest {
         Ok(())
     }
 
-    async fn checkout(&self, lease: &Lease) -> Result<()> {
+    async fn checkout(
+        &self,
+        config: &crate::Config,
+        lease: &Lease,
+        space: Option<&Workspace>,
+    ) -> Result<()> {
+        let auth_base = match (
+            config.egress_gateway_url.as_deref(),
+            space
+                .and_then(|s| s.git.as_ref())
+                .and_then(|g| g.stand_in_token.as_deref()),
+        ) {
+            (Some(gateway_url), Some(token)) => Some(egress_auth_base(gateway_url, token)?),
+            _ => None,
+        };
+        let github_url = format!("https://github.com/{}.git", lease.repository);
+        let clone_url = match &auth_base {
+            Some(base) => format!("{base}/{}.git", lease.repository),
+            None => github_url.clone(),
+        };
         let checkout = self
             .exec(
                 "/",
-                &[
-                    "git",
-                    "clone",
-                    "--quiet",
-                    "--depth",
-                    "1",
-                    &format!("https://github.com/{}.git", lease.repository),
-                    REPO,
-                ],
+                &["git", "clone", "--quiet", "--depth", "1", &clone_url, REPO],
                 vec![],
             )
             .await?;
         ensure!(checkout.exit_code == 0, "checkout failed");
+
+        if let Some(base) = auth_base {
+            let instead_of_key = format!("url.{base}/.insteadOf");
+            let cfg = self
+                .exec(
+                    REPO,
+                    &[
+                        "git",
+                        "-C",
+                        REPO,
+                        "config",
+                        &instead_of_key,
+                        "https://github.com/",
+                    ],
+                    vec![],
+                )
+                .await?;
+            ensure!(cfg.exit_code == 0, "git insteadOf configuration failed");
+
+            let remote = self
+                .exec(
+                    REPO,
+                    &["git", "-C", REPO, "remote", "set-url", "origin", &github_url],
+                    vec![],
+                )
+                .await?;
+            ensure!(remote.exit_code == 0, "git remote set-url failed");
+        }
 
         Ok(())
     }
@@ -425,14 +484,18 @@ printf '%s\n' "$new""#,
             let changed = if let Some(commit) = base {
                 self.refresh(lease).await? != commit
             } else {
-                self.checkout(lease).await?;
+                self.checkout(config, lease, Some(space)).await?;
                 true
             };
             if changed {
                 self.hook(crate::scripts::DEFAULT_SETUP_PATH).await?;
             }
         }
-        if let Some(git) = space.git.as_ref() {
+        if let Some(git) = space
+            .git
+            .as_ref()
+            .filter(|g| g.author.is_some() || g.co_author.is_some())
+        {
             self.configure_git(git).await?;
         }
         self.start_services().await?;
@@ -827,6 +890,32 @@ pub fn cleanup(job: &Path) -> Result<bool> {
     Ok(true)
 }
 
+fn egress_gateway_host(url: &str) -> Option<&str> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    let authority = rest.split('/').next()?;
+    let hostport = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
+    let host = if let Some(rest) = hostport.strip_prefix('[') {
+        rest.split(']').next()?
+    } else {
+        hostport.split(':').next()?
+    };
+    (!host.is_empty()).then_some(host)
+}
+
+fn egress_auth_base(gateway_url: &str, token: &str) -> Result<String> {
+    let trimmed = gateway_url.trim_end_matches('/');
+    let (scheme, rest) = if let Some(rest) = trimmed.strip_prefix("https://") {
+        ("https://", rest)
+    } else if let Some(rest) = trimmed.strip_prefix("http://") {
+        ("http://", rest)
+    } else {
+        anyhow::bail!("invalid egress_gateway_url scheme");
+    };
+    Ok(format!("{scheme}x-access-token:{token}@{rest}"))
+}
+
 fn checked_commit(output: Output) -> Result<String> {
     let commit = output.stdout.trim();
     ensure!(
@@ -902,7 +991,7 @@ pub async fn standalone(
             let commit = if base.is_some() {
                 Some(guest.refresh(lease).await?)
             } else {
-                guest.checkout(lease).await?;
+                guest.checkout(config, lease, None).await?;
                 if lease.command.is_some() {
                     None
                 } else {

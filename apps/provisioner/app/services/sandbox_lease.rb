@@ -7,7 +7,8 @@ class SandboxLease < SignedLease
   WORKSPACE = (COMMON_CLAIMS + %w[workspace]).sort.freeze
   BINDINGS = %w[compartment id project resume_from session_id token_sha256].freeze
   OPTIONAL_BINDINGS = %w[git].freeze
-  GIT_KEYS = %w[author co_author committer].freeze
+  GIT_KEYS = %w[author co_author committer stand_in_token].freeze
+  STAND_IN_TOKEN = /\Aap_si_[0-9a-f]{16,128}\z/
   GIT_IDENTITY_KEYS = %w[email name].freeze
   SNAPSHOT_BINDINGS = %w[build compartment project].freeze
 
@@ -69,11 +70,15 @@ class SandboxLease < SignedLease
     raise Invalid unless git.is_a?(Hash) && !git.empty? && (git.keys - GIT_KEYS).empty?
     raise Invalid if git.key?("committer") && !git.key?("author")
 
-    git.each_value do |identity|
-      raise Invalid unless identity.is_a?(Hash) && identity.keys.sort == GIT_IDENTITY_KEYS
-      identity.each_value do |value|
-        raise Invalid unless value.is_a?(String) && value.valid_encoding? && !value.strip.empty? &&
-          value.bytesize <= 256 && !value.match?(/[<>\r\n\0]/)
+    git.each do |key, value|
+      if key == "stand_in_token"
+        raise Invalid unless value.is_a?(String) && STAND_IN_TOKEN.match?(value)
+        next
+      end
+      raise Invalid unless value.is_a?(Hash) && value.keys.sort == GIT_IDENTITY_KEYS
+      value.each_value do |field|
+        raise Invalid unless field.is_a?(String) && field.valid_encoding? && !field.strip.empty? &&
+          field.bytesize <= 256 && !field.match?(/[<>\r\n\0]/)
       end
     end
   end

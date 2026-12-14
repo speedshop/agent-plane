@@ -3,19 +3,32 @@ use crate::{lease, workspace};
 use anyhow::{Context, Result, bail, ensure};
 use axum::{
     body::{Bytes, to_bytes},
-    http::StatusCode,
+    http::{Request, StatusCode, header},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use hmac::{Hmac, Mac};
+use http_body_util::{BodyExt, Full};
+use hyper::client::conn::http1;
+use hyper_util::rt::TokioIo;
 use serde::Deserialize;
 use sha2::{Sha256, Sha512};
 use std::{
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 use tokio::{
+    net::TcpStream,
     sync::Mutex,
     time::{sleep, timeout},
+};
+use tokio_rustls::{
+    TlsConnector,
+    rustls::{
+        ClientConfig, RootCertStore,
+        crypto::aws_lc_rs::default_provider,
+        pki_types::{CertificateDer, ServerName, pem::PemObject},
+    },
 };
 
 #[derive(Deserialize)]
@@ -31,6 +44,106 @@ struct Demand {
     project: String,
     compartment: String,
     key: String,
+    broker_url: Option<String>,
+}
+
+async fn send_http_request(
+    base_url: &str,
+    path: &str,
+    proof: &str,
+) -> Result<(StatusCode, Bytes)> {
+    let trimmed = base_url.trim_end_matches('/');
+    let (use_tls, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
+        (true, r)
+    } else if let Some(r) = trimmed.strip_prefix("http://") {
+        (false, r)
+    } else {
+        bail!("unsupported broker_url scheme");
+    };
+    let (authority, prefix) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], rest[idx..].trim_end_matches('/')),
+        None => (rest, ""),
+    };
+    let (host, port) = if let Some(h) = authority.strip_prefix('[') {
+        let end = h.find(']').context("invalid IPv6 host in broker_url")?;
+        let host = &h[..end];
+        let port = h[end + 1..]
+            .strip_prefix(':')
+            .map(str::parse::<u16>)
+            .transpose()
+            .context("invalid port in broker_url")?
+            .unwrap_or(if use_tls { 443 } else { 80 });
+        (host.to_string(), port)
+    } else if let Some((h, p)) = authority.rsplit_once(':') {
+        (h.to_string(), p.parse::<u16>().context("invalid port in broker_url")?)
+    } else {
+        (authority.to_string(), if use_tls { 443 } else { 80 })
+    };
+
+    let full_path = format!("{prefix}{path}");
+    let req = Request::builder()
+        .method("POST")
+        .uri(&full_path)
+        .header(header::HOST, authority)
+        .header(header::AUTHORIZATION, format!("Bearer {proof}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ACCEPT, "application/json")
+        .body(Full::new(Bytes::from_static(b"{}")))?;
+
+    let tcp = timeout(Duration::from_secs(10), TcpStream::connect((host.as_str(), port)))
+        .await
+        .context("broker connect timeout")??;
+
+    let (status, body) = if use_tls {
+        let mut roots = RootCertStore::empty();
+        for ca_path in [
+            "/etc/ssl/certs/ca-certificates.crt",
+            "/etc/ssl/cert.pem",
+            "/etc/pki/tls/certs/ca-bundle.crt",
+        ] {
+            if let Ok(iter) = CertificateDer::pem_file_iter(ca_path) {
+                for cert in iter.flatten() {
+                    let _ = roots.add(cert);
+                }
+                if !roots.is_empty() {
+                    break;
+                }
+            }
+        }
+        ensure!(!roots.is_empty(), "no system CA certificates found for https broker_url");
+        let tls_cfg = ClientConfig::builder_with_provider(default_provider().into())
+            .with_safe_default_protocol_versions()?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let connector = TlsConnector::from(Arc::new(tls_cfg));
+        let server_name = ServerName::try_from(host.clone())
+            .map_err(|_| anyhow::anyhow!("invalid TLS server name in broker_url"))?;
+        let tls = timeout(Duration::from_secs(10), connector.connect(server_name, tcp))
+            .await
+            .context("broker TLS handshake timeout")??;
+        let (mut sender, conn) = http1::handshake(TokioIo::new(tls)).await?;
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+        let resp = timeout(Duration::from_secs(30), sender.send_request(req))
+            .await
+            .context("broker workspace request timeout")??;
+        let status = resp.status();
+        let body = resp.into_body().collect().await?.to_bytes();
+        (status, body)
+    } else {
+        let (mut sender, conn) = http1::handshake(TokioIo::new(tcp)).await?;
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+        let resp = timeout(Duration::from_secs(30), sender.send_request(req))
+            .await
+            .context("broker workspace request timeout")??;
+        let status = resp.status();
+        let body = resp.into_body().collect().await?.to_bytes();
+        (status, body)
+    };
+    Ok((status, body))
 }
 
 impl Demand {
@@ -46,20 +159,40 @@ impl Demand {
         );
         let proof = format!("v1.{issued}.{after}.{:x}", mac.finalize().into_bytes());
         let path = format!("/v1/harnesses/{}/workspace", self.harness);
-        let response = relay::send(
-            Path::new("../dispatcher.sock"),
-            &path,
-            &proof,
-            Bytes::from_static(b"{}"),
-        )
-        .await
-        .map_err(|status| anyhow::anyhow!("workspace request failed: {status}"))?;
+        let (status, body) = match self.broker_url.as_deref() {
+            Some(url) if url.starts_with("http://") || url.starts_with("https://") => {
+                send_http_request(url, &path, &proof).await?
+            }
+            Some(url) => {
+                let sock = url
+                    .strip_prefix("unix://")
+                    .context("invalid unix broker_url")?;
+                let response = relay::send(Path::new(sock), &path, &proof, Bytes::from_static(b"{}"))
+                    .await
+                    .map_err(|status| anyhow::anyhow!("workspace request failed: {status}"))?;
+                let status = response.status();
+                let body = to_bytes(response.into_body(), 1024).await?;
+                (status, body)
+            }
+            None => {
+                let response = relay::send(
+                    Path::new("../dispatcher.sock"),
+                    &path,
+                    &proof,
+                    Bytes::from_static(b"{}"),
+                )
+                .await
+                .map_err(|status| anyhow::anyhow!("workspace request failed: {status}"))?;
+                let status = response.status();
+                let body = to_bytes(response.into_body(), 1024).await?;
+                (status, body)
+            }
+        };
         ensure!(
-            response.status() == StatusCode::OK,
+            status == StatusCode::OK,
             "workspace request refused: {}",
-            response.status()
+            status
         );
-        let body = to_bytes(response.into_body(), 1024).await?;
         let receipt: Receipt =
             serde_json::from_slice(&body).context("invalid workspace receipt")?;
         ensure!(
@@ -104,13 +237,14 @@ pub(super) struct Workspace {
 }
 
 impl Workspace {
-    pub(super) fn new(grant: &Grant, identity: &Bootstrap) -> Result<Self> {
+    pub(super) fn new(grant: &Grant, identity: &Bootstrap, broker_url: Option<&str>) -> Result<Self> {
         let demand = identity.demand_key.as_ref().map(|key| Demand {
             key: key.clone(),
             harness: grant.sub.clone(),
             session: grant.session_id.clone(),
             project: grant.project.clone(),
             compartment: grant.compartment.clone(),
+            broker_url: broker_url.map(str::to_string),
         });
         let current = if let Some(id) = &grant.sandbox_id {
             Some((

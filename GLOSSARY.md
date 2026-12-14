@@ -147,7 +147,7 @@ A grant a template marks for the sandbox's identity rather than the session's: t
 
 **Sandbox runtime**
 
-A kind of OS environment for sandboxes: the host directly, a VM, or a microVM, with different levels of isolation and lifecycle capabilities.
+A kind of OS environment for sandboxes: a VM or a microVM, with different levels of isolation and lifecycle capabilities.
 
 **Scope**
 

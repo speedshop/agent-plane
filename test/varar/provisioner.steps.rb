@@ -77,11 +77,10 @@ module ProvisionerSteps
       spec: "spec/3_provisioner.md#provisioner",
       sentences: [
         "When a suspended sandbox is archived—because it passed its configured archive threshold, because a compute surface crossed its configured disk-usage threshold (evicting least-recently-used suspended sandboxes first without touching running sandboxes), or on explicit request—the provisioner deletes its disk and any saved harness state.",
-        "Before cleanup it preserves the transcript of a hosted harness in durable storage.",
-        "For a native runtime, cleanup releases resources allocated to the sandbox; it does not destroy the host."
+        "Before cleanup it preserves the transcript of a hosted harness in durable storage."
       ],
       status: :someday,
-      note: "Needs archive threshold, LRU disk-usage eviction, durable transcript preservation, and native runtime cleanup."
+      note: "Needs archive threshold, LRU disk-usage eviction, and durable transcript preservation."
     ),
     Rule.new(
       id: "PROV-SNAPSHOT-SCRIPTS",

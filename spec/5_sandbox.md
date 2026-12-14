@@ -45,3 +45,5 @@ When a workspace belongs to a session with a known harness and model, the runtim
 An operator can expose a port running inside a sandbox through an authenticated preview tunnel (`ap preview start`, `ap preview list`, `ap preview revoke`).
 
 The preview gateway terminates browser connections over a reverse mTLS HTTP/2 tunnel from the sandbox's compute host, requires an operator-signed Ed25519 challenge-response login (`ap preview login`) before setting a browser session cookie, enforces periodic broker liveness pulses, and stops forwarding immediately on revocation or sandbox exit.
+
+Because preview URLs serve untrusted sandbox content, the preview gateway runs on loopback on a single machine or behind an operator-managed HTTPS reverse proxy on a dedicated wildcard domain (for example `*.preview.example.com`)—never on the same root domain or origin as the access broker's operator interface or the dispatcher. Revoking an operator, a device, or a preview tunnel stops forwarding and invalidates active preview browser sessions within one minute.

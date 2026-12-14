@@ -32,9 +32,9 @@ export function hostedExtension(config, token, CustomEditor, { mcpClient, mcpToo
       api: 'openai-completions',
       apiKey: 'unused-local-bridge-placeholder',
       models: [{
-        id: config.modelId, name: config.modelId, input: ['text'], reasoning: false,
+        id: config.modelId, name: config.modelId, input: ['text', 'image'], reasoning: true,
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-        contextWindow: 32768, maxTokens: 4096,
+        contextWindow: 1000000, maxTokens: 65536,
       }],
     });
 

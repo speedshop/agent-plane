@@ -149,7 +149,7 @@ class StandInsController < ActionController::API
 
   def authenticate_stand_in_token(candidate)
     stand_in = StandIn.authenticate(candidate)
-    unless stand_in && stand_in.compartment == @settings.compartment
+    unless stand_in && @settings.authorized_compartment?(stand_in.compartment)
       response.headers["WWW-Authenticate"] = "Bearer"
       refuse("unauthorized", 401)
       return false

@@ -6,7 +6,7 @@ agent-plane supports two primary deployment topologies—a single-machine instal
 
 An operator on an Apple Silicon Mac or a Linux (`x86_64` or `aarch64`) workstation downloads the `ap` release archive from GitHub Releases, places `ap` on `PATH`, and runs `ap init`. Intel Macs and Windows are out of scope as appliance hosts, though clients may run on any OS.
 
-`ap init` downloads and verifies the pinned sandbox runtime and agent-plane release bundle, generates the operator's Ed25519 keypair in `$HOME/.agent-plane-appliance`, initializes a starter template catalog with a default project rule for public GitHub repositories, and registers `ap daemon` (with `launchd` on macOS or `systemd --user` on Linux) to supervise the local dispatcher, access broker, provisioner, model gateway, MCP gateway, and local compute surface without requiring Nomad, Kubernetes, or Docker Desktop.
+`ap init` downloads and verifies the pinned sandbox runtime and agent-plane release bundle, generates the operator's Ed25519 keypair in `$HOME/.agent-plane-appliance`, initializes a starter template catalog with a default project rule for public GitHub repositories, and registers `ap daemon` (with `launchd` on macOS or `systemd --user` on Linux) to supervise the local dispatcher, access broker, provisioner, model gateway, MCP gateway, and local compute surface without requiring Nomad, Kubernetes, or Docker Desktop. When preview tunnels are enabled, `ap daemon` also supervises the local preview gateway on loopback.
 
 `ap status` reports the health and version of every control-plane service and enrolled compute surface.
 
@@ -22,7 +22,7 @@ An operator adds a scoped capability credential by piping it on stdin with its c
 
 An operator with an existing Nomad cluster runs `ap install --nomad <nomad-config.json>` using a temporary operator ACL token.
 
-`ap` deploys the dispatcher, access broker, provisioner, model gateway, and MCP gateway into the `services` namespace with rolling-upgrade checks (`max_parallel = 1`, health checks, `auto_revert`).
+`ap` deploys the dispatcher, access broker, provisioner, model gateway, and MCP gateway into the `services` namespace with rolling-upgrade checks (`max_parallel = 1`, health checks, `auto_revert`). When preview tunnels are enabled, `ap` also deploys the preview gateway into the `services` namespace behind the operator's HTTPS reverse proxy on a dedicated wildcard preview domain separate from the access broker's operator interface and the dispatcher.
 
 `ap` configures the access broker with a separate least-privilege Nomad ACL token restricted solely to dispatching and managing allocations in the `sandboxes` namespace, and never stores the operator's Nomad management credentials inside any workload.
 

@@ -500,7 +500,7 @@ async fn run(
     };
     let control = UnixListener::bind(socket("control"))?;
     let tools = if let Some(token) = &identity.tool_token {
-        let workspace = demand::Workspace::new(grant, &identity)?;
+        let workspace = demand::Workspace::new(grant, &identity, config.broker_url.as_deref())?;
         fs::write(settings.join("session.token"), token)?;
         Some(relay::tools(
             &socket("sandbox"),

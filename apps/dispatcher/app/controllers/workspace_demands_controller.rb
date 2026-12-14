@@ -25,10 +25,24 @@ class WorkspaceDemandsController < ActionController::API
     return render_error("invalid_request", 400) unless empty_json_body?
 
     configuration = Rails.application.config.x.dispatcher
-    bindings = configuration.launch_bindings.except("aud").merge("broker_id" => configuration.broker_id,
-      "owner" => DispatcherConfiguration::OPERATOR_OWNER)
     harness_id = request.path_parameters.fetch(:id)
-    placement = HostedPlacement.find_by(bindings.merge("harness_id" => harness_id))
+    if configuration.catalog
+      placement = HostedPlacement.find_by(
+        broker_id: configuration.broker_id,
+        owner: DispatcherConfiguration::OPERATOR_OWNER,
+        harness_id: harness_id
+      )
+      if placement && configuration.catalog.accepted_revisions.include?(placement.policy_revision)
+        bindings = placement.slice(*HostedPlacement::SCOPE_FIELDS)
+      else
+        placement = nil
+        bindings = nil
+      end
+    else
+      bindings = configuration.launch_bindings.except("aud").merge("broker_id" => configuration.broker_id,
+        "owner" => DispatcherConfiguration::OPERATOR_OWNER)
+      placement = HostedPlacement.find_by(bindings.merge("harness_id" => harness_id))
+    end
     return render_error("launch_not_authorized", 403) unless placement&.workspace_demand_allowed?(bindings)
 
     result = BrokerClient.new(configuration).demand_workspace(harness_id, proof)

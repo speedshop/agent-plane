@@ -7,7 +7,7 @@ class InvocationBridge
   end
   CANCEL_GRACE_SECONDS = 0.5
   MAX_STDERR_BYTES = 4096
-  PANE_READY_TIMEOUT_SECONDS = 30.0
+  PANE_READY_TIMEOUT_SECONDS = 90.0
   PANE_READY_POLL_INTERVAL_SECONDS = 0.5
   STREAMED_EVENT_TYPES = %w[text_delta tool_call tool_result thread_title error].freeze
 
@@ -18,7 +18,12 @@ class InvocationBridge
     attr_writer :pane_ready_timeout_seconds, :pane_ready_poll_interval_seconds
 
     def pane_ready_timeout_seconds
-      @pane_ready_timeout_seconds || PANE_READY_TIMEOUT_SECONDS
+      return @pane_ready_timeout_seconds unless @pane_ready_timeout_seconds.nil?
+
+      env = ENV["DISPATCHER_PANE_READY_TIMEOUT_SECONDS"]
+      return env.to_f if env && !env.strip.empty? && env.to_f.positive?
+
+      PANE_READY_TIMEOUT_SECONDS
     end
 
     def pane_ready_poll_interval_seconds
@@ -379,7 +384,15 @@ class InvocationBridge
         return nil if cancelled?(entry)
 
         begin
-          return broker.pane_token(placement.harness_id)
+          token = broker.pane_token(placement.harness_id)
+          if placement.status == "starting"
+            with_db_connection do
+              HostedPlacement.where(id: placement.id, status: "starting")
+                .update_all(status: "running", updated_at: Time.current)
+              placement.reload
+            end
+          end
+          return token
         rescue HostedPlacement::Conflict => error
           raise unless error.status == "starting"
 
