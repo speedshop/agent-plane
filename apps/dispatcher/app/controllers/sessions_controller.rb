@@ -34,7 +34,7 @@ class SessionsController < OperatorController
   end
 
   def pane
-    return render_error("pane_unavailable", 503) unless configuration.pane_socket
+    return render_error("pane_unavailable", 503) unless configuration.pane_configured?
     return render_error("invalid_request", 400) unless request.media_type == "application/json" && request.query_string.empty?
 
     frame = PaneExchange.new(request.body)
@@ -42,7 +42,7 @@ class SessionsController < OperatorController
       return render_error("operation_conflict", 409)
     end
     token = broker.pane_token(@placement.harness_id)
-    render json: frame.call(configuration.pane_socket, token)
+    render json: frame.call(configuration.pane_socket, token, pane_url: configuration.pane_url)
   rescue PaneExchange::Invalid
     render_error("invalid_request", 400)
   rescue PaneExchange::Unavailable

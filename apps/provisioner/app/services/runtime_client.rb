@@ -14,6 +14,7 @@ class RuntimeClient
     http1_class: BoundedResponseHttp1, decompress_response_body: false
   }.freeze
   SANDBOX_OUTPUT_TRANSPORT = BOUNDED_TRANSPORT.merge(max_response_body_size: 4 * 1024 * 1024).freeze
+  PANE_TRANSPORT = BOUNDED_TRANSPORT.merge(max_response_body_size: 64 * 1024).freeze
   SANDBOX_STATUSES = %w[starting running suspended archived exited].freeze
 
   def initialize(configuration)
@@ -48,6 +49,30 @@ class RuntimeClient
 
   def suspend_harness(lease, harness_id:)
     request(:post, "#{HARNESSES_PATH}/#{harness_id}/suspend", harness_id, kind: :harness, pending: :suspend, json: {lease: lease})
+  end
+
+  def pane(harness_id, authorization:, body:)
+    headers = {
+      "Authorization" => authorization,
+      "Content-Type" => "application/json",
+      "Accept" => "application/json",
+      "Accept-Encoding" => "identity",
+      "Connection" => "close"
+    }
+    session = HTTPX.with(
+      transport: "unix", addresses: [@configuration.runtime_socket],
+      debug_level: 1, debug_redact: true, timeout: {connect_timeout: 2, total_request_timeout: 10},
+      headers: headers,
+      **PANE_TRANSPORT
+    )
+    upstream = session.post("#{HARNESSES_PATH}/#{harness_id}/pane", body: body)
+    return failure(:runtime_unavailable) if upstream.is_a?(HTTPX::ErrorResponse)
+
+    content_type = upstream.headers["content-type"].to_s.split(";", 2).first
+    Response.new(upstream.status, upstream.to_s, (content_type == "application/json") ? content_type : "text/plain")
+  ensure
+    upstream&.close
+    session&.close
   end
 
   def connect_preview(body, preview_id:)

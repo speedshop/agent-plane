@@ -1,0 +1,348 @@
+require "test_helper"
+require "base64"
+require "timeout"
+
+class PaneBridgeTest < ActionDispatch::IntegrationTest
+  include SandboxFixtures
+
+  self.use_transactional_tests = false
+
+  AUTH = {"Authorization" => "Bearer #{OPERATOR_TOKEN}"}.freeze
+  PANE_BRIDGE_BIN = File.expand_path("../../bin/ap-pane-bridge", __dir__).freeze
+  PANE_TOKEN = Base64.urlsafe_encode64(SecureRandom.random_bytes(64), padding: false)
+
+  setup do
+    [SessionEvent, SessionInvocation, SessionState, SessionUsage, TranscriptEntry, HostedPlacement, SandboxOperation].each(&:delete_all)
+  end
+
+  teardown do
+    InvocationBridge.wait_all(timeout: 5.0)
+    [SessionEvent, SessionInvocation, SessionState, SessionUsage, TranscriptEntry, HostedPlacement, SandboxOperation].each(&:delete_all)
+  end
+
+  test "validates DISPATCHER_PANE_URL and proxies session pane exchanges over HTTP" do
+    assert_raises(ArgumentError) do
+      configure("http://127.0.0.1:1", "DISPATCHER_PANE_URL" => "http://provisioner.example.com:4060")
+    end
+    assert_raises(ArgumentError) do
+      configure("http://127.0.0.1:1", "DISPATCHER_PANE_URL" => "https://provisioner.example.com:4060/v1")
+    end
+    assert_raises(ArgumentError) do
+      configure("http://127.0.0.1:1", "DISPATCHER_PANE_URL" => "https://user:pass@provisioner.example.com:4060")
+    end
+
+    configure("http://127.0.0.1:1", "DISPATCHER_PANE_URL" => "https://provisioner.internal:4060/")
+    assert_equal "https://provisioner.internal:4060", Rails.application.config.x.dispatcher.pane_url
+    assert Rails.application.config.x.dispatcher.pane_configured?
+
+    session_id = "a" * 32
+    harness_id = "b" * 32
+
+    with_broker do
+      with_pane_server(unix: false) do |pane_target, pane_requests, pane_replies|
+        broker_url = Rails.application.config.x.dispatcher.broker_uri.to_s.sub(%r{/v1/sandboxes\z}, "")
+        configure(broker_url, "DISPATCHER_PANE_URL" => pane_target)
+
+        create_running_session(
+          session_id: session_id,
+          harness_id: harness_id,
+          operation_id: "c" * 32,
+          harness: "pi",
+          interface: "rpc",
+          model_id: "openai/gpt-5.4"
+        )
+
+        reply 200, {"harness_id" => harness_id, "status" => "running", "pane_token" => PANE_TOKEN}
+        frame = {"offset" => 6, "data" => Base64.urlsafe_encode64("hi", padding: false), "closed" => false}
+        pane_replies << [200, frame]
+
+        post "/v1/sessions/#{session_id}/pane",
+          params: {harness_id: harness_id, input: Base64.urlsafe_encode64("ok", padding: false), offset: 4, eof: false},
+          headers: AUTH,
+          as: :json
+
+        assert_response :ok
+        assert_equal frame, response.parsed_body
+
+        req = pane_requests.pop(true)
+        assert_equal "POST", req[:method]
+        assert_equal "/v1/harnesses/#{harness_id}/pane", req[:path]
+        assert_equal "Bearer #{PANE_TOKEN}", req[:headers]["authorization"]
+        assert_equal({"input" => Base64.urlsafe_encode64("ok", padding: false), "offset" => 4, "eof" => false}, JSON.parse(req[:body]))
+      end
+    end
+  end
+
+  test "delivers prompts end-to-end via ap-pane-bridge and ap-adapter.mjs over DISPATCHER_PANE_URL for pi, claude, codex, and agy" do
+    specs = [
+      {
+        harness: "pi",
+        interface: "rpc",
+        model: "openai/gpt-5.4",
+        expected_eof: false,
+        expected_input: ->(prompt) { "#{JSON.generate(type: "prompt", message: prompt)}\n" },
+        chunks: [
+          "#{JSON.generate(type: "agent_start")}\n",
+          "#{JSON.generate(type: "message_update", assistantMessageEvent: {type: "text_delta", delta: "Hello from pi!"})}\n",
+          "#{JSON.generate(type: "agent_end", usage: {input_tokens: 10, output_tokens: 5})}\n"
+        ],
+        close_on_last: false
+      },
+      {
+        harness: "claude",
+        interface: "stream-json",
+        model: "anthropic/claude-opus-4-6",
+        expected_eof: false,
+        expected_input: ->(prompt) { "#{JSON.generate(type: "user", message: {role: "user", content: prompt})}\n" },
+        chunks: [
+          "#{JSON.generate(type: "system", subtype: "init")}\n",
+          "#{JSON.generate(type: "stream_event", event: {type: "content_block_delta", delta: {type: "text_delta", text: "Hello from claude!"}})}\n",
+          "#{JSON.generate(type: "result", is_error: false, usage: {input_tokens: 20, output_tokens: 8})}\n"
+        ],
+        close_on_last: false
+      },
+      {
+        harness: "codex",
+        interface: "stream-json",
+        model: "openai/gpt-5.4",
+        expected_eof: true,
+        expected_input: ->(prompt) { "#{prompt}\n" },
+        chunks: [
+          "#{JSON.generate(type: "turn.started")}\n",
+          "#{JSON.generate(type: "item.delta", item_id: "m1", delta: "Hello from codex!")}\n",
+          "#{JSON.generate(type: "turn.completed", usage: {input_tokens: 30, output_tokens: 12})}\n"
+        ],
+        close_on_last: true
+      },
+      {
+        harness: "agy",
+        interface: "rpc",
+        model: "google/gemini-3-pro",
+        expected_eof: false,
+        expected_input: ->(prompt) { "#{JSON.generate(type: "user", message: {role: "user", content: prompt})}\n" },
+        chunks: [
+          "#{JSON.generate(type: "turn_start")}\n",
+          "#{JSON.generate(type: "text_delta", text: "Hello from agy!")}\n",
+          "#{JSON.generate(type: "invocation_complete", usage: {input_tokens: 15, output_tokens: 6})}\n"
+        ],
+        close_on_last: false
+      }
+    ]
+
+    with_broker do
+      with_pane_server(unix: false) do |pane_url, pane_requests, pane_replies|
+        broker_url = Rails.application.config.x.dispatcher.broker_uri.to_s.sub(%r{/v1/sandboxes\z}, "")
+        configure(
+          broker_url,
+          "DISPATCHER_PANE_URL" => pane_url,
+          "DISPATCHER_HARNESS_BRIDGE_CMD" => PANE_BRIDGE_BIN
+        )
+
+        specs.each_with_index do |spec, idx|
+          session_id = "%032x" % (idx + 500)
+          harness_id = "%032x" % (idx + 600)
+          operation_id = "%032x" % (idx + 700)
+          create_running_session(
+            session_id: session_id,
+            harness_id: harness_id,
+            operation_id: operation_id,
+            harness: spec[:harness],
+            interface: spec[:interface],
+            model_id: spec[:model]
+          )
+
+          # Broker reply for InvocationBridge's pane_token lookup
+          reply 200, {"harness_id" => harness_id, "status" => "running", "pane_token" => PANE_TOKEN}
+
+          # Initial write ack (empty pre-write frame), then streaming chunks with advancing offsets
+          offset = 0
+          pane_replies << [200, {"offset" => 0, "data" => "", "closed" => false}]
+          spec[:chunks].each_with_index do |chunk, chunk_idx|
+            offset += chunk.bytesize
+            closed = spec[:close_on_last] && chunk_idx == spec[:chunks].size - 1
+            pane_replies << [200, {"offset" => offset, "data" => Base64.urlsafe_encode64(chunk, padding: false), "closed" => closed}]
+          end
+
+          prompt = "Live prompt for #{spec[:harness]}"
+          post "/v1/sessions/#{session_id}/invocations",
+            params: {prompt: prompt, model: spec[:model]},
+            headers: AUTH,
+            as: :json
+          assert_response :created
+
+          wait_until(timeout: 10.0) do
+            get "/v1/sessions/#{session_id}/state", headers: AUTH
+            response.parsed_body.dig("current", "state") == "finished"
+          end
+
+          # Verify first pane request delivered formatted prompt with bearer token
+          requests = []
+          requests << pane_requests.pop(true) until pane_requests.empty?
+          assert_equal spec[:chunks].size + 1, requests.size
+
+          first = requests.first
+          assert_equal "/v1/harnesses/#{harness_id}/pane", first[:path]
+          assert_equal "Bearer #{PANE_TOKEN}", first[:headers]["authorization"]
+          first_body = JSON.parse(first[:body])
+          assert_nil first_body["offset"]
+          assert_equal spec[:expected_eof], first_body["eof"]
+          assert_equal spec[:expected_input].call(prompt), Base64.urlsafe_decode64(first_body["input"])
+
+          # Verify subsequent polls advanced offsets cleanly
+          expected_offset = 0
+          requests[1..].each_with_index do |poll, poll_idx|
+            poll_body = JSON.parse(poll[:body])
+            assert_equal expected_offset, poll_body["offset"]
+            assert_equal "", poll_body["input"]
+            assert_equal false, poll_body["eof"]
+            expected_offset += spec[:chunks][poll_idx].bytesize
+          end
+
+          # Verify transcript captured the streamed reply
+          get "/v1/sessions/#{session_id}/transcript", headers: AUTH
+          assert_response :ok
+          entries = response.parsed_body["entries"]
+          assert_equal %w[user_prompt assistant_message], entries.map { |e| e["kind"] }
+          assert_equal "Hello from #{spec[:harness]}!", entries[1].dig("payload", "text")
+        end
+      end
+    end
+  end
+
+  test "delivers prompts over DISPATCHER_PANE_SOCKET and records failure when pane returns 410" do
+    with_broker do
+      with_pane_server(unix: true) do |pane_socket, pane_requests, pane_replies|
+        broker_url = Rails.application.config.x.dispatcher.broker_uri.to_s.sub(%r{/v1/sandboxes\z}, "")
+        configure(
+          broker_url,
+          "DISPATCHER_PANE_SOCKET" => pane_socket,
+          "DISPATCHER_HARNESS_BRIDGE_CMD" => PANE_BRIDGE_BIN
+        )
+
+        # Success over Unix socket
+        session_id = "1" * 32
+        harness_id = "2" * 32
+        create_running_session(
+          session_id: session_id,
+          harness_id: harness_id,
+          operation_id: "3" * 32,
+          harness: "pi",
+          interface: "rpc",
+          model_id: "openai/gpt-5.4"
+        )
+        reply 200, {"harness_id" => harness_id, "status" => "running", "pane_token" => PANE_TOKEN}
+        out = "#{JSON.generate(type: "message_update", assistantMessageEvent: {type: "text_delta", delta: "Unix ok"})}\n#{JSON.generate(type: "agent_end")}\n"
+        pane_replies << [200, {"offset" => out.bytesize, "data" => Base64.urlsafe_encode64(out, padding: false), "closed" => false}]
+
+        post "/v1/sessions/#{session_id}/invocations",
+          params: {prompt: "Over unix socket"},
+          headers: AUTH,
+          as: :json
+        assert_response :created
+
+        wait_until(timeout: 10.0) do
+          get "/v1/sessions/#{session_id}/state", headers: AUTH
+          response.parsed_body.dig("current", "state") == "finished"
+        end
+        assert_equal 1, pane_requests.size
+        pane_requests.pop(true)
+
+        # Failure when pane returns 410 Gone
+        fail_session_id = "4" * 32
+        fail_harness_id = "5" * 32
+        create_running_session(
+          session_id: fail_session_id,
+          harness_id: fail_harness_id,
+          operation_id: "6" * 32,
+          harness: "pi",
+          interface: "rpc",
+          model_id: "openai/gpt-5.4"
+        )
+        reply 200, {"harness_id" => fail_harness_id, "status" => "running", "pane_token" => PANE_TOKEN}
+        pane_replies << [410, {"error" => "gone"}]
+
+        post "/v1/sessions/#{fail_session_id}/invocations",
+          params: {prompt: "Expect failure"},
+          headers: AUTH,
+          as: :json
+        assert_response :created
+
+        wait_until(timeout: 10.0) do
+          get "/v1/sessions/#{fail_session_id}/state", headers: AUTH
+          response.parsed_body.dig("current", "state") == "failed"
+        end
+      end
+    end
+  end
+
+  private
+
+  def create_running_session(session_id:, harness_id:, operation_id:, harness:, interface:, model_id:)
+    HostedPlacement.create!(
+      owner: "operator",
+      broker_id: "test-broker",
+      operation_id: operation_id,
+      launch_digest: "0" * 64,
+      project: "test-project",
+      compartment: "test-compartment",
+      policy_revision: "test-revision",
+      repository: "owner/repo",
+      session_id: session_id,
+      harness: harness,
+      interface: interface,
+      model_id: model_id,
+      harness_id: harness_id,
+      status: "running"
+    )
+  end
+
+  def with_pane_server(unix:)
+    Dir.mktmpdir("ap-pane-", "/tmp") do |dir|
+      path = File.join(dir, "pane.sock")
+      server = unix ? UNIXServer.new(path) : TCPServer.new("127.0.0.1", 0)
+      target = unix ? path : "http://127.0.0.1:#{server.addr[1]}"
+      requests = Queue.new
+      replies = Queue.new
+      thread = Thread.new do
+        loop do
+          client = server.accept
+          begin
+            method, req_path = client.gets.split(" ", 3)
+            headers = {}
+            while (line = client.gets) && line != "\r\n"
+              key, value = line.split(":", 2)
+              headers[key.downcase] = value.strip
+            end
+            body = client.read(headers.fetch("content-length", 0).to_i)
+            requests << {method: method, path: req_path, headers: headers, body: body}
+            status, payload = replies.pop
+            encoded = payload.is_a?(String) ? payload : JSON.generate(payload)
+            client.write("HTTP/1.1 #{status} Test\r\nContent-Type: application/json\r\nContent-Length: #{encoded.bytesize}\r\nConnection: close\r\n\r\n#{encoded}")
+          ensure
+            client.close
+          end
+        end
+      rescue IOError, Errno::EBADF
+        raise unless server.closed?
+      end
+      yield target, requests, replies
+    ensure
+      thread&.kill
+      thread&.join
+      server&.close
+    end
+  end
+
+  def wait_until(timeout: 5.0)
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
+    loop do
+      ActiveRecord::Base.connection.clear_query_cache
+      return if yield
+      if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+        raise "Timed out waiting for condition after #{timeout}s (last status=#{response&.status}, body=#{response&.body.inspect})"
+      end
+
+      sleep 0.05
+    end
+  end
+end

@@ -1,0 +1,17 @@
+{
+  "name": "agent-plane-harness-adapter",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-dependency harness adapter protocol normalizer and template config layout materializer for Pi, Claude Code, Codex, and agy.",
+  "exports": {
+    ".": "./index.mjs",
+    "./config-layout": "./config_layout.mjs"
+  },
+  "bin": {
+    "ap-adapter": "./bin/ap-adapter.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/adapter.integration.test.mjs"
+  }
+}

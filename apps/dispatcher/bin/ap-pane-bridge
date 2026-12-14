@@ -1,0 +1,298 @@
+#!/usr/bin/env node
+'use strict';
+
+const http = require('node:http');
+const https = require('node:https');
+const { StringDecoder } = require('node:string_decoder');
+
+const MAX_INPUT_CHUNK_BYTES = 32 * 1024;
+const REQUEST_TIMEOUT_MS = 10_000;
+
+let activeRequest = null;
+let aborted = false;
+
+function handleSignal(signal) {
+  aborted = true;
+  if (activeRequest) {
+    activeRequest.destroy(new Error(`Terminated by ${signal}`));
+  }
+  process.exit(signal === 'SIGINT' ? 130 : 143);
+}
+
+process.on('SIGTERM', () => handleSignal('SIGTERM'));
+process.on('SIGINT', () => handleSignal('SIGINT'));
+
+async function readStdin() {
+  const chunks = [];
+  for await (const chunk of process.stdin) {
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+function formatPrompt(harness, iface, prompt) {
+  switch (harness) {
+    case 'pi':
+      return {
+        input: `${JSON.stringify({ type: 'prompt', message: prompt })}\n`,
+        eof: false,
+      };
+    case 'claude':
+      return {
+        input: `${JSON.stringify({ type: 'user', message: { role: 'user', content: prompt } })}\n`,
+        eof: false,
+      };
+    case 'codex':
+      return {
+        input: `${prompt}\n`,
+        eof: true,
+      };
+    case 'agy':
+      if (iface === 'rpc') {
+        return {
+          input: `${JSON.stringify({ type: 'user', message: { role: 'user', content: prompt } })}\n`,
+          eof: false,
+        };
+      }
+      return {
+        input: `${prompt}\n`,
+        eof: true,
+      };
+    default:
+      return {
+        input: `${prompt}\n`,
+        eof: true,
+      };
+  }
+}
+
+function isTurnComplete(harness, event) {
+  if (!event || typeof event !== 'object' || Array.isArray(event)) {
+    return false;
+  }
+  const type = event.type;
+  if (typeof type !== 'string') {
+    return false;
+  }
+  switch (harness) {
+    case 'pi':
+      return type === 'agent_end' || type === 'invocation_complete';
+    case 'claude':
+      return type === 'result';
+    case 'codex':
+      return type === 'turn.completed' || type === 'turn.failed';
+    case 'agy':
+      return (
+        type === 'invocation_complete' ||
+        type === 'turn_complete' ||
+        type === 'done' ||
+        type === 'turn.completed' ||
+        type === 'turn.failed'
+      );
+    default:
+      return type === 'invocation_complete' || type === 'result' || type === 'agent_end' || type === 'turn.completed';
+  }
+}
+
+function exchangePane({ harnessId, token, paneSocket, paneUrl, offset, inputChunk, eof }) {
+  return new Promise((resolve, reject) => {
+    const path = `/v1/harnesses/${harnessId}/pane`;
+    const body = JSON.stringify({
+      offset,
+      input: inputChunk.toString('base64url'),
+      eof,
+    });
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      'Accept-Encoding': 'identity',
+      'Content-Length': Buffer.byteLength(body),
+      Connection: 'close',
+    };
+
+    let transport;
+    let options;
+    if (paneSocket) {
+      transport = http;
+      options = {
+        socketPath: paneSocket,
+        path,
+        method: 'POST',
+        headers,
+      };
+    } else {
+      const target = new URL(path, paneUrl);
+      transport = target.protocol === 'https:' ? https : http;
+      options = {
+        protocol: target.protocol,
+        hostname: target.hostname,
+        port: target.port || (target.protocol === 'https:' ? 443 : 80),
+        path: `${target.pathname}${target.search}`,
+        method: 'POST',
+        headers,
+      };
+    }
+
+    const req = transport.request(options, res => {
+      const chunks = [];
+      res.on('data', chunk => chunks.push(chunk));
+      res.on('end', () => {
+        activeRequest = null;
+        const raw = Buffer.concat(chunks).toString('utf8');
+        if (res.statusCode !== 200) {
+          reject(new Error(`Pane exchange failed with HTTP ${res.statusCode}${raw ? `: ${raw.slice(0, 200)}` : ''}`));
+          return;
+        }
+        let frame;
+        try {
+          frame = JSON.parse(raw);
+        } catch (error) {
+          reject(new Error(`Invalid JSON from pane endpoint: ${error.message}`));
+          return;
+        }
+        if (
+          !frame ||
+          typeof frame !== 'object' ||
+          typeof frame.offset !== 'number' ||
+          typeof frame.data !== 'string' ||
+          typeof frame.closed !== 'boolean'
+        ) {
+          reject(new Error('Invalid pane frame structure'));
+          return;
+        }
+        resolve(frame);
+      });
+    });
+
+    activeRequest = req;
+    req.setTimeout(REQUEST_TIMEOUT_MS, () => {
+      req.destroy(new Error('Pane exchange request timed out'));
+    });
+    req.on('error', error => {
+      activeRequest = null;
+      reject(error);
+    });
+    req.end(body);
+  });
+}
+
+async function writeStdout(text) {
+  if (!text) return;
+  const ok = process.stdout.write(text);
+  if (!ok) {
+    await new Promise(resolve => process.stdout.once('drain', resolve));
+  }
+}
+
+async function main() {
+  const rawStdin = (await readStdin()).trim();
+  if (!rawStdin) {
+    throw new Error('Missing JSON prompt input on stdin');
+  }
+  const payload = JSON.parse(rawStdin);
+  const prompt = typeof payload.prompt === 'string' ? payload.prompt : '';
+  const harness = (process.env.AP_HARNESS || payload.harness || '').trim();
+  const iface = (process.env.AP_INTERFACE || '').trim();
+  const harnessId = (process.env.AP_HARNESS_ID || '').trim();
+  const token = (process.env.AP_PANE_TOKEN || '').trim();
+  const paneSocket = (process.env.AP_PANE_SOCKET || '').trim();
+  const paneUrl = (process.env.AP_PANE_URL || '').trim();
+
+  if (!harnessId) {
+    throw new Error('AP_HARNESS_ID is required');
+  }
+  if (!token) {
+    throw new Error('AP_PANE_TOKEN is required');
+  }
+  if (!paneSocket && !paneUrl) {
+    throw new Error('AP_PANE_SOCKET or AP_PANE_URL is required');
+  }
+
+  const { input, eof: sendEof } = formatPrompt(harness, iface, prompt);
+  const inputBytes = Buffer.from(input, 'utf8');
+  const chunks = [];
+  for (let i = 0; i < inputBytes.length; i += MAX_INPUT_CHUNK_BYTES) {
+    chunks.push(inputBytes.subarray(i, i + MAX_INPUT_CHUNK_BYTES));
+  }
+  if (chunks.length === 0) {
+    chunks.push(Buffer.alloc(0));
+  }
+
+  const decoder = new StringDecoder('utf8');
+  let lineBuffer = '';
+  let offset = null;
+  let closed = false;
+  let done = false;
+
+  async function processData(base64Data) {
+    if (!base64Data) return;
+    const bytes = Buffer.from(base64Data, 'base64url');
+    if (bytes.length === 0) return;
+
+    const text = decoder.write(bytes);
+    if (!text) return;
+
+    await writeStdout(text);
+    lineBuffer += text;
+
+    let newlineIndex = lineBuffer.indexOf('\n');
+    while (newlineIndex !== -1) {
+      const line = lineBuffer.slice(0, newlineIndex).trim();
+      lineBuffer = lineBuffer.slice(newlineIndex + 1);
+      if (line) {
+        try {
+          const parsed = JSON.parse(line);
+          if (isTurnComplete(harness, parsed)) {
+            done = true;
+          }
+        } catch {
+          // Non-JSON line will still be passed through to ap-adapter.mjs.
+        }
+      }
+      newlineIndex = lineBuffer.indexOf('\n');
+    }
+  }
+
+  for (let i = 0; i < chunks.length; i += 1) {
+    if (aborted) return;
+    const isLast = i === chunks.length - 1;
+    const frame = await exchangePane({
+      harnessId,
+      token,
+      paneSocket,
+      paneUrl,
+      offset,
+      inputChunk: chunks[i],
+      eof: isLast ? sendEof : false,
+    });
+    offset = frame.offset;
+    closed = frame.closed;
+    await processData(frame.data);
+  }
+
+  while (!done && !closed && !aborted) {
+    const frame = await exchangePane({
+      harnessId,
+      token,
+      paneSocket,
+      paneUrl,
+      offset,
+      inputChunk: Buffer.alloc(0),
+      eof: false,
+    });
+    offset = frame.offset;
+    closed = frame.closed;
+    await processData(frame.data);
+  }
+
+  const trailing = decoder.end();
+  if (trailing) {
+    await writeStdout(trailing);
+  }
+}
+
+main().catch(error => {
+  process.stderr.write(`ap-pane-bridge: ${error.message}\n`);
+  process.exit(1);
+});

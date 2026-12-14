@@ -8,7 +8,7 @@ class DispatcherConfiguration
   TOKEN = /\A[A-Za-z0-9._~+\/-]+={0,2}\z/
   REPOSITORY = /\A[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*\/[A-Za-z0-9_.-]{1,100}\z/
 
-  attr_reader :pane_socket, :broker_token, :broker_uri, :broker_socket, :operator_public_key, :catalog_path,
+  attr_reader :pane_socket, :pane_url, :broker_token, :broker_uri, :broker_socket, :operator_public_key, :catalog_path,
     :harness_bridge_cmd, :adapter_bin
 
   def initialize(env)
@@ -20,6 +20,9 @@ class DispatcherConfiguration
       @pane_socket = required(env, "DISPATCHER_PANE_SOCKET")
       raise ArgumentError, "Invalid pane socket" unless @pane_socket.start_with?("/") && @pane_socket != @broker_socket
       Socket.sockaddr_un(@pane_socket)
+    end
+    if (raw_pane_url = optional(env, "DISPATCHER_PANE_URL"))
+      @pane_url = parse_pane_url(raw_pane_url.strip)
     end
     @launch_bindings = {
       "aud" => required(env, "DISPATCHER_BROKER_ID"),
@@ -49,8 +52,7 @@ class DispatcherConfiguration
       end
     }
     @harness_bridge_cmd = optional(env, "DISPATCHER_HARNESS_BRIDGE_CMD")
-    @adapter_bin = optional(env, "DISPATCHER_ADAPTER_BIN") ||
-      File.expand_path("../../../harnesses/adapter/bin/ap-adapter.mjs", __dir__).freeze
+    @adapter_bin = optional(env, "DISPATCHER_ADAPTER_BIN") || default_adapter_bin
     freeze
   end
 
@@ -81,6 +83,8 @@ class DispatcherConfiguration
   end
 
   def broker_id = launch_bindings.fetch("aud")
+
+  def pane_configured? = !@pane_socket.nil? || !@pane_url.nil?
 
   def authenticate(authorization)
     candidate = /\ABearer (\S+)\z/i.match(authorization.to_s)&.[](1)
@@ -127,6 +131,25 @@ class DispatcherConfiguration
       uri.path = "/v1/sandboxes"
       @broker_uri = uri.freeze
     end
+  end
+
+  def parse_pane_url(url)
+    uri = URI.parse(url)
+    secure = uri.is_a?(URI::HTTPS) || (uri.is_a?(URI::HTTP) && %w[127.0.0.1 ::1].include?(uri.hostname))
+    unless secure && uri.host.present? && ["", "/"].include?(uri.path) && !uri.userinfo && !uri.query && !uri.fragment
+      raise ArgumentError, "DISPATCHER_PANE_URL must be an HTTPS or loopback HTTP origin"
+    end
+    uri.path = ""
+    uri.to_s.freeze
+  rescue URI::InvalidURIError
+    raise ArgumentError, "DISPATCHER_PANE_URL must be an HTTPS or loopback HTTP origin"
+  end
+
+  def default_adapter_bin
+    repo_adapter = File.expand_path("../../../harnesses/adapter/bin/ap-adapter.mjs", __dir__)
+    return repo_adapter.freeze if File.exist?(repo_adapter)
+
+    File.expand_path("adapter/bin/ap-adapter.mjs", __dir__).freeze
   end
 
   def read_operator_key(path)

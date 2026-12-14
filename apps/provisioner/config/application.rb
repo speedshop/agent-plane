@@ -13,7 +13,7 @@ module Provisioner
     config.consider_all_requests_local = false
     config.active_record.dump_schema_after_migration = false
     config.action_controller.wrap_parameters_by_default = false
-    config.filter_parameters += %i[authorization lease command response_body]
+    config.filter_parameters += %i[authorization lease command response_body input data]
     config.log_level = :warn
     config.logger = ActiveSupport::Logger.new($stdout) if Rails.env.production?
   end

@@ -8,6 +8,7 @@ Rails.application.routes.draw do
     post "sandboxes/:id/cancel", to: "sandboxes#cancel", constraints: {id: /[0-9a-f]{32}/}
     resources :sandboxes, only: %i[create show], constraints: {id: /[0-9a-f]{32}/}
     post "harnesses/:id/suspend", to: "harnesses#suspend", constraints: {id: /[0-9a-f]{32}/}
+    post "harnesses/:id/pane", to: "harnesses#pane", constraints: {id: /[0-9a-f]{32}/}
     resources :harnesses, only: %i[create show], constraints: {id: /[0-9a-f]{32}/}
     post "previews", to: "previews#create"
   end

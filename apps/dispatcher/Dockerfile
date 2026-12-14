@@ -8,7 +8,8 @@ RUN bundle install && rm -rf /usr/local/bundle/cache
 
 FROM ${RUBY_IMAGE}
 WORKDIR /app
-ENV RAILS_ENV=production BUNDLE_FROZEN=true BUNDLE_WITHOUT=test DISPATCHER_DATA_DIR=/app/storage
+ENV RAILS_ENV=production BUNDLE_FROZEN=true BUNDLE_WITHOUT=test DISPATCHER_DATA_DIR=/app/storage DISPATCHER_ADAPTER_BIN=/app/lib/adapter/bin/ap-adapter.mjs
+RUN apt-get update && apt-get install --no-install-recommends -y nodejs && rm -rf /var/lib/apt/lists/*
 COPY --from=build /usr/local/bundle /usr/local/bundle
 COPY . .
 RUN groupadd --system --gid 10001 dispatcher && useradd --system --uid 10001 --gid dispatcher dispatcher && install -d -m 0700 -o dispatcher -g dispatcher /app/storage

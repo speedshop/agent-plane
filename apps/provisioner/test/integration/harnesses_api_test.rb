@@ -100,7 +100,7 @@ class HarnessesApiTest < ActionDispatch::IntegrationTest
     assert_response :forbidden
     get "#{PLACEMENT_PATH}.json", headers: broker_headers
     assert_response :not_found
-    %w[archive wake pane stream tools].each do |action|
+    %w[archive wake stream tools].each do |action|
       post "#{PLACEMENT_PATH}/#{action}", headers: broker_headers
       assert_response :not_found
     end
@@ -225,6 +225,65 @@ class HarnessesApiTest < ActionDispatch::IntegrationTest
       release << true
       assert_equal 200, first.value
     end
+  end
+
+  test "proxies pane exchanges with the per-harness bearer token and returns exact runtime status and body" do
+    pane_token = Base64.urlsafe_encode64(SecureRandom.random_bytes(64), padding: false)
+    pane_headers = {"Authorization" => "Bearer #{pane_token}", "Content-Type" => "application/json"}
+    payload = JSON.generate(offset: 0, input: Base64.urlsafe_encode64("hello\n", padding: false), eof: false)
+    frame = {"offset" => 6, "data" => Base64.urlsafe_encode64("world\n", padding: false), "closed" => false}
+
+    serve(
+      [200, frame],
+      [401, {error: "unauthorized"}],
+      [409, {error: "conflict"}],
+      [410, {error: "gone"}]
+    )
+
+    post "#{PLACEMENT_PATH}/pane", params: payload, headers: pane_headers
+    assert_response :ok
+    assert_equal "no-store", response.headers["Cache-Control"]
+    assert_equal frame, response.parsed_body
+    assert_equal ["POST #{PLACEMENT_PATH}/pane HTTP/1.1", "Bearer #{pane_token}", payload], received_request
+
+    [401, 409, 410].each do |expected_status|
+      post "#{PLACEMENT_PATH}/pane", params: payload, headers: pane_headers
+      assert_response expected_status
+      assert_equal ["POST #{PLACEMENT_PATH}/pane HTTP/1.1", "Bearer #{pane_token}", payload], received_request
+    end
+  end
+
+  test "rejects malformed or unauthorized pane requests before reaching runtime" do
+    pane_token = Base64.urlsafe_encode64(SecureRandom.random_bytes(64), padding: false)
+    pane_headers = {"Authorization" => "Bearer #{pane_token}", "Content-Type" => "application/json"}
+    valid_body = JSON.generate(offset: nil, input: "", eof: false)
+
+    post "#{PLACEMENT_PATH}/pane", params: valid_body, headers: {"Content-Type" => "application/json"}
+    assert_response :unauthorized
+    assert_equal "Bearer", response.headers["WWW-Authenticate"]
+
+    post "#{PLACEMENT_PATH}/pane", params: valid_body, headers: broker_headers
+    assert_response :unauthorized
+
+    post "#{PLACEMENT_PATH}/pane", params: valid_body, headers: {"Authorization" => "Bearer #{pane_token}"}
+    assert_response :unsupported_media_type
+
+    [
+      "{malformed",
+      JSON.generate(input: "", eof: false, extra: 1),
+      JSON.generate(offset: -1, input: "", eof: false),
+      JSON.generate(offset: 0, input: "not-base64==", eof: false),
+      JSON.generate(offset: 0, input: "", eof: "yes"),
+      "x" * 65_537
+    ].each do |bad_body|
+      post "#{PLACEMENT_PATH}/pane", params: bad_body, headers: pane_headers
+      assert_response :bad_request
+    end
+
+    post "#{PATH}/not-a-hex-id/pane", params: valid_body, headers: pane_headers
+    assert_response :not_found
+
+    assert_equal :wait_readable, @server.accept_nonblock(exception: false)
   end
 
   private

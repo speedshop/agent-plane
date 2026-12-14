@@ -26,12 +26,20 @@ class PaneExchange
     raise Invalid
   end
 
-  def call(socket, token)
-    session = HTTPX.with(transport: "unix", addresses: [socket], debug_redact: true,
+  def call(socket, token, pane_url: nil)
+    transport, endpoint =
+      if socket
+        [{transport: "unix", addresses: [socket]}, "http://localhost/v1/harnesses/#{harness_id}/pane"]
+      elsif pane_url
+        [{ssl: {alpn_protocols: ["http/1.1"]}}, "#{pane_url.to_s.chomp("/")}/v1/harnesses/#{harness_id}/pane"]
+      else
+        raise Unavailable
+      end
+    session = HTTPX.with(**transport, debug_redact: true,
       timeout: {connect_timeout: 2, total_request_timeout: 7},
       max_response_body_size: LIMIT, http1_class: BoundedHttp1, decompress_response_body: false,
       headers: {"Authorization" => "Bearer #{token}", "Accept-Encoding" => "identity", "Connection" => "close"})
-    response = session.post("http://localhost/v1/harnesses/#{harness_id}/pane", json: @request)
+    response = session.post(endpoint, json: @request)
     raise Unavailable if response.is_a?(HTTPX::ErrorResponse)
     raise HostedPlacement::Conflict if [409, 410].include?(response.status)
     raise Unavailable unless response.status == 200
@@ -42,7 +50,7 @@ class PaneExchange
     count = Base64.urlsafe_decode64(data).bytesize
     raise Unavailable if count > 32768 || offset < count || (@offset && offset - count != @offset)
     frame
-  rescue HTTPX::Error, SystemCallError, IOError, JSON::ParserError
+  rescue HTTPX::Error, SocketError, SystemCallError, IOError, OpenSSL::SSL::SSLError, JSON::ParserError
     raise Unavailable
   ensure
     response&.close

@@ -1,7 +1,10 @@
 require "json"
 
 class InvocationBridge
-  DEFAULT_ADAPTER_BIN = File.expand_path("../../../../harnesses/adapter/bin/ap-adapter.mjs", __dir__).freeze
+  DEFAULT_ADAPTER_BIN = begin
+    repo_adapter = File.expand_path("../../../../harnesses/adapter/bin/ap-adapter.mjs", __dir__)
+    File.exist?(repo_adapter) ? repo_adapter.freeze : File.expand_path("../../lib/adapter/bin/ap-adapter.mjs", __dir__).freeze
+  end
   CANCEL_GRACE_SECONDS = 0.5
   MAX_STDERR_BYTES = 4096
   STREAMED_EVENT_TYPES = %w[text_delta tool_call tool_result thread_title error].freeze
@@ -72,6 +75,7 @@ class InvocationBridge
           invocation: invocation,
           bridge_cmd: cmd,
           adapter_bin: adapter,
+          configuration: configuration,
           entry: entry
         )
       ensure
@@ -122,17 +126,27 @@ class InvocationBridge
 
     private
 
-    def run_invocation(placement:, invocation:, bridge_cmd:, adapter_bin:, entry:)
+    def run_invocation(placement:, invocation:, bridge_cmd:, adapter_bin:, configuration:, entry:)
       return if cancelled?(entry)
+
+      pane_token = nil
+      if configuration&.pane_configured? && placement.harness_id.present?
+        pane_token = BrokerClient.new(configuration).pane_token(placement.harness_id)
+      end
 
       env = {
         "AP_HARNESS" => placement.harness.to_s,
+        "AP_HARNESS_ID" => placement.harness_id.to_s,
+        "AP_INTERFACE" => placement.interface.to_s,
         "AP_SESSION_ID" => placement.session_id.to_s,
         "AP_INVOCATION_ID" => invocation.invocation_id.to_s,
         "AP_MODEL" => invocation.model.to_s,
         "AP_THINKING_LEVEL" => invocation.thinking_level.to_s,
         "AP_REPOSITORY" => placement.repository.to_s
       }
+      env["AP_PANE_TOKEN"] = pane_token.to_s if pane_token
+      env["AP_PANE_URL"] = configuration.pane_url.to_s if configuration&.pane_url
+      env["AP_PANE_SOCKET"] = configuration.pane_socket.to_s if configuration&.pane_socket
 
       stdin_json = JSON.generate(
         prompt: invocation.prompt,
