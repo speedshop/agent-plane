@@ -92,7 +92,10 @@ impl Grant {
         ensure!(
             matches!(
                 (grant.harness.as_str(), grant.interface.as_str()),
-                ("pi", "tui" | "rpc") | ("claude", "tui" | "stream-json")
+                ("pi", "tui" | "rpc")
+                    | ("claude", "tui" | "stream-json")
+                    | ("codex", "tui" | "rpc" | "stream-json")
+                    | ("agy", "tui" | "rpc" | "stream-json")
             ) && (1..=200).contains(&grant.model_id.len())
                 && grant.model_id.bytes().all(|b| b.is_ascii_graphic())
                 && grant.cpus == 1
@@ -423,10 +426,9 @@ async fn run(
     };
     let settings = home.join("config");
     fs::create_dir(&settings)?;
-    let model_url = if grant.harness == "pi" {
-        "http://127.0.0.1:18267/v1"
-    } else {
-        "http://127.0.0.1:18267"
+    let model_url = match grant.harness.as_str() {
+        "pi" | "codex" | "agy" => "http://127.0.0.1:18267/v1",
+        _ => "http://127.0.0.1:18267",
     };
     let session = serde_json::json!({"session_id":grant.uuid(),"sandbox":identity.tool_token.is_some(),"model_id":grant.model_id,"model_url":model_url});
     fs::write(settings.join("session.json"), serde_json::to_vec(&session)?)?;

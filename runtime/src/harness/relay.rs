@@ -320,10 +320,9 @@ fn listen(socket: &Path, path: &str, route: Route, limit: usize) -> Result<Liste
 }
 
 pub fn model(socket: &Path, job: &Path, grant: &Grant, token: String) -> Result<Listener> {
-    let suffix = if grant.harness == "pi" {
-        "chat/completions"
-    } else {
-        "messages"
+    let suffix = match grant.harness.as_str() {
+        "pi" | "codex" | "agy" => "chat/completions",
+        _ => "messages",
     };
     let route = Route {
         target: Target::Model {

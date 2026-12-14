@@ -33,6 +33,10 @@ pub(crate) struct Docker {
     daemon_id: String,
     pi: Option<String>,
     claude: Option<String>,
+    #[serde(default)]
+    codex: Option<String>,
+    #[serde(default)]
+    agy: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -95,6 +99,8 @@ impl Docker {
         let id = match harness {
             "pi" => &self.pi,
             "claude" => &self.claude,
+            "codex" => &self.codex,
+            "agy" => &self.agy,
             _ => bail!("unsupported harness"),
         };
         id.as_deref()
@@ -217,13 +223,19 @@ impl Docker {
         timeout(LIMIT, async {
             self.verify().await?;
             ensure!(
-                self.pi.is_some() || self.claude.is_some(),
+                self.pi.is_some()
+                    || self.claude.is_some()
+                    || self.codex.is_some()
+                    || self.agy.is_some(),
                 "no Docker harness images"
             );
-            for harness in ["pi", "claude"] {
-                if (harness == "pi" && self.pi.is_none())
-                    || (harness == "claude" && self.claude.is_none())
-                {
+            for (harness, image_id) in [
+                ("pi", &self.pi),
+                ("claude", &self.claude),
+                ("codex", &self.codex),
+                ("agy", &self.agy),
+            ] {
+                if image_id.is_none() {
                     continue;
                 }
                 let id = self.image(harness)?;

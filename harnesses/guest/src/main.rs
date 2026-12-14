@@ -158,6 +158,12 @@ fn main() -> Result<ExitCode> {
             "/usr/local/bin/python",
             &["-I", "-B", "/opt/agent-plane/launch.py"],
         ),
+        ("codex", "tui" | "rpc" | "stream-json") => {
+            (1000, "/usr/local/bin/node", &["/app/launch.mjs"])
+        }
+        ("agy", "tui" | "rpc" | "stream-json") => {
+            (1000, "/usr/local/bin/node", &["/app/launch.mjs"])
+        }
         _ => bail!("unsupported hosted harness interface"),
     };
     let mut command = Command::new(binary);
