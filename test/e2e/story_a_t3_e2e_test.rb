@@ -317,7 +317,7 @@ class StoryAT3E2ETest < Minitest::Test
   end
 
   def drive_t3_acp_session!(t3_bin, harness)
-    Open3.popen3("node", t3_bin, "--ap", "/bin/true", "--home", @tmpdir, "--harness", harness) do |stdin, stdout, stderr, wait_thr|
+    Open3.popen3("node", t3_bin, "--ap", "/bin/true", "--home", @tmpdir, "--harness", harness) do |stdin, stdout, stderr, wait_thread|
       rpc = lambda do |req|
         stdin.puts(JSON.generate({jsonrpc: "2.0"}.merge(req)))
         stdin.flush
@@ -449,7 +449,7 @@ class StoryAT3E2ETest < Minitest::Test
       assert_nil del_reply["error"], "session/delete failed (#{harness}): #{del_reply.inspect}"
 
       stdin.close
-      wait_thr.join(5)
+      wait_thread.join(5)
     end
   end
 
