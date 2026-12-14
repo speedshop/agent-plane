@@ -56,7 +56,10 @@ module SandboxFixtures
         loop do
           server.accept.tap do |socket|
             begin
-              method, target = socket.gets.split(" ", 3)
+              request_line = socket.gets
+              next unless request_line
+
+              method, target = request_line.split(" ", 3)
               headers = {}
               while (line = socket.gets) && line != "\r\n"
                 key, value = line.split(":", 2)

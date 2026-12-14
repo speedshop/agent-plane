@@ -123,7 +123,7 @@ async fn parses_services_yaml_renders_supervisord_conf_and_supervises_live_proce
         r#"
 services:
   bg-worker:
-    command: 'printf "%s:%s\n" "$WORKER_TAG" "$(pwd)" > ready.txt; exec sleep 60'
+    command: 'printf "%s:%s\n" "$WORKER_TAG" "$(pwd)" > ready.txt.tmp && mv ready.txt.tmp ready.txt; exec sleep 60'
     working_dir: apps/worker
     env:
       WORKER_TAG: "alpha-100%"

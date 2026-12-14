@@ -343,13 +343,8 @@ async fn run_script(
         script.display()
     );
 
-    let mut child = Command::new(&resolved)
-        .current_dir(&root)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0)
-        .spawn()
+    let mut child = spawn_script(&resolved, &root)
+        .await
         .with_context(|| format!("spawning {phase} script {}", resolved.display()))?;
 
     let pgid = child.id().map(|pid| pid as i32);
@@ -387,6 +382,32 @@ async fn run_script(
             let _ = child.kill().await;
             let _ = child.wait().await;
             bail!("{phase} script timed out after {:?}", timeout);
+        }
+    }
+}
+
+async fn spawn_script(resolved: &Path, root: &Path) -> std::io::Result<tokio::process::Child> {
+    // On Linux, a concurrent fork() in another thread can briefly inherit a
+    // freshly written script's writable FD before execve closes O_CLOEXEC FDs,
+    // causing execve to fail transiently with ETXTBSY.
+    let mut attempts = 0;
+    loop {
+        match Command::new(resolved)
+            .current_dir(root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()
+        {
+            Ok(child) => return Ok(child),
+            Err(err)
+                if err.raw_os_error() == Some(libc::ETXTBSY) && attempts < 10 =>
+            {
+                attempts += 1;
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            Err(err) => return Err(err),
         }
     }
 }

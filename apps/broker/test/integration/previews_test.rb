@@ -11,8 +11,9 @@ class PreviewsTest < PlacementsTest
     @sandbox = response.parsed_body.fetch("sandbox_id")
     @provider.requests.pop
     @id = SecureRandom.hex(16)
-    @claims = payload(launch).except("command", "cpus", "memory_mib").merge(
-      "jti" => @id, "sub" => @sandbox, "session_id" => @session, "exp" => Time.now.to_i + 60,
+    base = payload(launch).except("command", "cpus", "memory_mib")
+    @claims = base.merge(
+      "jti" => @id, "sub" => @sandbox, "session_id" => @session, "exp" => base.fetch("iat") + 60,
       "port" => 3000, "audience" => "operator", "lease_seconds" => 600)
   end
 

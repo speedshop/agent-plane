@@ -170,10 +170,11 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
             as: :json
           assert_response :created
 
-          wait_until(timeout: 10.0) do
+          wait_until(timeout: 20.0) do
             get "/v1/sessions/#{session_id}/state", headers: AUTH
             response.parsed_body.dig("current", "state") == "finished"
           end
+          InvocationBridge.wait_all(timeout: 5.0)
 
           # Verify first pane request delivered formatted prompt with bearer token
           requests = []
@@ -424,7 +425,10 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
         loop do
           client = server.accept
           begin
-            method, req_path = client.gets.split(" ", 3)
+            request_line = client.gets
+            next unless request_line
+
+            method, req_path = request_line.split(" ", 3)
             headers = {}
             while (line = client.gets) && line != "\r\n"
               key, value = line.split(":", 2)

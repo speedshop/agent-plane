@@ -178,7 +178,17 @@ impl Server {
         let mut sock = UnixStream::connect(self.dir.path().join(socket)).unwrap();
         sock.set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
-        write!(sock,"{verb} {path} HTTP/1.1\r\nHost: runtime\r\nConnection: close\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+        let request = format!(
+            "{verb} {path} HTTP/1.1\r\nHost: runtime\r\nConnection: close\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        if let Err(err) = sock.write_all(request.as_bytes()) {
+            assert_eq!(
+                err.kind(),
+                std::io::ErrorKind::BrokenPipe,
+                "writing {verb} {path}: {err}"
+            );
+        }
         let mut result = String::new();
         sock.read_to_string(&mut result).unwrap();
         let (head, body) = result.split_once("\r\n\r\n").unwrap();
@@ -1498,6 +1508,21 @@ fn expired_ready_workspace_has_one_terminal_result_and_can_be_recovered() {
     let signed = server.sign(&workspace_lease(ID, None, 6));
     server.request(TOKEN, Some(&signed), 200);
     wait_status(&server, ID, "running");
+    let gate_path = job(&server).join("gate");
+    let gate_start = Instant::now();
+    loop {
+        if fs::File::open(&gate_path)
+            .and_then(|file| file.try_lock().map_err(std::io::Error::other))
+            .is_ok()
+        {
+            break;
+        }
+        assert!(
+            gate_start.elapsed() < Duration::from_secs(5),
+            "workspace readiness gate did not release"
+        );
+        sleep(Duration::from_millis(10));
+    }
     let supervisor = sandbox_supervisor(&server, ID);
     let stopped = Stopped::new(supervisor);
     let terminal = workspace_result(&server, ID);
