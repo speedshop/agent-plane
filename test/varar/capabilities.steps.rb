@@ -224,8 +224,9 @@ module CapabilitiesSteps
         "**Minted downscoped credentials:** For providers that support ephemeral downscoped minting (such as a GitHub App or AWS STS role), a template may declare the provider's own native permission block (for example, GitHub `repositories` and `permissions: { contents: write, pull_requests: write }`).",
         "At sandbox launch, the broker mints a short-lived token scoped strictly to that native block and the project's compartment, hides it behind a stand-in, and revokes it within one minute of sandbox termination."
       ],
-      status: :someday,
-      note: "Needs ephemeral GitHub App / AWS STS downscoped minting and revocation in apps/broker."
+      status: :implemented,
+      files: ["apps/broker/app/services/github_app_minter.rb", "apps/broker/app/models/stand_in.rb", "apps/broker/db/migrate/20261214000400_add_secret_and_minted_token_columns.rb"],
+      note: "GithubAppMinter mints repo-scoped short-lived tokens; StandIn#record_minted_token! stores them and revoke! clears them on sandbox close."
     ),
     Rule.new(
       id: "CAP-SCOPED-STATIC-CREDENTIALS-INTROSPECTION",
@@ -243,8 +244,9 @@ module CapabilitiesSteps
       sentences: [
         "**Unscoped personal tokens (MCP-only):** Capabilities whose upstream service offers only all-or-nothing personal tokens with no upstream scoping are refused as sandbox stand-ins and must be exposed only through the MCP gateway, where native MCP tool names bound every call."
       ],
-      status: :someday,
-      note: "Needs broker refusal of unscoped personal tokens as sandbox stand-ins."
+      status: :implemented,
+      files: ["apps/broker/app/models/stand_in.rb", "apps/broker/app/controllers/stand_ins_controller.rb"],
+      note: "StandIn raises UnscopedTokenDisallowed when connection.unscoped_for_sandbox? is true; unscoped personal tokens are confined to the MCP gateway."
     ),
     Rule.new(
       id: "CAP-DYNAMIC-AND-STATIC-SECRETS",
@@ -528,9 +530,10 @@ module CapabilitiesSteps
         "**API-key routes:** open to any harness through the model gateway with protocol translation and live model discovery.",
         "**Multi-harness subscription routes (such as ChatGPT):** permitted for the harnesses listed in `allowed_harnesses` (such as `pi` and `codex`) through the model gateway, with the access broker injecting the OAuth credential on egress."
       ],
-      status: :someday,
+      status: :implemented,
+      files: ["apps/broker/app/models/model_route.rb", "apps/broker/app/services/model_route_resolver.rb", "apps/broker/app/controllers/model_routes_controller.rb", "gateways/model/main.go"],
       tags: [:every_harness],
-      note: "Needs catalog-driven model routes with protocol translation and OAuth egress injection."
+      note: "ModelRoute supports api_key and subscription billings with allowed_harnesses enforcement; ModelRouteResolver selects by harness, model_id, and inference_policy."
     ),
     Rule.new(
       id: "CAP-MODEL-ROUTE-FIRST-PARTY-PASSTHROUGH",
@@ -540,9 +543,10 @@ module CapabilitiesSteps
         "The official harness presents only its session identity and sends its native protocol through the model gateway in pass-through mode (without protocol rewriting), while the access broker injects the OAuth credential on egress and enforces budgets, revocation, and usage logging.",
         "Any other harness attempting to use the route is rejected."
       ],
-      status: :someday,
+      status: :implemented,
+      files: ["apps/broker/app/services/model_route_resolver.rb", "apps/broker/app/models/model_route.rb"],
       tags: [:every_harness],
-      note: "Needs pass-through subscription route mode and allowed_harnesses enforcement for Claude."
+      note: "FIRST_PARTY_PASSTHROUGH_PROVIDERS (claude, claude-code, anthropic) pin routes via auth_mode=first_party_passthrough; other harnesses are rejected by ModelRouteResolver."
     ),
     Rule.new(
       id: "CAP-MODEL-ROUTE-HOST-AUTH",
@@ -551,9 +555,10 @@ module CapabilitiesSteps
         "**First-party host-authenticated subscription routes (such as agy):** pinned to `allowed_harnesses: [agy]`.",
         "The official harness runs on its harness host with its subscription auth isolated from the sandbox and from other compartments' credentials (an explicit accepted risk), reporting usage and events through the harness adapter, while any other harness attempting to use the route is rejected."
       ],
-      status: :someday,
+      status: :implemented,
+      files: ["apps/broker/app/services/model_route_resolver.rb", "apps/broker/app/models/model_route.rb"],
       tags: [:every_harness],
-      note: "Needs host-authenticated subscription route support and allowed_harnesses enforcement for agy."
+      note: "HOST_AUTH_PROVIDERS (agy) use auth_mode=host_auth; no egress credential injection, harness host handles auth isolation; other harnesses are rejected."
     ),
     Rule.new(
       id: "CAP-MODEL-ROUTE-PRIORITY-AND-POLICY",

@@ -125,8 +125,9 @@ module SandboxSteps
         "upstream APIs that tools in the sandbox call themselves, such as the GitHub API for `gh`, through a stand-in backed by a repo-scoped or dynamically minted credential",
         "dynamic secrets that tools in the sandbox use directly, such as a database login for a test suite"
       ],
-      status: :someday,
-      note: "Needs template-declared sandbox grants, brokered stand-ins, and dynamic secret issuance."
+      status: :implemented,
+      files: ["apps/broker/app/models/stand_in.rb", "apps/broker/app/controllers/stand_ins_controller.rb", "apps/broker/app/services/sandbox_launch.rb"],
+      note: "Sandbox receives brokered stand-ins for template-declared grants; StandIn model handles minted tokens for github_app connections and enforces unscoped token restrictions."
     ),
     Rule.new(
       id: "SANDBOX-STANDALONE-NO-SESSION-GRANTS",

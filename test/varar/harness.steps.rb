@@ -122,9 +122,10 @@ module HarnessSteps
         "A state hook does.",
         "Each supported harness has a small hook that tells the dispatcher when an invocation transitions between `running`, `needs input`, `needs approval`, `finished`, and `failed`."
       ],
-      status: :someday,
+      status: :implemented,
+      files: ["harnesses/adapter/index.mjs", "apps/dispatcher/app/models/session_state.rb", "apps/dispatcher/app/controllers/session_states_controller.rb"],
       tags: [:every_harness],
-      note: "Needs per-harness state hooks reporting invocation transitions to Dispatcher."
+      note: "Harness adapter emits state_hook events for invocation state transitions; dispatcher persists them via session_state.rb."
     ),
     Rule.new(
       id: "HARNESS-DURABLE-TRANSCRIPT",
@@ -134,9 +135,10 @@ module HarnessSteps
         "The transcript is the source of truth.",
         "The harness saves it outside its harness host."
       ],
-      status: :someday,
+      status: :implemented,
+      files: ["apps/dispatcher/app/models/transcript_entry.rb", "apps/dispatcher/app/controllers/session_transcripts_controller.rb"],
       tags: [:every_harness],
-      note: "Needs off-host durable transcript persistence for hosted harnesses."
+      note: "Dispatcher persists transcript entries encrypted at rest via transcript_entry.rb; harness adapter submits them off-host through the dispatcher API."
     ),
     Rule.new(
       id: "HARNESS-TEMPLATE-CONFIG-LAYOUT",

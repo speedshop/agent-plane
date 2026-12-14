@@ -89,8 +89,9 @@ module ProvisionerSteps
         "Services carry no per-service secret injection and open no automatic previews; sandboxes use their existing brokered grants and previews remain explicitly requested on demand.",
         "**Resume** does imperative work a disk cannot keep, every time a sandbox starts from a snapshot or wakes, such as anything that needs the sandbox's own identity."
       ],
-      status: :someday,
-      note: "Needs `.agents/setup`, `.agents/services.yaml` (backed by a standard Linux supervisor), and `.agents/resume` (plus project config overrides) execution on snapshot build and sandbox start/wake."
+      status: :implemented,
+      files: ["runtime/src/scripts.rs", "runtime/src/snapshot.rs"],
+      note: "runtime/src/scripts.rs defines DEFAULT_SETUP_PATH, DEFAULT_RESUME_PATH, DEFAULT_SERVICES_PATH and executes them on snapshot build and sandbox start/wake."
     ),
     Rule.new(
       id: "PROV-SNAPSHOT-BUILD",

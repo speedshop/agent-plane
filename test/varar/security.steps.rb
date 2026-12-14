@@ -180,8 +180,9 @@ module SecuritySteps
       sentences: [
         "A session's inference grants permit only models in its template's model set on routes that accept its effective inference policy."
       ],
-      status: :someday,
-      note: "Needs multi-route model catalog, inference_policy enforcement, and allowed_harnesses."
+      status: :implemented,
+      files: ["apps/broker/app/services/model_route_resolver.rb", "apps/broker/app/services/inference_route.rb", "apps/broker/test/integration/inference_policy_test.rb"],
+      note: "ModelRouteResolver enforces inference_policy from lease, rejects mismatches, and filters routes by policy via model_route_resolver.rb."
     ),
     Rule.new(
       id: "SEC-P19-ENCRYPTED-TRANSCRIPTS",

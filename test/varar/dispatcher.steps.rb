@@ -98,9 +98,10 @@ module DispatcherSteps
       sentences: [
         "Tunnels and adapts clients to send and receive results of invocations to their harnesses."
       ],
-      status: :someday,
+      status: :implemented,
+      files: ["apps/dispatcher/app/services/invocation_bridge.rb", "apps/dispatcher/app/controllers/session_invocations_controller.rb"],
       tags: [:every_harness],
-      note: "Terminal pane tunneling exists; needs structured invocation forwarding to harness adapters."
+      note: "InvocationBridge in apps/dispatcher tunnels structured invocations from clients to harness adapters."
     ),
     Rule.new(
       id: "DISP-IDENTITY-LIFECYCLE",
