@@ -153,11 +153,12 @@ class BrokerSettings
   def authorized_compartment?(candidate)
     return false unless candidate.is_a?(String) && !candidate.strip.empty?
     return true if candidate == @compartment
-    return false unless @catalog
+    current_catalog = catalog
+    return false unless current_catalog
 
-    @catalog.projects.values.any? { |p| p.compartment == candidate } ||
-      @catalog.project_rules.any? { |r| r.compartment == candidate } ||
-      @catalog.templates.values.any? { |t| t.allowed_compartments.include?(candidate) }
+    current_catalog.projects.values.any? { |p| p.compartment == candidate } ||
+      current_catalog.project_rules.any? { |r| r.compartment == candidate } ||
+      current_catalog.templates.values.any? { |t| t.allowed_compartments.include?(candidate) }
   end
 
   def db_routes_for_compartment(compartment)
