@@ -387,16 +387,16 @@ class SandboxMcpService
     stderr_str = +""
     exit_code = nil
 
-    Open3.popen3("/bin/sh", "-c", command, chdir: sandbox.workspace_dir, pgroup: true) do |stdin, stdout, stderr, wait_thr|
+    Open3.popen3("/bin/sh", "-c", command, chdir: sandbox.workspace_dir, pgroup: true) do |stdin, stdout, stderr, wait_thread|
       stdin.close
       out_reader = Thread.new { stdout.read }
       err_reader = Thread.new { stderr.read }
 
-      unless wait_thr.join(timeout)
-        self.class.kill_process_group(wait_thr.pid)
-        wait_thr.join(1)
+      unless wait_thread.join(timeout)
+        self.class.kill_process_group(wait_thread.pid)
+        wait_thread.join(1)
         begin
-          Process.kill("KILL", -wait_thr.pid)
+          Process.kill("KILL", -wait_thread.pid)
         rescue Errno::ESRCH, Errno::EPERM
           nil
         end
@@ -407,7 +407,7 @@ class SandboxMcpService
 
       stdout_str = out_reader.value.to_s
       stderr_str = err_reader.value.to_s
-      exit_code = wait_thr.value.exitstatus
+      exit_code = wait_thread.value.exitstatus
     end
 
     {
@@ -638,12 +638,12 @@ class SandboxMcpService
         end
 
         exit_code = nil
-        Open3.popen2e("/bin/sh", "-c", command, chdir: workspace_dir, pgroup: true) do |stdin, output_io, wait_thr|
+        Open3.popen2e("/bin/sh", "-c", command, chdir: workspace_dir, pgroup: true) do |stdin, output_io, wait_thread|
           stdin.close
-          self.class.register_process(sandbox_id, pid: wait_thr.pid, thread: Thread.current)
+          self.class.register_process(sandbox_id, pid: wait_thread.pid, thread: Thread.current)
 
           if self.class.process_cancelled?(sandbox_id)
-            self.class.kill_process_group(wait_thr.pid)
+            self.class.kill_process_group(wait_thread.pid)
           end
 
           loop do
@@ -662,7 +662,7 @@ class SandboxMcpService
             break
           end
 
-          exit_code = wait_thr.value.exitstatus
+          exit_code = wait_thread.value.exitstatus
         end
 
         unless self.class.process_cancelled?(sandbox_id)
