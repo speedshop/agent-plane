@@ -92,9 +92,16 @@ module HarnessSteps
         "**The sandbox capability (via the MCP gateway),** for every shell command, file read, file write, edit, and sandbox lifecycle call provided by the [provisioner](3_provisioner.md#sandbox-compute-tools).",
         "A harness has no local filesystem or shell tool; a harness adapter binds the session's default sandbox as the target for native workspace tools (`bash`, `read`, `write`, `edit`) and exposes the session's allowed features and compute bounds in its injected skills."
       ],
-      status: :todo,
-      files: ["harnesses/claude/restrictions.py", "harnesses/pi/launch.mjs", "runtime/src/workspace.rs", "runtime/src/tool.py"],
-      note: "Hosted adapters currently proxy native workspace tools to the default sandbox endpoint; needs routing through the unified sandbox capability and injecting allowed features/bounds."
+      status: :implemented,
+      files: [
+        "harnesses/adapter/config_layout.mjs",
+        "harnesses/adapter/index.mjs",
+        "harnesses/pi/sandbox.mjs",
+        "harnesses/claude/restrictions.py",
+        "runtime/src/workspace.rs",
+        "runtime/src/tool.py"
+      ],
+      note: "Harness adapter binds the session's default sandbox through the unified sandbox capability MCP API and injects read-only sandbox-compute/SKILL.md with allowed features and compute bounds."
     ),
     Rule.new(
       id: "HARNESS-MCP-GATEWAY-TOOLS",

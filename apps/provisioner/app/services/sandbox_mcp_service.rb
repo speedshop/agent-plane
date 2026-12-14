@@ -1,0 +1,794 @@
+require "fileutils"
+require "json"
+require "open3"
+require "securerandom"
+
+class SandboxMcpService
+  class ToolError < StandardError
+    attr_reader :code
+
+    def initialize(code, message)
+      super(message)
+      @code = code.to_s
+    end
+  end
+
+  REGISTRY_MUTEX = Mutex.new
+  LIVE_PROCESSES = {}
+
+  DEFAULT_EXEC_TIMEOUT = 30
+  DEFAULT_WAIT_TIMEOUT = 30
+  MAX_TIMEOUT_SECONDS = 300
+  POLL_INTERVAL = 0.05
+
+  def self.tool_definitions
+    [
+      {
+        "name" => "create_sandbox",
+        "description" => "Start an interactive or one-shot sandbox. If supersede_key is set, cancels any older active sandbox in the same session with that key.",
+        "inputSchema" => {
+          "type" => "object",
+          "properties" => {
+            "command" => {"type" => "string", "description" => "Command to run for a one-shot sandbox. Omit for an interactive sandbox."},
+            "ref" => {"type" => "string", "description" => "Git ref or scratch snapshot ref to check out."},
+            "name" => {"type" => "string", "description" => "Optional human-readable name."},
+            "mode" => {"type" => "string", "enum" => %w[interactive oneshot], "description" => "Sandbox mode."},
+            "features" => {"type" => "array", "items" => {"type" => "string"}, "description" => "Requested compute features."},
+            "resources" => {
+              "type" => "object",
+              "properties" => {
+                "cpus" => {"type" => "number"},
+                "memory_mib" => {"type" => "integer"}
+              }
+            },
+            "priority" => {"type" => "string", "description" => "Optional scheduling priority."},
+            "artifacts" => {"type" => "array", "items" => {"type" => "string"}, "description" => "Relative file globs to capture before teardown."},
+            "supersede_key" => {"type" => "string", "description" => "Cancel older active sandboxes in this session with the same key."},
+            "wait_seconds" => {"type" => "number", "description" => "Wait up to this many seconds for completion before returning."}
+          }
+        }
+      },
+      {
+        "name" => "list_sandboxes",
+        "description" => "List active and recent sandboxes belonging to the calling session.",
+        "inputSchema" => {
+          "type" => "object",
+          "properties" => {
+            "state" => {"type" => "string", "description" => "Optional state filter (queued, starting, running, finished, failed, cancelled, active, terminal)."}
+          }
+        }
+      },
+      {
+        "name" => "cancel_sandbox",
+        "description" => "Cancel or destroy a queued or running sandbox.",
+        "inputSchema" => {
+          "type" => "object",
+          "required" => ["sandbox_id"],
+          "properties" => {
+            "sandbox_id" => {"type" => "string"}
+          }
+        }
+      },
+      {
+        "name" => "exec",
+        "description" => "Run a command inside a running interactive sandbox.",
+        "inputSchema" => {
+          "type" => "object",
+          "required" => ["command"],
+          "properties" => {
+            "command" => {"type" => "string"},
+            "sandbox_id" => {"type" => "string", "description" => "Defaults to the session's default interactive sandbox."},
+            "timeout_seconds" => {"type" => "number"}
+          }
+        }
+      },
+      {
+        "name" => "read_file",
+        "description" => "Read a file from a running interactive sandbox workspace.",
+        "inputSchema" => {
+          "type" => "object",
+          "required" => ["path"],
+          "properties" => {
+            "path" => {"type" => "string"},
+            "sandbox_id" => {"type" => "string"},
+            "offset" => {"type" => "integer"},
+            "limit" => {"type" => "integer"}
+          }
+        }
+      },
+      {
+        "name" => "write_file",
+        "description" => "Write or edit a file in a running interactive sandbox workspace.",
+        "inputSchema" => {
+          "type" => "object",
+          "required" => ["path"],
+          "properties" => {
+            "path" => {"type" => "string"},
+            "content" => {"type" => "string"},
+            "sandbox_id" => {"type" => "string"},
+            "old_text" => {"type" => "string"},
+            "new_text" => {"type" => "string"}
+          }
+        }
+      },
+      {
+        "name" => "wait_sandbox",
+        "description" => "Block until one or more sandboxes reach a terminal state (finished, failed, cancelled).",
+        "inputSchema" => {
+          "type" => "object",
+          "required" => ["sandbox_ids"],
+          "properties" => {
+            "sandbox_ids" => {"type" => "array", "items" => {"type" => "string"}},
+            "timeout_seconds" => {"type" => "number"}
+          }
+        }
+      },
+      {
+        "name" => "sandbox_logs",
+        "description" => "Read live or completed output from a sandbox, with optional tail/offset and until pattern matching.",
+        "inputSchema" => {
+          "type" => "object",
+          "required" => ["sandbox_id"],
+          "properties" => {
+            "sandbox_id" => {"type" => "string"},
+            "tail" => {"type" => "integer"},
+            "offset" => {"type" => "integer"},
+            "until" => {"type" => "string"},
+            "timeout_seconds" => {"type" => "number"}
+          }
+        }
+      },
+      {
+        "name" => "read_sandbox_artifact",
+        "description" => "Read a file captured from a sandbox's declared artifacts before teardown.",
+        "inputSchema" => {
+          "type" => "object",
+          "required" => %w[sandbox_id path],
+          "properties" => {
+            "sandbox_id" => {"type" => "string"},
+            "path" => {"type" => "string"}
+          }
+        }
+      }
+    ]
+  end
+
+  def self.workspaces_root
+    data_dir = ENV["PROVISIONER_DATA_DIR"].presence || Rails.root.join("storage").to_s
+    File.join(data_dir, "workspaces")
+  end
+
+  def self.register_process(sandbox_id, pid:, thread:)
+    REGISTRY_MUTEX.synchronize do
+      LIVE_PROCESSES[sandbox_id] = {pid: pid, thread: thread, cancelled: false}
+    end
+  end
+
+  def self.cancel_process(sandbox_id)
+    entry = REGISTRY_MUTEX.synchronize do
+      e = LIVE_PROCESSES[sandbox_id]
+      e[:cancelled] = true if e
+      e
+    end
+    return unless entry && entry[:pid]
+
+    kill_process_group(entry[:pid])
+  end
+
+  def self.process_cancelled?(sandbox_id)
+    REGISTRY_MUTEX.synchronize { LIVE_PROCESSES.dig(sandbox_id, :cancelled) == true }
+  end
+
+  def self.unregister_process(sandbox_id)
+    REGISTRY_MUTEX.synchronize { LIVE_PROCESSES.delete(sandbox_id) }
+  end
+
+  def self.kill_process_group(pid)
+    Process.kill("TERM", -pid)
+  rescue Errno::ESRCH, Errno::EPERM
+    begin
+      Process.kill("TERM", pid)
+    rescue Errno::ESRCH, Errno::EPERM
+      nil
+    end
+  end
+
+  def self.revoke_session!(session_id)
+    cancelled_ids = []
+    ManagedSandbox.where(session_id: session_id, status: ManagedSandbox::ACTIVE_STATUSES).find_each do |sandbox|
+      cancel_sandbox_record!(sandbox)
+      cancelled_ids << sandbox.sandbox_id
+    end
+    ScratchGitStore.cleanup_session!(session_id: session_id)
+    cancelled_ids
+  end
+
+  def self.cancel_sandbox_record!(sandbox)
+    cancel_process(sandbox.sandbox_id)
+    if sandbox.active?
+      sandbox.update!(status: "cancelled", finished_at: Time.current)
+    end
+    if sandbox.workspace_dir.present? && Dir.exist?(sandbox.workspace_dir)
+      FileUtils.rm_rf(sandbox.workspace_dir)
+    end
+  end
+
+  def initialize(grant)
+    @grant = grant
+    @session_id = grant.fetch("session_id")
+  end
+
+  def call_tool(name, arguments = {})
+    args = arguments.is_a?(Hash) ? arguments : {}
+    case name.to_s
+    when "create_sandbox" then create_sandbox(args)
+    when "list_sandboxes" then list_sandboxes(args)
+    when "cancel_sandbox" then cancel_sandbox(args)
+    when "exec" then exec_command(args)
+    when "read_file" then read_file(args)
+    when "write_file" then write_file(args)
+    when "wait_sandbox" then wait_sandbox(args)
+    when "sandbox_logs" then sandbox_logs(args)
+    when "read_sandbox_artifact" then read_sandbox_artifact(args)
+    else
+      raise ToolError.new("unknown_tool", "Unknown tool: #{name}")
+    end
+  end
+
+  private
+
+  def create_sandbox(args)
+    command = args["command"].is_a?(String) && !args["command"].empty? ? args["command"] : nil
+    mode = if args["mode"].present?
+      m = args["mode"].to_s
+      raise ToolError.new("invalid_arguments", "Invalid mode: #{m}") unless ManagedSandbox::MODES.include?(m)
+      m
+    else
+      command ? "oneshot" : "interactive"
+    end
+
+    if mode == "oneshot" && command.nil?
+      raise ToolError.new("invalid_arguments", "command is required for oneshot sandboxes")
+    end
+
+    requested_features = Array(args["features"]).map(&:to_s).reject(&:empty?)
+    enforce_features!(requested_features)
+
+    requested_resources = args["resources"].is_a?(Hash) ? args["resources"] : {}
+    enforce_resources!(requested_resources)
+
+    supersede_key = args["supersede_key"].presence&.to_s
+    if supersede_key
+      ManagedSandbox.where(
+        session_id: @session_id,
+        supersede_key: supersede_key,
+        status: ManagedSandbox::ACTIVE_STATUSES
+      ).find_each do |older|
+        self.class.cancel_sandbox_record!(older)
+      end
+    end
+
+    enforce_max_concurrent!
+
+    has_active_default = ManagedSandbox.where(
+      session_id: @session_id,
+      is_default: true,
+      status: ManagedSandbox::ACTIVE_STATUSES
+    ).exists?
+
+    sandbox_id = if mode == "interactive" && !has_active_default &&
+        @grant["default_sandbox_id"].present? &&
+        ManagedSandbox.where(sandbox_id: @grant["default_sandbox_id"]).none?
+      @grant["default_sandbox_id"].to_s
+    else
+      SecureRandom.hex(16)
+    end
+
+    workspace_dir = File.join(self.class.workspaces_root, sandbox_id)
+    FileUtils.mkdir_p(workspace_dir)
+
+    git_ref = prepare_workspace!(workspace_dir, requested_ref: args["ref"], mode: mode)
+    artifacts_globs = Array(args["artifacts"]).map(&:to_s).reject(&:empty?)
+
+    if mode == "interactive"
+      sandbox = ManagedSandbox.create!(
+        sandbox_id: sandbox_id,
+        session_id: @session_id,
+        compartment: @grant["compartment"],
+        project: @grant["project"],
+        repository: @grant["repository"],
+        name: args["name"].presence&.to_s,
+        mode: "interactive",
+        status: "running",
+        command: command,
+        git_ref: git_ref,
+        supersede_key: supersede_key,
+        features_json: JSON.generate(requested_features),
+        resources_json: JSON.generate(requested_resources),
+        priority: args["priority"].presence&.to_s,
+        artifacts_globs_json: JSON.generate(artifacts_globs),
+        workspace_dir: workspace_dir,
+        endpoint_url: "sandbox://#{sandbox_id}",
+        is_default: !has_active_default,
+        started_at: Time.current
+      )
+      return sandbox.to_api_hash
+    end
+
+    sandbox = ManagedSandbox.create!(
+      sandbox_id: sandbox_id,
+      session_id: @session_id,
+      compartment: @grant["compartment"],
+      project: @grant["project"],
+      repository: @grant["repository"],
+      name: args["name"].presence&.to_s,
+      mode: "oneshot",
+      status: "starting",
+      command: command,
+      git_ref: git_ref,
+      supersede_key: supersede_key,
+      features_json: JSON.generate(requested_features),
+      resources_json: JSON.generate(requested_resources),
+      priority: args["priority"].presence&.to_s,
+      artifacts_globs_json: JSON.generate(artifacts_globs),
+      workspace_dir: workspace_dir,
+      is_default: false,
+      started_at: Time.current
+    )
+
+    launch_oneshot_thread(sandbox, command, workspace_dir, artifacts_globs)
+
+    wait_seconds = args["wait_seconds"]&.to_f
+    if wait_seconds && wait_seconds > 0
+      deadline = monotonic_now + [wait_seconds, MAX_TIMEOUT_SECONDS].min
+      loop do
+        ManagedSandbox.uncached { sandbox.reload }
+        break if sandbox.terminal?
+        break if monotonic_now >= deadline
+        sleep POLL_INTERVAL
+      end
+    end
+
+    ManagedSandbox.uncached { sandbox.reload }.to_api_hash
+  end
+
+  def list_sandboxes(args)
+    scope = ManagedSandbox.where(session_id: @session_id)
+    state = args["state"].presence&.to_s
+    if state == "active"
+      scope = scope.where(status: ManagedSandbox::ACTIVE_STATUSES)
+    elsif state == "terminal"
+      scope = scope.where(status: ManagedSandbox::TERMINAL_STATUSES)
+    elsif state
+      scope = scope.where(status: state)
+    end
+
+    records = scope.order(created_at: :desc, id: :desc).to_a
+    {"sandboxes" => records.map(&:to_api_hash)}
+  end
+
+  def cancel_sandbox(args)
+    sandbox_id = args["sandbox_id"].presence&.to_s
+    raise ToolError.new("invalid_arguments", "sandbox_id is required") unless sandbox_id
+
+    sandbox = find_session_sandbox!(sandbox_id)
+    self.class.cancel_sandbox_record!(sandbox)
+    sandbox.reload.to_api_hash
+  end
+
+  def exec_command(args)
+    command = args["command"].presence&.to_s
+    raise ToolError.new("invalid_arguments", "command is required") unless command
+
+    sandbox = resolve_interactive_sandbox!(args["sandbox_id"])
+    timeout = clamp_timeout(args["timeout_seconds"], DEFAULT_EXEC_TIMEOUT)
+
+    stdout_str = +""
+    stderr_str = +""
+    exit_code = nil
+
+    Open3.popen3("/bin/sh", "-c", command, chdir: sandbox.workspace_dir, pgroup: true) do |stdin, stdout, stderr, wait_thread|
+      stdin.close
+      out_reader = Thread.new { stdout.read }
+      err_reader = Thread.new { stderr.read }
+
+      unless wait_thread.join(timeout)
+        self.class.kill_process_group(wait_thread.pid)
+        wait_thread.join(1)
+        begin
+          Process.kill("KILL", -wait_thread.pid)
+        rescue Errno::ESRCH, Errno::EPERM
+          nil
+        end
+        out_reader.join(0.5)
+        err_reader.join(0.5)
+        raise ToolError.new("timeout", "Command timed out after #{timeout}s")
+      end
+
+      stdout_str = out_reader.value.to_s
+      stderr_str = err_reader.value.to_s
+      exit_code = wait_thread.value.exitstatus
+    end
+
+    {
+      "sandbox_id" => sandbox.sandbox_id,
+      "exit_code" => exit_code,
+      "stdout" => stdout_str,
+      "stderr" => stderr_str
+    }
+  end
+
+  def read_file(args)
+    path = args["path"].presence&.to_s
+    raise ToolError.new("invalid_arguments", "path is required") unless path
+
+    sandbox = resolve_interactive_sandbox!(args["sandbox_id"])
+    full_path = confine_path!(sandbox.workspace_dir, path, allow_missing: false)
+    raise ToolError.new("not_found", "File not found: #{path}") unless File.file?(full_path)
+
+    content = File.read(full_path)
+    size_bytes = File.size(full_path)
+
+    if !args["offset"].nil? || !args["limit"].nil?
+      lines = content.lines
+      start_idx = args["offset"] ? [args["offset"].to_i - 1, 0].max : 0
+      slice = if args["limit"] && args["limit"].to_i > 0
+        lines[start_idx, args["limit"].to_i] || []
+      else
+        lines[start_idx..] || []
+      end
+      content = slice.join
+    end
+
+    {
+      "sandbox_id" => sandbox.sandbox_id,
+      "path" => path,
+      "content" => content,
+      "size_bytes" => size_bytes
+    }
+  end
+
+  def write_file(args)
+    path = args["path"].presence&.to_s
+    raise ToolError.new("invalid_arguments", "path is required") unless path
+
+    sandbox = resolve_interactive_sandbox!(args["sandbox_id"])
+    full_path = confine_path!(sandbox.workspace_dir, path, allow_missing: true)
+
+    if !args["old_text"].nil? || !args["new_text"].nil?
+      raise ToolError.new("invalid_arguments", "Both old_text and new_text are required for edit") if args["old_text"].nil? || args["new_text"].nil?
+      raise ToolError.new("not_found", "File not found: #{path}") unless File.file?(full_path)
+
+      current = File.read(full_path)
+      old_text = args["old_text"].to_s
+      new_text = args["new_text"].to_s
+      raise ToolError.new("edit_mismatch", "old_text not found in #{path}") unless current.include?(old_text)
+
+      updated = current.sub(old_text, new_text)
+      File.write(full_path, updated)
+    elsif !args["content"].nil?
+      FileUtils.mkdir_p(File.dirname(full_path))
+      File.write(full_path, args["content"].to_s)
+    else
+      raise ToolError.new("invalid_arguments", "Either content or old_text+new_text must be provided")
+    end
+
+    {
+      "sandbox_id" => sandbox.sandbox_id,
+      "path" => path,
+      "bytes_written" => File.size(full_path)
+    }
+  end
+
+  def wait_sandbox(args)
+    raw_ids = args["sandbox_ids"]
+    ids = raw_ids.is_a?(Array) ? raw_ids.map(&:to_s).reject(&:empty?) : Array(raw_ids).map(&:to_s).reject(&:empty?)
+    raise ToolError.new("invalid_arguments", "sandbox_ids is required") if ids.empty?
+
+    records = ManagedSandbox.where(session_id: @session_id, sandbox_id: ids).index_by(&:sandbox_id)
+    missing = ids.reject { |id| records.key?(id) }
+    raise ToolError.new("not_found", "Sandbox not found: #{missing.join(", ")}") if missing.any?
+
+    timeout = clamp_timeout(args["timeout_seconds"], DEFAULT_WAIT_TIMEOUT)
+    deadline = monotonic_now + timeout
+
+    ordered = nil
+    loop do
+      current = ManagedSandbox.uncached do
+        ManagedSandbox.where(session_id: @session_id, sandbox_id: ids).index_by(&:sandbox_id)
+      end
+      ordered = ids.map { |id| current.fetch(id) }
+      break if ordered.all?(&:terminal?)
+      break if monotonic_now >= deadline
+      sleep POLL_INTERVAL
+    end
+
+    {
+      "sandboxes" => ordered.map(&:to_api_hash),
+      "timed_out" => !ordered.all?(&:terminal?)
+    }
+  end
+
+  def sandbox_logs(args)
+    sandbox_id = args["sandbox_id"].presence&.to_s
+    raise ToolError.new("invalid_arguments", "sandbox_id is required") unless sandbox_id
+
+    sandbox = find_session_sandbox!(sandbox_id)
+    until_pattern = args["until"].presence&.to_s
+    matched = nil
+
+    if until_pattern
+      matcher = begin
+        Regexp.new(until_pattern)
+      rescue RegexpError
+        nil
+      end
+      timeout = clamp_timeout(args["timeout_seconds"], DEFAULT_WAIT_TIMEOUT)
+      deadline = monotonic_now + timeout
+
+      loop do
+        ManagedSandbox.uncached { sandbox.reload }
+        log_text = sandbox.output_log.to_s
+        matched = matcher ? matcher.match?(log_text) : log_text.include?(until_pattern)
+        break if matched || sandbox.terminal? || monotonic_now >= deadline
+        sleep POLL_INTERVAL
+      end
+    end
+
+    full_log = sandbox.output_log.to_s
+    output = full_log
+    if !args["offset"].nil?
+      byte_offset = [args["offset"].to_i, 0].max
+      output = output.byteslice(byte_offset..) || ""
+    end
+    if args["tail"] && args["tail"].to_i > 0
+      output = output.lines.last(args["tail"].to_i).join
+    end
+
+    result = {
+      "sandbox_id" => sandbox.sandbox_id,
+      "status" => sandbox.status,
+      "output" => output,
+      "next_offset" => full_log.bytesize
+    }
+    result["matched"] = matched unless until_pattern.nil?
+    result
+  end
+
+  def read_sandbox_artifact(args)
+    sandbox_id = args["sandbox_id"].presence&.to_s
+    path = args["path"].presence&.to_s
+    raise ToolError.new("invalid_arguments", "sandbox_id and path are required") unless sandbox_id && path
+
+    find_session_sandbox!(sandbox_id)
+    ArtifactStore.read_artifact(sandbox_id: sandbox_id, session_id: @session_id, path: path)
+  rescue ArtifactStore::NotFound => e
+    raise ToolError.new("not_found", e.message)
+  rescue ArtifactStore::InvalidPath => e
+    raise ToolError.new("invalid_path", e.message)
+  end
+
+  def enforce_features!(requested)
+    allowed = Array(@grant["allowed_features"]).map(&:to_s).reject(&:empty?)
+    return if allowed.empty? || requested.empty?
+
+    disallowed = requested - allowed
+    return if disallowed.empty?
+
+    raise ToolError.new("feature_not_allowed", "Features not allowed by grant: #{disallowed.join(", ")}")
+  end
+
+  def enforce_resources!(requested)
+    if requested["cpus"] && @grant["max_cpus"] && requested["cpus"].to_f > @grant["max_cpus"].to_f
+      raise ToolError.new("resource_limit_exceeded", "Requested cpus (#{requested["cpus"]}) exceeds grant max_cpus (#{@grant["max_cpus"]})")
+    end
+    if requested["memory_mib"] && @grant["max_memory_mib"] && requested["memory_mib"].to_i > @grant["max_memory_mib"].to_i
+      raise ToolError.new("resource_limit_exceeded", "Requested memory_mib (#{requested["memory_mib"]}) exceeds grant max_memory_mib (#{@grant["max_memory_mib"]})")
+    end
+  end
+
+  def enforce_max_concurrent!
+    limit = @grant["max_concurrent"]&.to_i
+    return unless limit && limit > 0
+
+    active = ManagedSandbox.where(session_id: @session_id, status: ManagedSandbox::ACTIVE_STATUSES).count
+    if active >= limit
+      raise ToolError.new("concurrency_limit_exceeded", "Active sandboxes (#{active}) reached max_concurrent (#{limit})")
+    end
+  end
+
+  def prepare_workspace!(workspace_dir, requested_ref:, mode:)
+    if requested_ref.present?
+      ref = requested_ref.to_s
+      if ref.start_with?("refs/scratch/")
+        ScratchGitStore.checkout_snapshot!(session_id: @session_id, ref: ref, target_dir: workspace_dir)
+      else
+        ScratchGitStore.run_git!({}, "git", "-C", workspace_dir, "init", "--quiet")
+      end
+      return ref
+    end
+
+    default_sb = ManagedSandbox.where(
+      session_id: @session_id,
+      is_default: true,
+      status: ManagedSandbox::ACTIVE_STATUSES
+    ).order(created_at: :desc).first
+
+    if default_sb && default_sb.workspace_dir.present? && Dir.exist?(default_sb.workspace_dir)
+      snap = ScratchGitStore.snapshot_workspace!(session_id: @session_id, workspace_dir: default_sb.workspace_dir)
+      ScratchGitStore.checkout_snapshot!(session_id: @session_id, ref: snap[:ref], target_dir: workspace_dir)
+      return snap[:ref]
+    end
+
+    ScratchGitStore.run_git!({}, "git", "-C", workspace_dir, "init", "--quiet")
+    nil
+  rescue ScratchGitStore::Error => e
+    FileUtils.rm_rf(workspace_dir)
+    raise ToolError.new("workspace_error", e.message)
+  end
+
+  def launch_oneshot_thread(sandbox, command, workspace_dir, artifacts_globs)
+    sandbox_id = sandbox.sandbox_id
+
+    Thread.new do
+      begin
+        with_db_retry do
+          ManagedSandbox.where(sandbox_id: sandbox_id, status: "starting")
+            .update_all(status: "running", updated_at: Time.current)
+        end
+
+        exit_code = nil
+        Open3.popen2e("/bin/sh", "-c", command, chdir: workspace_dir, pgroup: true) do |stdin, output_io, wait_thread|
+          stdin.close
+          self.class.register_process(sandbox_id, pid: wait_thread.pid, thread: Thread.current)
+
+          if self.class.process_cancelled?(sandbox_id)
+            self.class.kill_process_group(wait_thread.pid)
+          end
+
+          loop do
+            chunk = output_io.readpartial(4096)
+            next if chunk.empty?
+
+            utf8_chunk = chunk.encode(Encoding::UTF_8, invalid: :replace, undef: :replace)
+            with_db_retry do
+              ManagedSandbox.where(sandbox_id: sandbox_id).update_all([
+                "output_log = COALESCE(output_log, '') || ?, updated_at = ?",
+                utf8_chunk,
+                Time.current
+              ])
+            end
+          rescue EOFError, IOError
+            break
+          end
+
+          exit_code = wait_thread.value.exitstatus
+        end
+
+        unless self.class.process_cancelled?(sandbox_id)
+          manifest = []
+          with_db_retry do
+            current = ManagedSandbox.find_by(sandbox_id: sandbox_id)
+            if current && current.active?
+              manifest = ArtifactStore.capture!(
+                sandbox: current,
+                workspace_dir: workspace_dir,
+                globs: artifacts_globs
+              )
+              FileUtils.rm_rf(workspace_dir) if workspace_dir.present? && Dir.exist?(workspace_dir)
+              final_status = exit_code == 0 ? "finished" : "failed"
+              ManagedSandbox.where(sandbox_id: sandbox_id, status: ManagedSandbox::ACTIVE_STATUSES).update_all(
+                status: final_status,
+                exit_code: exit_code,
+                artifacts_manifest_json: JSON.generate(manifest),
+                finished_at: Time.current,
+                updated_at: Time.current
+              )
+            end
+          end
+        end
+      rescue => e
+        with_db_retry do
+          ManagedSandbox.where(sandbox_id: sandbox_id, status: ManagedSandbox::ACTIVE_STATUSES).update_all([
+            "status = ?, output_log = COALESCE(output_log, '') || ?, finished_at = ?, updated_at = ?",
+            "failed",
+            "\n[provisioner error] #{e.message}\n",
+            Time.current,
+            Time.current
+          ])
+        end
+      ensure
+        self.class.unregister_process(sandbox_id)
+        FileUtils.rm_rf(workspace_dir) if workspace_dir.present? && Dir.exist?(workspace_dir)
+      end
+    end
+  end
+
+  def with_db_retry(attempts: 8)
+    tries = 0
+    ActiveRecord::Base.connection_pool.with_connection do
+      yield
+    end
+  rescue ActiveRecord::StatementInvalid => e
+    tries += 1
+    if tries < attempts && e.message.include?("database is locked")
+      sleep 0.05
+      retry
+    end
+    raise
+  end
+
+  def find_session_sandbox!(sandbox_id)
+    sandbox = ManagedSandbox.find_by(sandbox_id: sandbox_id, session_id: @session_id)
+    raise ToolError.new("not_found", "Sandbox not found: #{sandbox_id}") unless sandbox
+    sandbox
+  end
+
+  def resolve_interactive_sandbox!(sandbox_id)
+    sandbox = if sandbox_id.present?
+      find_session_sandbox!(sandbox_id.to_s)
+    else
+      ManagedSandbox.where(
+        session_id: @session_id,
+        is_default: true,
+        status: "running"
+      ).order(created_at: :desc).first ||
+        raise(ToolError.new("not_found", "No running default interactive sandbox for session"))
+    end
+
+    raise ToolError.new("invalid_state", "Sandbox #{sandbox.sandbox_id} is not running (status: #{sandbox.status})") unless sandbox.status == "running"
+    raise ToolError.new("workspace_missing", "Workspace directory is unavailable") unless sandbox.workspace_dir.present? && Dir.exist?(sandbox.workspace_dir)
+
+    sandbox
+  end
+
+  def confine_path!(workspace_dir, rel_path, allow_missing:)
+    if rel_path.include?("\0") || rel_path.start_with?("/") || rel_path.split("/").include?("..")
+      raise ToolError.new("invalid_path", "Path escapes workspace root: #{rel_path}")
+    end
+
+    workspace_real = File.realpath(workspace_dir)
+    candidate = File.expand_path(rel_path, workspace_real)
+    unless candidate.start_with?("#{workspace_real}/")
+      raise ToolError.new("invalid_path", "Path escapes workspace root: #{rel_path}")
+    end
+
+    if File.exist?(candidate) || File.symlink?(candidate)
+      begin
+        real_target = File.realpath(candidate)
+        unless real_target.start_with?("#{workspace_real}/")
+          raise ToolError.new("invalid_path", "Symlink escapes workspace root: #{rel_path}")
+        end
+      rescue Errno::ENOENT
+        raise ToolError.new("not_found", "File not found: #{rel_path}") unless allow_missing
+      end
+    else
+      raise ToolError.new("not_found", "File not found: #{rel_path}") unless allow_missing
+      # Ensure no existing ancestor directory is a symlink escaping workspace_real.
+      ancestor = File.dirname(candidate)
+      while ancestor != workspace_real && ancestor.start_with?("#{workspace_real}/")
+        if File.exist?(ancestor) || File.symlink?(ancestor)
+          real_ancestor = File.realpath(ancestor)
+          unless real_ancestor == workspace_real || real_ancestor.start_with?("#{workspace_real}/")
+            raise ToolError.new("invalid_path", "Parent directory symlink escapes workspace root: #{rel_path}")
+          end
+          break
+        end
+        ancestor = File.dirname(ancestor)
+      end
+    end
+
+    candidate
+  end
+
+  def clamp_timeout(value, default)
+    return default if value.nil?
+    t = value.to_f
+    return default if t <= 0
+    [t, MAX_TIMEOUT_SECONDS].min
+  end
+
+  def monotonic_now
+    Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  end
+end

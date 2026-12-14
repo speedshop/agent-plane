@@ -68,8 +68,18 @@ module CapabilitiesSteps
         "Sandbox compute is a capability provided by the [provisioner](3_provisioner.md#sandbox-compute-tools) and reached through the MCP gateway under the calling session's compute grant.",
         "When the broker authorizes sandbox creation for a session, it mints the new sandbox's identity parented to that session's identity (within the template's sandbox grants or a narrower subset), so closing or revoking the session automatically invalidates every sandbox identity it spawned."
       ],
-      status: :todo,
-      note: "Needs unified sandbox capability MCP API (interactive + one-shot) with parented child sandbox identities."
+      status: :implemented,
+      files: [
+        "apps/broker/app/models/mcp_token.rb",
+        "apps/broker/app/services/sandbox_capability_token.rb",
+        "apps/broker/app/services/session_identity_revocation.rb",
+        "apps/broker/app/controllers/sandboxes_controller.rb",
+        "apps/broker/app/controllers/sessions_controller.rb",
+        "apps/provisioner/app/controllers/sandbox_mcp_controller.rb",
+        "gateways/mcp/mcp.go",
+        "test/e2e/unified_sandbox_capability_e2e_test.rb"
+      ],
+      note: "Provisioner exposes /mcp/sandbox behind gateways/mcp authorized by Access Broker with signed SandboxCapabilityToken and parented child sandbox identity cascade revocation."
     ),
     Rule.new(
       id: "CAP-PROVIDER-OWNERSHIP-AND-DIRECT-ENDPOINT",
@@ -78,9 +88,14 @@ module CapabilitiesSteps
         "The provider owns placement, artifact capture, and resource state.",
         "The broker owns authorization, not scheduling."
       ],
-      status: :todo,
-      files: ["apps/provisioner/app/services/signed_lease.rb", "runtime/src/workspace.rs"],
-      note: "Provisioner handles placement with Broker-signed leases and sandbox endpoints; needs artifact capture and unified capability routing."
+      status: :implemented,
+      files: [
+        "apps/provisioner/app/services/signed_lease.rb",
+        "apps/provisioner/app/services/sandbox_mcp_service.rb",
+        "apps/provisioner/app/services/artifact_store.rb",
+        "runtime/src/workspace.rs"
+      ],
+      note: "Provisioner owns placement, pre-teardown artifact capture, and sandbox state via /mcp/sandbox; Access Broker owns authorization and identity lifecycle."
     ),
     Rule.new(
       id: "CAP-SESSION-IDENTITY",

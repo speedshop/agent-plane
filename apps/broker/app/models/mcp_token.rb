@@ -5,12 +5,14 @@ require "uri"
 
 class McpToken < ActiveRecord::Base
   TOKEN_PREFIX = "ap_mcp_".freeze
+  SANDBOX_TOOLKIT = "sandbox".freeze
   TOKEN_DIGEST_FORMAT = /\A[0-9a-f]{64}\z/
   SESSION_ID_FORMAT = /\A[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}\z/
   TOOLKIT_FORMAT = /\A[a-z0-9]+(?:[._-][a-z0-9]+)*\z/
   MAX_TOOLKIT_LENGTH = 128
   MAX_COMPARTMENT_BYTES = 256
   MAX_TOOLS_JSON_BYTES = 16_384
+  MAX_METADATA_JSON_BYTES = 16_384
   DEFAULT_TTL_SECONDS = 3600
   MIN_TTL_SECONDS = 1
   MAX_TTL_SECONDS = 86_400
@@ -23,13 +25,15 @@ class McpToken < ActiveRecord::Base
   validates :session_id, presence: true, format: {with: SESSION_ID_FORMAT}
   validates :compartment, presence: true
   validates :toolkit, presence: true, length: {maximum: MAX_TOOLKIT_LENGTH}, format: {with: TOOLKIT_FORMAT}
-  validates :connection_name, presence: true, length: {maximum: Connection::MAX_NAME_LENGTH}, format: {with: Connection::NAME_SLUG}
+  validates :connection_name, presence: true, unless: :plane_provided?
+  validates :connection_name, length: {maximum: Connection::MAX_NAME_LENGTH}, format: {with: Connection::NAME_SLUG}, allow_blank: true
   validates :upstream_url, presence: true
   validates :expires_at, presence: true
 
   validate :validate_compartment
   validate :validate_upstream_url
   validate :validate_tool_lists
+  validate :validate_metadata_json
 
   def self.digest(token)
     return nil unless token.is_a?(String) && !token.empty? && token.valid_encoding?
@@ -37,8 +41,28 @@ class McpToken < ActiveRecord::Base
     Digest::SHA256.hexdigest(token)
   end
 
-  def self.issue!(session_id:, compartment:, toolkit:, connection_name:, upstream_url:, allowed_tools: nil, forbidden_tools: nil, ttl_seconds: nil, max_ttl_seconds: MAX_TTL_SECONDS)
-    Connection.resolve!(name: connection_name, compartment: compartment)
+  def self.default_sandbox_upstream_url(settings = nil)
+    env_url = ENV["BROKER_SANDBOX_MCP_URL"].presence
+    return env_url if env_url
+
+    uri = settings&.provisioner_uri
+    uri ||= begin
+      BrokerSettings.current.provisioner_uri
+    rescue StandardError
+      nil
+    end
+    if uri
+      return "http://127.0.0.1/mcp/sandbox" if uri.scheme == "unix"
+      return uri.to_s.sub(%r{/v1/sandboxes\z}, "/mcp/sandbox")
+    end
+    "http://127.0.0.1:4001/mcp/sandbox"
+  end
+
+  def self.issue!(session_id:, compartment:, toolkit:, connection_name: nil, upstream_url: nil, allowed_tools: nil, forbidden_tools: nil, sandbox_grant: nil, metadata: nil, ttl_seconds: nil, max_ttl_seconds: MAX_TTL_SECONDS, settings: nil)
+    plane_sandbox = (toolkit == SANDBOX_TOOLKIT)
+    unless plane_sandbox
+      Connection.resolve!(name: connection_name, compartment: compartment)
+    end
 
     ttl = ttl_seconds.nil? ? [DEFAULT_TTL_SECONDS, max_ttl_seconds].min : ttl_seconds
     unless ttl.is_a?(Integer) && ttl.between?(MIN_TTL_SECONDS, max_ttl_seconds)
@@ -47,7 +71,22 @@ class McpToken < ActiveRecord::Base
       raise ActiveRecord::RecordInvalid, record
     end
 
-    allowed_list = normalize_tool_list(allowed_tools, field: :allowed_tools_json)
+    resolved_upstream = plane_sandbox ? (upstream_url.presence || default_sandbox_upstream_url(settings)) : upstream_url
+    resolved_connection = plane_sandbox ? connection_name.presence : connection_name
+    effective_allowed = (plane_sandbox && allowed_tools.nil?) ? ["*"] : allowed_tools
+
+    grant_hash = sandbox_grant.nil? ? metadata : sandbox_grant
+    serialized_metadata = nil
+    unless grant_hash.nil?
+      unless grant_hash.is_a?(Hash)
+        record = new
+        record.errors.add(:metadata_json, "must be a JSON object")
+        raise ActiveRecord::RecordInvalid, record
+      end
+      serialized_metadata = JSON.generate(grant_hash)
+    end
+
+    allowed_list = normalize_tool_list(effective_allowed, field: :allowed_tools_json)
     forbidden_list = normalize_tool_list(forbidden_tools, field: :forbidden_tools_json)
 
     raw_token = "#{TOKEN_PREFIX}#{SecureRandom.hex(32)}"
@@ -56,10 +95,11 @@ class McpToken < ActiveRecord::Base
       session_id: session_id,
       compartment: compartment,
       toolkit: toolkit,
-      connection_name: connection_name,
-      upstream_url: upstream_url,
+      connection_name: resolved_connection,
+      upstream_url: resolved_upstream,
       allowed_tools_json: JSON.generate(allowed_list),
       forbidden_tools_json: JSON.generate(forbidden_list),
+      metadata_json: serialized_metadata,
       expires_at: Time.current + ttl.seconds
     )
 
@@ -93,6 +133,20 @@ class McpToken < ActiveRecord::Base
     list.map(&:strip).uniq
   end
   private_class_method :normalize_tool_list
+
+  def plane_provided?
+    toolkit == SANDBOX_TOOLKIT
+  end
+
+  def metadata
+    return {} if metadata_json.blank?
+
+    JSON.parse(metadata_json)
+  end
+
+  def sandbox_grant
+    metadata
+  end
 
   def allowed_tools
     return [] if allowed_tools_json.blank?
@@ -135,7 +189,7 @@ class McpToken < ActiveRecord::Base
   end
 
   def to_api_hash
-    {
+    hash = {
       "session_id" => session_id,
       "compartment" => compartment,
       "toolkit" => toolkit,
@@ -148,6 +202,8 @@ class McpToken < ActiveRecord::Base
       "revoked_at" => revoked_at&.utc&.iso8601,
       "created_at" => created_at&.utc&.iso8601
     }
+    hash["sandbox_grant"] = sandbox_grant if plane_provided? && metadata_json.present?
+    hash
   end
 
   def as_json(_options = nil)
@@ -196,5 +252,19 @@ class McpToken < ActiveRecord::Base
     rescue JSON::ParserError
       errors.add(attr, "must be valid JSON")
     end
+  end
+
+  def validate_metadata_json
+    return if metadata_json.nil?
+
+    if !metadata_json.is_a?(String) || !metadata_json.valid_encoding? || metadata_json.bytesize > MAX_METADATA_JSON_BYTES
+      errors.add(:metadata_json, "is invalid")
+      return
+    end
+
+    parsed = JSON.parse(metadata_json, allow_duplicate_key: false, max_nesting: 8)
+    errors.add(:metadata_json, "must be a JSON object") unless parsed.is_a?(Hash)
+  rescue JSON::ParserError
+    errors.add(:metadata_json, "must be valid JSON")
   end
 end

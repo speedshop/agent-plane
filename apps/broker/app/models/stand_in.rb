@@ -17,6 +17,7 @@ class StandIn < ActiveRecord::Base
 
   scope :active, ->(at: Time.current) { where(revoked_at: nil).where("expires_at > ?", at) }
   scope :for_sandbox, ->(sandbox_id) { where(sandbox_id: sandbox_id) }
+  scope :for_session, ->(session_id) { where(session_id: session_id) }
   scope :for_compartment, ->(compartment) { where(compartment: compartment) }
 
   validates :token_digest, presence: true, uniqueness: true, format: {with: TOKEN_DIGEST_FORMAT}
@@ -35,7 +36,7 @@ class StandIn < ActiveRecord::Base
     Digest::SHA256.hexdigest(token)
   end
 
-  def self.issue!(sandbox_id:, compartment:, env_var:, connection_name:, repository: nil, ttl_seconds: nil, max_ttl_seconds: MAX_TTL_SECONDS)
+  def self.issue!(sandbox_id:, compartment:, env_var:, connection_name:, repository: nil, session_id: nil, ttl_seconds: nil, max_ttl_seconds: MAX_TTL_SECONDS)
     connection = Connection.resolve!(name: connection_name, compartment: compartment)
     raise UnscopedTokenDisallowed, "unscoped personal tokens cannot be issued as sandbox stand-ins" if connection.unscoped_for_sandbox?
 
@@ -46,10 +47,17 @@ class StandIn < ActiveRecord::Base
       raise ActiveRecord::RecordInvalid, record
     end
 
+    resolved_session_id = session_id.presence
+    if resolved_session_id.nil? && ActiveRecord::Base.connection.data_source_exists?("sandbox_leases")
+      lease = SandboxLease.find_by(sandbox_id: sandbox_id)
+      resolved_session_id = lease&.parent_session_id.presence || lease&.session_id.presence
+    end
+
     raw_token = "#{TOKEN_PREFIX}#{SecureRandom.hex(32)}"
     stand_in = create!(
       token_digest: digest(raw_token),
       sandbox_id: sandbox_id,
+      session_id: resolved_session_id,
       compartment: compartment,
       env_var: env_var,
       connection_name: connection_name,
@@ -67,11 +75,38 @@ class StandIn < ActiveRecord::Base
     find_by(token_digest: token_hash)
   end
 
-  def self.revoke_sandbox!(sandbox_id:, compartment:)
-    now = Time.current
-    active_records = where(sandbox_id: sandbox_id, compartment: compartment, revoked_at: nil).to_a
+  def self.revoke_sandbox!(sandbox_id:, compartment: nil)
+    scope = where(sandbox_id: sandbox_id, revoked_at: nil)
+    scope = scope.where(compartment: compartment) if compartment.present?
+    revoke_records!(scope.to_a)
+  end
+
+  def self.revoke_session!(session_id, compartment: nil)
+    return 0 if session_id.blank?
+
+    child_sandbox_ids = if ActiveRecord::Base.connection.data_source_exists?("sandbox_leases")
+      lease_scope = SandboxLease.where("session_id = :sid OR parent_session_id = :sid", sid: session_id)
+      lease_scope = lease_scope.where(compartment: compartment) if compartment.present?
+      lease_scope.pluck(:sandbox_id)
+    else
+      []
+    end
+
+    scope = where(revoked_at: nil)
+    scope = scope.where(compartment: compartment) if compartment.present?
+    scope = if child_sandbox_ids.any?
+      scope.where("session_id = :sid OR sandbox_id IN (:sids)", sid: session_id, sids: child_sandbox_ids)
+    else
+      scope.where(session_id: session_id)
+    end
+
+    revoke_records!(scope.to_a)
+  end
+
+  def self.revoke_records!(active_records)
     return 0 if active_records.empty?
 
+    now = Time.current
     active_records.each do |record|
       next if record.minted_token.blank?
 
@@ -86,6 +121,7 @@ class StandIn < ActiveRecord::Base
     where(id: active_records.map(&:id), revoked_at: nil)
       .update_all(revoked_at: now, minted_token: nil, minted_token_expires_at: nil, updated_at: now)
   end
+  private_class_method :revoke_records!
 
   def record_minted_token!(token:, expires_at:, api_base_url:)
     parsed_expiry = expires_at.is_a?(String) ? Time.iso8601(expires_at) : expires_at
@@ -129,6 +165,7 @@ class StandIn < ActiveRecord::Base
   def to_api_hash
     {
       "sandbox_id" => sandbox_id,
+      "session_id" => session_id,
       "compartment" => compartment,
       "env_var" => env_var,
       "connection_name" => connection_name,

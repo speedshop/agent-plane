@@ -14,7 +14,7 @@ class SandboxCancellation
     unless claims.is_a?(Hash) && claims.keys.sort == CLAIMS &&
         claims["aud"] == @settings.broker_id && claims["sub"] == lease.sandbox_id &&
         claims.slice(*SCOPE) == lease.attributes.slice(*SCOPE) &&
-        lease.session_id.nil? && lease.workspace_id.nil? && !lease.snapshot_build?
+        (lease.parent_session_id.present? || (lease.session_id.nil? && lease.workspace_id.nil? && !lease.snapshot_build?))
       raise LaunchAuthorization::Invalid
     end
     issued, expiry = claims.values_at("iat", "exp")
@@ -23,7 +23,10 @@ class SandboxCancellation
     end
 
     raise SandboxLaunch::OperationConflict unless lease.confirmed_at
-    return lease if lease.status == "exited"
+    if %w[exited cancelled].include?(lease.status)
+      revoke_stand_ins!(lease)
+      return lease
+    end
     cancelable = lease.status == "running" || (@settings.nomad_dispatch && lease.status == "starting")
     raise SandboxLaunch::OperationConflict unless cancelable && lease.expires_at > now
 
@@ -31,8 +34,17 @@ class SandboxCancellation
       @settings.lease_key, type: TYPE)
     lease.confirm!(ProvisionerClient.new(@settings).cancel_sandbox(lease, grant))
     raise ProvisionerClient::Unconfirmed unless STATUSES.include?(lease.status)
+    revoke_stand_ins!(lease)
     lease
   rescue CompactJws::Invalid
     raise LaunchAuthorization::Invalid
+  end
+
+  private
+
+  def revoke_stand_ins!(lease)
+    return unless ActiveRecord::Base.connection.data_source_exists?("stand_ins")
+
+    StandIn.revoke_sandbox!(sandbox_id: lease.sandbox_id, compartment: lease.compartment)
   end
 end

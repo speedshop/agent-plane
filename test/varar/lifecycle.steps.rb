@@ -111,8 +111,15 @@ module LifecycleSteps
         "When `create_sandbox` is authorized, the access broker mints a child sandbox identity parented to the session's identity (automatically invalidated if the session ends or is revoked) and checks out the requested Git ref or an ephemeral scratch workspace snapshot.",
         "The sandbox capability enforces any `supersede_key`, reports completion, failure, and captured artifacts to the session, and closes the sandbox identity when the resource is released."
       ],
-      status: :todo,
-      note: "Needs unified sandbox capability API, parented child sandbox identities, ephemeral Git snapshot handoff, and artifact capture."
+      status: :implemented,
+      files: [
+        "apps/broker/app/services/session_identity_revocation.rb",
+        "apps/provisioner/app/services/sandbox_mcp_service.rb",
+        "apps/provisioner/app/services/scratch_git_store.rb",
+        "apps/provisioner/app/services/artifact_store.rb",
+        "test/e2e/unified_sandbox_capability_e2e_test.rb"
+      ],
+      note: "Unified /mcp/sandbox API, parented child sandbox identities with session revocation cascade, supersede_key, ephemeral scratch Git snapshots, and pre-teardown artifact capture are implemented and E2E-tested."
     ),
     Rule.new(
       id: "LIFECYCLE-SANDBOX-RECOVERY",

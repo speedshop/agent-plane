@@ -73,8 +73,14 @@ module SandboxSteps
         "Workspace handoff between sandboxes happens only via Git: an additional sandbox checks out a repository ref through its git sandbox grant rather than mounting or copying another sandbox's filesystem.",
         "To run a sandbox against uncommitted edits without polluting upstream remotes or requiring upstream push grants, a session may snapshot its current workspace as a detached Git tree pushed to a plane-internal ephemeral Git store scoped to that session (explicitly or automatically when `create_sandbox` omits `ref`)."
       ],
-      status: :todo,
-      note: "Needs multi-sandbox Git handoff and plane-internal ephemeral scratch Git store for uncommitted workspace snapshots."
+      status: :implemented,
+      files: [
+        "apps/provisioner/app/services/scratch_git_store.rb",
+        "apps/provisioner/app/services/sandbox_mcp_service.rb",
+        "apps/provisioner/test/integration/sandbox_mcp_test.rb",
+        "test/e2e/unified_sandbox_capability_e2e_test.rb"
+      ],
+      note: "Session-scoped ephemeral scratch Git store snapshots uncommitted workspace edits as detached Git trees without touching upstream remotes and checks them out in isolated child sandboxes."
     ),
     Rule.new(
       id: "SANDBOX-ISOLATION-BOUNDARY",
@@ -101,8 +107,15 @@ module SandboxSteps
       sentences: [
         "Every sandbox—whether a session's default interactive workspace or an additional one-shot sandbox—is managed and used through the [provisioner's sandbox compute tools](3_provisioner.md#sandbox-compute-tools) reached via the MCP gateway and authorized by the access broker under the session's compute grant."
       ],
-      status: :todo,
-      note: "Needs unified sandbox capability MCP API covering both interactive and one-shot sandboxes."
+      status: :implemented,
+      files: [
+        "apps/provisioner/app/controllers/sandbox_mcp_controller.rb",
+        "apps/provisioner/app/services/sandbox_mcp_service.rb",
+        "apps/broker/app/controllers/mcp_controller.rb",
+        "gateways/mcp/mcp.go",
+        "test/e2e/unified_sandbox_capability_e2e_test.rb"
+      ],
+      note: "All 9 unified sandbox compute tools (interactive and one-shot) are served at provisioner /mcp/sandbox via gateways/mcp and authorized by Access Broker."
     ),
     Rule.new(
       id: "SANDBOX-ENDPOINT-ISOLATION",
@@ -124,8 +137,14 @@ module SandboxSteps
         "Right before the provisioner tears down a sandbox—whether its command passed or failed—it copies matching files (within an operator-configured size cap) into durable plane storage keyed by sandbox ID and records their manifest on the sandbox result.",
         "The harness inspects captured files through `read_sandbox_artifact`, treating them as untrusted data without ever mounting or sharing filesystems between sandboxes."
       ],
-      status: :todo,
-      note: "Needs pre-teardown artifact capture in provisioner/runtime and read_sandbox_artifact tool."
+      status: :implemented,
+      files: [
+        "apps/provisioner/app/services/artifact_store.rb",
+        "apps/provisioner/app/models/sandbox_artifact.rb",
+        "apps/provisioner/app/services/sandbox_mcp_service.rb",
+        "test/e2e/unified_sandbox_capability_e2e_test.rb"
+      ],
+      note: "Provisioner captures declared artifacts globs before teardown on both pass and fail within operator size caps and exposes read_sandbox_artifact as untrusted data."
     ),
     Rule.new(
       id: "SANDBOX-SEPARATE-IDENTITY",

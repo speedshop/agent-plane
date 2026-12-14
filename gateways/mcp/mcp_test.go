@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -560,5 +561,214 @@ func TestDoesNotFollowUpstreamRedirects(t *testing.T) {
 	}
 	if evilHits.Load() != 0 {
 		t.Fatalf("gateway must not follow redirects with credentials")
+	}
+}
+
+func TestUnifiedSandboxCapabilityRoutingAndToolFiltering(t *testing.T) {
+	const (
+		brokerToken         = "broker-sandbox-service-token-0123456789"
+		sessionMcpToken     = "ap_mcp_sandbox_session_token_abcdef123456"
+		provisionerAuthCred = "Bearer ap_prov_minted_sandbox_cap_987654"
+	)
+
+	allSandboxTools := []string{
+		"create_sandbox",
+		"list_sandboxes",
+		"cancel_sandbox",
+		"exec",
+		"read_file",
+		"write_file",
+		"wait_sandbox",
+		"sandbox_logs",
+		"read_sandbox_artifact",
+	}
+
+	var upstreamCalls []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != provisionerAuthCred {
+			t.Errorf("upstream got wrong Authorization: %q", got)
+		}
+		var req struct {
+			ID     any    `json:"id"`
+			Method string `json:"method"`
+			Params struct {
+				Name string `json:"name"`
+			} `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatalf("decode upstream rpc: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			upstreamCalls = append(upstreamCalls, "initialize")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result":  map[string]any{"protocolVersion": "2025-03-26"},
+			})
+		case "tools/list":
+			upstreamCalls = append(upstreamCalls, "tools/list")
+			tools := make([]map[string]any, 0, len(allSandboxTools))
+			for _, name := range allSandboxTools {
+				tools = append(tools, map[string]any{"name": name, "description": "sandbox tool " + name})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result":  map[string]any{"tools": tools},
+			})
+		case "tools/call":
+			upstreamCalls = append(upstreamCalls, "tools/call:"+req.Params.Name)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"content": []map[string]any{{"type": "text", "text": "ok:" + req.Params.Name}},
+				},
+			})
+		default:
+			t.Errorf("unexpected method: %s", req.Method)
+		}
+	}))
+	defer upstream.Close()
+
+	var brokerToolkits []string
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/mcp/authorize" {
+			http.NotFound(w, r)
+			return
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer "+brokerToken {
+			t.Errorf("broker got wrong Authorization: %q", got)
+		}
+		var req map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatalf("decode broker req: %v", err)
+		}
+		brokerToolkits = append(brokerToolkits, req["toolkit"])
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"authorized":    true,
+			"upstream_url":  upstream.URL,
+			"authorization": provisionerAuthCred,
+			"allowed_tools": []string{
+				"create_sandbox",
+				"list_sandboxes",
+				"cancel_sandbox",
+				"exec",
+				"read_file",
+				"write_file",
+				"wait_sandbox",
+				"sandbox_logs",
+				"read_sandbox_artifact",
+			},
+			"forbidden_tools": []string{"cancel_sandbox"},
+		})
+	}))
+	defer broker.Close()
+
+	var logs bytes.Buffer
+	h, err := mcp.NewHandler(mcp.Config{
+		BrokerURL:   broker.URL,
+		BrokerToken: brokerToken,
+		Logger:      log.New(&logs, "", 0),
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	gw := httptest.NewServer(h)
+	defer gw.Close()
+
+	postSandbox := func(payload string) (*http.Response, []byte) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, gw.URL+"/mcp/sandbox", strings.NewReader(payload))
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		req.Header.Set("Authorization", "Bearer "+sessionMcpToken)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("Do: %v", err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		return resp, body
+	}
+
+	// 1. initialize
+	resp, body := postSandbox(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("initialize expected 200, got %d: %s", resp.StatusCode, string(body))
+	}
+
+	// 2. tools/list filters out forbidden cancel_sandbox while preserving the other 8 sandbox tools
+	resp, body = postSandbox(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("tools/list expected 200, got %d: %s", resp.StatusCode, string(body))
+	}
+	var listResp struct {
+		Result struct {
+			Tools []struct {
+				Name string `json:"name"`
+			} `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(body, &listResp); err != nil {
+		t.Fatalf("decode tools/list: %v", err)
+	}
+	gotTools := make([]string, 0, len(listResp.Result.Tools))
+	for _, tool := range listResp.Result.Tools {
+		gotTools = append(gotTools, tool.Name)
+	}
+	wantTools := []string{
+		"create_sandbox",
+		"list_sandboxes",
+		"exec",
+		"read_file",
+		"write_file",
+		"wait_sandbox",
+		"sandbox_logs",
+		"read_sandbox_artifact",
+	}
+	if !slices.Equal(gotTools, wantTools) {
+		t.Fatalf("filtered sandbox tools = %v, want %v", gotTools, wantTools)
+	}
+
+	// 3. Permitted tools/call requests succeed across unified sandbox tools
+	for i, tool := range []string{"create_sandbox", "exec", "read_file", "write_file", "wait_sandbox", "sandbox_logs", "read_sandbox_artifact", "list_sandboxes"} {
+		payload := `{"jsonrpc":"2.0","id":` + strconv.Itoa(3+i) + `,"method":"tools/call","params":{"name":"` + tool + `","arguments":{}}}`
+		resp, body = postSandbox(payload)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("tools/call %s expected 200, got %d: %s", tool, resp.StatusCode, string(body))
+		}
+	}
+
+	// 4. Forbidden tool is denied with 403 and never forwarded to upstream
+	resp, _ = postSandbox(`{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"cancel_sandbox","arguments":{"sandbox_id":"sbx-1"}}}`)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for forbidden cancel_sandbox, got %d", resp.StatusCode)
+	}
+
+	// 5. Unlisted tool is denied with 403 and never forwarded to upstream
+	resp, _ = postSandbox(`{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"destroy_host","arguments":{}}}`)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for unlisted tool, got %d", resp.StatusCode)
+	}
+
+	for _, tk := range brokerToolkits {
+		if tk != "sandbox" {
+			t.Fatalf("expected broker toolkit=sandbox, got %q", tk)
+		}
+	}
+	if slices.Contains(upstreamCalls, "tools/call:cancel_sandbox") || slices.Contains(upstreamCalls, "tools/call:destroy_host") {
+		t.Fatalf("denied sandbox tools must not reach upstream: %v", upstreamCalls)
+	}
+	logged := logs.String()
+	for _, secret := range []string{brokerToken, sessionMcpToken, provisionerAuthCred} {
+		if strings.Contains(logged, secret) {
+			t.Fatalf("logs leaked secret %q", secret)
+		}
 	}
 }
