@@ -1,23 +1,24 @@
 class ConnectionsController < ActionController::API
   MAX_BODY_BYTES = 32_768
   CREATE_KEYS = %w[name compartment kind service metadata secret].freeze
-  OAUTH_START_KEYS = %w[redirect_uri scope].freeze
-  OAUTH_CALLBACK_KEYS = %w[code state redirect_uri].freeze
+  OAUTH_START_KEYS = %w[compartment redirect_uri scope].freeze
+  OAUTH_CALLBACK_KEYS = %w[compartment code state redirect_uri].freeze
 
   before_action :authenticate_dispatcher
 
   def index
+    compartment = @settings.compartment
     if request.query_string.present?
       params_hash = Rack::Utils.parse_nested_query(request.query_string)
       return refuse("invalid_request", 400) unless (params_hash.keys - ["compartment"]).empty?
       if params_hash.key?("compartment")
         compartment = params_hash["compartment"]
         return refuse("invalid_request", 400) unless compartment.is_a?(String)
-        return refuse("compartment_not_authorized", 403) unless compartment == @settings.compartment
+        return refuse("compartment_not_authorized", 403) unless @settings.authorized_compartment?(compartment)
       end
     end
 
-    connections = Connection.for_compartment(@settings.compartment).order(:name)
+    connections = Connection.for_compartment(compartment).order(:name)
     render json: {connections: connections.map(&:to_api_hash)}
   end
 
@@ -29,7 +30,7 @@ class ConnectionsController < ActionController::API
 
     compartment = payload.key?("compartment") ? payload["compartment"] : @settings.compartment
     return refuse("invalid_request", 400) unless compartment.is_a?(String)
-    return refuse("compartment_not_authorized", 403) unless compartment == @settings.compartment
+    return refuse("compartment_not_authorized", 403) unless @settings.authorized_compartment?(compartment)
 
     %w[name kind service].each do |field|
       return refuse("invalid_request", 400) if payload.key?(field) && !payload[field].is_a?(String)
@@ -57,10 +58,17 @@ class ConnectionsController < ActionController::API
   end
 
   def revoke
-    return refuse("invalid_request", 400) unless request.query_string.empty?
+    compartment = @settings.compartment
+    if request.query_string.present?
+      params_hash = Rack::Utils.parse_nested_query(request.query_string)
+      return refuse("invalid_request", 400) unless (params_hash.keys - ["compartment"]).empty?
+      compartment = params_hash["compartment"]
+      return refuse("invalid_request", 400) unless compartment.is_a?(String)
+      return refuse("compartment_not_authorized", 403) unless @settings.authorized_compartment?(compartment)
+    end
 
     name = request.path_parameters.fetch(:name)
-    connection = Connection.for_compartment(@settings.compartment).find_by(name: name)
+    connection = Connection.for_compartment(compartment).find_by(name: name)
     return refuse("unknown_connection", 404) unless connection
 
     connection.revoke!
@@ -80,8 +88,12 @@ class ConnectionsController < ActionController::API
       return refuse("invalid_request", 400)
     end
 
+    compartment = payload.key?("compartment") ? payload["compartment"] : @settings.compartment
+    return refuse("invalid_request", 400) unless compartment.is_a?(String)
+    return refuse("compartment_not_authorized", 403) unless @settings.authorized_compartment?(compartment)
+
     name = request.path_parameters.fetch(:name)
-    connection = Connection.resolve!(name: name, compartment: @settings.compartment)
+    connection = Connection.resolve!(name: name, compartment: compartment)
     result = OauthConnectionManager.start!(
       connection,
       redirect_uri: payload["redirect_uri"],
@@ -112,8 +124,12 @@ class ConnectionsController < ActionController::API
       return refuse("invalid_request", 400)
     end
 
+    compartment = payload.key?("compartment") ? payload["compartment"] : @settings.compartment
+    return refuse("invalid_request", 400) unless compartment.is_a?(String)
+    return refuse("compartment_not_authorized", 403) unless @settings.authorized_compartment?(compartment)
+
     name = request.path_parameters.fetch(:name)
-    connection = Connection.resolve!(name: name, compartment: @settings.compartment)
+    connection = Connection.resolve!(name: name, compartment: compartment)
     result = OauthConnectionManager.callback!(
       connection,
       code: payload["code"],
