@@ -1,7 +1,7 @@
 {
   "version": 3,
   "oathPath": "spec/2_dispatcher.md",
-  "sourceHash": "fnv1a:758dedb3",
+  "sourceHash": "fnv1a:02548c5e",
   "examples": [
     {
       "name": "Dispatcher",
@@ -34,8 +34,7 @@
       "name": "Launching by repository › With the corresponding toolkit and grant, a session can reach the dispatcher as an MCP tool (through the capabilities layer, not directly), to schedule a follow-up session",
       "status": "passed",
       "lines": [
-        30,
-        32
+        30
       ]
     }
   ]
