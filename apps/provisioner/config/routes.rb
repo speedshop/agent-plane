@@ -1,5 +1,6 @@
 Rails.application.routes.draw do
   get "/health", to: "health#show", format: false
+  post "/mcp/sandbox", to: "sandbox_mcp#handle", format: false
 
   scope "/v1", format: false do
     post "nomad/sandboxes", to: "sandboxes#create", defaults: {surface: "nomad"}
@@ -11,5 +12,6 @@ Rails.application.routes.draw do
     post "harnesses/:id/pane", to: "harnesses#pane", constraints: {id: /[0-9a-f]{32}/}
     resources :harnesses, only: %i[create show], constraints: {id: /[0-9a-f]{32}/}
     post "previews", to: "previews#create"
+    post "sessions/:session_id/revoke", to: "sessions#revoke", constraints: {session_id: /[^\/]+/}
   end
 end

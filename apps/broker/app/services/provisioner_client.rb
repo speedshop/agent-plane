@@ -68,6 +68,22 @@ class ProvisionerClient
     result.slice("sandbox_id", "status", "exit_code", "stdout", "stderr", "workspace_ready")
   end
 
+  def revoke_session(session_id)
+    url = @endpoint.delete_suffix("/sandboxes") + "/sessions/#{session_id}/revoke"
+    headers = {"Authorization" => "Bearer #{@token}"}
+    session = HTTPX.with(**@transport, debug_redact: true, http1_class: BoundedHttp1,
+      ssl: {alpn_protocols: ["http/1.1"]}, decompress_response_body: false,
+      timeout: {connect_timeout: 2, total_request_timeout: 5}, max_response_body_size: 4096,
+      headers: {"Accept" => "application/json", "Accept-Encoding" => "identity", "Connection" => "close"})
+    reply = session.request(:post, url, headers: headers, json: {session_id: session_id})
+    !reply.is_a?(HTTPX::ErrorResponse) && reply.status.between?(200, 299)
+  rescue StandardError
+    false
+  ensure
+    reply&.close
+    session&.close
+  end
+
   private
 
   def start_placement(endpoint, lease)

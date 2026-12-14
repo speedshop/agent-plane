@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -677,6 +677,124 @@ test('materializeHarnessConfig: omits MCP cleanly when mcpToolkits is empty whil
         assert.equal(cfg.sandbox.url, 'http://127.0.0.1:4200/mcp');
         assert.equal(cfg.mcpServers, undefined);
       }
+    });
+  }
+});
+
+test('materializeHarnessConfig: sandboxCapability registers sandbox MCP endpoint, binds defaultSandboxId, and injects 0444 sandbox-compute/SKILL.md', () => {
+  const expectedTools = [
+    'create_sandbox',
+    'list_sandboxes',
+    'cancel_sandbox',
+    'exec',
+    'read_file',
+    'write_file',
+    'wait_sandbox',
+    'sandbox_logs',
+    'read_sandbox_artifact',
+  ];
+
+  for (const harness of SUPPORTED_HARNESSES) {
+    withTempDir(dir => {
+      const manifest = materializeHarnessConfig({
+        harness,
+        targetDir: dir,
+        sandboxCapability: {
+          endpoint: 'http://127.0.0.1:8082/mcp/sandbox',
+          token: 'ap_mcp_sandbox_tok_789',
+          defaultSandboxId: 'sbx-default-001',
+          allowedFeatures: ['linux', 'xcode', 'cuda'],
+          computeBounds: { cpu: 2, memory: '4GiB', maxConcurrent: 2 },
+        },
+        template: {
+          instructions: 'Unified sandbox agent.\n',
+          skills: [],
+          endpoints: {
+            model: { url: 'http://127.0.0.1:4100/v1', modelId: 'claude-sonnet-4-5' },
+          },
+        },
+      });
+
+      assert.equal(manifest.hasSandbox, true);
+      assert.equal(manifest.hasMcp, true);
+      assert.equal(manifest.defaultSandboxId, 'sbx-default-001');
+      assert.deepEqual(manifest.enabledTools, ['bash', 'read', 'write', 'edit']);
+      assert.ok(manifest.mcpServers.includes('sandbox'), `${harness}: mcpServers should include sandbox`);
+
+      // Verify sandbox-compute/SKILL.md is injected and read-only (0444) inside 0555 dir
+      const skillDir = join(manifest.skillsDir, 'sandbox-compute');
+      const skillPath = join(skillDir, 'SKILL.md');
+      assert.equal(existsSync(skillPath), true, `${harness}: sandbox-compute/SKILL.md should exist`);
+      assert.equal(statSync(skillDir).mode & 0o777, 0o555, `${harness}: sandbox-compute dir should be 0555`);
+      assert.equal(statSync(skillPath).mode & 0o777, 0o444, `${harness}: sandbox-compute/SKILL.md should be 0444`);
+
+      const skillBody = readFileSync(skillPath, 'utf8');
+      assert.match(skillBody, /linux/);
+      assert.match(skillBody, /xcode/);
+      assert.match(skillBody, /cuda/);
+      assert.match(skillBody, /cpu.*2/);
+      assert.match(skillBody, /memory.*4GiB/);
+      assert.match(skillBody, /max_concurrent.*2/);
+      assert.match(skillBody, /sbx-default-001/);
+      for (const toolName of expectedTools) {
+        assert.match(skillBody, new RegExp(`\`${toolName}\``), `${harness}: skill should document ${toolName}`);
+      }
+
+      if (harness === 'pi') {
+        const cfg = JSON.parse(readFileSync(join(dir, 'pi', 'config.json'), 'utf8'));
+        assert.equal(cfg.sandbox.url, 'http://127.0.0.1:8082/mcp/sandbox');
+        assert.equal(cfg.sandbox.defaultSandboxId, 'sbx-default-001');
+        assert.equal(cfg.mcp.servers.sandbox.url, 'http://127.0.0.1:8082/mcp/sandbox');
+        assert.equal(cfg.mcp.servers.sandbox.headers.Authorization, 'Bearer ap_mcp_sandbox_tok_789');
+      } else if (harness === 'claude') {
+        const mcp = JSON.parse(readFileSync(join(dir, '.claude', 'mcp.json'), 'utf8'));
+        const settings = JSON.parse(readFileSync(join(dir, '.claude', 'settings.json'), 'utf8'));
+        assert.equal(mcp.mcpServers.sandbox.url, 'http://127.0.0.1:8082/mcp/sandbox');
+        assert.equal(mcp.mcpServers.sandbox.defaultSandboxId, 'sbx-default-001');
+        assert.equal(mcp.mcpServers.sandbox.headers.Authorization, 'Bearer ap_mcp_sandbox_tok_789');
+        assert.equal(settings.env.AP_DEFAULT_SANDBOX_ID, 'sbx-default-001');
+        assert.ok(settings.allowedTools.includes('mcp__sandbox__bash'));
+        assert.ok(settings.allowedTools.includes('mcp__sandbox__create_sandbox'));
+        assert.ok(settings.allowedTools.includes('mcp__sandbox__read_sandbox_artifact'));
+      } else if (harness === 'codex') {
+        const toml = readFileSync(join(dir, '.codex', 'config.toml'), 'utf8');
+        assert.match(toml, /\[mcp_servers\.sandbox\]/);
+        assert.match(toml, /url = "http:\/\/127\.0\.0\.1:8082\/mcp\/sandbox"/);
+        assert.match(toml, /default_sandbox_id = "sbx-default-001"/);
+        assert.match(toml, /"Authorization" = "Bearer ap_mcp_sandbox_tok_789"/);
+        assert.match(toml, /"create_sandbox"/);
+      } else if (harness === 'agy') {
+        const cfg = JSON.parse(readFileSync(join(dir, '.agy', 'config.json'), 'utf8'));
+        assert.equal(cfg.sandbox.url, 'http://127.0.0.1:8082/mcp/sandbox');
+        assert.equal(cfg.sandbox.defaultSandboxId, 'sbx-default-001');
+        assert.equal(cfg.mcpServers.sandbox.url, 'http://127.0.0.1:8082/mcp/sandbox');
+        assert.equal(cfg.mcpServers.sandbox.headers.Authorization, 'Bearer ap_mcp_sandbox_tok_789');
+      }
+    });
+  }
+});
+
+test('materializeHarnessConfig: without sandbox grant, omits sandbox MCP config and sandbox-compute skill', () => {
+  for (const harness of SUPPORTED_HARNESSES) {
+    withTempDir(dir => {
+      const manifest = materializeHarnessConfig({
+        harness,
+        targetDir: dir,
+        sandboxEndpoint: null,
+        sandboxCapability: null,
+        template: {
+          instructions: 'No-sandbox chat assistant.\n',
+          skills: [],
+          endpoints: {
+            model: 'http://127.0.0.1:4100/v1',
+          },
+        },
+      });
+
+      assert.equal(manifest.hasSandbox, false);
+      assert.deepEqual(manifest.enabledTools, []);
+      assert.equal(manifest.mcpServers.includes('sandbox'), false);
+      assert.equal(existsSync(join(manifest.skillsDir, 'sandbox-compute')), false, `${harness}: sandbox-compute skill must not exist without sandbox grant`);
     });
   }
 });

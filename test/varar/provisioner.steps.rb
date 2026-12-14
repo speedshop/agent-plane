@@ -30,7 +30,13 @@ module ProvisionerSteps
         "Return a sandbox endpoint when interactive access is needed, and release the sandbox according to the requested lifetime rather than on every command exit."
       ],
       status: :todo,
-      note: "Core sandbox execution and snapshot start exist in runtime/src/workspace.rs; needs multi-surface selection, scratch Git checkout, live log streaming with until, artifact capture, and full lifetime control."
+      files: [
+        "apps/provisioner/app/services/sandbox_mcp_service.rb",
+        "apps/provisioner/app/services/scratch_git_store.rb",
+        "apps/provisioner/app/services/artifact_store.rb",
+        "runtime/src/workspace.rs"
+      ],
+      note: "Unified sandbox MCP tools, scratch Git checkout, live log streaming with until, and pre-teardown artifact capture are implemented; still needs multi-surface selection and declared services/setup rerun."
     ),
     Rule.new(
       id: "PROV-HOSTED-HARNESS-PLACEMENT",

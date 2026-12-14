@@ -1,6 +1,11 @@
-import { SUPPORTED_HARNESSES, SANDBOX_TOOLS, materializeHarnessConfig } from './config_layout.mjs';
+import {
+  SUPPORTED_HARNESSES,
+  SANDBOX_TOOLS,
+  SANDBOX_CAPABILITY_TOOLS,
+  materializeHarnessConfig,
+} from './config_layout.mjs';
 
-export { SUPPORTED_HARNESSES, SANDBOX_TOOLS, materializeHarnessConfig };
+export { SUPPORTED_HARNESSES, SANDBOX_TOOLS, SANDBOX_CAPABILITY_TOOLS, materializeHarnessConfig };
 
 export const LOCAL_SANDBOX_TOOLS = new Set(['bash', 'read', 'write', 'edit']);
 export const GUI_TOOLS = new Set(['html_render', 'html_preview', 'send_to_user']);

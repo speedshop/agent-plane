@@ -1,6 +1,6 @@
 class StandInsController < ActionController::API
   MAX_BODY_BYTES = 32_768
-  CREATE_KEYS = %w[sandbox_id compartment env_var connection_name repository ttl_seconds].freeze
+  CREATE_KEYS = %w[sandbox_id session_id compartment env_var connection_name repository ttl_seconds].freeze
   EGRESS_KEYS = %w[repository stand_in_token host].freeze
 
   before_action :set_no_store
@@ -19,6 +19,9 @@ class StandInsController < ActionController::API
     %w[sandbox_id env_var connection_name].each do |field|
       return refuse("invalid_request", 400) unless payload[field].is_a?(String)
     end
+    if payload.key?("session_id") && !payload["session_id"].nil? && !payload["session_id"].is_a?(String)
+      return refuse("invalid_request", 400)
+    end
     if payload.key?("repository") && !payload["repository"].nil? && !payload["repository"].is_a?(String)
       return refuse("invalid_request", 400)
     end
@@ -28,6 +31,7 @@ class StandInsController < ActionController::API
 
     stand_in, raw_token = StandIn.issue!(
       sandbox_id: payload["sandbox_id"],
+      session_id: payload["session_id"],
       compartment: compartment,
       env_var: payload["env_var"],
       connection_name: payload["connection_name"],

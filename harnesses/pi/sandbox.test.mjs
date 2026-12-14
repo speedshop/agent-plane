@@ -98,3 +98,133 @@ test('sandbox aborts an in-flight request without retrying', async t => {
   await assert.rejects(call('bash', { command: 'remote' }, controller.signal), /cancelled/);
   assert.equal(calls.length, 1);
 });
+
+async function mcpFixture(t, handler, clientOptions = {}) {
+  const calls = [];
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const bodyText = Buffer.concat(chunks).toString();
+    calls.push({
+      method: req.method,
+      url: req.url,
+      headers: req.headers,
+      body: JSON.parse(bodyText),
+    });
+    handler(res, calls.at(-1), calls.length);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const { port } = server.address();
+  const mcpUrl = `http://127.0.0.1:${port}/mcp/sandbox`;
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  });
+  return {
+    mcpUrl,
+    calls,
+    call: createSandboxClient('ap_mcp_sandbox_token_123', {
+      mcpUrl,
+      defaultSandboxId: 'sbx-default-42',
+      ...clientOptions,
+    }),
+  };
+}
+
+test('sandbox unified MCP mode routes bash/read/write/edit to /mcp/sandbox JSON-RPC 2.0 targeting defaultSandboxId', async t => {
+  const { call, calls } = await mcpFixture(t, (res, req) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      jsonrpc: '2.0',
+      id: req.body.id,
+      result: {
+        content: [{
+          type: 'text',
+          text: JSON.stringify({ stdout: `ok:${req.body.params.name}`, stderr: '', exit_code: 0 }),
+        }],
+      },
+    }));
+  });
+
+  const bashRes = await call('bash', { command: 'uname -a' });
+  const readRes = await call('read', { path: 'src/app.rb' });
+  const writeRes = await call('write', { path: 'src/new.rb', content: 'puts 1\n' });
+  const editRes = await call('edit', { path: 'src/app.rb', oldText: 'v1', newText: 'v2' });
+
+  assert.deepEqual(bashRes, { stdout: 'ok:exec', stderr: '', exit_code: 0 });
+  assert.deepEqual(readRes, { stdout: 'ok:read_file', stderr: '', exit_code: 0 });
+  assert.deepEqual(writeRes, { stdout: 'ok:write_file', stderr: '', exit_code: 0 });
+  assert.deepEqual(editRes, { stdout: 'ok:write_file', stderr: '', exit_code: 0 });
+
+  assert.equal(calls.length, 4);
+  for (const req of calls) {
+    assert.equal(req.method, 'POST');
+    assert.equal(req.url, '/mcp/sandbox');
+    assert.equal(req.headers.authorization, 'Bearer ap_mcp_sandbox_token_123');
+    assert.equal(req.body.jsonrpc, '2.0');
+    assert.equal(req.body.method, 'tools/call');
+  }
+
+  assert.deepEqual(calls[0].body.params, {
+    name: 'exec',
+    arguments: { sandbox_id: 'sbx-default-42', command: 'uname -a' },
+  });
+  assert.deepEqual(calls[1].body.params, {
+    name: 'read_file',
+    arguments: { sandbox_id: 'sbx-default-42', path: 'src/app.rb' },
+  });
+  assert.deepEqual(calls[2].body.params, {
+    name: 'write_file',
+    arguments: { sandbox_id: 'sbx-default-42', path: 'src/new.rb', content: 'puts 1\n' },
+  });
+  assert.deepEqual(calls[3].body.params, {
+    name: 'write_file',
+    arguments: { sandbox_id: 'sbx-default-42', path: 'src/app.rb', old_text: 'v1', new_text: 'v2' },
+  });
+});
+
+test('sandbox unified MCP mode supports env configuration and plain MCP text/error responses', async t => {
+  const { mcpUrl, calls } = await mcpFixture(t, (res, req, idx) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    if (idx === 1) {
+      res.end(JSON.stringify({
+        jsonrpc: '2.0',
+        id: req.body.id,
+        result: { content: [{ type: 'text', text: 'hello world\n' }] },
+      }));
+    } else {
+      res.end(JSON.stringify({
+        jsonrpc: '2.0',
+        id: req.body.id,
+        result: { content: [{ type: 'text', text: 'permission denied' }], isError: true },
+      }));
+    }
+  });
+
+  const prevUrl = process.env.AP_SANDBOX_MCP_URL;
+  const prevTok = process.env.AP_SANDBOX_MCP_TOKEN;
+  const prevId = process.env.AP_DEFAULT_SANDBOX_ID;
+  process.env.AP_SANDBOX_MCP_URL = mcpUrl;
+  process.env.AP_SANDBOX_MCP_TOKEN = 'ap_mcp_env_token_999';
+  process.env.AP_DEFAULT_SANDBOX_ID = 'sbx-env-7';
+  t.after(() => {
+    if (prevUrl === undefined) delete process.env.AP_SANDBOX_MCP_URL; else process.env.AP_SANDBOX_MCP_URL = prevUrl;
+    if (prevTok === undefined) delete process.env.AP_SANDBOX_MCP_TOKEN; else process.env.AP_SANDBOX_MCP_TOKEN = prevTok;
+    if (prevId === undefined) delete process.env.AP_DEFAULT_SANDBOX_ID; else process.env.AP_DEFAULT_SANDBOX_ID = prevId;
+  });
+
+  const envCall = createSandboxClient('ignored-fallback-token');
+  assert.deepEqual(await envCall('read', { path: 'README.md' }), {
+    stdout: 'hello world\n',
+    stderr: '',
+    exit_code: 0,
+  });
+  assert.deepEqual(await envCall('bash', { command: 'false' }), {
+    stdout: '',
+    stderr: 'permission denied',
+    exit_code: 1,
+  });
+  assert.equal(calls[0].headers.authorization, 'Bearer ap_mcp_env_token_999');
+  assert.equal(calls[0].body.params.arguments.sandbox_id, 'sbx-env-7');
+});

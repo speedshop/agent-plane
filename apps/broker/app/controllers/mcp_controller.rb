@@ -1,6 +1,6 @@
 class McpController < ActionController::API
   MAX_BODY_BYTES = 32_768
-  CREATE_KEYS = %w[session_id compartment toolkit connection_name upstream_url allowed_tools forbidden_tools ttl_seconds].freeze
+  CREATE_KEYS = %w[session_id compartment toolkit connection_name upstream_url allowed_tools forbidden_tools ttl_seconds sandbox_grant metadata].freeze
   AUTHORIZE_KEYS = %w[mcp_token toolkit method tool_name].freeze
 
   before_action :set_no_store
@@ -17,8 +17,24 @@ class McpController < ActionController::API
     return refuse("invalid_request", 400) unless compartment.is_a?(String)
     return refuse("compartment_not_authorized", 403) unless compartment == @settings.compartment
 
-    %w[session_id toolkit connection_name upstream_url].each do |field|
+    %w[session_id toolkit].each do |field|
       return refuse("invalid_request", 400) unless payload[field].is_a?(String)
+    end
+    if payload["toolkit"] == McpToken::SANDBOX_TOOLKIT
+      %w[connection_name upstream_url].each do |field|
+        if payload.key?(field) && !payload[field].nil? && !payload[field].is_a?(String)
+          return refuse("invalid_request", 400)
+        end
+      end
+    else
+      %w[connection_name upstream_url].each do |field|
+        return refuse("invalid_request", 400) unless payload[field].is_a?(String)
+      end
+    end
+    %w[sandbox_grant metadata].each do |field|
+      if payload.key?(field) && !payload[field].nil? && !payload[field].is_a?(Hash)
+        return refuse("invalid_request", 400)
+      end
     end
     if payload.key?("allowed_tools") && !payload["allowed_tools"].nil? && !payload["allowed_tools"].is_a?(Array)
       return refuse("invalid_request", 400)
@@ -38,8 +54,11 @@ class McpController < ActionController::API
       upstream_url: payload["upstream_url"],
       allowed_tools: payload["allowed_tools"],
       forbidden_tools: payload["forbidden_tools"],
+      sandbox_grant: payload["sandbox_grant"],
+      metadata: payload["metadata"],
       ttl_seconds: payload["ttl_seconds"],
-      max_ttl_seconds: @settings.max_lease_seconds
+      max_ttl_seconds: @settings.max_lease_seconds,
+      settings: @settings
     )
 
     Rails.logger.info(
@@ -57,6 +76,11 @@ class McpController < ActionController::API
 
     session_id = request.path_parameters.fetch(:session_id)
     revoked_count = McpToken.revoke_session!(session_id: session_id, compartment: @settings.compartment)
+    StandIn.revoke_session!(session_id, compartment: @settings.compartment) if ActiveRecord::Base.connection.data_source_exists?("stand_ins")
+    if ActiveRecord::Base.connection.data_source_exists?("sandbox_leases")
+      SandboxLease.where(parent_session_id: session_id, compartment: @settings.compartment, status: SandboxLease::ACTIVE)
+        .update_all(status: "cancelled", signed_lease: nil, updated_at: Time.current)
+    end
 
     Rails.logger.info("mcp_tokens revoked session_id=#{session_id} compartment=#{@settings.compartment} count=#{revoked_count}")
     render json: {
@@ -89,8 +113,6 @@ class McpController < ActionController::API
     return refuse("mcp_token_expired", 403) if mcp_token.expired?
     return refuse("toolkit_mismatch", 403) unless mcp_token.toolkit == payload["toolkit"]
 
-    connection = mcp_token.resolve_connection!
-
     if payload["method"] == "tools/call"
       tool_name = payload["tool_name"]
       return refuse("tool_not_granted", 403) unless tool_name.is_a?(String) && !tool_name.strip.empty?
@@ -98,6 +120,39 @@ class McpController < ActionController::API
       return refuse("tool_not_granted", 403) unless mcp_token.tool_allowed?(tool_name)
     end
 
+    if mcp_token.plane_provided?
+      now = Time.now.to_i
+      grant = mcp_token.sandbox_grant
+      cap_payload = {
+        "session_id" => mcp_token.session_id,
+        "compartment" => grant["compartment"].presence || mcp_token.compartment,
+        "project" => grant["project"].presence || @settings.project,
+        "repository" => grant["repository"].presence || @settings.repository,
+        "default_sandbox_id" => grant["default_sandbox_id"],
+        "max_cpus" => grant["max_cpus"] || @settings.max_cpus,
+        "max_memory_mib" => grant["max_memory_mib"] || @settings.max_memory_mib,
+        "max_concurrent" => grant["max_concurrent"] || 4,
+        "allowed_features" => Array(grant["allowed_features"]),
+        "broker_id" => @settings.broker_id,
+        "iat" => now,
+        "exp" => now + SandboxCapabilityToken::DEFAULT_TTL_SECONDS
+      }
+      cap_token = SandboxCapabilityToken.mint(cap_payload)
+
+      Rails.logger.info(
+        "mcp authorized session_id=#{mcp_token.session_id} toolkit=#{mcp_token.toolkit} method=#{payload["method"]} plane_provided=true compartment=#{mcp_token.compartment}"
+      )
+      return render json: {
+        authorized: true,
+        toolkit: mcp_token.toolkit,
+        upstream_url: mcp_token.upstream_url,
+        authorization: "Bearer #{cap_token}",
+        allowed_tools: mcp_token.allowed_tools,
+        forbidden_tools: mcp_token.forbidden_tools
+      }
+    end
+
+    connection = mcp_token.resolve_connection!
     authorization = resolve_upstream_authorization!(connection)
 
     Rails.logger.info(

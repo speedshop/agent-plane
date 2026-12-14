@@ -67,7 +67,16 @@ class HarnessLaunch
 
     grant = CompactJws.sign({"aud" => lease.runtime_id, "sub" => lease.harness_id, "iat" => now, "exp" => claims["exp"]},
       @settings.lease_key, type: "ap-harness-suspend+jwt")
-    lease.confirm!(@client.suspend_harness(lease, grant))
+    confirmed = lease.confirm!(@client.suspend_harness(lease, grant))
+    SessionIdentityRevocation.revoke!(
+      session_id: lease.session_id,
+      settings: @settings,
+      compartment: lease.compartment,
+      stop_harnesses: false,
+      include_workspaces: false,
+      notify_provisioner: :if_children
+    )
+    confirmed
   end
 
   private
