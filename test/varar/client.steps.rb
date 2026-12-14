@@ -94,9 +94,14 @@ module ClientSteps
       sentences: [
         "Only GUI clients get structured events."
       ],
-      status: :someday,
+      status: :implemented,
+      files: [
+        "apps/dispatcher/app/controllers/session_events_controller.rb",
+        "apps/dispatcher/app/models/session_event.rb",
+        "test/e2e/story_a_t3_e2e_test.rb"
+      ],
       tags: [:every_harness],
-      note: "Needs normalized SSE/WebSocket structured event stream for GUI clients."
+      note: "Structured SSE/JSON event stream served for GUI clients via /v1/sessions/:id/events."
     ),
     Rule.new(
       id: "CLI-NOTIFICATIONS",
@@ -159,9 +164,16 @@ module ClientSteps
       sentences: [
         "A GUI client (such as T3 Code, BB, or Paseo) connects to the dispatcher through the session API to launch, stream, cancel, and resume hosted sessions across all supported harnesses (`pi`, `claude`, `codex`, `agy`)."
       ],
-      status: :someday,
+      status: :implemented,
+      files: [
+        "apps/dispatcher/app/controllers/sessions_controller.rb",
+        "apps/dispatcher/app/controllers/session_invocations_controller.rb",
+        "apps/dispatcher/app/controllers/session_events_controller.rb",
+        "apps/provisioner/app/services/harness_lease.rb",
+        "test/e2e/story_a_t3_e2e_test.rb"
+      ],
       tags: [:every_harness],
-      note: "Needs client-neutral GUI session API support across all four harnesses."
+      note: "Client-neutral GUI session API verified end-to-end across pi, claude, codex, and agy with agent-plane-t3."
     ),
     Rule.new(
       id: "CLI-GUI-STREAM-CANCEL-RESUME",
@@ -169,9 +181,15 @@ module ClientSteps
       sentences: [
         "**Streaming, cancellation, and resume:** Invocations stream incremental assistant text, tool calls, tool results, and thread title updates from the harness adapter; stopping an invocation cancels it cleanly without breaking the session; reconnecting or sending a follow-up to a suspended session reattaches to the existing session, opens fresh identities in the access broker, and wakes the harness and sandbox transparently."
       ],
-      status: :someday,
+      status: :implemented,
+      files: [
+        "apps/dispatcher/app/controllers/session_invocations_controller.rb",
+        "apps/dispatcher/app/controllers/session_events_controller.rb",
+        "apps/dispatcher/app/models/hosted_placement.rb",
+        "test/e2e/story_a_t3_e2e_test.rb"
+      ],
       tags: [:every_harness],
-      note: "Needs incremental event streaming, clean cancellation, and transparent reconnect/wake."
+      note: "Incremental SSE streaming with Last-Event-ID resume, mid-flight cancel, and transparent wake on follow-up."
     ),
     Rule.new(
       id: "CLI-GUI-ATTACHMENTS-AND-USAGE",
@@ -179,9 +197,15 @@ module ClientSteps
       sentences: [
         "**Attachments and usage:** Image attachments are forwarded to the harness and model gateway, and per-session token and cost usage is readable from the dispatcher."
       ],
-      status: :someday,
+      status: :implemented,
+      files: [
+        "apps/dispatcher/app/controllers/session_attachments_controller.rb",
+        "apps/dispatcher/app/controllers/session_usages_controller.rb",
+        "apps/dispatcher/app/services/image_attachment.rb",
+        "test/e2e/story_a_t3_e2e_test.rb"
+      ],
       tags: [:every_harness],
-      note: "Needs image attachment forwarding and per-session usage reporting in Dispatcher."
+      note: "Validated data:image/* attachments and per-session token/cost usage served via Dispatcher."
     ),
     Rule.new(
       id: "CLI-GUI-CROSS-HARNESS-HANDOFF",
@@ -208,9 +232,14 @@ module ClientSteps
       sentences: [
         "**Up-front model validation:** The dispatcher validates `(harness, model, thinking_level)` up front and rejects invalid combinations cleanly without leaving a session stuck in a failed state."
       ],
-      status: :someday,
+      status: :implemented,
+      files: [
+        "apps/dispatcher/app/controllers/models_controller.rb",
+        "apps/dispatcher/app/services/hosted_launch.rb",
+        "test/e2e/story_a_t3_e2e_test.rb"
+      ],
       tags: [:every_harness],
-      note: "Needs up-front `(harness, model, thinking_level)` validation in Dispatcher."
+      note: "POST /v1/models/validate and POST /v1/sessions reject invalid (harness, model, thinking_level) up front before launching compute."
     )
   ])
 end

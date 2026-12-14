@@ -1,6 +1,7 @@
 require "openssl"
 require "socket"
 require "uri"
+require_relative "../app/services/template_catalog"
 
 class DispatcherConfiguration
   OPERATOR_OWNER = "operator".freeze

@@ -16,12 +16,20 @@ class SessionEventsController < OperatorController
     limit = parse_limit
     return render_error("invalid_request", 400) unless limit
 
+    invocation_id = parse_invocation_id
+    return render_error("invalid_request", 400) if invocation_id == :invalid
+
+    relation = scoped_events.where("sequence > ?", after)
+    if invocation_id
+      relation = relation.where("invocation_id = ? OR invocation_id IS NULL", invocation_id)
+    end
+
     if sse_request?
-      events = scoped_events.where("sequence > ?", after).order(:sequence).limit(limit)
+      events = relation.order(:sequence).limit(limit)
       response.headers["X-Accel-Buffering"] = "no"
       render plain: events.map(&:to_sse_frame).join, content_type: "text/event-stream; charset=utf-8"
     else
-      events = scoped_events.where("sequence > ?", after).order(:sequence).limit(limit + 1).to_a
+      events = relation.order(:sequence).limit(limit + 1).to_a
       has_more = events.size > limit
       events.pop if has_more
       render json: {
@@ -61,7 +69,7 @@ class SessionEventsController < OperatorController
   end
 
   def placements
-    HostedPlacement.confirmed.where(bindings)
+    confirmed_placements
   end
 
   def scoped_events
@@ -88,6 +96,16 @@ class SessionEventsController < OperatorController
 
     value = raw.to_i
     value <= MAX_LIMIT ? value : nil
+  end
+
+  def parse_invocation_id
+    return nil unless request.query_parameters.key?("invocation_id")
+
+    raw = request.query_parameters["invocation_id"]
+    return nil if raw.nil? || raw == ""
+    return raw if raw.is_a?(String) && OperatorJws.id?(raw)
+
+    :invalid
   end
 
   def sse_request?

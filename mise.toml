@@ -77,8 +77,12 @@ description = "Run harness adapter integration tests"
 run = "node --test harnesses/adapter/test/adapter.integration.test.mjs"
 
 [tasks."test:e2e"]
-description = "Run localhost control-plane E2E suite (ap -> dispatcher -> broker -> provisioner)"
-run = "bundle exec ruby test/e2e/control_plane_e2e_test.rb"
+description = "Run localhost control-plane and Story A E2E suites (ap/t3 -> dispatcher -> broker -> provisioner)"
+run = """
+set -euo pipefail
+bundle exec ruby test/e2e/control_plane_e2e_test.rb
+bundle exec ruby test/e2e/story_a_t3_e2e_test.rb
+"""
 
 [tasks.test]
 description = "Run Varar spec checks and every lint"

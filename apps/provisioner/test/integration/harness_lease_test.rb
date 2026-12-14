@@ -29,7 +29,7 @@ class HarnessLeaseTest < ActiveSupport::TestCase
       "aud" => ["other-host", [RUNTIME_ID]], "jti" => ["A" * 32, 1], "sub" => ["1" * 31],
       "session_id" => [nil, "_" * 32], "sandbox_id" => [0, "B" * 32, "b" * 33],
       "project" => ["   ", "\u00E9" * 129], "compartment" => [nil, "\n", "a" * 257],
-      "harness" => ["codex", "claude"], "interface" => ["stream-json", "json", nil],
+      "harness" => ["unknown", "claude"], "interface" => ["stream-json", "json", nil],
       "model_id" => ["", "a" * 201, "a b", "a\tb", "a\u00E9", "a\x7f", []],
       "cpus" => ["1", 1.0, 2], "memory_mib" => ["1536", 1536.0, 1535],
       "sealed" => [nil, "a" * 79, "a" * 2049, "a" * 80 + "=", "a" * 80 + "+/", "a" * 80 + "\n"]

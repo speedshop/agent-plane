@@ -86,11 +86,11 @@ class SessionInvocationsController < OperatorController
       previous_harness_id = @placement.harness_id
       if resume_launch
         launch = HostedLaunch.new(resume_launch, configuration)
-        replacement = HostedPlacement.reserve!(launch, bindings)
+        replacement = HostedPlacement.reserve!(launch, bindings.merge(launch.scope_bindings))
         replacement.record_result!(broker.launch_harness(resume_launch))
         @placement = replacement
       else
-        @placement = @placement.resume_for_invocation!(bindings)
+        @placement = @placement.resume_for_invocation!(@placement.slice(*HostedPlacement::SCOPE_FIELDS))
       end
       previous_harness_id
     elsif @placement.status == "stopping" || resume_launch
@@ -104,7 +104,7 @@ class SessionInvocationsController < OperatorController
   end
 
   def placements
-    HostedPlacement.confirmed.where(bindings)
+    confirmed_placements
   end
 
   def scoped_invocations

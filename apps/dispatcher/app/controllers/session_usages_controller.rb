@@ -35,7 +35,7 @@ class SessionUsagesController < OperatorController
   end
 
   def session_exists?
-    HostedPlacement.confirmed.where(bindings).exists?(session_id: session_id)
+    confirmed_placements.exists?(session_id: session_id)
   end
 
   def bindings

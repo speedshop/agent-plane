@@ -334,9 +334,15 @@ module CapabilitiesSteps
         "The broker resolves reusable policies against the verified project and repositories and derives the effective inference policy from the verified project and template.",
         "It grants inference only for models in the template's model set on routes that accept that policy and permit the selected harness via `allowed_harnesses`."
       ],
-      status: :someday,
+      status: :implemented,
+      files: [
+        "apps/broker/app/services/template_catalog.rb",
+        "apps/broker/app/services/broker_settings.rb",
+        "apps/broker/app/services/harness_launch.rb",
+        "test/e2e/story_a_t3_e2e_test.rb"
+      ],
       tags: [:every_harness],
-      note: "Needs effective inference policy derivation and allowed_harnesses enforcement in apps/broker."
+      note: "Broker independently derives effective inference_policy and enforces template model_set and route allowed_harnesses."
     ),
     Rule.new(
       id: "CAP-PINNED-POLICY-REVISION",
@@ -566,9 +572,14 @@ module CapabilitiesSteps
         "The dispatcher discovers available models dynamically from the model gateway (for API-key and ChatGPT routes) combined with configured first-party route metadata (for `claude` and `agy`) and catalog metadata (thinking levels, tags).",
         "When a GUI client opens a thread for a project and harness, the dispatcher returns the intersection of available models satisfying the project's inference policy, the template's model set, and `allowed_harnesses`."
       ],
-      status: :someday,
+      status: :implemented,
+      files: [
+        "apps/dispatcher/app/controllers/models_controller.rb",
+        "apps/dispatcher/app/services/template_catalog.rb",
+        "test/e2e/story_a_t3_e2e_test.rb"
+      ],
       tags: [:every_harness],
-      note: "Needs dynamic model discovery in Dispatcher filtered by inference policy, model set, and allowed_harnesses."
+      note: "GET /v1/models dynamically discovers models filtered by project inference_policy, template model_set, and allowed_harnesses."
     )
   ])
 end

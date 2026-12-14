@@ -144,9 +144,13 @@ module HarnessSteps
       sentences: [
         "A harness adapter turns a template into that harness's config layout: `AGENTS.md` and read-only skills readable inside the harness's confinement boundary, and its enabled tools pointed at their endpoints."
       ],
-      status: :someday,
+      status: :implemented,
+      files: [
+        "harnesses/adapter/config_layout.mjs",
+        "harnesses/adapter/test/adapter.integration.test.mjs"
+      ],
       tags: [:every_harness],
-      note: "Needs template-driven harness config materialization (AGENTS.md, read-only skills, endpoints)."
+      note: "materializeHarnessConfig renders read-only AGENTS.md, skills, and endpoint configs for pi, claude, codex, and agy."
     ),
     Rule.new(
       id: "HARNESS-ADAPTER-UNIFORM-EVENTS",
@@ -156,9 +160,14 @@ module HarnessSteps
         "Every harness adapter normalizes its harness's native output (such as Pi `rpc`, Claude Code `stream-json`, Codex, and agy) into the single structured event protocol before events reach the dispatcher:",
         "**Uniform events:** assistant text deltas, tool calls, tool results, invocation completion, state hooks, and errors use one schema across all harnesses, so neither the dispatcher nor GUI clients carry harness-specific stream parsers."
       ],
-      status: :someday,
+      status: :implemented,
+      files: [
+        "harnesses/adapter/index.mjs",
+        "harnesses/adapter/bin/ap-adapter.mjs",
+        "test/e2e/story_a_t3_e2e_test.rb"
+      ],
       tags: [:every_harness],
-      note: "Needs uniform structured event protocol adapters for Pi, Claude Code, Codex, and agy."
+      note: "Harness adapters normalize native pi, claude, codex, and agy streams into one uniform structured event schema."
     ),
     Rule.new(
       id: "HARNESS-META-TOOL-UNWRAPPING",
@@ -166,9 +175,13 @@ module HarnessSteps
       sentences: [
         "**Meta-tool unwrapping:** when a harness wraps MCP calls in a meta-tool (such as `call_mcp_tool`), its harness adapter unwraps local sandbox tools (`bash`, `read`, `write`, `edit`) and GUI tools (`html_render`, `html_preview`, `send_to_user`) into bare tool names and arguments on both `tool_call` and `tool_result` events, while preserving toolkit grouping for external MCP gateway tools."
       ],
-      status: :someday,
+      status: :implemented,
+      files: [
+        "harnesses/adapter/index.mjs",
+        "test/e2e/story_a_t3_e2e_test.rb"
+      ],
       tags: [:every_harness],
-      note: "Needs meta-tool unwrapping in harness adapters before events reach Dispatcher."
+      note: "unwrapToolCall unwraps call_mcp_tool and internal wrappers into bare sandbox/GUI tool names while preserving external MCP toolkit grouping."
     ),
     Rule.new(
       id: "HARNESS-UNIFORM-DIFFS-AND-TOOL-IDENTITY",
@@ -176,9 +189,13 @@ module HarnessSteps
       sentences: [
         "**Uniform diffs and tool call identity:** `write` and `edit` `tool_result` events emit structured file diff metadata in the same format across all harnesses, and `tool_result` events retain the normalized tool name recorded at `tool_call` start even if a harness emits a generic fallback name on completion."
       ],
-      status: :someday,
+      status: :implemented,
+      files: [
+        "harnesses/adapter/index.mjs",
+        "test/e2e/story_a_t3_e2e_test.rb"
+      ],
       tags: [:every_harness],
-      note: "Needs normalized diff metadata and tool-call-name retention across all harness adapters."
+      note: "write and edit tool_result events emit uniform structured diff metadata and retain normalized tool names across all four harnesses."
     )
   ])
 end

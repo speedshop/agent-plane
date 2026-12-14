@@ -71,15 +71,7 @@ class SessionsController < OperatorController
   end
 
   def placements
-    if configuration.catalog
-      HostedPlacement.confirmed.where(
-        broker_id: configuration.broker_id,
-        owner: @owner,
-        policy_revision: configuration.catalog.accepted_revisions
-      )
-    else
-      HostedPlacement.confirmed.where(bindings)
-    end
+    confirmed_placements
   end
 
   def bindings

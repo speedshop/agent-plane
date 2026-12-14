@@ -46,6 +46,20 @@ class OperatorController < ActionController::API
     BrokerClient.new(configuration)
   end
 
+  def confirmed_placements
+    if configuration.catalog
+      HostedPlacement.confirmed.where(
+        broker_id: configuration.broker_id,
+        owner: @owner,
+        policy_revision: configuration.catalog.accepted_revisions
+      )
+    else
+      HostedPlacement.confirmed.where(
+        configuration.launch_bindings.except("aud").merge("broker_id" => configuration.broker_id, "owner" => @owner)
+      )
+    end
+  end
+
   def render_error(error, status)
     render json: {error: error}, status: status
   end

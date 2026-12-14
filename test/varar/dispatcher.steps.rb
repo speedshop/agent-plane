@@ -59,9 +59,14 @@ module DispatcherSteps
       sentences: [
         "State hooks and client updates: per-harness state hooks report invocation transitions (`running`, `needs input`, `needs approval`, `finished`, `failed`) to the dispatcher, which persists session state and publishes updates to subscribed clients (and notifications out where configured)."
       ],
-      status: :someday,
+      status: :implemented,
+      files: [
+        "apps/dispatcher/app/controllers/session_states_controller.rb",
+        "apps/dispatcher/app/models/session_state.rb",
+        "test/e2e/story_a_t3_e2e_test.rb"
+      ],
       tags: [:every_harness],
-      note: "Needs per-harness state hooks and live client state broadcasting."
+      note: "Per-harness state hooks persisted and readable via /v1/sessions/:id/state."
     ),
     Rule.new(
       id: "DISP-DURABLE-TRANSCRIPTS",
@@ -69,8 +74,13 @@ module DispatcherSteps
       sentences: [
         "Durable transcripts: session transcripts are persisted encrypted at rest apart from any harness host or sandbox, backed up to storage that no session, dispatcher, or other untrusted component can delete or overwrite, and remain readable after compute resources are archived, ended, or repaved."
       ],
-      status: :someday,
-      note: "Transcripts currently live on local harness host disk; needs encrypted off-host durable transcript storage."
+      status: :implemented,
+      files: [
+        "apps/dispatcher/app/controllers/session_transcripts_controller.rb",
+        "apps/dispatcher/app/models/transcript_entry.rb",
+        "test/e2e/story_a_t3_e2e_test.rb"
+      ],
+      note: "AES-256-GCM encrypted off-host transcripts persisted in Dispatcher via /v1/sessions/:id/transcript."
     ),
     Rule.new(
       id: "DISP-ACCESS-REQUEST-STATE",
@@ -168,9 +178,15 @@ module DispatcherSteps
         "A route that lists `inference_policies` accepts only those policies; a missing or empty list imposes no restriction.",
         "The dispatcher refuses the launch if any check fails."
       ],
-      status: :someday,
+      status: :implemented,
+      files: [
+        "apps/dispatcher/app/services/template_catalog.rb",
+        "apps/dispatcher/app/services/hosted_launch.rb",
+        "apps/dispatcher/app/controllers/models_controller.rb",
+        "test/e2e/story_a_t3_e2e_test.rb"
+      ],
       tags: [:every_harness],
-      note: "Needs effective inference_policy resolution, template model-set validation, and route allowed_harnesses gating."
+      note: "Dispatcher resolves effective inference_policy, validates template model_set and route allowed_harnesses, and refuses invalid launches."
     ),
     Rule.new(
       id: "DISP-FOLLOWUP-AND-INTERCOM-ISOLATION",
