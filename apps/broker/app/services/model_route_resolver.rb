@@ -44,7 +44,7 @@ class ModelRouteResolver
     policy = inference_policy.nil? || inference_policy.empty? ? "unrestricted" : inference_policy
 
     merged_routes = build_routes_map(compartment)
-    candidates = gather_candidates(merged_routes, harness: harness, model_id: model_id)
+    candidates = gather_candidates(merged_routes, harness: harness, model_id: model_id, compartment: compartment)
 
     eligible = candidates.filter_map do |candidate|
       evaluate_candidate(candidate, harness: harness, policy: policy)
@@ -186,16 +186,28 @@ class ModelRouteResolver
     merged
   end
 
-  def gather_candidates(merged_routes, harness:, model_id:)
+  def gather_candidates(merged_routes, harness:, model_id:, compartment: nil)
     if @settings.catalog && !@settings.catalog.models.empty?
       seen = {}
-      @settings.catalog.models.filter_map do |entry|
+      from_catalog = @settings.catalog.models.filter_map do |entry|
         next unless entry["id"] == model_id
         if entry["harnesses"].is_a?(Array) && !entry["harnesses"].empty? && !entry["harnesses"].include?(harness)
           next
         end
 
         route_name = entry["route"]
+        next if seen[route_name]
+
+        route = merged_routes[route_name]
+        next unless route
+
+        seen[route_name] = true
+        {name: route_name, route: route}
+      end
+      return from_catalog unless from_catalog.empty?
+
+      discovered_routes = ModelDiscovery.new(@settings, env: @env).discovered_route_names_for(model_id, compartment: compartment)
+      discovered_routes.filter_map do |route_name|
         next if seen[route_name]
 
         route = merged_routes[route_name]

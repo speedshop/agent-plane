@@ -49,6 +49,7 @@ class ModelRoutesController < ActionController::API
     route.secret = payload["secret"] if payload.key?("secret")
 
     if route.save
+      @settings.model_discovery_cache.clear!
       Rails.logger.info("model route created name=#{route.name} compartment=#{route.compartment} provider=#{route.provider} billing=#{route.billing} priority=#{route.priority}")
       render json: route.to_api_hash, status: :created
     elsif route.errors.of_kind?(:name, :taken)
@@ -68,6 +69,7 @@ class ModelRoutesController < ActionController::API
     return refuse("unknown_route", 404) unless route
 
     route.revoke!
+    @settings.model_discovery_cache.clear!
     Rails.logger.info("model route revoked name=#{route.name} compartment=#{route.compartment}")
     render json: route.to_api_hash
   end

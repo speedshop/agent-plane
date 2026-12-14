@@ -238,13 +238,14 @@ class TemplateCatalog
     )
   end
 
-  def discover_models(resolved:, harness: nil, active_routes: nil)
+  def discover_models(resolved:, harness: nil, active_routes: nil, discovered_models: nil)
     tpl = resolved.template
     policy = effective_policy_for(resolved)
     routes_map = build_active_routes_map(active_routes)
+    models_list = effective_models(discovered_models)
 
     candidates_by_id = {}
-    @models.each_with_index do |entry, index|
+    models_list.each_with_index do |entry, index|
       model_id = entry["id"]
       next unless tpl.allows_model?(model_id)
       next if harness && !tpl.allows_harness?(harness)
@@ -312,7 +313,7 @@ class TemplateCatalog
     }
   end
 
-  def validate_model_selection(resolved:, harness:, model_id: nil, thinking_level: nil, active_routes: nil)
+  def validate_model_selection(resolved:, harness:, model_id: nil, thinking_level: nil, active_routes: nil, discovered_models: nil)
     unless harness.is_a?(String) && SUPPORTED_HARNESSES.include?(harness)
       raise InvalidModelSelection.new("Unsupported harness: #{harness.inspect}", code: "invalid_harness")
     end
@@ -338,12 +339,13 @@ class TemplateCatalog
 
     policy = effective_policy_for(resolved)
     routes_map = build_active_routes_map(active_routes)
+    models_list = effective_models(discovered_models)
 
     matched_route_name = nil
     supported_levels = DEFAULT_THINKING_LEVELS
 
-    if !@models.empty?
-      matching_entries = @models.select { |entry| entry["id"] == selected_model }
+    if !models_list.empty?
+      matching_entries = models_list.select { |entry| entry["id"] == selected_model }
       if matching_entries.empty?
         raise InvalidModelSelection.new(
           "Model #{selected_model} is not defined in catalog models",
@@ -411,7 +413,7 @@ class TemplateCatalog
     }
   end
 
-  def verify_binding!(project:, compartment:, repository:, template: nil, harness: nil, model_id: nil, thinking_level: nil, visibility: nil, active_routes: nil)
+  def verify_binding!(project:, compartment:, repository:, template: nil, harness: nil, model_id: nil, thinking_level: nil, visibility: nil, active_routes: nil, discovered_models: nil)
     raise InvalidBinding, "Missing project or compartment" if blank?(project) || blank?(compartment)
 
     resolved = if project == "scratch"
@@ -439,7 +441,7 @@ class TemplateCatalog
     raise InvalidBinding, "Compartment mismatch for project #{project}" unless resolved.compartment == compartment
 
     if harness || model_id || thinking_level
-      verify_inference_binding!(resolved, harness: harness, model_id: model_id, thinking_level: thinking_level, active_routes: active_routes)
+      verify_inference_binding!(resolved, harness: harness, model_id: model_id, thinking_level: thinking_level, active_routes: active_routes, discovered_models: discovered_models)
     end
 
     resolved
@@ -506,7 +508,7 @@ class TemplateCatalog
     end
   end
 
-  def verify_inference_binding!(resolved, harness:, model_id:, thinking_level: nil, active_routes: nil)
+  def verify_inference_binding!(resolved, harness:, model_id:, thinking_level: nil, active_routes: nil, discovered_models: nil)
     tpl = resolved.template
     if harness && !tpl.allows_harness?(harness)
       raise InvalidBinding, "Harness #{harness} is not allowed in template #{tpl.name}"
@@ -517,11 +519,12 @@ class TemplateCatalog
     end
 
     routes_map = build_active_routes_map(active_routes)
-    return if @models.empty? && routes_map.empty? && active_routes.nil?
+    models_list = effective_models(discovered_models)
+    return if models_list.empty? && routes_map.empty? && active_routes.nil?
 
     effective_policy = effective_policy_for(resolved)
-    matching_entries = @models.select { |entry| entry["id"] == effective_model }
-    raise InvalidBinding, "Model #{effective_model} is not in catalog models" if !@models.empty? && matching_entries.empty?
+    matching_entries = models_list.select { |entry| entry["id"] == effective_model }
+    raise InvalidBinding, "Model #{effective_model} is not in catalog models" if !models_list.empty? && matching_entries.empty?
 
     if !matching_entries.empty?
       accepted = matching_entries.select do |entry|
@@ -549,6 +552,61 @@ class TemplateCatalog
         raise InvalidBinding, "Route #{tpl.model_route} does not accept harness #{harness} under policy #{effective_policy}"
       end
     end
+  end
+
+  def effective_models(discovered_models)
+    return @models if discovered_models.nil?
+
+    exact_catalog = {}
+    metadata_by_id = {}
+    @models.each do |entry|
+      id = entry["id"]
+      route = entry["route"]
+      exact_catalog[[id, route]] ||= entry
+      metadata_by_id[id] ||= entry
+    end
+
+    merged = []
+    seen = {}
+
+    if discovered_models.is_a?(Array)
+      discovered_models.each do |entry|
+        next unless entry.is_a?(Hash) && !blank?(entry["id"]) && !blank?(entry["route"])
+
+        key = [entry["id"], entry["route"]]
+        next if seen[key]
+        seen[key] = true
+
+        exact = exact_catalog[key]
+        meta = exact || metadata_by_id[entry["id"]]
+        enriched = entry.dup
+
+        if (!enriched["harnesses"].is_a?(Array) || enriched["harnesses"].empty?) &&
+            exact && exact["harnesses"].is_a?(Array) && !exact["harnesses"].empty?
+          enriched["harnesses"] = exact["harnesses"]
+        end
+        if (!enriched["thinking_levels"].is_a?(Array) || enriched["thinking_levels"].empty?) &&
+            meta && meta["thinking_levels"].is_a?(Array) && !meta["thinking_levels"].empty?
+          enriched["thinking_levels"] = meta["thinking_levels"]
+        end
+        if (!enriched["tags"].is_a?(Array) || enriched["tags"].empty?) &&
+            meta && meta["tags"].is_a?(Array) && !meta["tags"].empty?
+          enriched["tags"] = meta["tags"]
+        end
+
+        merged << enriched
+      end
+    end
+
+    @models.each do |entry|
+      key = [entry["id"], entry["route"]]
+      next if seen[key]
+      seen[key] = true
+
+      merged << entry
+    end
+
+    merged
   end
 
   def build_active_routes_map(active_routes)

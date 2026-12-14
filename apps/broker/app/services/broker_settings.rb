@@ -10,7 +10,7 @@ class BrokerSettings
   LEASE_RANGE = 1..3600
   TOKEN = /\A[A-Za-z0-9._~+\/-]+={0,2}\z/
 
-  attr_reader :preview_token, :host_key, :models, :gateway_token, :inference, :request_limit, :egress_token, :route_env
+  attr_reader :preview_token, :host_key, :models, :gateway_token, :inference, :request_limit, :egress_token, :route_env, :model_discovery_cache
   attr_reader :broker_id, :project, :compartment, :repository, :catalog_path,
     :max_cpus, :max_memory_mib, :max_lease_seconds, :dispatcher_token,
     :provisioner_token, :provisioner_uri, :runtime_id, :operator_key, :lease_key, :nomad_dispatch
@@ -88,9 +88,10 @@ class BrokerSettings
       catalog: loaded_catalog,
       policy_revision: loaded_catalog ? loaded_catalog.resolved_revision : @policy_revision
     }
+    @model_discovery_cache = ModelDiscovery::Cache.new
     @route_env = env.each_with_object({}) do |(key, value), acc|
       next unless key.is_a?(String) && value.is_a?(String)
-      if key.start_with?("BROKER_ROUTE_") || key.end_with?("_API_KEY", "_API_KEY_FILE", "_OAUTH_TOKEN", "_OAUTH_TOKEN_FILE", "_UPSTREAM_URL")
+      if key.start_with?("BROKER_ROUTE_") || key.end_with?("_API_KEY", "_API_KEY_FILE", "_OAUTH_TOKEN", "_OAUTH_TOKEN_FILE", "_UPSTREAM_URL", "_MODELS_URL")
         acc[key.dup.freeze] = value.dup.freeze
       end
     end.freeze
@@ -119,6 +120,7 @@ class BrokerSettings
       @catalog_state[:catalog] = loaded
       @catalog_state[:policy_revision] = loaded.resolved_revision
     end
+    @model_discovery_cache.clear!
     loaded
   end
 
@@ -136,16 +138,34 @@ class BrokerSettings
       raise LaunchAuthorization::Invalid
     end
 
-    current_catalog.verify_binding!(
-      project: project,
-      compartment: compartment,
-      repository: repository,
-      template: template,
-      harness: harness,
-      model_id: model_id,
-      thinking_level: thinking_level,
-      active_routes: db_routes_for_compartment(compartment)
-    )
+    active_routes = db_routes_for_compartment(compartment)
+    begin
+      current_catalog.verify_binding!(
+        project: project,
+        compartment: compartment,
+        repository: repository,
+        template: template,
+        harness: harness,
+        model_id: model_id,
+        thinking_level: thinking_level,
+        active_routes: active_routes
+      )
+    rescue TemplateCatalog::InvalidBinding
+      raise LaunchAuthorization::Invalid unless model_id && current_catalog.models.none? { |entry| entry["id"] == model_id }
+
+      discovered = ModelDiscovery.new(self).discover(compartment: compartment)
+      current_catalog.verify_binding!(
+        project: project,
+        compartment: compartment,
+        repository: repository,
+        template: template,
+        harness: harness,
+        model_id: model_id,
+        thinking_level: thinking_level,
+        active_routes: discovered["routes"],
+        discovered_models: discovered["models"]
+      )
+    end
   rescue TemplateCatalog::InvalidBinding
     raise LaunchAuthorization::Invalid
   end

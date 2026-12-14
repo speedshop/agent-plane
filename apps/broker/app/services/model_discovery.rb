@@ -1,0 +1,416 @@
+require "json"
+require "net/http"
+require "uri"
+
+class ModelDiscovery
+  CACHE_TTL_SECONDS = 300
+  CONNECT_TIMEOUT_SECONDS = 3
+  READ_TIMEOUT_SECONDS = 5
+  MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+
+  DEFAULT_MODELS_URLS = {
+    "baseten" => "https://inference.baseten.co/v1/models",
+    "openai" => "https://api.openai.com/v1/models",
+    "vercel" => "https://ai-gateway.vercel.sh/v1/models",
+    "vercel-ai-gateway" => "https://ai-gateway.vercel.sh/v1/models",
+    "anthropic" => "https://api.anthropic.com/v1/models",
+    "google" => "https://generativelanguage.googleapis.com/v1beta/models",
+    "google-api" => "https://generativelanguage.googleapis.com/v1beta/models"
+  }.freeze
+
+  PROVIDER_ENV_ALIASES = {
+    "vercel-ai-gateway" => %w[vercel],
+    "google-api" => %w[google]
+  }.freeze
+
+  ANTHROPIC_PROVIDERS = %w[anthropic].freeze
+  GOOGLE_PROVIDERS = %w[google google-api].freeze
+  ANTHROPIC_VERSION = "2023-06-01".freeze
+
+  NON_CHAT_PATTERNS = [
+    /\Awhisper(?:[-_.]|\z)/i,
+    /\Atts(?:[-_.]|\z)/i,
+    /\Adall-e(?:[-_.]|\z)/i,
+    /\Atext-embedding(?:[-_.]|\z)/i,
+    /\Aembedding(?:[-_.]|\z)/i,
+    /\Aomni-moderation(?:[-_.]|\z)/i,
+    /\Atext-moderation(?:[-_.]|\z)/i,
+    /\Amoderation(?:[-_.]|\z)/i,
+    /\Ababbage(?:[-_.]|\z)/i,
+    /\Adavinci(?:[-_.]|\z)/i,
+    /\Adecision-models\//i,
+    /\Aimagen(?:[-_.]|\z)/i,
+    /\Aveo(?:[-_.]|\z)/i,
+    /\Aaqa\z/i
+  ].freeze
+
+  SANITIZED_ROUTE_KEYS = %w[name provider inference_provider billing priority inference_policies allowed_harnesses status active].freeze
+
+  class Cache
+    def initialize(ttl: CACHE_TTL_SECONDS)
+      @ttl = ttl
+      @mutex = Mutex.new
+      @entries = {}
+    end
+
+    def fetch(key, now: Time.now.to_f)
+      @mutex.synchronize do
+        entry = @entries[key]
+        return entry[:models] if entry && now < entry[:expires_at]
+      end
+      nil
+    end
+
+    def store(key, models, now: Time.now.to_f)
+      @mutex.synchronize do
+        @entries[key] = {models: models.dup.freeze, expires_at: now + @ttl}
+      end
+    end
+
+    def clear!
+      @mutex.synchronize { @entries.clear }
+    end
+  end
+
+  def initialize(settings, env: nil, cache: nil)
+    @settings = settings
+    @env = env || settings.route_env || {}
+    @cache = cache || settings.model_discovery_cache
+  end
+
+  def discover(compartment: nil)
+    target_compartment = compartment.nil? || compartment.empty? ? @settings.compartment : compartment
+    routes_map = build_routes_map(target_compartment)
+    active_routes = routes_map.select { |_name, route| route_active?(route) }
+
+    live_by_route = fetch_live_models_for_routes(active_routes)
+    merged_models = merge_models(active_routes, live_by_route)
+
+    {
+      "routes" => sanitize_routes(routes_map),
+      "models" => merged_models
+    }
+  end
+
+  def discovered_route_names_for(model_id, compartment: nil)
+    result = discover(compartment: compartment)
+    result["models"].filter_map { |entry| entry["route"] if entry["id"] == model_id }.uniq
+  end
+
+  def self.non_chat_model?(model_id)
+    return true unless model_id.is_a?(String) && !model_id.empty?
+
+    leaf = model_id.include?("/") ? model_id.split("/", 2).last : model_id
+    NON_CHAT_PATTERNS.any? { |pattern| pattern.match?(model_id) || pattern.match?(leaf) }
+  end
+
+  private
+
+  def build_routes_map(compartment)
+    merged = {}
+    if @settings.catalog
+      @settings.catalog.routes.each do |name, entry|
+        merged[name] = entry.merge("name" => name)
+      end
+    end
+
+    if ActiveRecord::Base.connection.data_source_exists?("model_routes")
+      ModelRoute.for_compartment(compartment).ordered.each do |record|
+        base = merged[record.name] || {}
+        merged[record.name] = base.merge(record.to_api_hash)
+      end
+    end
+
+    merged
+  end
+
+  def route_active?(route)
+    route.is_a?(Hash) && route["status"] != "revoked" && route["active"] != false
+  end
+
+  def sanitize_routes(routes_map)
+    routes_map.each_with_object({}) do |(name, route), out|
+      next unless route.is_a?(Hash)
+
+      sanitized = route.slice(*SANITIZED_ROUTE_KEYS)
+      sanitized["name"] ||= name
+      sanitized["status"] ||= route_active?(route) ? "active" : "revoked"
+      out[name] = sanitized
+    end
+  end
+
+  def fetch_live_models_for_routes(active_routes)
+    targets = []
+    results = {}
+
+    active_routes.each do |name, route|
+      provider = route["provider"] || route["inference_provider"]
+      next unless determine_auth_mode(route, provider) == "api_key"
+
+      models_url = resolve_models_url(name, provider, route)
+      next unless models_url
+
+      api_key = resolve_api_key(name, provider)
+      next unless api_key
+
+      cache_key = "#{name}|#{models_url}"
+      cached = @cache.fetch(cache_key)
+      if !cached.nil?
+        results[name] = cached
+      else
+        targets << {name: name, provider: provider, models_url: models_url, api_key: api_key, cache_key: cache_key}
+      end
+    end
+
+    if targets.size <= 1
+      targets.each do |target|
+        models = fetch_upstream_models(target)
+        if models
+          @cache.store(target[:cache_key], models)
+          results[target[:name]] = models
+        end
+      end
+    else
+      threads = targets.map do |target|
+        Thread.new do
+          models = fetch_upstream_models(target)
+          [target, models]
+        end
+      end
+      threads.each do |thread|
+        target, models = thread.value
+        next unless models
+
+        @cache.store(target[:cache_key], models)
+        results[target[:name]] = models
+      end
+    end
+
+    results
+  end
+
+  def fetch_upstream_models(target)
+    uri = URI.parse(target[:models_url])
+    return nil unless uri.is_a?(URI::HTTP) || uri.is_a?(URI::HTTPS)
+
+    http = Net::HTTP.new(uri.host, uri.port)
+    http.use_ssl = uri.scheme == "https"
+    http.open_timeout = CONNECT_TIMEOUT_SECONDS
+    http.read_timeout = READ_TIMEOUT_SECONDS
+    http.write_timeout = READ_TIMEOUT_SECONDS if http.respond_to?(:write_timeout=)
+
+    request = Net::HTTP::Get.new(uri.request_uri)
+    build_headers(target[:provider], target[:api_key]).each { |k, v| request[k] = v }
+
+    body = +"".b
+    status = nil
+    http.start do |conn|
+      conn.request(request) do |response|
+        status = response.code.to_i
+        return nil unless status == 200
+
+        response.read_body do |chunk|
+          return nil if body.bytesize + chunk.bytesize > MAX_RESPONSE_BYTES
+          body << chunk
+        end
+      end
+    end
+
+    return nil unless body.force_encoding(Encoding::UTF_8).valid_encoding?
+
+    parsed = JSON.parse(body, allow_comments: false, max_nesting: 16)
+    extract_model_ids(parsed, target[:provider])
+  rescue StandardError => error
+    Rails.logger.warn("model discovery failed route=#{target[:name]} provider=#{target[:provider]} error=#{error.class}")
+    nil
+  end
+
+  def build_headers(provider, api_key)
+    if ANTHROPIC_PROVIDERS.include?(provider)
+      {
+        "x-api-key" => api_key,
+        "anthropic-version" => ANTHROPIC_VERSION,
+        "Accept" => "application/json"
+      }
+    elsif GOOGLE_PROVIDERS.include?(provider)
+      {
+        "x-goog-api-key" => api_key,
+        "Accept" => "application/json"
+      }
+    else
+      {
+        "Authorization" => "Bearer #{api_key}",
+        "Accept" => "application/json"
+      }
+    end
+  end
+
+  def extract_model_ids(parsed, provider)
+    return nil unless parsed.is_a?(Hash)
+
+    raw_ids = if GOOGLE_PROVIDERS.include?(provider)
+      list = parsed["models"]
+      return nil unless list.is_a?(Array)
+
+      list.filter_map do |item|
+        next unless item.is_a?(Hash)
+
+        methods = item["supportedGenerationMethods"]
+        next if methods.is_a?(Array) && !methods.empty? && !methods.include?("generateContent")
+
+        raw_name = item["name"] || item["id"]
+        next unless raw_name.is_a?(String)
+
+        raw_name.delete_prefix("models/")
+      end
+    else
+      list = parsed["data"] || parsed["models"]
+      return nil unless list.is_a?(Array)
+
+      list.filter_map do |item|
+        if item.is_a?(Hash)
+          item["id"] || item["name"]
+        elsif item.is_a?(String)
+          item
+        end
+      end
+    end
+
+    raw_ids
+      .select { |id| id.is_a?(String) && ModelRouteResolver::MODEL_ID_PATTERN.match?(id) }
+      .reject { |id| self.class.non_chat_model?(id) }
+      .uniq
+  end
+
+  def merge_models(active_routes, live_by_route)
+    catalog_models = @settings.catalog ? @settings.catalog.models : []
+
+    exact_catalog = {}
+    metadata_by_id = {}
+    catalog_models.each do |entry|
+      id = entry["id"]
+      route = entry["route"]
+      exact_catalog[[id, route]] ||= entry
+      metadata_by_id[id] ||= entry
+    end
+
+    merged = []
+    seen = {}
+
+    # Emit live-discovered models enriched with any optional models.yml metadata
+    active_routes.each do |route_name, route|
+      discovered_ids = live_by_route[route_name]
+      next unless discovered_ids
+
+      route_harnesses = route["allowed_harnesses"].is_a?(Array) && !route["allowed_harnesses"].empty? ? route["allowed_harnesses"] : nil
+
+      discovered_ids.each do |model_id|
+        key = [model_id, route_name]
+        next if seen[key]
+        seen[key] = true
+
+        exact = exact_catalog[key]
+        meta = exact || metadata_by_id[model_id]
+
+        entry = {
+          "id" => model_id,
+          "route" => route_name,
+          "source" => "live"
+        }
+
+        harnesses = if exact && exact["harnesses"].is_a?(Array) && !exact["harnesses"].empty?
+          exact["harnesses"]
+        else
+          route_harnesses
+        end
+        entry["harnesses"] = harnesses if harnesses
+
+        if meta && meta["thinking_levels"].is_a?(Array) && !meta["thinking_levels"].empty?
+          entry["thinking_levels"] = meta["thinking_levels"]
+        end
+
+        if meta && meta["tags"].is_a?(Array) && !meta["tags"].empty?
+          entry["tags"] = meta["tags"]
+        end
+
+        merged << entry
+      end
+    end
+
+    # Append remaining catalog models.yml entries for active routes (fallback for OAuth/host-auth/static routes)
+    catalog_models.each do |entry|
+      route_name = entry["route"]
+      next unless active_routes.key?(route_name)
+
+      key = [entry["id"], route_name]
+      next if seen[key]
+      seen[key] = true
+
+      merged << entry.merge("source" => "catalog")
+    end
+
+    merged
+  end
+
+  def determine_auth_mode(route, provider)
+    explicit = route["auth_mode"]
+    return explicit if explicit.is_a?(String) && !explicit.empty?
+
+    billing = route["billing"]
+    return "api_key" if billing == "api_key"
+
+    if billing == "subscription"
+      return "first_party_passthrough" if ModelRouteResolver::FIRST_PARTY_PASSTHROUGH_PROVIDERS.include?(provider)
+      return "host_auth" if ModelRouteResolver::HOST_AUTH_PROVIDERS.include?(provider)
+      return "oauth_egress"
+    end
+
+    "api_key"
+  end
+
+  def resolve_models_url(name, provider, route)
+    explicit = non_empty(route["models_url"])
+    return explicit if explicit
+
+    env_route_url = non_empty(@env["BROKER_ROUTE_#{env_slug(name)}_MODELS_URL"])
+    return env_route_url if env_route_url
+
+    provider_keys = [provider, *Array(PROVIDER_ENV_ALIASES[provider])].compact
+    provider_keys.each do |candidate|
+      env_provider_url = non_empty(@env["BROKER_#{env_slug(candidate)}_MODELS_URL"])
+      return env_provider_url if env_provider_url
+    end
+
+    DEFAULT_MODELS_URLS[provider]
+  end
+
+  def resolve_api_key(name, provider)
+    provider_keys = [provider, *Array(PROVIDER_ENV_ALIASES[provider])].compact
+    file_keys = ["BROKER_ROUTE_#{env_slug(name)}_API_KEY_FILE"] +
+      provider_keys.map { |candidate| "BROKER_#{env_slug(candidate)}_API_KEY_FILE" }
+    value_keys = ["BROKER_ROUTE_#{env_slug(name)}_API_KEY"] +
+      provider_keys.map { |candidate| "BROKER_#{env_slug(candidate)}_API_KEY" }
+
+    file_keys.each do |key|
+      path = non_empty(@env[key])
+      next unless path && File.file?(path)
+      value = File.read(path).strip
+      return value unless value.empty?
+    end
+
+    value_keys.each do |key|
+      value = non_empty(@env[key])
+      return value if value
+    end
+
+    nil
+  end
+
+  def env_slug(value)
+    value.to_s.upcase.gsub(/[^A-Z0-9]+/, "_")
+  end
+
+  def non_empty(value)
+    value.is_a?(String) && !value.strip.empty? ? value.strip : nil
+  end
+end

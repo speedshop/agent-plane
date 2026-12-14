@@ -65,12 +65,28 @@ class HostedLaunch
         raise OperatorJws::Invalid
       end
 
-      @model_resolution = configuration.catalog.validate_model_selection(
-        resolved: resolved,
-        harness: harness,
-        model_id: model,
-        thinking_level: claims["thinking_level"]
-      )
+      @model_resolution = begin
+        configuration.catalog.validate_model_selection(
+          resolved: resolved,
+          harness: harness,
+          model_id: model,
+          thinking_level: claims["thinking_level"]
+        )
+      rescue TemplateCatalog::InvalidModelSelection => error
+        raise unless error.code == "unknown_model"
+
+        discovery = BrokerClient.new(configuration).discover_models(compartment: resolved.compartment)
+        raise unless discovery
+
+        configuration.catalog.validate_model_selection(
+          resolved: resolved,
+          harness: harness,
+          model_id: model,
+          thinking_level: claims["thinking_level"],
+          active_routes: discovery["routes"],
+          discovered_models: discovery["models"]
+        )
+      end
     elsif claims.key?("thinking_level") && !TemplateCatalog::DEFAULT_THINKING_LEVELS.include?(claims["thinking_level"])
       raise TemplateCatalog::InvalidModelSelection.new(
         "Thinking level #{claims["thinking_level"].inspect} is not supported",

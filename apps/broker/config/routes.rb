@@ -23,6 +23,7 @@ Rails.application.routes.draw do
     resources :routes, controller: :model_routes, param: :name, only: %i[index create] do
       post :revoke, on: :member
     end
+    get "models/discover", to: "models#discover"
     post "policies/evaluate", to: "policies#evaluate"
     post "stand_ins", to: "stand_ins#create"
     post "stand_ins/egress", to: "stand_ins#egress"

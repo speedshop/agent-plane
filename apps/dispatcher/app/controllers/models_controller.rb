@@ -19,7 +19,13 @@ class ModelsController < OperatorController
       template: query["template"]
     )
 
-    render json: catalog.discover_models(resolved: resolved, harness: query["harness"])
+    discovery = fetch_broker_discovery(resolved.compartment)
+    render json: catalog.discover_models(
+      resolved: resolved,
+      harness: query["harness"],
+      active_routes: discovery&.fetch("routes", nil),
+      discovered_models: discovery&.fetch("models", nil)
+    )
   rescue TemplateCatalog::InvalidRepository
     render_error("invalid_repository", 422)
   rescue TemplateCatalog::UnmatchedRepository
@@ -49,11 +55,14 @@ class ModelsController < OperatorController
       template: body["template"]
     )
 
+    discovery = fetch_broker_discovery(resolved.compartment)
     result = catalog.validate_model_selection(
       resolved: resolved,
       harness: body["harness"],
       model_id: body["model"] || body["model_id"],
-      thinking_level: body["thinking_level"]
+      thinking_level: body["thinking_level"],
+      active_routes: discovery&.fetch("routes", nil),
+      discovered_models: discovery&.fetch("models", nil)
     )
     render json: result
   rescue TemplateCatalog::InvalidRepository
@@ -69,6 +78,13 @@ class ModelsController < OperatorController
   end
 
   private
+
+  def fetch_broker_discovery(compartment)
+    broker.discover_models(compartment: compartment)
+  rescue StandardError => error
+    Rails.logger.warn("Broker model discovery unavailable, falling back to catalog models.yml: #{error.class}")
+    nil
+  end
 
   def parse_query_params
     return {} if request.query_string.empty?

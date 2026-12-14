@@ -1,3 +1,4 @@
+require "cgi"
 require "httpx"
 require "json"
 
@@ -122,6 +123,21 @@ class BrokerClient
     sandbox_result(body, DEMAND_STATUSES).merge("operation_id" => operation_id, "resume_from" => resume_from)
   end
 
+  def discover_models(compartment: nil)
+    uri = @uri.merge("/v1/models/discover")
+    if compartment.is_a?(String) && !compartment.strip.empty?
+      uri = URI.parse("#{uri}?compartment=#{CGI.escape(compartment)}")
+    end
+
+    status, body = exchange(:get, uri, max_nesting: 6, timeout: {connect_timeout: 2, total_request_timeout: 6})
+    return nil unless status == 200 && body.is_a?(Hash) && body["models"].is_a?(Array)
+
+    routes = body["routes"].is_a?(Hash) ? body["routes"] : nil
+    {"routes" => routes, "models" => body["models"]}
+  rescue Unconfirmed
+    nil
+  end
+
   private
 
   def harness_result(http_status, body, expected_id: nil, allowed_statuses: HARNESS_STATUSES)
@@ -160,12 +176,12 @@ class BrokerClient
     body.slice("sandbox_id", "status")
   end
 
-  def exchange(method, uri, **options)
+  def exchange(method, uri, max_nesting: 4, timeout: nil, **options)
     transport = @socket ? {transport: "unix", addresses: [@socket]} : {}
     session = HTTPX.plugin(:stream).with(
       **transport, debug_level: 1, debug_redact: true, decompress_response_body: false,
       http1_class: BoundedHttp1, max_response_body_size: MAX_REPLY_BYTES, ssl: {alpn_protocols: ["http/1.1"]},
-      timeout: {connect_timeout: 3, total_request_timeout: 25},
+      timeout: timeout || {connect_timeout: 3, total_request_timeout: 25},
       headers: {"Authorization" => "Bearer #{@token}", "Accept" => "application/json", "Accept-Encoding" => "identity", "Connection" => "close"}
     )
     stream = session.request(method, uri, stream: true, **options)
@@ -180,7 +196,7 @@ class BrokerClient
       response = error.response
     end
     raise Unconfirmed unless bytes.force_encoding(Encoding::UTF_8).valid_encoding?
-    body = JSON.parse(bytes, allow_comments: false, allow_duplicate_key: false, max_nesting: 4)
+    body = JSON.parse(bytes, allow_comments: false, allow_duplicate_key: false, max_nesting: max_nesting)
     raise Unconfirmed unless body.is_a?(Hash)
 
     [response.status, body]
