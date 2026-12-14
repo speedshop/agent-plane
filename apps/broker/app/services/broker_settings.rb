@@ -91,7 +91,7 @@ class BrokerSettings
     @model_discovery_cache = ModelDiscovery::Cache.new
     @route_env = env.each_with_object({}) do |(key, value), acc|
       next unless key.is_a?(String) && value.is_a?(String)
-      if key.start_with?("BROKER_ROUTE_") || key.end_with?("_API_KEY", "_API_KEY_FILE", "_OAUTH_TOKEN", "_OAUTH_TOKEN_FILE", "_UPSTREAM_URL", "_MODELS_URL")
+      if key.start_with?("BROKER_ROUTE_") || key.end_with?("_API_KEY", "_API_KEY_FILE", "_OAUTH_TOKEN", "_OAUTH_TOKEN_FILE", "_UPSTREAM_URL", "_BASE_URL", "_MODELS_URL")
         acc[key.dup.freeze] = value.dup.freeze
       end
     end.freeze

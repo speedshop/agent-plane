@@ -4,36 +4,48 @@ class InferenceCall < ActiveRecord::Base
   class Forbidden < StandardError; end
   class Exhausted < StandardError; end
 
-  ROUTES = {"pi" => "chat/completions", "claude" => "messages"}.freeze
+  ROUTES = {
+    "pi" => "chat/completions",
+    "claude" => "messages",
+    "codex" => "chat/completions",
+    "agy" => "chat/completions"
+  }.freeze
   PROOF = /\Av1\.(\d{1,12})\.([a-f0-9]{32})\.([a-f0-9]{64})\z/
 
   def self.active!(settings, harness_id, route, model_id, now)
     lease = HarnessLease.authorized(settings).find_by(harness_id: harness_id, status: "running")
     unless lease && lease.expires_at > now && ROUTES[lease.harness] == route &&
-        lease.model_id == model_id && settings.inference.key?(route) &&
-        lease.inference_digest == settings.inference.fetch(route).digest && lease.request_limit == settings.request_limit
+        lease.model_id == model_id && lease.request_limit == settings.request_limit
       raise Forbidden
     end
 
-    if settings.catalog
-      begin
-        settings.authorize_catalog_binding!(
-          project: lease.project,
-          compartment: lease.compartment,
-          policy_revision: lease.policy_revision,
-          repository: lease.repository,
-          template: lease.template,
-          harness: lease.harness,
-          model_id: model_id
-        )
-      rescue LaunchAuthorization::Invalid, TemplateCatalog::SupersededRevision
-        raise Forbidden
-      end
+    if settings.inference.key?(route)
+      raise Forbidden unless lease.inference_digest == settings.inference.fetch(route).digest
+      authorize_model_binding!(settings, lease, model_id)
+    elsif settings.catalog
+      raise Forbidden unless lease.inference_digest.blank?
+      resolved_binding = authorize_model_binding!(settings, lease, model_id)
+      resolve_dynamic_provider!(settings, lease, route, model_id, resolved_binding)
     else
-      raise Forbidden unless settings.models[lease.harness] == model_id
+      raise Forbidden
     end
 
     lease
+  end
+
+  def self.provider_for!(settings, lease_or_harness_id, route, model_id)
+    return settings.inference.fetch(route) if settings.inference.key?(route)
+    raise Forbidden unless settings.catalog
+
+    lease = if lease_or_harness_id.is_a?(HarnessLease)
+      lease_or_harness_id
+    else
+      HarnessLease.authorized(settings).find_by(harness_id: lease_or_harness_id)
+    end
+    raise Forbidden unless lease
+
+    resolved_binding = authorize_model_binding!(settings, lease, model_id)
+    resolve_dynamic_provider!(settings, lease, route, model_id, resolved_binding)
   end
 
   def self.reservation(&block)
@@ -54,6 +66,7 @@ class InferenceCall < ActiveRecord::Base
     issued, nonce, signature = match.captures
     reservation do |now|
       lease = active!(settings, id, route, model, now)
+      provider = provider_for!(settings, lease, route, model)
       message = ["ap-model-request-v1", id, route, model, issued, nonce].join("\n")
       expected = OpenSSL::HMAC.hexdigest("SHA256", lease.token(settings, "model"), message)
       raise Forbidden unless issued.to_i.between?(now - 25, now + 2) && ActiveSupport::SecurityUtils.secure_compare(signature, expected)
@@ -66,7 +79,7 @@ class InferenceCall < ActiveRecord::Base
       raise Forbidden if lease.expires_at <= now || issued.to_i < now - 25
       call = create!(session_id: lease.session_id, harness_id: id, nonce: nonce,
         gateway_digest: Digest::SHA256.hexdigest(settings.gateway_token),
-        provider_digest: settings.inference.fetch(route).digest, ticket_digest: Digest::SHA256.hexdigest(ticket),
+        provider_digest: provider.digest, ticket_digest: Digest::SHA256.hexdigest(ticket),
         route: route, model_id: model, number: number, expires_at: [now + 15, issued.to_i + 30, lease.expires_at].min)
       Rails.logger.info("inference authorized session_id=#{lease.session_id} harness_id=#{id} request=#{call.id}")
       {ticket: ticket, session_id: lease.session_id, request_number: number, request_limit: settings.request_limit}
@@ -82,7 +95,8 @@ class InferenceCall < ActiveRecord::Base
         route: route, model_id: model, forwarded_at: nil)
       raise Forbidden unless call && call.expires_at > now && call.number <= settings.request_limit
       lease = active!(settings, call.harness_id, route, model, now)
-      raise Forbidden unless call.provider_digest == settings.inference.fetch(route).digest
+      provider = provider_for!(settings, lease, route, model)
+      raise Forbidden unless call.provider_digest == provider.digest
       sent = Time.now
       raise Forbidden if sent.to_i >= lease.expires_at || sent.to_i >= call.expires_at
       raise Forbidden unless where(id: call.id, forwarded_at: nil).update_all(forwarded_at: sent) == 1
@@ -90,4 +104,46 @@ class InferenceCall < ActiveRecord::Base
       call
     end
   end
+
+  def self.authorize_model_binding!(settings, lease, model_id)
+    if settings.catalog
+      settings.authorize_catalog_binding!(
+        project: lease.project,
+        compartment: lease.compartment,
+        policy_revision: lease.policy_revision,
+        repository: lease.repository,
+        template: lease.template,
+        harness: lease.harness,
+        model_id: model_id
+      )
+    else
+      raise Forbidden unless settings.models[lease.harness] == model_id
+      nil
+    end
+  rescue LaunchAuthorization::Invalid, TemplateCatalog::SupersededRevision
+    raise Forbidden
+  end
+
+  def self.resolve_dynamic_provider!(settings, lease, route, model_id, resolved_binding)
+    policy = settings.catalog.effective_policy_for(resolved_binding)
+    resolver = ModelRouteResolver.new(settings)
+    excluded = []
+
+    loop do
+      resolved_route = resolver.resolve!(
+        harness: lease.harness,
+        model_id: model_id,
+        inference_policy: policy,
+        compartment: lease.compartment,
+        exclude_routes: excluded
+      )
+      if resolved_route["upstream_url"].present? && resolved_route["auth_header"].present?
+        return InferenceRoute::Dynamic.new(route: route, resolved: resolved_route, model_id: model_id)
+      end
+      excluded << resolved_route.fetch("route_name")
+    end
+  rescue ModelRouteResolver::InvalidRequest, ModelRouteResolver::RouteNotAllowed, ModelRouteResolver::RoutesExhausted, ArgumentError
+    raise Forbidden
+  end
+  private_class_method :authorize_model_binding!, :resolve_dynamic_provider!
 end

@@ -56,4 +56,66 @@ class InferenceRoute
   rescue JSON::ParserError, TypeError
     raise ArgumentError, "Invalid provider key file", cause: nil
   end
+
+  class Dynamic
+    attr_reader :url, :model, :digest
+
+    def initialize(route:, resolved:, model_id:)
+      raw_url = resolved["upstream_url"]
+      auth_header = resolved["auth_header"]
+      raise ArgumentError, "Missing upstream URL or auth header" if raw_url.to_s.strip.empty? || auth_header.to_s.strip.empty?
+
+      @url = normalize_url(raw_url.strip, route, resolved["provider"]).freeze
+      @model = (resolved["upstream_model"] || model_id).to_s.freeze
+      raise ArgumentError, "Invalid upstream model" unless /\A[A-Za-z0-9][A-Za-z0-9_.:\/-]{0,199}\z/.match?(@model)
+
+      @messages = route == "messages"
+      header_name, header_value = auth_header.split(": ", 2)
+      raise ArgumentError, "Invalid auth header" if header_name.to_s.strip.empty? || header_value.to_s.strip.empty?
+
+      @auth_header_name = header_name.strip.freeze
+      @auth_header_value = header_value.strip.freeze
+      @secret = @auth_header_value.delete_prefix("Bearer ").freeze
+      @digest = Digest::SHA256.hexdigest(JSON.generate([
+        route,
+        resolved["route_name"],
+        @url,
+        @model,
+        @auth_header_name,
+        Digest::SHA256.hexdigest(@auth_header_value)
+      ])).freeze
+      freeze
+    end
+
+    def inspect = "#<InferenceRoute::Dynamic url=#{url.inspect} model=#{model.inspect}>"
+
+    def disclosed_in?(event) = !@secret.empty? && event.include?(@secret)
+
+    def headers
+      result = {}
+      result["anthropic-version"] = "2023-06-01" if @messages
+      result[@auth_header_name] = @auth_header_value
+      result
+    end
+
+    private
+
+    def normalize_url(raw_url, route, provider)
+      uri = URI.parse(raw_url)
+      secure = uri.is_a?(URI::HTTPS) || (uri.is_a?(URI::HTTP) && %w[127.0.0.1 ::1 localhost].include?(uri.hostname))
+      unless secure && uri.hostname.present? && !uri.userinfo && !uri.fragment && !uri.hostname.include?("%")
+        raise ArgumentError, "Invalid dynamic inference route URL"
+      end
+
+      if ["", "/"].include?(uri.path) || ["/v1", "/v1/"].include?(uri.path)
+        uri.path = "/v1/#{route}"
+      elsif route == "chat/completions" && ModelRouteResolver::ANTHROPIC_API_KEY_PROVIDERS.include?(provider) && uri.path == "/v1/messages"
+        uri.path = "/v1/chat/completions"
+      end
+
+      uri.to_s
+    rescue URI::InvalidURIError
+      raise ArgumentError, "Invalid dynamic inference route URL"
+    end
+  end
 end

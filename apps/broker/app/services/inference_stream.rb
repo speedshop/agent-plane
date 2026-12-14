@@ -57,7 +57,7 @@ class InferenceStream
   def initialize(call, settings)
     @call = call
     @settings = settings
-    @provider = settings.inference.fetch(call.route)
+    @provider = InferenceCall.provider_for!(settings, call.harness_id, call.route, call.model_id)
     @events = SizedQueue.new(4)
     @parser = InferenceEvents.new(call.route)
     @outcome = "interrupted"

@@ -124,7 +124,7 @@ class HarnessLaunch
       route_key = InferenceCall::ROUTES[lease.harness]
       route = route_key ? @settings.inference[route_key] : nil
       lease.inference_digest = route&.digest
-      lease.request_limit = @settings.request_limit if route
+      lease.request_limit = @settings.request_limit if route || (route_key && @settings.catalog && @settings.request_limit)
       payload = lease.attributes.slice("session_id", "project", "compartment", "harness", "interface", "model_id",
         "sandbox_id", "cpus", "memory_mib").merge("aud" => lease.runtime_id, "sub" => lease.harness_id,
           "jti" => lease.operation_id, "iat" => now, "exp" => lease.expires_at, "sealed" => lease.sealed_tokens(@settings))
@@ -147,7 +147,8 @@ class HarnessLaunch
       end
       route_key = InferenceCall::ROUTES[previous.harness]
       route = route_key ? @settings.inference[route_key] : nil
-      unless previous.inference_digest == route&.digest && (!route || previous.request_limit == @settings.request_limit)
+      inference_enabled = route || (route_key && @settings.catalog && @settings.request_limit)
+      unless previous.inference_digest == route&.digest && (!inference_enabled || previous.request_limit == @settings.request_limit)
         raise LaunchAuthorization::Invalid
       end
       unless previous.harness_id == claims["resume_from"] && previous.expires_at <= now &&

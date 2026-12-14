@@ -15,7 +15,11 @@ class ModelRouteResolver
     "claude-code" => "https://api.anthropic.com/v1/messages",
     "openai" => "https://api.openai.com/v1/chat/completions",
     "chatgpt" => "https://api.openai.com/v1/chat/completions",
+    "baseten" => "https://inference.baseten.co/v1/chat/completions",
+    "google" => "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+    "google-api" => "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
     "openrouter" => "https://openrouter.ai/api/v1/chat/completions",
+    "vercel" => "https://ai-gateway.vercel.sh/v1/chat/completions",
     "vercel-ai-gateway" => "https://ai-gateway.vercel.sh/v1/chat/completions"
   }.freeze
 
@@ -72,6 +76,7 @@ class ModelRouteResolver
       "provider" => provider,
       "billing" => billing,
       "upstream_url" => resolve_upstream_url(winner[:name], provider, route, auth_mode),
+      "upstream_model" => winner[:upstream_model] || model_id,
       "auth_header" => resolve_auth_header(winner[:name], provider, auth_mode),
       "auth_mode" => auth_mode,
       "allowed_harnesses" => winner[:allowed_harnesses],
@@ -202,7 +207,7 @@ class ModelRouteResolver
         next unless route
 
         seen[route_name] = true
-        {name: route_name, route: route}
+        {name: route_name, route: route, upstream_model: non_empty(entry["upstream_model"])}
       end
       return from_catalog unless from_catalog.empty?
 
@@ -214,7 +219,7 @@ class ModelRouteResolver
         next unless route
 
         seen[route_name] = true
-        {name: route_name, route: route}
+        {name: route_name, route: route, upstream_model: non_empty(entry["upstream_model"])}
       end
     else
       merged_routes.map { |name, route| {name: name, route: route} }
@@ -256,7 +261,8 @@ class ModelRouteResolver
       route: route,
       auth_mode: auth_mode,
       allowed_harnesses: allowed_harnesses,
-      priority: priority
+      priority: priority,
+      upstream_model: candidate[:upstream_model] || non_empty(route["upstream_model"])
     }
   end
 
@@ -281,12 +287,14 @@ class ModelRouteResolver
     explicit_route_url = non_empty(route["upstream_url"]) || non_empty(route["base_url"])
     return explicit_route_url if explicit_route_url
 
-    env_route_url = non_empty(@env["BROKER_ROUTE_#{env_slug(name)}_UPSTREAM_URL"])
+    env_route_url = non_empty(@env["BROKER_ROUTE_#{env_slug(name)}_UPSTREAM_URL"]) ||
+      non_empty(@env["BROKER_ROUTE_#{env_slug(name)}_BASE_URL"])
     return env_route_url if env_route_url
 
     return nil if auth_mode == "host_auth"
 
-    env_provider_url = non_empty(@env["BROKER_#{env_slug(provider)}_UPSTREAM_URL"])
+    env_provider_url = non_empty(@env["BROKER_#{env_slug(provider)}_UPSTREAM_URL"]) ||
+      non_empty(@env["BROKER_#{env_slug(provider)}_BASE_URL"])
     return env_provider_url if env_provider_url
 
     DEFAULT_UPSTREAM_URLS[provider]

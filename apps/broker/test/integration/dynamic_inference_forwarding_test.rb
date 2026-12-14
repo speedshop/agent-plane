@@ -1,0 +1,463 @@
+require_relative "../support/placements_test_case"
+require "open3"
+
+class DynamicInferenceForwardingTest < PlacementsTest
+  setup do
+    ModelRoute.delete_all
+    InferenceCall.delete_all
+    HarnessLease.delete_all
+
+    @catalog_dir = Dir.mktmpdir("ap-broker-dyn-inf-catalog-")
+    @host_key_file = Tempfile.create("broker-dyn-inf-host-key")
+    @host_key_file.write(SecureRandom.hex(32))
+    @host_key_file.flush
+
+    @gateway_token = SecureRandom.hex(32)
+    @openai_key = "test-openai-key-#{SecureRandom.hex(12)}"
+    @anthropic_key = "test-anthropic-key-#{SecureRandom.hex(12)}"
+    @claude_oauth = "test-claude-oauth-#{SecureRandom.hex(12)}"
+    @baseten_key = "test-baseten-key-#{SecureRandom.hex(12)}"
+
+    @provider.stop
+    @provider = LoopbackProvisioner.new do |request|
+      claims = payload(request.body.fetch("lease"))
+      ["200 OK", JSON.generate(harness_id: claims.fetch("sub"), status: "running")]
+    end
+  end
+
+  teardown do
+    ModelRoute.delete_all
+    InferenceCall.delete_all
+    HarnessLease.delete_all
+    FileUtils.rm_rf(@catalog_dir) if @catalog_dir
+    if @host_key_file
+      @host_key_file.close
+      File.unlink(@host_key_file.path) if File.exist?(@host_key_file.path)
+    end
+  end
+
+  test "streams chat/completions through a dynamic OpenAI-compatible route without legacy static upstream env vars" do
+    content = "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\r\n\r\n" \
+      "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":7}}\n\ndata: [DONE]\n\n"
+
+    with_stub_upstream(content, expected_path: "/v1/chat/completions", expected_headers: {"authorization" => "Bearer #{@openai_key}"}) do |base_url, peer|
+      configure_dynamic_catalog(
+        default_model: "gpt-5",
+        routes_yaml: <<~YAML,
+          openai-api:
+            provider: openai
+            billing: api_key
+            priority: 10
+            base_url: #{base_url}
+            inference_policies: [zero_data_retention, unrestricted]
+            allowed_harnesses: [pi, codex]
+        YAML
+        models_yaml: <<~YAML,
+          models:
+            - id: gpt-5
+              upstream_model: gpt-5-2026-01
+              route: openai-api
+              harnesses: [pi, codex]
+        YAML
+        extra_env: {"BROKER_ROUTE_OPENAI_API_API_KEY" => @openai_key}
+      )
+
+      assert_empty BrokerSettings.current.inference
+
+      lease = launch_harness(
+        project: "acme/app",
+        compartment: "acme",
+        repository: "acme/app",
+        harness: "pi",
+        interface: "rpc",
+        model_id: "gpt-5"
+      )
+      assert_nil lease.inference_digest
+      assert_equal 5, lease.request_limit
+
+      ticket = exchange_ticket(lease, route: "chat/completions", model: "gpt-5")
+      invoke_stream(ticket, route: "chat/completions", model: "gpt-5")
+      assert_response :ok
+      assert_equal content.gsub("\r\n", "\n"), response.body
+
+      forwarded = peer.value
+      assert_equal "gpt-5-2026-01", forwarded.fetch("model")
+      assert_equal({"include_usage" => true}, forwarded.fetch("stream_options"))
+      assert_equal [5, 7, "completed"], InferenceCall.sole.values_at(:input_tokens, :output_tokens, :outcome)
+      refute_includes InferenceCall.sole.attributes.to_s, @openai_key
+    end
+  end
+
+  test "streams codex chat/completions via dynamic route with env base URL override and blocks reflected secret" do
+    reflected = "data: {\"choices\":[{\"delta\":{\"content\":\"leaked #{@baseten_key}\"}}]}\n\ndata: [DONE]\n\n"
+
+    with_stub_upstream(reflected, expected_path: "/v1/chat/completions", expected_headers: {"authorization" => "Bearer #{@baseten_key}"}) do |base_url, peer|
+      configure_dynamic_catalog(
+        default_model: "qwen-coder",
+        default_harness: "codex",
+        template_policy: "zero_data_retention",
+        routes_yaml: <<~YAML,
+          baseten-zdr:
+            provider: baseten
+            billing: api_key
+            priority: 10
+            inference_policies: [zero_data_retention]
+            allowed_harnesses: [codex, pi]
+        YAML
+        models_yaml: <<~YAML,
+          models:
+            - id: qwen-coder
+              route: baseten-zdr
+              harnesses: [codex, pi]
+        YAML
+        extra_env: {
+          "BROKER_ROUTE_BASETEN_ZDR_API_KEY" => @baseten_key,
+          "BROKER_ROUTE_BASETEN_ZDR_BASE_URL" => base_url
+        }
+      )
+
+      lease = launch_harness(
+        project: "acme/app",
+        compartment: "acme",
+        repository: "acme/app",
+        harness: "codex",
+        interface: "rpc",
+        model_id: "qwen-coder"
+      )
+
+      ticket = exchange_ticket(lease, route: "chat/completions", model: "qwen-coder")
+      invoke_stream(ticket, route: "chat/completions", model: "qwen-coder")
+      assert_error 502, "inference_unavailable"
+      refute_includes response.body, @baseten_key
+      assert_equal "qwen-coder", peer.value.fetch("model")
+    end
+  end
+
+  test "streams claude messages through dynamic Anthropic API key and OAuth subscription routes" do
+    content = "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":9}}}\n\n" \
+      "data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":4}}\n\n" \
+      "data: {\"type\":\"message_stop\"}\n\n"
+
+    # 1. Anthropic api_key route injects x-api-key and anthropic-version
+    with_stub_upstream(content, expected_path: "/v1/messages", expected_headers: {"x-api-key" => @anthropic_key, "anthropic-version" => "2023-06-01"}) do |base_url, peer|
+      configure_dynamic_catalog(
+        default_model: "claude-sonnet-4-6",
+        routes_yaml: <<~YAML,
+          anthropic-api:
+            provider: anthropic
+            billing: api_key
+            priority: 10
+            base_url: #{base_url}
+            inference_policies: [zero_data_retention, unrestricted]
+            allowed_harnesses: [claude, pi]
+        YAML
+        models_yaml: <<~YAML,
+          models:
+            - id: claude-sonnet-4-6
+              route: anthropic-api
+              harnesses: [claude, pi]
+        YAML
+        extra_env: {"BROKER_ROUTE_ANTHROPIC_API_API_KEY" => @anthropic_key}
+      )
+
+      lease = launch_harness(
+        project: "acme/app",
+        compartment: "acme",
+        repository: "acme/app",
+        harness: "claude",
+        interface: "stream-json",
+        model_id: "claude-sonnet-4-6"
+      )
+
+      ticket = exchange_ticket(lease, route: "messages", model: "claude-sonnet-4-6")
+      invoke_stream(ticket, route: "messages", model: "claude-sonnet-4-6")
+      assert_response :ok
+      assert_equal "claude-sonnet-4-6", peer.value.fetch("model")
+      assert_equal [9, 4, "completed"], InferenceCall.order(:id).last.values_at(:input_tokens, :output_tokens, :outcome)
+    end
+
+    # 2. claude-code subscription route injects Authorization: Bearer and anthropic-version
+    with_stub_upstream(content, expected_path: "/v1/messages", expected_headers: {"authorization" => "Bearer #{@claude_oauth}", "anthropic-version" => "2023-06-01"}) do |base_url, peer|
+      configure_dynamic_catalog(
+        default_model: "claude-sonnet-4-6",
+        default_harness: "claude",
+        routes_yaml: <<~YAML,
+          claude-sub:
+            provider: claude-code
+            billing: subscription
+            priority: 10
+            base_url: #{base_url}
+            inference_policies: [zero_data_retention, unrestricted]
+            allowed_harnesses: [claude]
+        YAML
+        models_yaml: <<~YAML,
+          models:
+            - id: claude-sonnet-4-6
+              route: claude-sub
+              harnesses: [claude]
+        YAML
+        extra_env: {"BROKER_ROUTE_CLAUDE_SUB_OAUTH_TOKEN" => @claude_oauth}
+      )
+
+      lease = launch_harness(
+        project: "acme/app",
+        compartment: "acme",
+        repository: "acme/app",
+        harness: "claude",
+        interface: "stream-json",
+        model_id: "claude-sonnet-4-6"
+      )
+
+      ticket = exchange_ticket(lease, route: "messages", model: "claude-sonnet-4-6")
+      invoke_stream(ticket, route: "messages", model: "claude-sonnet-4-6")
+      assert_response :ok
+      assert_equal "claude-sonnet-4-6", peer.value.fetch("model")
+    end
+  end
+
+  test "enforces policy, missing auth, route revocation, key rotation, and session resume in dynamic mode" do
+    content = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n"
+
+    with_stub_upstream(content, expected_path: "/v1/chat/completions", expected_headers: {"authorization" => "Bearer #{@openai_key}"}) do |base_url, peer|
+      configure_dynamic_catalog(
+        default_model: "gpt-5",
+        routes_yaml: <<~YAML,
+          unrestricted-cheap:
+            provider: vercel-ai-gateway
+            billing: api_key
+            priority: 5
+            base_url: http://127.0.0.1:1
+            inference_policies: [unrestricted]
+            allowed_harnesses: [pi]
+          zdr-missing-auth:
+            provider: google
+            billing: api_key
+            priority: 10
+            base_url: http://127.0.0.1:1
+            inference_policies: [zero_data_retention]
+            allowed_harnesses: [pi]
+          zdr-openai:
+            provider: openai
+            billing: api_key
+            priority: 20
+            base_url: #{base_url}
+            inference_policies: [zero_data_retention]
+            allowed_harnesses: [pi]
+        YAML
+        models_yaml: <<~YAML,
+          models:
+            - id: gpt-5
+              route: unrestricted-cheap
+              harnesses: [pi]
+            - id: gpt-5
+              route: zdr-missing-auth
+              harnesses: [pi]
+            - id: gpt-5
+              route: zdr-openai
+              harnesses: [pi]
+        YAML
+        extra_env: {
+          "BROKER_ROUTE_UNRESTRICTED_CHEAP_API_KEY" => "test-vercel-key-#{SecureRandom.hex(12)}",
+          "BROKER_ROUTE_ZDR_OPENAI_API_KEY" => @openai_key
+        }
+      )
+
+      session_id = SecureRandom.hex(16)
+      lease = launch_harness(
+        project: "acme/app",
+        compartment: "acme",
+        repository: "acme/app",
+        harness: "pi",
+        interface: "rpc",
+        model_id: "gpt-5",
+        session_id: session_id,
+        lease_seconds: 60
+      )
+
+      # Skips unrestricted-cheap (policy mismatch) and zdr-missing-auth (no auth) -> uses zdr-openai
+      ticket = exchange_ticket(lease, route: "chat/completions", model: "gpt-5")
+      invoke_stream(ticket, route: "chat/completions", model: "gpt-5")
+      assert_response :ok
+      assert_equal "gpt-5", peer.value.fetch("model")
+
+      # Rotating the route's API key fences an already-exchanged ticket
+      stale_ticket = exchange_ticket(lease, route: "chat/completions", model: "gpt-5")
+      @env["BROKER_ROUTE_ZDR_OPENAI_API_KEY"] = "test-openai-rotated-#{SecureRandom.hex(12)}"
+      configure
+      invoke_stream(stale_ticket, route: "chat/completions", model: "gpt-5")
+      assert_error 403, "inference_not_authorized"
+
+      # Revoking the only compliant route with auth fails closed with 403
+      ModelRoute.create!(
+        name: "zdr-openai",
+        compartment: "acme",
+        provider: "openai",
+        billing: "api_key",
+        priority: 20,
+        inference_policies: %w[zero_data_retention],
+        allowed_harnesses: %w[pi],
+        secret: "zdr-openai-digest",
+        revoked_at: Time.current
+      )
+      post_exchange(lease, route: "chat/completions", model: "gpt-5")
+      assert_error 403, "inference_not_authorized"
+
+      # Session resume works cleanly in dynamic mode (nil inference_digest)
+      ModelRoute.delete_all
+      travel 61.seconds
+      resumed = launch_harness(
+        project: "acme/app",
+        compartment: "acme",
+        repository: "acme/app",
+        harness: "pi",
+        interface: "rpc",
+        model_id: "gpt-5",
+        session_id: session_id,
+        resume_from: lease.harness_id
+      )
+      assert_nil resumed.inference_digest
+      assert_equal 5, resumed.request_limit
+      post_exchange(resumed, route: "chat/completions", model: "gpt-5")
+      assert_response :ok
+    end
+  end
+
+  private
+
+  def configure_dynamic_catalog(default_model:, routes_yaml:, models_yaml:, default_harness: "pi", template_policy: "unrestricted", extra_env: {})
+    FileUtils.rm_rf(@catalog_dir)
+    @catalog_dir = Dir.mktmpdir("ap-broker-dyn-inf-catalog-")
+    FileUtils.mkdir_p(File.join(@catalog_dir, "templates"))
+    File.write(File.join(@catalog_dir, "routes.yml"), routes_yaml)
+    File.write(File.join(@catalog_dir, "models.yml"), models_yaml)
+    File.write(File.join(@catalog_dir, "templates/default.yml"), <<~YAML)
+      name: default
+      scope: reusable
+      inference_policy: #{template_policy}
+      harness: #{default_harness}
+      model: #{default_model}
+      model_set: ["*"]
+    YAML
+    File.write(File.join(@catalog_dir, "projects.yml"), <<~YAML)
+      default_template: default
+      project_rules:
+        - owner: acme
+          compartment: acme
+          inference_policy: zero_data_retention
+          default_template: default
+      projects: []
+    YAML
+
+    git(@catalog_dir, "init", "-b", "main")
+    git(@catalog_dir, "config", "user.name", "Test")
+    git(@catalog_dir, "config", "user.email", "test@example.com")
+    git(@catalog_dir, "add", ".")
+    git(@catalog_dir, "commit", "-m", "dynamic inference catalog")
+    @rev = git(@catalog_dir, "rev-parse", "HEAD").strip
+
+    @env.reject! { |k, _| k.start_with?("BROKER_ROUTE_", "BROKER_PI_", "BROKER_CLAUDE_", "BROKER_OPENAI_", "BROKER_ANTHROPIC_") }
+    @env.merge!(
+      "BROKER_PROVISIONER_URL" => @provider.origin,
+      "BROKER_CATALOG_PATH" => @catalog_dir,
+      "BROKER_POLICY_REVISION" => @rev,
+      "BROKER_MAX_CPUS" => "4",
+      "BROKER_MAX_MEMORY_MIB" => "2048",
+      "BROKER_HOST_KEY_FILE" => @host_key_file.path,
+      "BROKER_GATEWAY_TOKEN" => @gateway_token,
+      "BROKER_SESSION_REQUEST_LIMIT" => "5"
+    ).merge!(extra_env)
+    configure
+  end
+
+  def launch_harness(project:, compartment:, repository:, harness:, interface:, model_id:, session_id: SecureRandom.hex(16), lease_seconds: 300, resume_from: nil)
+    now = Time.now.to_i
+    claims = {
+      "aud" => "lab-broker",
+      "jti" => SecureRandom.hex(16),
+      "session_id" => session_id,
+      "project" => project,
+      "compartment" => compartment,
+      "repository" => repository,
+      "policy_revision" => @rev,
+      "harness" => harness,
+      "interface" => interface,
+      "model_id" => model_id,
+      "lease_seconds" => lease_seconds,
+      "sandbox_id" => nil,
+      "resume_from" => resume_from,
+      "iat" => now,
+      "exp" => now + 120
+    }
+    token = CompactJws.sign(claims, @operator, type: "ap-host+jwt")
+    post "/v1/harnesses", params: JSON.generate(launch: token), headers: headers
+    assert_response :ok
+    HarnessLease.order(:id).last
+  end
+
+  def post_exchange(lease, route:, model:)
+    now = Time.now.to_i
+    nonce = SecureRandom.hex(16)
+    message = ["ap-model-request-v1", lease.harness_id, route, model, now.to_s, nonce].join("\n")
+    sig = OpenSSL::HMAC.hexdigest("SHA256", lease.token(BrokerSettings.current, "model"), message)
+    proof = "v1.#{now}.#{nonce}.#{sig}"
+
+    post "/v1/inference/exchange",
+      params: JSON.generate(harness_id: lease.harness_id, route: route, model: model, proof: proof),
+      headers: headers(@gateway_token)
+  end
+
+  def exchange_ticket(lease, route:, model:)
+    post_exchange(lease, route: route, model: model)
+    assert_response :ok
+    response.parsed_body.fetch("ticket")
+  end
+
+  def invoke_stream(ticket, route:, model:)
+    post "/v1/inference/#{route}",
+      params: JSON.generate(model: model, stream: true, messages: []),
+      headers: headers(@gateway_token).merge("X-Agent-Plane-Ticket" => ticket)
+  end
+
+  def with_stub_upstream(content, expected_path:, expected_headers: {})
+    server = TCPServer.new("127.0.0.1", 0)
+    port = server.local_address.ip_port
+    peer = Thread.new do
+      socket = server.accept
+      begin
+        head = +""
+        head << socket.gets until head.end_with?("\r\n\r\n")
+        request_line = head.lines.first.to_s.strip
+        actual_path = request_line.split(" ")[1]
+        raise "wrong path: #{actual_path.inspect} != #{expected_path.inspect}" unless actual_path == expected_path
+
+        credentials = head.scan(/^(authorization|x-api-key|x-agent-plane-ticket|anthropic-version): ([^\r\n]+)/i)
+        actual_headers = credentials.to_h.transform_keys(&:downcase)
+        unless credentials.size == expected_headers.size && actual_headers == expected_headers
+          raise "wrong headers: #{actual_headers.inspect} != #{expected_headers.inspect}"
+        end
+
+        data = JSON.parse(socket.read(Integer(head[/content-length: (\d+)/i, 1])))
+        socket.write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: #{content.bytesize}\r\nConnection: close\r\n\r\n#{content}")
+        raise "upstream socket not closed" unless socket.wait_readable(6) && socket.read(1).nil?
+        data
+      ensure
+        socket.close
+      end
+    end
+    Timeout.timeout(10) { yield "http://127.0.0.1:#{port}", peer }
+  ensure
+    peer&.kill
+    server&.close
+    begin
+      peer&.join
+    rescue IOError
+      nil
+    end
+  end
+
+  def git(dir, *args)
+    out, err, status = Open3.capture3("git", "-C", dir, *args)
+    raise "git #{args.join(" ")} failed: #{err}" unless status.success?
+    out
+  end
+end
