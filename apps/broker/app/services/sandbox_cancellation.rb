@@ -43,8 +43,18 @@ class SandboxCancellation
   private
 
   def revoke_stand_ins!(lease)
-    return unless ActiveRecord::Base.connection.data_source_exists?("stand_ins")
-
-    StandIn.revoke_sandbox!(sandbox_id: lease.sandbox_id, compartment: lease.compartment)
+    now = Time.current
+    if ActiveRecord::Base.connection.data_source_exists?("stand_ins")
+      StandIn.revoke_sandbox!(sandbox_id: lease.sandbox_id, compartment: lease.compartment)
+    end
+    CapabilityGrantService.revoke_sandbox!(sandbox_id: lease.sandbox_id, compartment: lease.compartment, at: now)
+    if ActiveRecord::Base.connection.data_source_exists?("identity_tokens")
+      IdentityToken.where(identity_type: "sandbox", identity_id: lease.sandbox_id, compartment: lease.compartment, revoked_at: nil)
+        .update_all(revoked_at: now, updated_at: now)
+    end
+    if ActiveRecord::Base.connection.data_source_exists?("dynamic_secrets")
+      DynamicSecret.where(sandbox_id: lease.sandbox_id, compartment: lease.compartment, status: "active")
+        .update_all(status: "revoked", revoked_at: now, cleanup_status: "deleted", updated_at: now)
+    end
   end
 end

@@ -18,6 +18,7 @@ class SessionIdentityRevocation
 
     now = Time.current
     revoked_identity_tokens = revoke_identity_tokens!(session_id, compartment: compartment, now: now)
+    revoked_grants = revoke_capability_grants!(session_id, compartment: compartment, now: now)
     revoked_mcp_tokens = revoke_mcp_tokens!(session_id, compartment: compartment, now: now)
     revoked_stand_ins = revoke_stand_ins!(session_id, compartment: compartment)
     revoked_dynamic_secrets = revoke_dynamic_secrets!(session_id, compartment: compartment)
@@ -36,7 +37,7 @@ class SessionIdentityRevocation
 
     Rails.logger.info(
       "session_identity revoked session_id=#{session_id} identity_tokens=#{revoked_identity_tokens} " \
-      "mcp_tokens=#{revoked_mcp_tokens} " \
+      "grants=#{revoked_grants} mcp_tokens=#{revoked_mcp_tokens} " \
       "stand_ins=#{revoked_stand_ins} dynamic_secrets=#{revoked_dynamic_secrets} " \
       "cancelled_sandboxes=#{cancelled_sandbox_ids.size} " \
       "stopped_harnesses=#{stopped_harness_ids.size}"
@@ -46,6 +47,7 @@ class SessionIdentityRevocation
       session_id: session_id,
       max_propagation_seconds: IdentityToken::MAX_TTL_SECONDS,
       revoked_identity_tokens: revoked_identity_tokens,
+      revoked_grants: revoked_grants,
       revoked_mcp_tokens: revoked_mcp_tokens,
       revoked_stand_ins: revoked_stand_ins,
       revoked_dynamic_secrets: revoked_dynamic_secrets,
@@ -63,6 +65,10 @@ class SessionIdentityRevocation
       .where("session_id = :sid OR (identity_type = 'session' AND identity_id = :sid)", sid: session_id)
     scope = scope.where(compartment: compartment) if compartment.present?
     scope.update_all(revoked_at: now, updated_at: now)
+  end
+
+  def revoke_capability_grants!(session_id, compartment:, now:)
+    CapabilityGrantService.revoke_session!(session_id: session_id, compartment: compartment, at: now)
   end
 
   def revoke_mcp_tokens!(session_id, compartment:, now:)
@@ -123,6 +129,7 @@ class SessionIdentityRevocation
       session_id: session_id,
       max_propagation_seconds: IdentityToken::MAX_TTL_SECONDS,
       revoked_identity_tokens: 0,
+      revoked_grants: 0,
       revoked_mcp_tokens: 0,
       revoked_stand_ins: 0,
       revoked_dynamic_secrets: 0,

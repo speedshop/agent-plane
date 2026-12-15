@@ -3,6 +3,7 @@ require "json"
 class SessionsController < ActionController::API
   MAX_BODY_BYTES = 32_768
   WAKE_OR_REPLACE_KEYS = %w[sandbox_grants].freeze
+  REPLACE_KEYS = %w[sandbox_grants from_identity_id to_identity_id].freeze
   SPEND_APPROVAL_KEYS = %w[approval_id metadata].freeze
   RESERVATION_KEYS = %w[reservations].freeze
 
@@ -92,9 +93,21 @@ class SessionsController < ActionController::API
 
     payload = read_optional_json
     return if performed?
-    return refuse("invalid_request", 400, session_id: session_id) unless (payload.keys - WAKE_OR_REPLACE_KEYS).empty?
+    return refuse("invalid_request", 400, session_id: session_id) unless (payload.keys - REPLACE_KEYS).empty?
 
     assigned_sandbox_grants = pinned.narrow_sandbox_grants(payload["sandbox_grants"])
+
+    transfer_result = nil
+    if payload["to_identity_id"].present?
+      from_id = payload["from_identity_id"].presence || session_id
+      transfer_result = CapabilityGrantService.transfer!(
+        identity_type: "session",
+        from_identity_id: from_id,
+        to_identity_id: payload["to_identity_id"],
+        session_id: session_id,
+        compartment: pinned.compartment
+      )
+    end
 
     revoked_mcp = ActiveRecord::Base.connection.data_source_exists?("mcp_tokens") ?
       McpToken.revoke_session!(session_id: session_id, compartment: pinned.compartment) : 0
@@ -116,12 +129,13 @@ class SessionsController < ActionController::API
         template_name: pinned.template_name,
         revoked_mcp_tokens: revoked_mcp,
         reissued_mcp_toolkits: reissued_toolkits,
+        transferred_grants_count: transfer_result ? transfer_result[:transferred_count] : 0,
         spent_approvals_count: pinned.spent_approvals.size,
         reservations: pinned.reservations
       }
     )
 
-    render json: {
+    response_payload = {
       session_id: session_id,
       status: "replaced",
       policy_revision: pinned.policy_revision,
@@ -134,6 +148,16 @@ class SessionsController < ActionController::API
       revoked_mcp_tokens: revoked_mcp,
       reissued_mcp_toolkits: reissued_toolkits
     }
+    if transfer_result
+      response_payload[:from_identity_id] = transfer_result[:from_identity_id]
+      response_payload[:to_identity_id] = transfer_result[:to_identity_id]
+      response_payload[:transferred_grants_count] = transfer_result[:transferred_count]
+      response_payload[:transferred_grants] = transfer_result[:transferred_grants].map(&:to_api_hash)
+    end
+
+    render json: response_payload
+  rescue CapabilityGrantService::Error => e
+    refuse(e.code, e.http_status, session_id: session_id, detail: e.message)
   rescue PinnedSessionPolicy::GrantEscalation => e
     refuse("sandbox_grant_escalation", 403, session_id: session_id, detail: e.message)
   end
@@ -228,6 +252,7 @@ class SessionsController < ActionController::API
         compartment: @settings.compartment,
         max_propagation_seconds: result[:max_propagation_seconds],
         revoked_identity_tokens: result[:revoked_identity_tokens],
+        revoked_grants: result[:revoked_grants],
         revoked_mcp_tokens: result[:revoked_mcp_tokens],
         revoked_stand_ins: result[:revoked_stand_ins],
         revoked_dynamic_secrets: result[:revoked_dynamic_secrets],
@@ -242,6 +267,7 @@ class SessionsController < ActionController::API
       status: "revoked",
       max_propagation_seconds: result[:max_propagation_seconds],
       revoked_identity_tokens: result[:revoked_identity_tokens],
+      revoked_grants: result[:revoked_grants],
       revoked_mcp_tokens: result[:revoked_mcp_tokens],
       revoked_stand_ins: result[:revoked_stand_ins],
       revoked_dynamic_secrets: result[:revoked_dynamic_secrets],

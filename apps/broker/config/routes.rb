@@ -53,6 +53,13 @@ Rails.application.routes.draw do
     post "tokens/exchange", to: "tokens#exchange"
     post "identities/:identity_type/:identity_id/close", to: "tokens#close_identity",
       constraints: {identity_type: /session|sandbox|gateway|service/, identity_id: /[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}/}
+    get "grants", to: "grants#index"
+    post "grants", to: "grants#create"
+    post "grants/sandbox", to: "grants#issue_sandbox"
+    post "grants/authorize", to: "grants#authorize"
+    post "grants/transfer", to: "grants#transfer"
+    post "sandboxes/:sandbox_id/replace", to: "grants#replace_sandbox",
+      constraints: {sandbox_id: /[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}/}
     post "services", to: "tokens#create_service"
     post "services/:service_id/revoke", to: "tokens#revoke_service",
       constraints: {service_id: /[a-z0-9][a-z0-9._-]{0,127}/}

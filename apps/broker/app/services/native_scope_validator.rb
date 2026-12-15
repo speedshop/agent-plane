@@ -41,7 +41,9 @@ class NativeScopeValidator
     "sandbox" => %w[runtime cpus memory_mib disk_gb network surfaces].freeze,
     "inference" => %w[providers models routes budgets].freeze,
     "database" => %w[engine database role ttl_seconds].freeze,
-    "dynamic_secret" => %w[engine database role ttl_seconds].freeze
+    "dynamic_secret" => %w[engine database role ttl_seconds].freeze,
+    "upstream_api" => %w[host paths methods connection env_var].freeze,
+    "channel" => %w[provider channel actions host paths methods].freeze
   }.freeze
 
   PERMISSION_LEVELS = {
@@ -122,7 +124,7 @@ class NativeScopeValidator
 
   def validate_dimension_value!(cap, key, value)
     case key
-    when "server", "runtime", "network", "engine", "database", "role"
+    when "server", "runtime", "network", "engine", "database", "role", "host", "connection", "env_var", "provider", "channel"
       unless non_empty_string?(value)
         raise InvalidScopeError, "#{cap}.#{key} must be a non-empty string"
       end
@@ -132,7 +134,7 @@ class NativeScopeValidator
         raise InvalidScopeError, "#{cap}.#{key} must be a positive number"
       end
       value
-    when "tools", "resources", "repositories", "branches", "surfaces", "providers", "models", "routes"
+    when "tools", "resources", "repositories", "branches", "surfaces", "providers", "models", "routes", "paths", "methods", "actions"
       unless value.is_a?(Array) && !value.empty? && value.all? { |v| non_empty_string?(v) }
         raise InvalidScopeError, "#{cap}.#{key} must be a non-empty list of strings"
       end

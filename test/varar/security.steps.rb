@@ -61,8 +61,15 @@ module SecuritySteps
       sentences: [
         "A session and each sandbox reach only what their grants name, as narrowly as each service allows: one repository, one channel, one inference provider, one tool."
       ],
-      status: :someday,
-      note: "Currently single static repo/model; needs template catalog, stand-ins, and MCP tool-name gating."
+      status: :implemented,
+      files: [
+        "apps/broker/app/models/capability_grant.rb",
+        "apps/broker/app/services/capability_grant_service.rb",
+        "apps/broker/app/services/native_scope_validator.rb",
+        "apps/broker/app/controllers/grants_controller.rb",
+        "apps/broker/test/integration/scoped_grants_and_transfer_test.rb"
+      ],
+      note: "CapabilityGrant and POST /v1/grants/authorize enforce exact narrow scope matching across repositories, channels, inference providers, MCP tools, database roles, and upstream APIs, refusing and auditing any out-of-scope access with 403."
     ),
     Rule.new(
       id: "SEC-P06-INDEPENDENT-LAUNCH-VERIFICATION",

@@ -116,8 +116,17 @@ module CapabilitiesSteps
         "A sandbox's identity, held by that sandbox (whether attached to a session or standalone).",
         "It holds only the template's sandbox grants (or a narrower subset): the git remote, upstream APIs that tools in the sandbox call themselves, and dynamic secrets that tools in the sandbox use directly."
       ],
-      status: :someday,
-      note: "Per-sandbox identity exists; template sandbox grants, stand-ins, and dynamic secrets are todo."
+      status: :implemented,
+      files: [
+        "apps/broker/app/models/capability_grant.rb",
+        "apps/broker/app/services/capability_grant_service.rb",
+        "apps/broker/app/controllers/grants_controller.rb",
+        "apps/broker/app/models/pinned_session_policy.rb",
+        "apps/broker/app/models/stand_in.rb",
+        "apps/broker/app/models/dynamic_secret.rb",
+        "apps/broker/test/integration/scoped_grants_and_transfer_test.rb"
+      ],
+      note: "CapabilityGrantService#issue_sandbox_grants! issues attached or standalone sandbox identities strictly within template sandbox grants (git remote, upstream API stand-ins, dynamic secrets) or a narrower subset, rejecting escalation and session-only grants with 403 grant_escalation_forbidden."
     ),
     Rule.new(
       id: "CAP-IDENTITY-SHORT-LIVED-TOKENS",
@@ -238,8 +247,18 @@ module CapabilitiesSteps
         "A sandbox's grants end within one minute of that sandbox ending (or its session ending), and a session's grants end within one minute of the session ending.",
         "When a harness or sandbox is replaced, its grants move to its new identity, including grants from approved access requests."
       ],
-      status: :someday,
-      note: "Needs granular per-capability grants, 1-minute revocation, and grant transfer across identity replacement."
+      status: :implemented,
+      files: [
+        "apps/broker/db/migrate/20261215100000_create_capability_grants.rb",
+        "apps/broker/app/models/capability_grant.rb",
+        "apps/broker/app/services/capability_grant_service.rb",
+        "apps/broker/app/services/session_identity_revocation.rb",
+        "apps/broker/app/services/identity_token_service.rb",
+        "apps/broker/app/controllers/grants_controller.rb",
+        "apps/broker/app/controllers/sessions_controller.rb",
+        "apps/broker/test/integration/scoped_grants_and_transfer_test.rb"
+      ],
+      note: "First-class CapabilityGrant model enforces narrow per-capability scoping and expiry, unified <=60s revocation on sandbox/session end, and grant transfer (including approved_access_request grants) on harness or sandbox replacement."
     ),
     Rule.new(
       id: "CAP-SANDBOX-STAND-INS",

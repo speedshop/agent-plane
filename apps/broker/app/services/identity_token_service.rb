@@ -272,6 +272,7 @@ class IdentityTokenService
         max_propagation_seconds: IdentityToken::MAX_TTL_SECONDS,
         revoked_tokens: revocation[:revoked_identity_tokens] + revocation[:revoked_mcp_tokens],
         revoked_identity_tokens: revocation[:revoked_identity_tokens],
+        revoked_grants: revocation[:revoked_grants],
         revoked_mcp_tokens: revocation[:revoked_mcp_tokens],
         revoked_stand_ins: revocation[:revoked_stand_ins],
         revoked_dynamic_secrets: revocation[:revoked_dynamic_secrets],
@@ -280,6 +281,7 @@ class IdentityTokenService
       }
     when "sandbox"
       revoked_id_tokens = revoke_identity_tokens_for!(type, identity_id, compartment: compartment, now: at)
+      revoked_grants = CapabilityGrantService.revoke_sandbox!(sandbox_id: identity_id, compartment: compartment, at: at)
       cancelled_sandboxes = cancel_sandbox_lease!(identity_id, compartment: compartment, now: at)
       revoked_stand_ins = revoke_sandbox_stand_ins!(identity_id, compartment: compartment)
       revoked_secrets = revoke_sandbox_dynamic_secrets!(identity_id, compartment: compartment, now: at)
@@ -290,6 +292,7 @@ class IdentityTokenService
         max_propagation_seconds: IdentityToken::MAX_TTL_SECONDS,
         revoked_tokens: revoked_id_tokens,
         revoked_identity_tokens: revoked_id_tokens,
+        revoked_grants: revoked_grants,
         revoked_stand_ins: revoked_stand_ins,
         revoked_dynamic_secrets: revoked_secrets,
         cancelled_sandbox_ids: cancelled_sandboxes
