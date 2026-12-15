@@ -3,7 +3,7 @@ require "ipaddr"
 class SandboxLease < SignedLease
   REPOSITORY = /\A[A-Za-z0-9-]{1,39}\/[A-Za-z0-9_.-]{1,100}\z/
   COMMON_CLAIMS = %w[aud cpus exp iat jti memory_mib repository sub].freeze
-  OPTIONAL_CLAIMS = %w[network setup_script resume_script].freeze
+  OPTIONAL_CLAIMS = %w[network setup_script resume_script skip_setup].freeze
   MAX_SCRIPT_BYTES = 65_536
   MAX_COMPACT_BYTES = 262_144
   COMMAND = (COMMON_CLAIMS + %w[command]).sort.freeze
@@ -65,6 +65,9 @@ class SandboxLease < SignedLease
     verify_network(claims["network"]) if claims.key?("network")
     verify_script(claims["setup_script"]) if claims.key?("setup_script")
     verify_script(claims["resume_script"]) if claims.key?("resume_script")
+    if claims.key?("skip_setup") && ![true, false].include?(claims["skip_setup"])
+      raise Invalid
+    end
     raise Invalid unless claims.values_at("jti", "sub").all? { |value| valid_id?(value) }
     raise Invalid unless claims["repository"].is_a?(String) && REPOSITORY.match?(claims["repository"]) &&
       !%w[. ..].include?(claims["repository"].split("/").last)

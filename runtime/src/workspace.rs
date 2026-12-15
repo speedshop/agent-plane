@@ -532,7 +532,7 @@ printf '%s\n' "$new""#,
                 self.checkout(config, lease, Some(space)).await?;
                 true
             };
-            if changed {
+            if changed && !lease.skip_setup.unwrap_or(false) {
                 self.hook(
                     crate::scripts::DEFAULT_SETUP_PATH,
                     lease.setup_script.as_deref(),
@@ -1048,7 +1048,8 @@ pub async fn standalone(
                 }
             };
             let output = if let Some(command) = &lease.command {
-                let run_setup = crate::scripts::should_rerun_setup(base.as_deref(), commit.as_deref());
+                let run_setup = !lease.skip_setup.unwrap_or(false)
+                    && crate::scripts::should_rerun_setup(base.as_deref(), commit.as_deref());
                 if lease.setup_script.is_some() || lease.resume_script.is_some() {
                     if run_setup {
                         guest

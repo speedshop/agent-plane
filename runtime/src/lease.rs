@@ -43,6 +43,8 @@ pub struct Lease {
     pub setup_script: Option<String>,
     #[serde(default)]
     pub resume_script: Option<String>,
+    #[serde(default)]
+    pub skip_setup: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

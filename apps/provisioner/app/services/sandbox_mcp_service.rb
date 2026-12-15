@@ -43,6 +43,7 @@ class SandboxMcpService
             },
             "priority" => {"type" => "string", "description" => "Optional scheduling priority."},
             "runtime" => {"type" => "string", "description" => "Optional sandbox runtime requirement (e.g. smolvm, docker, firecracker)."},
+            "skip_setup" => {"type" => "boolean", "description" => "If true, launch the sandbox without running .agents/setup or the project's catalog setup script (useful to diagnose or work around a broken setup script)."},
             "services" => {
               "type" => "array",
               "description" => "Optional declared background services ({name, command, ready_cmd, until}).",
@@ -204,6 +205,8 @@ class SandboxMcpService
     if grant["can_propose_catalog_change"] == true
       lines << "If you need capabilities or dependencies beyond the active grant, you can call propose_catalog_change to propose a catalog update."
     end
+
+    lines << "If workspace startup fails due to a broken .agents/setup or project setup script, you can pass skip_setup: true to create_sandbox to launch a sandbox without running setup."
 
     lines.join("\n")
   end
@@ -403,11 +406,16 @@ class SandboxMcpService
     artifacts_globs = Array(args["artifacts"]).map(&:to_s).reject(&:empty?)
     declared_services = args["services"].is_a?(Array) ? args["services"] : @grant["services"]
 
-    setup_rerun = maybe_rerun_setup!(
-      workspace_dir: workspace_dir,
-      snapshot_commit: args["snapshot_commit"].presence || @grant["snapshot_commit"].presence,
-      target_commit: args["target_commit"].presence || @grant["target_commit"].presence
-    )
+    skip_setup = args["skip_setup"] == true
+    setup_rerun = if skip_setup
+      false
+    else
+      maybe_rerun_setup!(
+        workspace_dir: workspace_dir,
+        snapshot_commit: args["snapshot_commit"].presence || @grant["snapshot_commit"].presence,
+        target_commit: args["target_commit"].presence || @grant["target_commit"].presence
+      )
+    end
 
     started_services = begin
       SandboxServiceManager.start_services!(

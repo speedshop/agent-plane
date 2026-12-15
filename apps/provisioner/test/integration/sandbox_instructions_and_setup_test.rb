@@ -169,5 +169,36 @@ class SandboxInstructionsAndSetupTest < ActionDispatch::IntegrationTest
         end
       end
     end
+
+    # skip_setup optional boolean claim
+    assert_equal true, SandboxLease.verify(sign(claims.merge("skip_setup" => true)), @configuration)["skip_setup"]
+    assert_equal false, SandboxLease.verify(sign(claims.merge("skip_setup" => false)), @configuration)["skip_setup"]
+    assert_raises(SandboxLease::Invalid) do
+      SandboxLease.verify(sign(claims.merge("skip_setup" => "yes")), @configuration)
+    end
+  end
+
+  test "create_sandbox with skip_setup: true bypasses a failing setup script and initialize instructions advertise it" do
+    grant = {
+      "session_id" => "sess-skip-setup",
+      "compartment" => "acme",
+      "project" => "acme/web",
+      "repository" => "acme/web",
+      "max_cpus" => 2,
+      "max_memory_mib" => 2048,
+      "max_concurrent" => 2,
+      "setup_script" => "exit 42\n",
+      "snapshot_commit" => "aaa111",
+      "target_commit" => "bbb222"
+    }
+    instructions = SandboxMcpService.build_instructions(grant)
+    assert_includes instructions, "skip_setup: true"
+
+    service = SandboxMcpService.new(grant)
+    created = service.call_tool("create_sandbox", {"mode" => "interactive", "skip_setup" => true})
+    assert_equal "running", created["status"]
+    assert_equal false, created["setup_rerun"]
+  ensure
+    SandboxMcpService.revoke_session!("sess-skip-setup")
   end
 end
