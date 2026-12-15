@@ -6,6 +6,52 @@ const stateDir = process.env.MOCK_STATE_DIR || '/mock-state';
 const modelPort = Number(process.env.MOCK_MODEL_PORT || 18267);
 const mcpPort = Number(process.env.MOCK_MCP_PORT || 18268);
 const replyText = process.env.MOCK_REPLY_TEXT || 'HARNESS_INTEGRATION_OK';
+const defaultSlowChunks = Number(process.env.MOCK_STREAM_CHUNKS || 20);
+const defaultSlowDelayMs = Number(process.env.MOCK_STREAM_DELAY_MS || 100);
+
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function extractLatestPromptText(parsed) {
+  if (!parsed || typeof parsed !== 'object') return '';
+  if (Array.isArray(parsed.messages)) {
+    for (let i = parsed.messages.length - 1; i >= 0; i -= 1) {
+      const m = parsed.messages[i];
+      if (m && m.role === 'user') {
+        return typeof m.content === 'string' ? m.content : JSON.stringify(m.content || '');
+      }
+    }
+  }
+  if (Array.isArray(parsed.input)) {
+    for (let i = parsed.input.length - 1; i >= 0; i -= 1) {
+      const item = parsed.input[i];
+      if (item && (item.role === 'user' || item.type === 'message')) {
+        return typeof item.content === 'string' ? item.content : JSON.stringify(item.content || '');
+      }
+    }
+  }
+  if (typeof parsed.input === 'string') return parsed.input;
+  return '';
+}
+
+function resolveReplyPlan(parsed, nextSeq) {
+  const promptText = extractLatestPromptText(parsed);
+  if (promptText.includes('SLOW_STREAM')) {
+    const chunks = [];
+    for (let i = 1; i <= defaultSlowChunks; i += 1) {
+      chunks.push(`TURN1_CHUNK_${String(i).padStart(2, '0')} `);
+    }
+    return { chunks, delayMs: defaultSlowDelayMs };
+  }
+  if (promptText.includes('AFTER_CANCEL_OK')) {
+    return { chunks: ['AFTER_CANCEL_OK'], delayMs: 0 };
+  }
+  if (promptText.includes('STEER_FOLLOWUP_OK')) {
+    return { chunks: ['STEER_FOLLOWUP_OK'], delayMs: 0 };
+  }
+  return { chunks: [`${replyText} #${nextSeq}`], delayMs: 0 };
+}
 
 fs.mkdirSync(stateDir, { recursive: true });
 const requestsFile = path.join(stateDir, 'requests.ndjson');
@@ -36,10 +82,11 @@ function readBody(req) {
 
 let seq = 0;
 
-function writeOpenAIResponsesSse(res, model, text) {
+async function writeOpenAIResponsesSse(res, model, plan) {
   seq += 1;
   const respId = `resp_test_${seq}`;
   const itemId = `msg_test_${seq}`;
+  const fullText = plan.chunks.join('');
   const responseBase = {
     id: respId,
     object: 'response',
@@ -51,7 +98,7 @@ function writeOpenAIResponsesSse(res, model, text) {
     type: 'message',
     status: 'completed',
     role: 'assistant',
-    content: [{ type: 'output_text', text, annotations: [] }],
+    content: [{ type: 'output_text', text: fullText, annotations: [] }],
   };
 
   res.writeHead(200, {
@@ -60,8 +107,13 @@ function writeOpenAIResponsesSse(res, model, text) {
     Connection: 'keep-alive',
   });
 
+  let closed = false;
+  res.on('close', () => { closed = true; });
+
   const send = (eventName, data) => {
+    if (closed || res.writableEnded || res.destroyed) return false;
     res.write(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
+    return true;
   };
 
   send('response.created', {
@@ -84,26 +136,33 @@ function writeOpenAIResponsesSse(res, model, text) {
     content_index: 0,
     part: { type: 'output_text', text: '', annotations: [] },
   });
-  send('response.output_text.delta', {
-    type: 'response.output_text.delta',
-    item_id: itemId,
-    output_index: 0,
-    content_index: 0,
-    delta: text,
-  });
+  for (let i = 0; i < plan.chunks.length; i += 1) {
+    if (closed) return;
+    send('response.output_text.delta', {
+      type: 'response.output_text.delta',
+      item_id: itemId,
+      output_index: 0,
+      content_index: 0,
+      delta: plan.chunks[i],
+    });
+    if (plan.delayMs > 0 && i < plan.chunks.length - 1) {
+      await sleep(plan.delayMs);
+    }
+  }
+  if (closed) return;
   send('response.output_text.done', {
     type: 'response.output_text.done',
     item_id: itemId,
     output_index: 0,
     content_index: 0,
-    text,
+    text: fullText,
   });
   send('response.content_part.done', {
     type: 'response.content_part.done',
     item_id: itemId,
     output_index: 0,
     content_index: 0,
-    part: { type: 'output_text', text, annotations: [] },
+    part: { type: 'output_text', text: fullText, annotations: [] },
   });
   send('response.output_item.done', {
     type: 'response.output_item.done',
@@ -125,10 +184,10 @@ function writeOpenAIResponsesSse(res, model, text) {
       },
     },
   });
-  res.end();
+  if (!closed) res.end();
 }
 
-function writeOpenAIChatSse(res, model, text) {
+async function writeOpenAIChatSse(res, model, plan) {
   seq += 1;
   const id = `chatcmpl_test_${seq}`;
   const created = Math.floor(Date.now() / 1000);
@@ -137,14 +196,28 @@ function writeOpenAIChatSse(res, model, text) {
     'Cache-Control': 'no-cache',
     Connection: 'keep-alive',
   });
-  const chunk1 = {
-    id,
-    object: 'chat.completion.chunk',
-    created,
-    model: model || 'gpt-6.3-astra',
-    choices: [{ index: 0, delta: { role: 'assistant', content: text }, finish_reason: null }],
-  };
-  const chunk2 = {
+  let closed = false;
+  res.on('close', () => { closed = true; });
+  for (let i = 0; i < plan.chunks.length; i += 1) {
+    if (closed) return;
+    const chunk = {
+      id,
+      object: 'chat.completion.chunk',
+      created,
+      model: model || 'gpt-6.3-astra',
+      choices: [{
+        index: 0,
+        delta: i === 0 ? { role: 'assistant', content: plan.chunks[i] } : { content: plan.chunks[i] },
+        finish_reason: null,
+      }],
+    };
+    res.write(`data: ${JSON.stringify(chunk)}\n\n`);
+    if (plan.delayMs > 0 && i < plan.chunks.length - 1) {
+      await sleep(plan.delayMs);
+    }
+  }
+  if (closed) return;
+  const finalChunk = {
     id,
     object: 'chat.completion.chunk',
     created,
@@ -152,13 +225,12 @@ function writeOpenAIChatSse(res, model, text) {
     choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
     usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
   };
-  res.write(`data: ${JSON.stringify(chunk1)}\n\n`);
-  res.write(`data: ${JSON.stringify(chunk2)}\n\n`);
+  res.write(`data: ${JSON.stringify(finalChunk)}\n\n`);
   res.write('data: [DONE]\n\n');
   res.end();
 }
 
-function writeAnthropicMessagesSse(res, model, text) {
+async function writeAnthropicMessagesSse(res, model, plan) {
   seq += 1;
   const msgId = `msg_test_${seq}`;
   res.writeHead(200, {
@@ -166,8 +238,12 @@ function writeAnthropicMessagesSse(res, model, text) {
     'Cache-Control': 'no-cache',
     Connection: 'keep-alive',
   });
+  let closed = false;
+  res.on('close', () => { closed = true; });
   const send = (eventName, data) => {
+    if (closed || res.writableEnded || res.destroyed) return false;
     res.write(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
+    return true;
   };
   send('message_start', {
     type: 'message_start',
@@ -187,11 +263,18 @@ function writeAnthropicMessagesSse(res, model, text) {
     index: 0,
     content_block: { type: 'text', text: '' },
   });
-  send('content_block_delta', {
-    type: 'content_block_delta',
-    index: 0,
-    delta: { type: 'text_delta', text },
-  });
+  for (let i = 0; i < plan.chunks.length; i += 1) {
+    if (closed) return;
+    send('content_block_delta', {
+      type: 'content_block_delta',
+      index: 0,
+      delta: { type: 'text_delta', text: plan.chunks[i] },
+    });
+    if (plan.delayMs > 0 && i < plan.chunks.length - 1) {
+      await sleep(plan.delayMs);
+    }
+  }
+  if (closed) return;
   send('content_block_stop', {
     type: 'content_block_stop',
     index: 0,
@@ -202,7 +285,7 @@ function writeAnthropicMessagesSse(res, model, text) {
     usage: { output_tokens: 6 },
   });
   send('message_stop', { type: 'message_stop' });
-  res.end();
+  if (!closed) res.end();
 }
 
 const modelServer = http.createServer(async (req, res) => {
@@ -216,7 +299,7 @@ const modelServer = http.createServer(async (req, res) => {
   }
   const urlPath = (req.url || '/').split('?')[0];
   const model = parsed.model || 'test-model';
-  const turnReply = `${replyText} #${seq + 1}`;
+  const plan = resolveReplyPlan(parsed, seq + 1);
 
   if (req.method === 'GET' && urlPath === '/health') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -225,15 +308,15 @@ const modelServer = http.createServer(async (req, res) => {
   }
 
   if (req.method === 'POST' && urlPath.endsWith('/responses')) {
-    writeOpenAIResponsesSse(res, model, turnReply);
+    await writeOpenAIResponsesSse(res, model, plan);
     return;
   }
   if (req.method === 'POST' && urlPath.endsWith('/chat/completions')) {
-    writeOpenAIChatSse(res, model, turnReply);
+    await writeOpenAIChatSse(res, model, plan);
     return;
   }
   if (req.method === 'POST' && urlPath.endsWith('/messages')) {
-    writeAnthropicMessagesSse(res, model, turnReply);
+    await writeAnthropicMessagesSse(res, model, plan);
     return;
   }
   if (req.method === 'POST' && urlPath.endsWith('/messages/count_tokens')) {

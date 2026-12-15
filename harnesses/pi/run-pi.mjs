@@ -109,17 +109,31 @@ try {
     const agentsMd = readFileSync('/config/AGENTS.md', 'utf8').trim();
     if (agentsMd) promptParts.push(agentsMd);
   }
-  writeFileSync(promptPath, promptParts.join('\n\n'));
   const skillArgs = [];
   if (existsSync('/config/skills')) {
     try {
-      if (readdirSync('/config/skills').length > 0) {
+      const skillEntries = readdirSync('/config/skills').sort();
+      if (skillEntries.length > 0) {
         skillArgs.push('--skill', '/config/skills');
+        const skillBlocks = [];
+        for (const name of skillEntries) {
+          const skillPath = `/config/skills/${name}/SKILL.md`;
+          if (existsSync(skillPath)) {
+            const content = readFileSync(skillPath, 'utf8').trim();
+            if (content) {
+              skillBlocks.push(`<skill name="${name}">\n${content}\n</skill>`);
+            }
+          }
+        }
+        if (skillBlocks.length > 0) {
+          promptParts.push(`<template_skills>\n${skillBlocks.join('\n\n')}\n</template_skills>`);
+        }
       }
     } catch {
       // Ignore unreadable skills directory.
     }
   }
+  writeFileSync(promptPath, promptParts.join('\n\n'));
   const mcpClient = config.mcpUrl
     ? createMcpClient(config.mcpUrl, config.mcpServers, { fetchImpl: globalThis.fetch, timeoutMs: 30_000 })
     : undefined;
@@ -130,7 +144,8 @@ try {
   if (VERSION !== '1.10.0') throw new Error('Unexpected Pi version');
   await main([
     '--offline', '--no-approve', '--no-builtin-tools', '--no-extensions', '--no-mcp',
-    '--no-skills', ...skillArgs, '--no-prompt-templates', '--no-context-files', '--no-themes',
+    ...(skillArgs.length > 0 ? skillArgs : ['--no-skills']),
+    '--no-prompt-templates', '--no-context-files', '--no-themes',
     '--append-system-prompt', promptPath,
     '--session-dir', `/data/${config.sessionId}`, '--session-id', config.sessionId,
     '--provider', 'agent-plane', '--model', config.modelId, '--thinking', config.thinkingLevel,

@@ -327,7 +327,23 @@ func (g *gateway) ingress(p protocol) http.HandlerFunc {
 		if p.route == "messages" {
 			headers["Anthropic-Version"] = "2023-06-01"
 		}
-		response, err := post(r.Context(), g.local, agentgateway+"/v1/"+p.route, data, grant.Ticket, headers)
+		var response *http.Response
+		var err error
+		for attempt := 0; attempt < 3; attempt++ {
+			response, err = post(r.Context(), g.local, agentgateway+"/v1/"+p.route, data, grant.Ticket, headers)
+			retryable := err != nil || (response != nil && (response.StatusCode == 502 || response.StatusCode == 503 || response.StatusCode == 504))
+			if !retryable || call.forwarded.Load() || attempt == 2 || r.Context().Err() != nil {
+				break
+			}
+			if response != nil {
+				_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+				_ = response.Body.Close()
+			}
+			select {
+			case <-r.Context().Done():
+			case <-time.After(time.Duration(100*(attempt+1)) * time.Millisecond):
+			}
+		}
 		stream(w, response, err, p, call.completed.Load)
 	}
 }

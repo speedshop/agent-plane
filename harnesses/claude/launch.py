@@ -1,3 +1,4 @@
+from collections import deque
 from contextlib import ExitStack, contextmanager
 import fcntl
 import ipaddress
@@ -10,6 +11,7 @@ import signal
 import stat
 import subprocess
 import sys
+import threading
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -174,6 +176,170 @@ def prepare_state(lock, session_id):
         return "--resume"
 
 
+def run_stream_json_supervisor(args, env, ports):
+    parent = os.getpid()
+
+    def confine_child():
+        checked(LIBC.prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0))
+        if os.getppid() != parent:
+            os._exit(1)
+        confine(CLAUDE, WORK, DATA, ports)
+
+    proc = subprocess.Popen(
+        args,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=None,
+        env=env,
+        bufsize=0,
+        preexec_fn=confine_child,
+    )
+
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, lambda s, _f: proc.send_signal(s))
+
+    lock = threading.Lock()
+    state = {
+        "in_flight": False,
+        "cancelling": False,
+        "active_invocation_id": None,
+        "interrupt_seq": 0,
+    }
+    pending = deque()
+    stdin_eof = threading.Event()
+
+    def write_child(obj_or_line):
+        if proc.stdin is None or proc.stdin.closed:
+            return
+        if isinstance(obj_or_line, dict):
+            payload = (json.dumps(obj_or_line) + "\n").encode("utf-8")
+        else:
+            payload = (obj_or_line.rstrip("\r\n") + "\n").encode("utf-8")
+        try:
+            proc.stdin.write(payload)
+            proc.stdin.flush()
+        except BrokenPipeError:
+            pass
+
+    def send_interrupt():
+        state["interrupt_seq"] += 1
+        write_child({
+            "type": "control_request",
+            "request_id": f"ap-interrupt-{state['interrupt_seq']}",
+            "request": {"subtype": "interrupt"},
+        })
+
+    def flush_pending():
+        while not state["in_flight"] and pending:
+            item = pending.popleft()
+            if isinstance(item, dict) and item.get("type") == "user":
+                state["in_flight"] = True
+                state["cancelling"] = False
+                inv_id = item.get("ap_invocation_id")
+                state["active_invocation_id"] = inv_id if isinstance(inv_id, str) and inv_id else None
+                forwarded = {k: v for k, v in item.items() if k != "ap_invocation_id"}
+                write_child(forwarded)
+                return
+            write_child(item)
+        if not state["in_flight"] and not pending and stdin_eof.is_set():
+            if proc.stdin is not None and not proc.stdin.closed:
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    pass
+
+    def pump_stdout():
+        assert proc.stdout is not None
+        for raw in proc.stdout:
+            text = raw.decode("utf-8", errors="replace").strip()
+            if not text:
+                continue
+            try:
+                ev = json.loads(text)
+            except json.JSONDecodeError:
+                ev = None
+
+            out_line = None
+            with lock:
+                if state["cancelling"]:
+                    if isinstance(ev, dict) and ev.get("type") == "result":
+                        state["in_flight"] = False
+                        state["cancelling"] = False
+                        state["active_invocation_id"] = None
+                        flush_pending()
+                    continue
+                inv_id = state["active_invocation_id"]
+                if inv_id and isinstance(ev, dict):
+                    ev["ap_invocation_id"] = inv_id
+                    out_line = json.dumps(ev) + "\n"
+                else:
+                    out_line = text + "\n"
+                if isinstance(ev, dict) and ev.get("type") == "result":
+                    state["in_flight"] = False
+                    state["active_invocation_id"] = None
+                    flush_pending()
+
+            if out_line is not None:
+                try:
+                    sys.stdout.write(out_line)
+                    sys.stdout.flush()
+                except BrokenPipeError:
+                    break
+
+    stdout_thread = threading.Thread(target=pump_stdout, daemon=True)
+    stdout_thread.start()
+
+    try:
+        for raw_line in sys.stdin:
+            trimmed = raw_line.strip()
+            if not trimmed:
+                continue
+            try:
+                cmd = json.loads(trimmed)
+            except json.JSONDecodeError:
+                cmd = None
+
+            with lock:
+                is_cancel = isinstance(cmd, dict) and (
+                    cmd.get("type") in ("ap_cancel", "cancel", "abort")
+                    or (
+                        cmd.get("type") == "control_request"
+                        and isinstance(cmd.get("request"), dict)
+                        and cmd["request"].get("subtype") == "interrupt"
+                    )
+                )
+                if is_cancel:
+                    if state["in_flight"] and not state["cancelling"]:
+                        state["cancelling"] = True
+                        send_interrupt()
+                    continue
+                if isinstance(cmd, dict) and cmd.get("type") == "user":
+                    pending.append(cmd)
+                    if state["in_flight"]:
+                        if not state["cancelling"]:
+                            state["cancelling"] = True
+                            send_interrupt()
+                    else:
+                        flush_pending()
+                    continue
+                if state["in_flight"] or pending:
+                    pending.append(cmd if isinstance(cmd, dict) else trimmed)
+                else:
+                    write_child(cmd if isinstance(cmd, dict) else trimmed)
+    finally:
+        with lock:
+            stdin_eof.set()
+            if not state["in_flight"] and not pending and proc.stdin is not None and not proc.stdin.closed:
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    pass
+
+    code = proc.wait()
+    stdout_thread.join(timeout=2.0)
+    sys.exit(code)
+
+
 def main():
     if len(sys.argv) != 2 or sys.argv[1] not in ("tui", "stream-json"):
         raise ValueError("usage: launcher [tui|stream-json]; stream-json reads a plain prompt from stdin")
@@ -230,22 +396,28 @@ def main():
         agents_text = agents_md_path.read_text(encoding="utf-8", errors="replace").strip()
         if agents_text:
             prompt_parts.append(agents_text)
-    prompt = "\n\n".join(prompt_parts)
-
     skills_dir = CONFIG / "skills"
     has_template_skills = skills_dir.is_dir() and any(skills_dir.iterdir())
     if has_template_skills:
         target_skills = home / "skills"
         target_skills.mkdir(mode=0o700, exist_ok=True)
+        skill_blocks = []
         for entry in sorted(skills_dir.iterdir()):
             skill_file = entry / "SKILL.md"
             if entry.is_dir() and skill_file.is_file():
+                skill_text = skill_file.read_text(encoding="utf-8", errors="replace").strip()
                 dest = target_skills / entry.name
                 dest.mkdir(mode=0o700, exist_ok=True)
-                (dest / "SKILL.md").write_text(skill_file.read_text(encoding="utf-8", errors="replace"), encoding="utf-8")
+                (dest / "SKILL.md").write_text(skill_text + "\n", encoding="utf-8")
+                if skill_text:
+                    skill_blocks.append(f'<skill name="{entry.name}">\n{skill_text}\n</skill>')
+        if skill_blocks:
+            prompt_parts.append("<template_skills>\n" + "\n\n".join(skill_blocks) + "\n</template_skills>")
+    prompt = "\n\n".join(prompt_parts)
 
     args = [str(CLAUDE), "--restricted", "--tools", "", "--strict-mcp-config",
-            "--mcp-config", json.dumps(mcp), "--setting-sources", ""]
+            "--mcp-config", json.dumps(mcp),
+            "--setting-sources", "user" if has_template_skills else ""]
     if not has_template_skills:
         args.append("--disable-slash-commands")
     args.extend(["--permission-mode", "dontAsk", "--model", model, "--append-system-prompt", prompt])
@@ -283,6 +455,8 @@ def main():
         "TMPDIR": str(tmp),
     }
     os.chdir(WORK)
+    if sys.argv[1] == "stream-json":
+        run_stream_json_supervisor(args, env, ports)
     confine(CLAUDE, WORK, DATA, ports)
     os.execve(CLAUDE, args, env)
 

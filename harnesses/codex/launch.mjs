@@ -162,6 +162,21 @@ if (existsSync('/config/AGENTS.md')) {
   const agentsMd = readFileSync('/config/AGENTS.md', 'utf8').trim();
   if (agentsMd) agentsParts.push(agentsMd);
 }
+if (hasSkills) {
+  const skillBlocks = [];
+  for (const name of readdirSync('/config/skills').sort()) {
+    const skillPath = join('/config/skills', name, 'SKILL.md');
+    if (existsSync(skillPath)) {
+      const content = readFileSync(skillPath, 'utf8').trim();
+      if (content) {
+        skillBlocks.push(`<skill name="${name}">\n${content}\n</skill>`);
+      }
+    }
+  }
+  if (skillBlocks.length > 0) {
+    agentsParts.push(`<template_skills>\n${skillBlocks.join('\n\n')}\n</template_skills>`);
+  }
+}
 if (agentsParts.length > 0) {
   writeFileSync(join(codexStateDir, 'AGENTS.md'), `${agentsParts.join('\n\n')}\n`, { mode: 0o600 });
 }
@@ -223,8 +238,11 @@ if (mode === 'tui') {
   });
 } else {
   let activeChild = null;
+  let activeCancelled = false;
   let threadId = null;
   let turnIndex = 0;
+  let activeModel = session.modelId;
+  let imageSeq = 0;
   let terminating = false;
 
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
@@ -245,6 +263,41 @@ if (mode === 'tui') {
     return CODEX_REASONING_EFFORTS.has(level) ? level : null;
   }
 
+  function isCancelCommand(parsed) {
+    if (!parsed || typeof parsed !== 'object') return false;
+    return (
+      parsed.type === 'ap_cancel' ||
+      parsed.type === 'cancel' ||
+      parsed.type === 'abort' ||
+      (parsed.type === 'control_request' && parsed.request?.subtype === 'interrupt')
+    );
+  }
+
+  function writeImagesToRuntime(images) {
+    if (!Array.isArray(images) || images.length === 0) return [];
+    const paths = [];
+    for (const img of images) {
+      if (!img || typeof img !== 'object') continue;
+      const data = typeof img.data === 'string'
+        ? img.data
+        : (typeof img.source?.data === 'string' ? img.source.data : null);
+      if (!data) continue;
+      const mime = String(img.mimeType || img.media_type || img.mime_type || img.source?.media_type || 'image/png').toLowerCase();
+      const ext = mime.includes('jpeg') || mime.includes('jpg')
+        ? 'jpg'
+        : mime.includes('webp')
+          ? 'webp'
+          : mime.includes('gif')
+            ? 'gif'
+            : 'png';
+      imageSeq += 1;
+      const imgPath = join(runtime, `attachment-${imageSeq}.${ext}`);
+      writeFileSync(imgPath, Buffer.from(data, 'base64'), { mode: 0o600 });
+      paths.push(imgPath);
+    }
+    return paths;
+  }
+
   function extractPrompt(rawLine) {
     const trimmed = rawLine.trim();
     if (!trimmed) return null;
@@ -252,27 +305,55 @@ if (mode === 'tui') {
       const parsed = JSON.parse(trimmed);
       if (parsed && typeof parsed === 'object') {
         const thinkingLevel = normalizeReasoningEffort(parsed.thinking_level ?? parsed.thinkingLevel);
-        if (typeof parsed.message === 'string') return { prompt: parsed.message, thinkingLevel };
-        if (parsed.message && typeof parsed.message.content === 'string') {
-          return { prompt: parsed.message.content, thinkingLevel };
+        const model = typeof parsed.model === 'string' && MODEL_ID_RE.test(parsed.model) ? parsed.model : null;
+        const invocationId = typeof parsed.ap_invocation_id === 'string'
+          ? parsed.ap_invocation_id
+          : (typeof parsed.invocation_id === 'string' ? parsed.invocation_id : null);
+        const images = Array.isArray(parsed.images)
+          ? parsed.images
+          : (Array.isArray(parsed.attachments) ? parsed.attachments : []);
+        if (typeof parsed.message === 'string') {
+          return { prompt: parsed.message, thinkingLevel, model, invocationId, images };
         }
-        if (typeof parsed.prompt === 'string') return { prompt: parsed.prompt, thinkingLevel };
+        if (parsed.message && typeof parsed.message.content === 'string') {
+          return { prompt: parsed.message.content, thinkingLevel, model, invocationId, images };
+        }
+        if (typeof parsed.prompt === 'string') {
+          return { prompt: parsed.prompt, thinkingLevel, model, invocationId, images };
+        }
       }
     } catch {
       // Plain text fallback.
     }
-    return { prompt: rawLine, thinkingLevel: null };
+    return { prompt: rawLine, thinkingLevel: null, model: null, invocationId: null, images: [] };
   }
 
-  function runTurn(promptText, thinkingLevel = null) {
+  function runTurn({ prompt: promptText, thinkingLevel = null, model = null, invocationId = null, images = [] }) {
     return new Promise(resolve => {
+      if (model) activeModel = model;
+      const baseFlags = [
+        '-c', 'sandbox_mode="read-only"',
+        '-c', 'approval_policy="never"',
+        '-c', 'features.shell_tool=false',
+        '-c', 'features.unified_exec=false',
+        '-c', 'features.daemon_auto_start=false',
+        '-c', 'features.multi_agent=false',
+        '-c', 'features.goals=false',
+        '-c', 'features.skip_host_skill_discovery=true',
+        '-m', activeModel,
+      ];
+      if (session.thinkingLevel && ['low', 'medium', 'high', 'xhigh'].includes(session.thinkingLevel)) {
+        baseFlags.push('-c', `model_reasoning_effort=${JSON.stringify(session.thinkingLevel)}`);
+      }
       const turnFlags = thinkingLevel
-        ? [...codexFlags, '-c', `model_reasoning_effort=${thinkingLevel}`]
-        : codexFlags;
+        ? [...baseFlags, '-c', `model_reasoning_effort=${thinkingLevel}`]
+        : baseFlags;
+      const imagePaths = writeImagesToRuntime(images);
+      const imageFlags = imagePaths.flatMap(p => ['--image', p]);
       const isFirstTurn = turnIndex === 0;
       const execArgs =
         isFirstTurn
-          ? ['--no-daemon', 'exec', '--skip-git-repo-check', '--json', ...turnFlags, '-']
+          ? ['--no-daemon', 'exec', '--skip-git-repo-check', '--json', ...imageFlags, ...turnFlags, '-']
           : [
               '--no-daemon',
               'exec',
@@ -280,6 +361,7 @@ if (mode === 'tui') {
               threadId || '--last',
               '--skip-git-repo-check',
               '--json',
+              ...imageFlags,
               ...turnFlags,
               '-',
             ];
@@ -298,20 +380,29 @@ if (mode === 'tui') {
         },
       );
       activeChild = child;
+      activeCancelled = false;
       turnIndex += 1;
 
       let lineBuf = '';
       let stderrTail = '';
       let sawTerminalEvent = false;
 
+      const writeEvent = obj => {
+        if (activeCancelled) return;
+        const out = invocationId && obj && typeof obj === 'object'
+          ? { ...obj, ap_invocation_id: invocationId }
+          : obj;
+        process.stdout.write(`${JSON.stringify(out)}\n`);
+      };
+
       const emitFailure = message => {
-        if (sawTerminalEvent) return;
+        if (activeCancelled || sawTerminalEvent) return;
         sawTerminalEvent = true;
-        process.stdout.write(`${JSON.stringify({ type: 'turn.failed', error: { message } })}\n`);
+        writeEvent({ type: 'turn.failed', error: { message } });
       };
 
       child.stdout.on('data', chunk => {
-        process.stdout.write(chunk);
+        if (activeCancelled) return;
         lineBuf += chunk.toString('utf8');
         let nl;
         while ((nl = lineBuf.indexOf('\n')) !== -1) {
@@ -326,8 +417,9 @@ if (mode === 'tui') {
             if (event && (event.type === 'turn.completed' || event.type === 'turn.failed' || event.type === 'error')) {
               sawTerminalEvent = true;
             }
+            writeEvent(event);
           } catch {
-            // Ignore non-JSON lines while sniffing thread_id.
+            if (!activeCancelled) process.stdout.write(`${line}\n`);
           }
         }
       });
@@ -345,13 +437,16 @@ if (mode === 'tui') {
 
       child.on('close', (code, signal) => {
         activeChild = null;
+        for (const p of imagePaths) {
+          try { rmSync(p, { force: true }); } catch { /* ignore */ }
+        }
         if (code === 75) {
           console.error('Hosted Codex data directory already has an active writer');
         }
         if (isFirstTurn && !threadId && (code !== 0 || signal)) {
           turnIndex = 0;
         }
-        if (!terminating && !sawTerminalEvent && (code !== 0 || signal)) {
+        if (!terminating && !activeCancelled && !sawTerminalEvent && (code !== 0 || signal)) {
           const reason =
             code === 75
               ? 'Hosted Codex data directory already has an active writer'
@@ -367,18 +462,39 @@ if (mode === 'tui') {
     });
   }
 
-  (async () => {
-    const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
-    for await (const line of rl) {
-      if (terminating) break;
-      const turn = extractPrompt(line);
-      if (turn === null) continue;
-      await runTurn(turn.prompt, turn.thinkingLevel);
+  let queue = Promise.resolve();
+  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  rl.on('line', line => {
+    if (terminating) return;
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    let parsed = null;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      parsed = null;
     }
-    rmSync(runtime, { recursive: true, force: true });
-  })().catch(error => {
-    console.error(`Hosted Codex loop error: ${error.message}`);
-    rmSync(runtime, { recursive: true, force: true });
-    process.exit(1);
+    if (isCancelCommand(parsed)) {
+      activeCancelled = true;
+      if (activeChild) activeChild.kill('SIGTERM');
+      return;
+    }
+    if (parsed && parsed.type === 'set_model' && typeof parsed.model === 'string' && MODEL_ID_RE.test(parsed.model)) {
+      activeModel = parsed.model;
+      process.stdout.write(`${JSON.stringify({ type: 'response', id: parsed.id, command: 'set_model', success: true })}\n`);
+      return;
+    }
+    const turn = extractPrompt(trimmed);
+    if (turn === null) return;
+    if (activeChild) {
+      activeCancelled = true;
+      activeChild.kill('SIGTERM');
+    }
+    queue = queue.then(() => runTurn(turn));
+  });
+  rl.on('close', () => {
+    queue.finally(() => {
+      rmSync(runtime, { recursive: true, force: true });
+    });
   });
 }

@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 
 const MODES = new Set(['tui', 'rpc', 'stream-json']);
 const MODEL_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,199}$/;
@@ -150,52 +151,261 @@ const settings = {
 const settingsPath = join(runtime, 'settings.json');
 writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 });
 
-const agyArgs = [
-  '--dangerously-skip-permissions',
-  '--settings', settingsPath,
-  '--model', session.modelId,
-];
-if (session.thinkingLevel && ['none', 'low', 'medium', 'high', 'xhigh', 'max'].includes(session.thinkingLevel)) {
-  agyArgs.push('--effort', session.thinkingLevel);
-}
-if (mode === 'rpc') {
-  agyArgs.push('--input-format', 'stream-json', '--output-format', 'stream-json');
-} else if (mode === 'stream-json') {
-  agyArgs.push('--output-format', 'stream-json');
-}
+const agyBaseEnv = {
+  HOME: agyHome,
+  TMPDIR: runtime,
+  XDG_CACHE_HOME: runtime,
+  XDG_CONFIG_HOME: runtime,
+  AGY_MODEL_URL: session.modelUrl,
+  OPENAI_BASE_URL: session.modelUrl,
+  PATH: '/usr/local/bin:/usr/bin:/bin',
+  TERM: 'xterm-256color',
+  LANG: 'C.UTF-8',
+  NODE_DISABLE_COMPILE_CACHE: '1',
+};
 
-const child = spawn(
-  '/usr/bin/flock',
-  [
-    '--exclusive', '--nonblock', '--conflict-exit-code', '75', '--no-fork', '/data/.agy.lock',
-    '/usr/local/bin/agy',
-    ...agyArgs,
-  ],
-  {
-    cwd: workDir,
-    env: {
-      HOME: agyHome,
-      TMPDIR: runtime,
-      XDG_CACHE_HOME: runtime,
-      XDG_CONFIG_HOME: runtime,
-      AGY_MODEL_URL: session.modelUrl,
-      OPENAI_BASE_URL: session.modelUrl,
-      PATH: '/usr/local/bin:/usr/bin:/bin',
-      TERM: 'xterm-256color',
-      LANG: 'C.UTF-8',
-      NODE_DISABLE_COMPILE_CACHE: '1',
+if (mode === 'tui') {
+  const agyArgs = [
+    '--dangerously-skip-permissions',
+    '--settings', settingsPath,
+    '--model', session.modelId,
+  ];
+  if (session.thinkingLevel && ['none', 'low', 'medium', 'high', 'xhigh', 'max'].includes(session.thinkingLevel)) {
+    agyArgs.push('--effort', session.thinkingLevel);
+  }
+  const child = spawn(
+    '/usr/bin/flock',
+    [
+      '--exclusive', '--nonblock', '--conflict-exit-code', '75', '--no-fork', '/data/.agy.lock',
+      '/usr/local/bin/agy',
+      ...agyArgs,
+    ],
+    {
+      cwd: workDir,
+      env: agyBaseEnv,
+      stdio: 'inherit',
     },
-    stdio: 'inherit',
-  },
-);
+  );
 
-for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
-  process.on(signal, () => child.kill(signal));
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+    process.on(signal, () => child.kill(signal));
+  }
+
+  child.on('error', error => console.error(`Cannot start hosted agy: ${error.message}`));
+  child.on('close', (code, signal) => {
+    rmSync(runtime, { recursive: true, force: true });
+    if (code === 75) console.error('Hosted agy data directory already has an active writer');
+    process.exitCode = code ?? (signal === 'SIGINT' ? 130 : signal === 'SIGTERM' ? 143 : 1);
+  });
+} else {
+  const VALID_EFFORTS = new Set(['none', 'low', 'medium', 'high', 'xhigh', 'max']);
+  let activeChild = null;
+  let activeCancelled = false;
+  let conversationId = null;
+  let activeModel = session.modelId;
+  let activeThinking = session.thinkingLevel;
+  let terminating = false;
+
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+    process.on(signal, () => {
+      terminating = true;
+      if (activeChild) activeChild.kill(signal);
+      rmSync(runtime, { recursive: true, force: true });
+      process.exit(signal === 'SIGINT' ? 130 : signal === 'SIGTERM' ? 143 : 1);
+    });
+  }
+
+  function isCancelCommand(parsed) {
+    if (!parsed || typeof parsed !== 'object') return false;
+    return (
+      parsed.type === 'abort' ||
+      parsed.type === 'cancel' ||
+      parsed.type === 'ap_cancel' ||
+      (parsed.type === 'control_request' && parsed.request?.subtype === 'interrupt')
+    );
+  }
+
+  function runTurn(rawLine, parsed) {
+    return new Promise(resolve => {
+      if (parsed && typeof parsed === 'object') {
+        if (typeof parsed.model === 'string' && MODEL_ID_RE.test(parsed.model)) {
+          activeModel = parsed.model;
+        }
+        const effort = parsed.thinking_level ?? parsed.thinkingLevel;
+        if (typeof effort === 'string' && VALID_EFFORTS.has(effort.trim().toLowerCase())) {
+          activeThinking = effort.trim().toLowerCase();
+        }
+      }
+      const invocationId = parsed && typeof parsed === 'object' ? (parsed.ap_invocation_id ?? parsed.invocation_id ?? null) : null;
+      const agyArgs = [
+        '--dangerously-skip-permissions',
+        '--settings', settingsPath,
+        '--model', activeModel,
+      ];
+      if (activeThinking && VALID_EFFORTS.has(activeThinking)) {
+        agyArgs.push('--effort', activeThinking);
+      }
+      if (conversationId) {
+        agyArgs.push('--conversation', conversationId);
+      }
+      if (mode === 'rpc') {
+        agyArgs.push('--input-format', 'stream-json', '--output-format', 'stream-json');
+      } else {
+        agyArgs.push('--output-format', 'stream-json');
+      }
+
+      const child = spawn(
+        '/usr/bin/flock',
+        [
+          '--exclusive', '--nonblock', '--conflict-exit-code', '75', '--no-fork', '/data/.agy.lock',
+          '/usr/local/bin/agy',
+          ...agyArgs,
+        ],
+        {
+          cwd: workDir,
+          env: agyBaseEnv,
+          stdio: ['pipe', 'pipe', 'pipe'],
+        },
+      );
+      activeChild = child;
+      activeCancelled = false;
+
+      let lineBuf = '';
+      let stderrTail = '';
+      let sawTerminalEvent = false;
+      let sawErrorEvent = false;
+
+      const writeEvent = obj => {
+        if (activeCancelled) return;
+        const out = invocationId && typeof obj === 'object' && obj !== null
+          ? { ...obj, ap_invocation_id: invocationId }
+          : obj;
+        process.stdout.write(`${JSON.stringify(out)}\n`);
+      };
+
+      const emitFailure = message => {
+        if (activeCancelled) return;
+        if (!sawErrorEvent) {
+          sawErrorEvent = true;
+          writeEvent({ type: 'error', message });
+        }
+        if (!sawTerminalEvent) {
+          sawTerminalEvent = true;
+          writeEvent({ type: 'invocation_complete', status: 'failed' });
+        }
+      };
+
+      child.stdout.on('data', chunk => {
+        if (activeCancelled) return;
+        lineBuf += chunk.toString('utf8');
+        let nl;
+        while ((nl = lineBuf.indexOf('\n')) !== -1) {
+          const line = lineBuf.slice(0, nl).trim();
+          lineBuf = lineBuf.slice(nl + 1);
+          if (!line) continue;
+          try {
+            const event = JSON.parse(line);
+            const convId = event?.result?.conversation_id ?? event?.conversation_id;
+            if (typeof convId === 'string' && convId.length > 0) {
+              conversationId = convId;
+            }
+            if (event?.event === 'result' && event.result && typeof event.result === 'object') {
+              const res = event.result;
+              if (res.status === 'ERROR' || res.error) {
+                emitFailure(String(res.error || 'agy turn failed'));
+              } else {
+                if (typeof res.response === 'string' && res.response.length > 0) {
+                  writeEvent({ type: 'text_delta', text: res.response });
+                }
+                if (!sawTerminalEvent) {
+                  sawTerminalEvent = true;
+                  writeEvent({
+                    type: 'invocation_complete',
+                    ...(res.usage ? { usage: res.usage } : {}),
+                  });
+                }
+              }
+              continue;
+            }
+            if (event?.type === 'invocation_complete' || event?.type === 'turn_complete' || event?.type === 'done') {
+              sawTerminalEvent = true;
+            }
+            if (event?.type === 'error') {
+              sawErrorEvent = true;
+            }
+            writeEvent(event);
+          } catch {
+            if (!activeCancelled) {
+              process.stdout.write(`${line}\n`);
+            }
+          }
+        }
+      });
+
+      child.stderr.on('data', chunk => {
+        process.stderr.write(chunk);
+        stderrTail = (stderrTail + chunk.toString('utf8')).slice(-4096);
+      });
+
+      child.on('error', error => {
+        console.error(`Cannot start hosted agy: ${error.message}`);
+        emitFailure(`Cannot start hosted agy: ${error.message}`);
+      });
+
+      child.on('close', (code, signal) => {
+        activeChild = null;
+        if (code === 75) {
+          console.error('Hosted agy data directory already has an active writer');
+        }
+        if (!terminating && !activeCancelled && !sawTerminalEvent) {
+          const reason =
+            code === 75
+              ? 'Hosted agy data directory already has an active writer'
+              : `Hosted agy exited with ${signal ? `signal ${signal}` : `code ${code}`}`;
+          const detail = stderrTail.trim();
+          emitFailure(detail ? `${reason}: ${detail}` : reason);
+        }
+        resolve(code ?? 0);
+      });
+
+      child.stdin.on('error', () => {});
+      child.stdin.end(`${rawLine}\n`);
+    });
+  }
+
+  let queue = Promise.resolve();
+  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  rl.on('line', line => {
+    if (terminating) return;
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    let parsed = null;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      parsed = null;
+    }
+    if (isCancelCommand(parsed)) {
+      activeCancelled = true;
+      if (activeChild) {
+        activeChild.kill('SIGTERM');
+      }
+      return;
+    }
+    if (parsed && parsed.type === 'set_model' && typeof parsed.model === 'string' && MODEL_ID_RE.test(parsed.model)) {
+      activeModel = parsed.model;
+      process.stdout.write(`${JSON.stringify({ type: 'response', id: parsed.id, command: 'set_model', success: true })}\n`);
+      return;
+    }
+    if (activeChild) {
+      activeCancelled = true;
+      activeChild.kill('SIGTERM');
+    }
+    queue = queue.then(() => runTurn(trimmed, parsed));
+  });
+  rl.on('close', () => {
+    queue.finally(() => {
+      rmSync(runtime, { recursive: true, force: true });
+    });
+  });
 }
-
-child.on('error', error => console.error(`Cannot start hosted agy: ${error.message}`));
-child.on('close', (code, signal) => {
-  rmSync(runtime, { recursive: true, force: true });
-  if (code === 75) console.error('Hosted agy data directory already has an active writer');
-  process.exitCode = code ?? (signal === 'SIGINT' ? 130 : signal === 'SIGTERM' ? 143 : 1);
-});

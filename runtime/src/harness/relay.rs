@@ -147,7 +147,7 @@ enum Target {
     Model {
         socket: PathBuf,
         harness: String,
-        route: &'static str,
+        routes: Vec<&'static str>,
         model: String,
         secret: String,
     },
@@ -158,27 +158,57 @@ enum Target {
 }
 
 impl Target {
-    async fn destination(&self) -> Result<(PathBuf, String)> {
+    fn match_model_route(&self, req_path: &str, primary_path: &str) -> Option<&'static str> {
+        let Self::Model { routes, .. } = self else {
+            return None;
+        };
+        if let Some(suffix) = req_path.strip_prefix("/v1/")
+            && let Some(&matched) = routes.iter().find(|&&r| r == suffix)
+        {
+            return Some(matched);
+        }
+        if req_path == primary_path {
+            return routes.first().copied();
+        }
+        None
+    }
+
+    async fn destination(
+        &self,
+        matched_route: Option<&'static str>,
+        override_model: Option<&str>,
+    ) -> Result<(PathBuf, String, Option<String>)> {
         match self {
             Self::Model {
                 socket,
                 harness,
-                route,
+                routes,
                 model,
                 secret,
             } => {
+                let route = matched_route.unwrap_or_else(|| routes[0]);
+                let active_model = override_model
+                    .filter(|m| !m.is_empty() && m.len() <= 200 && m.bytes().all(|b| b.is_ascii_graphic()))
+                    .unwrap_or(model.as_str());
                 let issued = lease::now()?;
                 let mut nonce = [0u8; 16];
                 getrandom::fill(&mut nonce).map_err(|_| anyhow::anyhow!("nonce unavailable"))?;
                 let nonce = format!("{:032x}", u128::from_be_bytes(nonce));
                 let message =
-                    format!("ap-model-request-v1\n{harness}\n{route}\n{model}\n{issued}\n{nonce}");
+                    format!("ap-model-request-v1\n{harness}\n{route}\n{active_model}\n{issued}\n{nonce}");
                 let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes())?;
                 mac.update(message.as_bytes());
                 let proof = format!("v1.{issued}.{nonce}.{:x}", mac.finalize().into_bytes());
-                Ok((socket.clone(), proof))
+                Ok((
+                    socket.clone(),
+                    proof,
+                    Some(format!("/v1/harnesses/{harness}/{route}")),
+                ))
             }
-            Self::Tools { workspace, .. } => workspace.destination().await,
+            Self::Tools { workspace, .. } => {
+                let (sock, tok) = workspace.destination().await?;
+                Ok((sock, tok, None))
+            }
         }
     }
 }
@@ -205,12 +235,28 @@ pub async fn send(
         .body(Body::from(body))
         .map_err(|_| StatusCode::BAD_GATEWAY)?;
     let exchange = async {
-        let stream = UnixStream::connect(socket)
-            .await
-            .map_err(|_| StatusCode::BAD_GATEWAY)?;
-        let (mut sender, conn) = http1::handshake(TokioIo::new(UpstreamStream::Unix(stream)))
-            .await
-            .map_err(|_| StatusCode::BAD_GATEWAY)?;
+        let mut last_err = StatusCode::BAD_GATEWAY;
+        let (mut sender, conn) = {
+            let mut connected = None;
+            for attempt in 0..3u32 {
+                match UnixStream::connect(socket).await {
+                    Ok(stream) => {
+                        match http1::handshake(TokioIo::new(UpstreamStream::Unix(stream))).await {
+                            Ok(pair) => {
+                                connected = Some(pair);
+                                break;
+                            }
+                            Err(_) => last_err = StatusCode::BAD_GATEWAY,
+                        }
+                    }
+                    Err(_) => last_err = StatusCode::BAD_GATEWAY,
+                }
+                if attempt < 2 {
+                    tokio::time::sleep(Duration::from_millis(100 * (attempt as u64 + 1))).await;
+                }
+            }
+            connected.ok_or(last_err)?
+        };
         let mut connection = Box::pin(timeout(CONNECTION_TIMEOUT, conn));
         let mut connection_active = true;
         let response = {
@@ -257,9 +303,20 @@ async fn forward<'a>(
     limit: usize,
 ) -> Result<Response, StatusCode> {
     route.check_suspend()?;
-    if request.uri().path() != path {
-        return Err(StatusCode::NOT_FOUND);
-    }
+    let matched_model_route = match &route.target {
+        Target::Model { .. } => {
+            let Some(matched) = route.target.match_model_route(request.uri().path(), path) else {
+                return Err(StatusCode::NOT_FOUND);
+            };
+            Some(matched)
+        }
+        Target::Tools { .. } => {
+            if request.uri().path() != path {
+                return Err(StatusCode::NOT_FOUND);
+            }
+            None
+        }
+    };
     if request.method() != Method::POST {
         return Err(StatusCode::METHOD_NOT_ALLOWED);
     }
@@ -301,7 +358,18 @@ async fn forward<'a>(
     if matches!(route.target, Target::Tools { .. }) {
         serde_json::from_slice::<workspace::Tool>(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
     }
-    let (socket, token) = match route.target.destination().await {
+    let override_model = if matched_model_route.is_some() {
+        serde_json::from_slice::<serde_json::Value>(&body)
+            .ok()
+            .and_then(|v| v.get("model")?.as_str().map(str::to_owned))
+    } else {
+        None
+    };
+    let (socket, token, upstream_path) = match route
+        .target
+        .destination(matched_model_route, override_model.as_deref())
+        .await
+    {
         Ok(destination) => destination,
         Err(error) => {
             eprintln!("harness endpoint unavailable: {error}");
@@ -322,7 +390,12 @@ async fn forward<'a>(
         }
     };
     route.check_suspend()?;
-    send(&socket, &route.path, &token, body).await
+    let target_path = if route.path.starts_with("/v1/harnesses/") {
+        upstream_path.as_deref().unwrap_or(&route.path)
+    } else {
+        &route.path
+    };
+    send(&socket, target_path, &token, body).await
 }
 
 async fn serve(
@@ -384,24 +457,26 @@ fn listen(socket: &Path, path: &str, route: Route, limit: usize) -> Result<Liste
 }
 
 pub fn model(socket: &Path, job: &Path, grant: &Grant, token: String) -> Result<Listener> {
-    let suffix = match grant.harness.as_str() {
-        "pi" | "agy" => "chat/completions",
-        "codex" => "responses",
-        _ => "messages",
+    let routes: Vec<&'static str> = match grant.harness.as_str() {
+        "pi" => vec!["chat/completions", "messages"],
+        "agy" => vec!["chat/completions", "messages"],
+        "codex" => vec!["responses"],
+        _ => vec!["messages"],
     };
+    let primary = routes[0];
     let route = Route {
         target: Target::Model {
             socket: "gateway.sock".into(),
             harness: grant.sub.clone(),
-            route: suffix,
+            routes,
             model: grant.model_id.clone(),
             secret: token,
         },
-        path: format!("/v1/harnesses/{}/{suffix}", grant.sub),
+        path: format!("/v1/harnesses/{}/{primary}", grant.sub),
         permits: Semaphore::new(16),
         suspend: job.join("suspend"),
     };
-    listen(socket, &format!("/v1/{suffix}"), route, 8 * 1024 * 1024)
+    listen(socket, &format!("/v1/{primary}"), route, 8 * 1024 * 1024)
 }
 
 pub fn tools(
@@ -722,7 +797,7 @@ mod tests {
             target: Target::Model {
                 socket: upstream,
                 harness: "test".into(),
-                route: "messages",
+                routes: vec!["messages"],
                 model: "fixture".into(),
                 secret: "upstream-token".into(),
             },

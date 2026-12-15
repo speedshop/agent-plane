@@ -164,3 +164,195 @@ test('codex harness emits turn.failed instead of hanging when codex exits non-ze
     }
   });
 });
+
+test('codex harness fences cancelled and mid-turn steered output with invocation IDs + idle barrier (BUG-014, BUG-020)', async () => {
+  await withMockNetwork(async ({ networkContainer, modelUrl }) => {
+    const dirs = prepareConfigAndData({
+      session: {
+        session_id: crypto.randomUUID(),
+        sandbox: false,
+        model_id: 'gpt-6.3-astra',
+        model_url: modelUrl,
+        project: 'scratch',
+        thinking_level: 'low',
+      },
+    });
+
+    const proc = startHarnessSession({
+      image,
+      networkContainer,
+      mode: 'rpc',
+      configDir: dirs.configDir,
+      dataDir: dirs.dataDir,
+    });
+
+    try {
+      proc.sendLine({ type: 'prompt', ap_invocation_id: 'inv-1', message: 'SLOW_STREAM: steam locomotives' });
+      await proc.waitFor(
+        events => events.some(e => e.ap_invocation_id === 'inv-1' && e.type === 'turn.started'),
+        { timeoutMs: 25_000, label: 'codex turn 1 started' },
+      );
+
+      // Cancel mid-stream and send Turn 2
+      proc.sendLine({ type: 'ap_cancel', ap_invocation_id: 'inv-1' });
+      proc.sendLine({ type: 'prompt', ap_invocation_id: 'inv-2', message: 'Reply with AFTER_CANCEL_OK' });
+
+      const turn2 = await proc.waitFor(
+        events => events.some(e => e.type === 'turn.completed' && e.ap_invocation_id === 'inv-2'),
+        { timeoutMs: 30_000, label: 'codex turn 2 fenced completion after cancel' },
+      );
+
+      const inv2Events = turn2.events.filter(e => e.ap_invocation_id === 'inv-2');
+      const inv2Text = JSON.stringify(inv2Events);
+      assert.match(inv2Text, /AFTER_CANCEL_OK/, `expected AFTER_CANCEL_OK in inv-2, got: ${inv2Text}`);
+      assert.doesNotMatch(inv2Text, /TURN1_CHUNK_/, `Turn 1 output bled into inv-2: ${inv2Text}`);
+    } finally {
+      await proc.close();
+      dirs.cleanup();
+    }
+  });
+});
+
+test('codex harness delivers inline 1x1 PNG vision image attachments via --image (BUG-008)', async () => {
+  const png1x1 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  await withMockNetwork(async ({ networkContainer, modelUrl, readRequests }) => {
+    const dirs = prepareConfigAndData({
+      session: {
+        session_id: crypto.randomUUID(),
+        sandbox: false,
+        model_id: 'gpt-6.3-astra',
+        model_url: modelUrl,
+      },
+    });
+
+    const proc = startHarnessSession({
+      image,
+      networkContainer,
+      mode: 'rpc',
+      configDir: dirs.configDir,
+      dataDir: dirs.dataDir,
+    });
+
+    try {
+      proc.sendLine({
+        type: 'prompt',
+        message: 'What color is the attached image?',
+        images: [{ type: 'image', data: png1x1, mimeType: 'image/png' }],
+      });
+
+      await proc.waitFor(
+        events => events.some(e => e.type === 'turn.completed' || e.type === 'turn.failed'),
+        { timeoutMs: 30_000, label: 'codex vision turn completion' },
+      );
+
+      const modelRequests = readRequests().filter(r => r.server === 'model' && r.url.endsWith('/responses'));
+      assert.ok(modelRequests.length >= 1, 'expected at least 1 /v1/responses request');
+      const serialized = modelRequests[0].body;
+      assert.ok(
+        serialized.includes('input_image') && serialized.includes('data:image/png;base64,'),
+        `expected input_image block in upstream Codex Responses request, got: ${serialized.slice(0, 800)}`,
+      );
+    } finally {
+      await proc.close();
+      dirs.cleanup();
+    }
+  });
+});
+
+test('codex harness injects AGENTS.md, template skills, and discovers declared MCP server (BUG-018, BUG-019)', async () => {
+  await withMockNetwork(async ({ networkContainer, modelUrl, mcpUrl, readRequests }) => {
+    const dirs = prepareConfigAndData({
+      session: {
+        session_id: crypto.randomUUID(),
+        sandbox: false,
+        model_id: 'gpt-6.3-astra',
+        model_url: modelUrl,
+        mcp_url: mcpUrl,
+        mcp_servers: ['catalog'],
+        project: 'gtd',
+      },
+      agentsMd: 'GTD_AGENTS_CANARY_ALPHA',
+      skills: {
+        'gtd-review': '---\nname: gtd-review\ndescription: GTD_SKILL_CANARY_BETA\n---\n# GTD Review\n',
+      },
+    });
+
+    const proc = startHarnessSession({
+      image,
+      networkContainer,
+      mode: 'rpc',
+      configDir: dirs.configDir,
+      dataDir: dirs.dataDir,
+    });
+
+    try {
+      proc.sendLine({ type: 'prompt', message: 'List your instructions and tools' });
+      await proc.waitFor(
+        events => events.some(e => e.type === 'turn.completed' || e.type === 'turn.failed'),
+        { timeoutMs: 30_000, label: 'codex template context turn completion' },
+      );
+
+      const reqs = readRequests();
+      const mcpReqs = reqs.filter(r => r.server === 'mcp' && r.url === '/mcp/catalog');
+      assert.ok(mcpReqs.length >= 1, `expected MCP discovery calls to /mcp/catalog, got ${mcpReqs.length}`);
+
+      const modelReqs = reqs.filter(r => r.server === 'model' && r.url.endsWith('/responses'));
+      assert.ok(modelReqs.length >= 1, 'expected at least 1 /v1/responses call');
+      const serialized = modelReqs[0].body;
+      assert.ok(serialized.includes('GTD_AGENTS_CANARY_ALPHA'), 'expected AGENTS.md in upstream request');
+      assert.ok(serialized.includes('GTD_SKILL_CANARY_BETA'), 'expected template skill in upstream request');
+    } finally {
+      await proc.close();
+      dirs.cleanup();
+    }
+  });
+});
+
+test('codex harness supports mid-session model switching via set_model (BUG-022)', async () => {
+  await withMockNetwork(async ({ networkContainer, modelUrl, readRequests }) => {
+    const dirs = prepareConfigAndData({
+      session: {
+        session_id: crypto.randomUUID(),
+        sandbox: false,
+        model_id: 'gpt-6.1-terra',
+        model_url: modelUrl,
+      },
+    });
+
+    const proc = startHarnessSession({
+      image,
+      networkContainer,
+      mode: 'rpc',
+      configDir: dirs.configDir,
+      dataDir: dirs.dataDir,
+    });
+
+    try {
+      proc.sendLine({ type: 'prompt', message: 'Turn 1 on terra' });
+      await proc.waitFor(
+        events => events.some(e => e.type === 'turn.completed'),
+        { timeoutMs: 30_000, label: 'codex turn 1 before model switch' },
+      );
+
+      proc.sendLine({ id: 'sw-codex-1', type: 'set_model', model: 'gpt-6.3-astra' });
+      await proc.waitFor(
+        events => events.some(e => e.type === 'response' && e.id === 'sw-codex-1' && e.success === true),
+        { timeoutMs: 10_000, label: 'codex set_model response' },
+      );
+
+      proc.sendLine({ type: 'prompt', message: 'Turn 2 on astra' });
+      await proc.waitFor(
+        events => events.filter(e => e.type === 'turn.completed').length >= 2,
+        { timeoutMs: 30_000, label: 'codex turn 2 after model switch' },
+      );
+
+      const modelReqs = readRequests().filter(r => r.server === 'model' && r.url.endsWith('/responses'));
+      assert.ok(modelReqs.length >= 2, `expected at least 2 /v1/responses calls, got ${modelReqs.length}`);
+      assert.equal(JSON.parse(modelReqs[0].body).model, 'gpt-6.1-terra');
+      assert.equal(JSON.parse(modelReqs[1].body).model, 'gpt-6.3-astra');
+    } finally {
+      await proc.close();
+      dirs.cleanup();
+    }
+  });
+});

@@ -884,6 +884,27 @@ export function createAdapter(harness) {
 
   function handleAgyEvent(ev) {
     const events = [];
+    if (ev.event === 'result' && ev.result && typeof ev.result === 'object') {
+      const res = ev.result;
+      if (res.status === 'ERROR' || res.error) {
+        events.push({
+          type: 'error',
+          message: String(res.error ?? 'Unknown agy error'),
+        });
+        events.push({ type: 'state_change', state: 'failed' });
+      } else {
+        if (typeof res.response === 'string' && res.response.length > 0) {
+          events.push({ type: 'text_delta', text: res.response });
+        }
+        const usage = normalizeUsage(res.usage);
+        events.push({
+          type: 'invocation_complete',
+          ...(usage ? { usage } : {}),
+        });
+        events.push({ type: 'state_change', state: 'finished' });
+      }
+      return events;
+    }
     switch (ev.type) {
       case 'session_start':
       case 'turn_start':
