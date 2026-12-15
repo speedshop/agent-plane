@@ -58,8 +58,8 @@ class SandboxesController < PlacementsController
     grant = sandbox_token&.sandbox_grant || {}
     pinned_sb = pinned&.sandbox_grants&.dig("sandbox", "granted") || {}
     max_concurrent = [grant["max_concurrent"], pinned_sb["max_concurrent"], DEFAULT_MAX_CONCURRENT].compact.map(&:to_i).min
-    max_cpus = [grant["max_cpus"], pinned_sb["max_cpus"], pinned_sb["cpu"], settings.max_cpus, BrokerSettings::CPU_RANGE.max].compact.map(&:to_i).min
-    max_memory_mib = [grant["max_memory_mib"], pinned_sb["max_memory_mib"], settings.max_memory_mib, BrokerSettings::MEMORY_RANGE.max].compact.map(&:to_i).min
+    max_cpus = [grant["max_cpus"], pinned_sb["max_cpus"], pinned_sb["cpu"], BrokerSettings::CPU_RANGE.max].compact.map(&:to_i).min
+    max_memory_mib = [grant["max_memory_mib"], pinned_sb["max_memory_mib"], BrokerSettings::MEMORY_RANGE.max].compact.map(&:to_i).min
 
     cpus = payload["cpus"].nil? ? 1 : payload["cpus"]
     memory_mib = payload["memory_mib"].nil? ? 512 : payload["memory_mib"]

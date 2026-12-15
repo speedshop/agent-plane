@@ -82,9 +82,7 @@ class ProvisionerNomadContractTest < PlacementsTest
       "BROKER_CATALOG_PATH" => @catalog_dir,
       "BROKER_NOMAD_FILE" => write_file("nomad.json", JSON.generate(@nomad_config)),
       "BROKER_HOST_KEY_FILE" => write_file("host.key", SecureRandom.hex(32)),
-      "BROKER_PI_MODEL" => "local/model",
-      "BROKER_MAX_CPUS" => "16",
-      "BROKER_MAX_MEMORY_MIB" => "32768"
+      "BROKER_PI_MODEL" => "local/model"
     )
     configure
     @provisioner_verifier = load_provisioner_sandbox_lease_verifier

@@ -52,8 +52,8 @@ class NomadDispatch
       placement = lease.sandbox_id
       kind = "sandbox"
       raise ProvisionerClient::Unconfirmed unless lease.placed_on?(settings)
-      profile_ok = lease.cpus.between?(BrokerSettings::CPU_RANGE.begin, settings.max_cpus) &&
-        lease.memory_mib.between?(BrokerSettings::MEMORY_RANGE.begin, settings.max_memory_mib)
+      profile_ok = lease.cpus.between?(BrokerSettings::CPU_RANGE.begin, BrokerSettings::CPU_RANGE.end) &&
+        lease.memory_mib.between?(BrokerSettings::MEMORY_RANGE.begin, BrokerSettings::MEMORY_RANGE.end)
     elsif lease.is_a?(HarnessLease)
       placement = lease.harness_id
       kind = "harness"

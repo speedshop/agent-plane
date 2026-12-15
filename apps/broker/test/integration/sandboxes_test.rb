@@ -80,8 +80,8 @@ class SandboxesTest < PlacementsTest
       assert_error 401, "unauthorized"
       invalid = [true, nil, "BUILD", {"project" => "other", "build" => true}].map { |value| claims.merge("snapshot" => value) }
       invalid += %w[aud project compartment policy_revision repository].map { |key| claims.merge(key => "other") }
-      invalid += [claims.merge("command" => nil), claims.merge("workspace" => nil), claims.merge("cpus" => 3),
-        claims.merge("memory_mib" => 1025), claims.merge("lease_seconds" => 3601),
+      invalid += [claims.merge("command" => nil), claims.merge("workspace" => nil), claims.merge("cpus" => 65),
+        claims.merge("memory_mib" => 131_073), claims.merge("lease_seconds" => 3601),
         claims.merge("iat" => now + 1), claims.merge("exp" => now), claims.merge("exp" => now + 301)]
       tokens = invalid.map { |payload| CompactJws.sign(payload, @operator) } + [CompactJws.sign(claims, @broker),
         CompactJws.sign(claims, @operator, type: "ap-snapshot+jwt")]
@@ -116,7 +116,7 @@ class SandboxesTest < PlacementsTest
     [
       {"aud" => "wrong"}, {"project" => "wrong"}, {"compartment" => "wrong"}, {"policy_revision" => "old"},
       {"repository" => "evil/repo"}, {"jti" => "ABC"}, {"command" => "\0"}, {"command" => "x" * 4097},
-      {"cpus" => 3}, {"cpus" => 1.0}, {"memory_mib" => 255}, {"memory_mib" => 2048},
+      {"cpus" => 65}, {"cpus" => 1.0}, {"memory_mib" => 255}, {"memory_mib" => 131_073},
       {"lease_seconds" => 3601}, {"lease_seconds" => 0}, {"extra" => "field"},
       {"exp" => Time.now.to_i}, {"exp" => Time.now.to_i + 301}, {"iat" => Time.now.to_i + 20}
     ].each do |overrides|
@@ -253,9 +253,9 @@ class SandboxesTest < PlacementsTest
   end
 
   test "concurrent allocations exceeding per-allocation bounds in aggregate are all allowed while oversized single requests are rejected" do
-    submit(launch({"cpus" => 3}))
+    submit(launch({"cpus" => 65}))
     assert_error 403, "launch_not_authorized"
-    submit(launch({"memory_mib" => 1025}))
+    submit(launch({"memory_mib" => 131_073}))
     assert_error 403, "launch_not_authorized"
     assert_empty SandboxLease.all
 

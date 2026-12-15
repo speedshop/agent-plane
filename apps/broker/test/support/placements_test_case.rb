@@ -27,7 +27,7 @@ class PlacementsTest < ActionDispatch::IntegrationTest
     @env = {
       "BROKER_ID" => "lab-broker", "BROKER_PROJECT" => "example", "BROKER_COMPARTMENT" => "lab",
       "BROKER_POLICY_REVISION" => "revision-1", "BROKER_REPOSITORY" => "git/git",
-      "BROKER_MAX_CPUS" => "2", "BROKER_MAX_MEMORY_MIB" => "1024", "BROKER_MAX_LEASE_SECONDS" => "3600",
+      "BROKER_MAX_LEASE_SECONDS" => "3600",
       "BROKER_DISPATCHER_TOKEN" => SecureRandom.hex(32), "BROKER_PROVISIONER_TOKEN" => SecureRandom.hex(32),
       "BROKER_PROVISIONER_URL" => @provider.origin, "BROKER_RUNTIME_ID" => "lab-runtime",
       "BROKER_OPERATOR_PUBLIC_KEY_FILE" => @operator_pem.path, "BROKER_LEASE_PRIVATE_KEY_FILE" => @broker_pem.path

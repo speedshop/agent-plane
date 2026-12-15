@@ -79,8 +79,8 @@ class LaunchAuthorization
         raise Invalid
       end
     end
-    unless integer_in?(cpus, BrokerSettings::CPU_RANGE.begin, settings.max_cpus) &&
-        integer_in?(memory_mib, BrokerSettings::MEMORY_RANGE.begin, settings.max_memory_mib) &&
+    unless integer_in?(cpus, BrokerSettings::CPU_RANGE.begin, BrokerSettings::CPU_RANGE.end) &&
+        integer_in?(memory_mib, BrokerSettings::MEMORY_RANGE.begin, BrokerSettings::MEMORY_RANGE.end) &&
         integer_in?(lease_seconds, BrokerSettings::LEASE_RANGE.begin, settings.max_lease_seconds)
       raise Invalid
     end

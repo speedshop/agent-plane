@@ -16,7 +16,7 @@ class BrokerSettings
     :dispatcher_uri, :dispatcher_socket, :dispatcher_usage_token,
     :egress_token, :route_env, :model_discovery_cache
   attr_reader :broker_id, :project, :compartment, :repository, :catalog_path,
-    :max_cpus, :max_memory_mib, :max_lease_seconds, :dispatcher_token, :operator_token,
+    :max_lease_seconds, :dispatcher_token, :operator_token,
     :provisioner_token, :provisioner_uri, :runtime_id, :operator_key, :lease_key, :nomad_dispatch
 
   def initialize(env)
@@ -45,8 +45,6 @@ class BrokerSettings
       raise ArgumentError, "BROKER_REPOSITORY must be a public GitHub owner/repo"
     end
 
-    @max_cpus = bound(env, "BROKER_MAX_CPUS", CPU_RANGE)
-    @max_memory_mib = bound(env, "BROKER_MAX_MEMORY_MIB", MEMORY_RANGE)
     @max_lease_seconds = bound(env, "BROKER_MAX_LEASE_SECONDS", LEASE_RANGE)
     @dispatcher_token = service_token(env, "BROKER_DISPATCHER_TOKEN")
     @provisioner_token = service_token(env, "BROKER_PROVISIONER_TOKEN")

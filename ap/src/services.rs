@@ -467,7 +467,7 @@ impl Services {
             "BROKER_OPERATOR_PUBLIC_KEY_FILE":"/config/operator.pem","BROKER_LEASE_PRIVATE_KEY_FILE":"/config/signing.pem",
             "BROKER_DISPATCHER_TOKEN":dispatcher_token,"BROKER_PROVISIONER_TOKEN":broker_token,
             "BROKER_RUNTIME_ID":host,"BROKER_PROVISIONER_URL":"unix:///tmp/provisioner.sock",
-            "BROKER_MAX_CPUS":"4","BROKER_MAX_MEMORY_MIB":"4096","BROKER_MAX_LEASE_SECONDS":"300"
+            "BROKER_MAX_LEASE_SECONDS":"300"
         });
         if let Some(hosted) = &hosted {
             hosted.configure_broker(stage, &mut broker_settings)?;

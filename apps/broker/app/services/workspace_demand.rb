@@ -134,8 +134,8 @@ class WorkspaceDemand
 
     cpus = template.sandbox_cpus || default_cpus
     memory = template.sandbox_memory_mib || default_memory
-    cpus = cpus.clamp(1, @settings.max_cpus)
-    memory = memory.clamp(256, @settings.max_memory_mib)
+    cpus = cpus.clamp(BrokerSettings::CPU_RANGE.begin, BrokerSettings::CPU_RANGE.end)
+    memory = memory.clamp(BrokerSettings::MEMORY_RANGE.begin, BrokerSettings::MEMORY_RANGE.end)
     [cpus, memory]
   end
 

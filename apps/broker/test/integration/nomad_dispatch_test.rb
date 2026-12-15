@@ -168,10 +168,10 @@ class NomadDispatchTest < PlacementsTest
     assert @nomad.requests.empty?
   end
 
-  test "sandbox profiles honor requested resources up to broker limits and reject out-of-range before reservation" do
+  test "sandbox profiles honor requested resources up to protocol bounds and reject out-of-range before reservation" do
     command = payload(launch)
     [command, snapshot_claims, command.except("command").merge("workspace" => {"session_id" => SecureRandom.hex(16), "resume_from" => nil})].each do |claims|
-      [{"cpus" => 5}, {"memory_mib" => 4096}].each do |profile|
+      [{"cpus" => 65}, {"memory_mib" => 131_073}].each do |profile|
         submit(CompactJws.sign(claims.merge(profile), @operator))
         assert_error 403, "launch_not_authorized"
       end
