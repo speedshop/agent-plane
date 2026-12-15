@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require_relative "../../../../ops/backup/control_plane_backup"
+require_relative "../../lib/control_plane_backup"
 
 # Rails service entry point for operator-managed durable control-plane backups
 # and automated restore verification (SEC-P26-DURABLE-BACKUPS).
