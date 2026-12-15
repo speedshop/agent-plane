@@ -995,12 +995,22 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
         assert.equal(wakeSessionRes.status, 200, `createHostedSession for suspend/wake failed: ${wakeSessionRes.text}`);
         const wakeInitialHarnessId = wakeSessionRes.json.harness_id;
 
-        const seedTranscript = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${wakeSessionId}/transcript`, {
+        const seedInv = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${wakeSessionId}/invocations`, {
           method: "POST",
           headers: opHeaders,
-          body: { role: "user", content: "remember-across-suspend" },
+          body: { prompt: "remember-across-suspend" },
         });
-        assert.equal(seedTranscript.status, 201, `seed transcript failed: ${seedTranscript.text}`);
+        assert.equal(seedInv.status, 201, `seed invocation failed: ${seedInv.text}`);
+        const completeSeed = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${wakeSessionId}/events`, {
+          method: "POST",
+          headers: opHeaders,
+          body: {
+            type: "invocation_complete",
+            invocation_id: seedInv.json.invocation_id,
+            payload: { status: "finished", content: "remembered" },
+          },
+        });
+        assert.equal(completeSeed.status, 201, `complete seed invocation failed: ${completeSeed.text}`);
 
         const attach1 = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${wakeSessionId}/clients/attach`, {
           method: "POST",
