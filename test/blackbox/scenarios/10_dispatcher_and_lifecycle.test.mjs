@@ -809,7 +809,7 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
             max_cpus: 2,
             max_memory_mib: 1024,
           },
-          target.tokens.provisioner
+          target.tokens.broker
         );
         const mcpHeaders = { Authorization: `Bearer ${capToken}` };
 
