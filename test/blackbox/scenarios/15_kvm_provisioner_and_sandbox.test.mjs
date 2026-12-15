@@ -18,6 +18,15 @@ function computeWorkspaceToken(leasePrivatePemPath, sessionId, sandboxId) {
     .toString("base64url");
 }
 
+function computeBoundWorkspaceToken(leasePrivatePemPath, sessionId, harnessId, sandboxId) {
+  const privPem = fs.readFileSync(leasePrivatePemPath, "utf8");
+  const privKey = crypto.createPrivateKey(privPem);
+  const handoffKey = crypto
+    .sign(null, Buffer.from(`ap-rebind-v1:${sessionId}:${harnessId}`, "utf8"), privKey)
+    .toString("base64url");
+  return crypto.createHmac("sha512", handoffKey).update(`ap-workspace-v1:${sandboxId}`).digest("base64url");
+}
+
 function computeDemandProof(leasePrivatePemPath, sessionId, harnessId, after = "new") {
   const privPem = fs.readFileSync(leasePrivatePemPath, "utf8");
   const privKey = crypto.createPrivateKey(privPem);
@@ -451,8 +460,9 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
 
         // Also verify real Dispatcher -> Broker hosted harness creation succeeds with sandbox_id: null.
         const hosted = await createHostedSession(target, { template: "scratch", harness: "pi", model_id: "gpt-5.4" });
-        assert.equal(hosted.res.status, 201, `createHostedSession failed: ${hosted.res.text}`);
+        assert.equal(hosted.res.status, 200, `createHostedSession failed: ${hosted.res.text}`);
         assert.equal(hosted.res.json.status, "running");
+        assert.equal(hosted.res.json.sandbox_id, null);
 
         // 4. Hard requirement filtering & compartment surface pinning reject non-qualifying requests with 503.
         const badFeature = await httpRequest(`${target.urls.provisioner}/v1/surfaces/place`, {
@@ -532,7 +542,7 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
             identity_id: sessionId,
             session_id: sessionId,
             audience: "broker",
-            ttl_seconds: 120,
+            ttl_seconds: 60,
             compartment: target.compartment,
           },
         });
@@ -546,7 +556,7 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
             identity_id: sandboxId,
             session_id: sessionId,
             audience: "broker",
-            ttl_seconds: 120,
+            ttl_seconds: 60,
             compartment: target.compartment,
           },
         });
@@ -829,7 +839,7 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
 
         const toolSock = path.join(runtimeDir, "tools", sandboxId);
         assert.ok(fs.existsSync(toolSock), `expected tool socket at ${toolSock}`);
-        const wsToken = computeWorkspaceToken(target.keys.lease_private_pem, sessionId, sandboxId);
+        const wsToken = computeBoundWorkspaceToken(target.keys.lease_private_pem, sessionId, harnessId, sandboxId);
         const toolAuth = { Authorization: `Bearer ${wsToken}` };
 
         // 4. Verify SANDBOX-COMMIT-IDENTITY inside the real smolvm microVM:
@@ -899,13 +909,40 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
         assert.equal(harnessAfterSbSuspend.status, 200);
         assert.equal(harnessAfterSbSuspend.json.status, "running");
 
-        // Cleanup: archive sandbox.
+        // Cleanup: archive sandbox and suspend hosted harnesses to release Broker capacity.
         const archiveSb = await lifecycleSandbox(target, sandboxId, "archive", {
           sessionId,
           project: "kvm-demo",
           policyRevision: pinnedRev,
         });
         assert.equal(archiveSb.status, 200, `archive sandbox failed: ${archiveSb.text}`);
+
+        for (const [hId, sId] of [
+          [harnessId, sessionId],
+          [noWsHarnessId, noWsSessionId],
+        ]) {
+          const suspNow = Math.floor(Date.now() / 1000);
+          const suspTok = signEd25519Jws(
+            target.keys.operator_private_pem,
+            {
+              aud: target.broker_id,
+              sub: hId,
+              session_id: sId,
+              project: "kvm-demo",
+              compartment: target.compartment,
+              policy_revision: pinnedRev,
+              repository: target.repository,
+              iat: suspNow,
+              exp: suspNow + 60,
+            },
+            "ap-host-suspend+jwt"
+          );
+          await httpRequest(`${target.urls.broker}/v1/harnesses/${hId}/suspend`, {
+            method: "POST",
+            headers: dispAuth,
+            body: { launch: suspTok },
+          });
+        }
       }
     );
   });
@@ -991,8 +1028,8 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
         template: "kvm-allowlist",
         repository: target.repository,
         workspace: { session_id: sessionA, resume_from: null },
-        cpus: 2,
-        memory_mib: 1024,
+        cpus: 1,
+        memory_mib: 512,
         lease_seconds: 240,
         iat: wsNow,
         exp: wsNow + 240,
@@ -1023,8 +1060,8 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
         template: "kvm-allowlist",
         repository: target.repository,
         snapshot: "build",
-        cpus: 2,
-        memory_mib: 1024,
+        cpus: 1,
+        memory_mib: 512,
         lease_seconds: 180,
         iat: build2Now,
         exp: build2Now + 180,
