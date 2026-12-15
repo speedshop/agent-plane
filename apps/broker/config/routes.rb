@@ -47,7 +47,16 @@ Rails.application.routes.draw do
     post "mcp/tokens", to: "mcp#create_token"
     post "mcp/tokens/:session_id/revoke", to: "mcp#revoke_session", constraints: {session_id: /[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}/}
     post "mcp/authorize", to: "mcp#authorize"
+    get "audit", to: "audit#index"
+    get "audit/verify", to: "audit#verify"
+    match "audit", to: "audit#method_not_allowed", via: %i[post put patch delete]
+    match "audit/*path", to: "audit#method_not_allowed", via: %i[post put patch delete]
     get "sessions/:session_id/usage", to: "sessions#usage", constraints: {session_id: /[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}/}
+    get "sessions/:session_id/policy", to: "sessions#policy", constraints: {session_id: /[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}/}
+    post "sessions/:session_id/wake", to: "sessions#wake", constraints: {session_id: /[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}/}
+    post "sessions/:session_id/replace", to: "sessions#replace", constraints: {session_id: /[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}/}
+    post "sessions/:session_id/approvals/spend", to: "sessions#spend_approval", constraints: {session_id: /[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}/}
+    post "sessions/:session_id/reservations", to: "sessions#update_reservations", constraints: {session_id: /[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}/}
     post "sessions/:session_id/revoke", to: "sessions#revoke", constraints: {session_id: /[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}/}
   end
   post "/v1/sandboxes", to: "sandboxes#create"

@@ -6,7 +6,12 @@ class SandboxLease < ActiveRecord::Base
 
   def self.authorized(settings)
     if settings.catalog
-      where(policy_revision: settings.catalog.accepted_revisions)
+      revisions = settings.catalog.accepted_revisions
+      if ActiveRecord::Base.connection.data_source_exists?("pinned_session_policies")
+        pinned_revisions = PinnedSessionPolicy.distinct.pluck(:policy_revision)
+        revisions = (revisions + pinned_revisions).uniq
+      end
+      where(policy_revision: revisions)
     else
       where(project: settings.project, compartment: settings.compartment,
         policy_revision: settings.policy_revision, repository: settings.repository)

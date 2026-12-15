@@ -170,6 +170,8 @@ class GrantPolicy
           raise InvalidPolicy, "#{path}.memory is invalid" if parse_bytes(val).nil?
         elsif dim == "memory_mib"
           raise InvalidPolicy, "#{path}.memory_mib must be a positive number" unless positive_number?(val)
+        elsif dim == "network" && val.is_a?(Hash)
+          next
         elsif val.is_a?(Array)
           validate_string_list(val, "#{path}.#{dim}")
         elsif val.is_a?(Numeric)

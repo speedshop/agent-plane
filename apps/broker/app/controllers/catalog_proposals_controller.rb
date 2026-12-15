@@ -71,6 +71,21 @@ class CatalogProposalsController < ActionController::API
     Rails.logger.info(
       "catalog proposal created proposal_id=#{proposal.proposal_id} session_id=#{proposal.session_id} target=#{proposal.target_path}"
     )
+    AuditLog.record!(
+      event_type: "access_request",
+      session_id: proposal.session_id,
+      actor: @session_grant ? "session" : "dispatcher",
+      capability: "catalog_proposal",
+      action: "propose",
+      outcome: "recorded",
+      details: {
+        proposal_id: proposal.proposal_id,
+        target_kind: proposal.target_kind,
+        target_path: proposal.target_path,
+        compartment: proposal.compartment,
+        project: proposal.project
+      }
+    )
     render json: proposal.to_api_hash, status: :created
   rescue CatalogProposalService::Forbidden => e
     refuse("forbidden", 403, detail: e.message)
@@ -88,6 +103,19 @@ class CatalogProposalsController < ActionController::API
 
     Rails.logger.info(
       "catalog proposal approved proposal_id=#{proposal.proposal_id} commit_sha=#{proposal.commit_sha} snapshot_rebuild_queued=#{proposal.snapshot_rebuild_queued}"
+    )
+    AuditLog.record!(
+      event_type: "approval",
+      session_id: proposal.session_id,
+      actor: "dispatcher",
+      capability: "catalog_proposal",
+      action: "approve",
+      outcome: "approved",
+      details: {
+        proposal_id: proposal.proposal_id,
+        commit_sha: proposal.commit_sha,
+        target_path: proposal.target_path
+      }
     )
     render json: proposal.to_api_hash.merge("policy_revision" => @settings.policy_revision), status: :ok
   rescue CatalogProposalService::NotFound => e
@@ -107,6 +135,15 @@ class CatalogProposalsController < ActionController::API
     proposal = CatalogProposalService.reject!(proposal_id: proposal_id, settings: @settings)
 
     Rails.logger.info("catalog proposal rejected proposal_id=#{proposal.proposal_id}")
+    AuditLog.record!(
+      event_type: "decision",
+      session_id: proposal.session_id,
+      actor: "dispatcher",
+      capability: "catalog_proposal",
+      action: "reject",
+      outcome: "rejected",
+      details: {proposal_id: proposal.proposal_id, target_path: proposal.target_path}
+    )
     render json: proposal.to_api_hash, status: :ok
   rescue CatalogProposalService::NotFound => e
     refuse("not_found", 404, detail: e.message)
@@ -187,6 +224,15 @@ class CatalogProposalsController < ActionController::API
   end
 
   def refuse(error, status, detail: nil)
+    AuditLog.record!(
+      event_type: "refusal",
+      session_id: @session_grant&.fetch("session_id", nil),
+      actor: @session_grant ? "session" : "dispatcher",
+      capability: "catalog_proposal",
+      action: action_name,
+      outcome: "refused",
+      details: {error: error, detail: detail, status: status}.compact
+    )
     body = {error: error}
     body[:detail] = detail if detail
     render json: body, status: status

@@ -19,7 +19,7 @@ class HarnessLaunch
   end
 
   def call(token)
-    claims, resolved = verify(token, "ap-host+jwt", [CLAIMS, ON_DEMAND], 300, allow_template: true, return_resolved: true)
+    claims, resolved, pinned = verify(token, "ap-host+jwt", [CLAIMS, ON_DEMAND], 300, allow_template: true, return_resolved: true)
     harness, interface, model = claims.values_at("harness", "interface", "model_id")
     seconds = claims["lease_seconds"]
     model_allowed = if @settings.catalog
@@ -40,7 +40,7 @@ class HarnessLaunch
       end
     end
 
-    lease = reserve(claims, Digest::SHA256.hexdigest(token), resolved: resolved)
+    lease = reserve(claims, Digest::SHA256.hexdigest(token), resolved: resolved, pinned: pinned)
     return lease unless lease.status == "reserved"
 
     if lease.expires_at <= Time.now.to_i
@@ -97,6 +97,16 @@ class HarnessLaunch
         claims["iat"].is_a?(Integer) && claims["exp"].is_a?(Integer) && (1..window).cover?(claims["exp"] - claims["iat"])
       raise LaunchAuthorization::Invalid
     end
+    pinned = find_pinned_policy(claims["session_id"])
+    if pinned && (claims["resume_from"].present? || type == "ap-host-suspend+jwt")
+      unless claims.values_at("project", "compartment", "repository", "policy_revision") ==
+          [pinned.project, pinned.compartment, pinned.repository, pinned.policy_revision] &&
+          (claims["template"].nil? || claims["template"] == pinned.template_name)
+        raise LaunchAuthorization::Invalid
+      end
+      return return_resolved ? [claims, nil, pinned] : claims
+    end
+
     resolved = @settings.authorize_catalog_binding!(
       project: claims["project"],
       compartment: claims["compartment"],
@@ -107,12 +117,18 @@ class HarnessLaunch
       model_id: claims["model_id"],
       thinking_level: claims["thinking_level"]
     )
-    return_resolved ? [claims, resolved] : claims
+    return_resolved ? [claims, resolved, nil] : claims
   rescue CompactJws::Invalid
     raise LaunchAuthorization::Invalid
   end
 
-  def reserve(claims, digest, resolved: nil)
+  def find_pinned_policy(session_id)
+    return nil unless session_id.is_a?(String) && ActiveRecord::Base.connection.data_source_exists?("pinned_session_policies")
+
+    PinnedSessionPolicy.find_by(session_id: session_id)
+  end
+
+  def reserve(claims, digest, resolved: nil, pinned: nil)
     HarnessLease.transaction do
       now = Time.now.to_i
       HarnessLease.expire_due!(now)
@@ -124,12 +140,23 @@ class HarnessLaunch
       end
 
       raise LaunchAuthorization::Invalid unless claims["iat"] <= now && now < claims["exp"]
-      check_session!(claims, now)
+      check_session!(claims, now, pinned: pinned)
       lease = HarnessLease.new(claims.slice("project", "compartment", "repository", "policy_revision", "template",
         "harness", "interface", "session_id", "model_id", "sandbox_id", "workspace_seconds"))
       lease.assign_attributes(operation_id: claims.fetch("jti"), harness_id: SecureRandom.hex(16),
         launch_digest: digest, runtime_id: @settings.runtime_id, provisioner_url: @settings.provisioner_uri.to_s,
         status: "reserved", cpus: CPU, memory_mib: MEMORY, expires_at: now + claims.fetch("lease_seconds"))
+      if ActiveRecord::Base.connection.data_source_exists?("pinned_session_policies")
+        pinned ||= PinnedSessionPolicy.pin!(
+          session_id: lease.session_id,
+          compartment: lease.compartment,
+          project: lease.project,
+          repository: lease.repository,
+          policy_revision: resolved&.policy_revision || lease.policy_revision,
+          template_name: resolved&.template&.name || lease.template,
+          resolved_grants: resolved&.template&.grants || {}
+        )
+      end
       route_key = InferenceCall::ROUTES[lease.harness]
       route = route_key ? @settings.inference[route_key] : nil
       lease.inference_digest = route&.digest
@@ -140,18 +167,25 @@ class HarnessLaunch
       payload = lease.attributes.slice("session_id", "project", "compartment", "harness", "interface", "model_id",
         "sandbox_id", "cpus", "memory_mib").merge("aud" => lease.runtime_id, "sub" => lease.harness_id,
           "jti" => lease.operation_id, "iat" => now, "exp" => lease.expires_at,
-          "sealed" => lease.sealed_tokens(@settings, template: resolved&.template))
+          "sealed" => lease.sealed_tokens(@settings, template: resolved&.template, pinned_policy: pinned))
       lease.signed_lease = CompactJws.sign(payload, @settings.lease_key, type: "ap-harness+jwt")
       lease.save!
       lease
     end
   end
 
-  def check_session!(claims, now)
+  def check_session!(claims, now, pinned: nil)
     session = claims.fetch("session_id")
     previous = HarnessLease.where(session_id: session).order(:id).last
     if previous
-      unless HarnessLease.authorized(@settings).exists?(id: previous.id) &&
+      previous_authorized = if pinned
+        previous.runtime_id == @settings.runtime_id &&
+          previous.provisioner_url == @settings.provisioner_uri.to_s &&
+          previous.policy_revision == pinned.policy_revision
+      else
+        HarnessLease.authorized(@settings).exists?(id: previous.id)
+      end
+      unless previous_authorized &&
           [previous.project, previous.compartment, previous.repository] == claims.values_at("project", "compartment", "repository") &&
           previous.harness == claims["harness"] &&
           previous.model_id == claims["model_id"] && previous.sandbox_id.nil? == claims["sandbox_id"].nil? &&

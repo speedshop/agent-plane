@@ -95,6 +95,18 @@ class SandboxLaunch
 
       launch.authorize!(@settings, now)
 
+      if launch.session_id.present? && ActiveRecord::Base.connection.data_source_exists?("pinned_session_policies")
+        PinnedSessionPolicy.pin!(
+          session_id: launch.session_id,
+          compartment: launch.compartment,
+          project: launch.project,
+          repository: launch.repository,
+          policy_revision: launch.resolved&.policy_revision || launch.policy_revision,
+          template_name: launch.resolved&.template&.name || launch.template,
+          resolved_grants: launch.resolved&.template&.grants || {}
+        )
+      end
+
       sandbox_id = SecureRandom.hex(16)
       workspace_id = workspace_for(launch, sandbox_id)
       if launch.resume_from
@@ -122,6 +134,8 @@ class SandboxLaunch
   end
 
   def resolve_network_policy(launch)
+    return launch.pinned_policy.sandbox_network_policy if launch.pinned_policy
+
     resolved = launch.resolved
     return nil unless resolved
 

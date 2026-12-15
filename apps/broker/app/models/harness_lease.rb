@@ -10,7 +10,12 @@ class HarnessLease < ActiveRecord::Base
   def self.authorized(settings)
     scope = where(runtime_id: settings.runtime_id, provisioner_url: settings.provisioner_uri.to_s)
     if settings.catalog
-      scope.where(policy_revision: settings.catalog.accepted_revisions)
+      revisions = settings.catalog.accepted_revisions
+      if ActiveRecord::Base.connection.data_source_exists?("pinned_session_policies")
+        pinned_revisions = PinnedSessionPolicy.distinct.pluck(:policy_revision)
+        revisions = (revisions + pinned_revisions).uniq
+      end
+      scope.where(policy_revision: revisions)
     else
       scope.where(project: settings.project, compartment: settings.compartment,
         policy_revision: settings.policy_revision, repository: settings.repository)
@@ -37,13 +42,17 @@ class HarnessLease < ActiveRecord::Base
     Base64.urlsafe_encode64(settings.lease_key.sign(nil, "ap-#{purpose}-v1:#{session_id}:#{harness_id}"), padding: false)
   end
 
-  def sealed_tokens(settings, template: nil)
+  def sealed_tokens(settings, template: nil, pinned_policy: nil)
     generation = HarnessLease.where(session_id: session_id).count + 1
     tokens = {generation: generation, pane_token: token(settings, "pane"), model_token: token(settings, "model")}
     if sandbox_id || workspace_seconds
       tokens[:tool_token] = token(settings, "session-tools")
       tokens[:handoff_key] = settings.handoff_key(session_id, harness_id)
-      workspaces = SandboxLease.authorized(settings).where(session_id: session_id)
+      workspaces = if pinned_policy
+        SandboxLease.where(session_id: session_id, policy_revision: pinned_policy.policy_revision)
+      else
+        SandboxLease.authorized(settings).where(session_id: session_id)
+      end
       if workspace_seconds
         tokens[:demand_key] = token(settings, "demand")
         sandbox = SandboxLease.current_workspace(session_id)
@@ -57,7 +66,7 @@ class HarnessLease < ActiveRecord::Base
         tokens[:workspace_token] = settings.workspace_token(session_id, sandbox_id, sandbox.bound_harness_id)
       end
     end
-    mcp_tokens = issue_mcp_tokens(settings, template)
+    mcp_tokens = issue_mcp_tokens(settings, template, pinned_policy: pinned_policy)
     unless mcp_tokens.empty?
       tokens[:mcp_tokens] = mcp_tokens
       tokens[:mcp_servers] = mcp_tokens.keys.sort
@@ -72,8 +81,12 @@ class HarnessLease < ActiveRecord::Base
 
   private
 
-  def issue_mcp_tokens(settings, template)
-    mcp_grants = template&.grants&.dig("mcp")
+  def issue_mcp_tokens(settings, template, pinned_policy: nil)
+    mcp_grants = if pinned_policy
+      pinned_policy.resolved_grants.dig("mcp")
+    else
+      template&.grants&.dig("mcp")
+    end
     return {} unless mcp_grants.is_a?(Hash) && !mcp_grants.empty?
     return {} unless ActiveRecord::Base.connection.data_source_exists?("mcp_tokens") &&
       ActiveRecord::Base.connection.data_source_exists?("connections")

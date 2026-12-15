@@ -2,6 +2,7 @@ class SandboxesController < PlacementsController
   CHILD_KEYS = %w[
     session_id sandbox_id parent_harness_id compartment project repository
     name command ref supersede_key features cpus memory_mib priority artifacts lease_seconds
+    sandbox_grants
   ].freeze
   DEFAULT_MAX_CONCURRENT = 4
 
@@ -25,6 +26,7 @@ class SandboxesController < PlacementsController
     unless session_id.is_a?(String) && McpToken::SESSION_ID_FORMAT.match?(session_id)
       return refuse("invalid_request", 400)
     end
+    @audit_session_id = session_id
 
     settings = BrokerSettings.current
     compartment = payload["compartment"].presence || settings.compartment
@@ -32,6 +34,8 @@ class SandboxesController < PlacementsController
     return refuse("compartment_not_authorized", 403) unless settings.authorized_compartment?(compartment)
 
     now = Time.now.to_i
+    pinned = ActiveRecord::Base.connection.data_source_exists?("pinned_session_policies") ?
+      PinnedSessionPolicy.find_by(session_id: session_id) : nil
     sandbox_token = McpToken.active.find_by(session_id: session_id, compartment: compartment, toolkit: McpToken::SANDBOX_TOOLKIT)
     session_active = sandbox_token.present? ||
       McpToken.active.where(session_id: session_id, compartment: compartment).exists? ||
@@ -40,10 +44,22 @@ class SandboxesController < PlacementsController
 
     return refuse("session_not_authorized", 403) unless session_active
 
+    assigned_sandbox_grants = nil
+    if pinned
+      begin
+        assigned_sandbox_grants = pinned.narrow_sandbox_grants(payload["sandbox_grants"])
+      rescue PinnedSessionPolicy::GrantEscalation
+        return refuse("sandbox_grant_escalation", 403)
+      end
+    elsif payload.key?("sandbox_grants") && !payload["sandbox_grants"].nil? && !payload["sandbox_grants"].is_a?(Hash)
+      return refuse("invalid_request", 400)
+    end
+
     grant = sandbox_token&.sandbox_grant || {}
-    max_concurrent = (grant["max_concurrent"] || DEFAULT_MAX_CONCURRENT).to_i
-    max_cpus = [grant["max_cpus"] || settings.max_cpus, BrokerSettings::CPU_RANGE.max].map(&:to_i).min
-    max_memory_mib = [grant["max_memory_mib"] || settings.max_memory_mib, BrokerSettings::MEMORY_RANGE.max].map(&:to_i).min
+    pinned_sb = pinned&.sandbox_grants&.dig("sandbox", "granted") || {}
+    max_concurrent = [grant["max_concurrent"], pinned_sb["max_concurrent"], DEFAULT_MAX_CONCURRENT].compact.map(&:to_i).min
+    max_cpus = [grant["max_cpus"], pinned_sb["max_cpus"], pinned_sb["cpu"], settings.max_cpus, BrokerSettings::CPU_RANGE.max].compact.map(&:to_i).min
+    max_memory_mib = [grant["max_memory_mib"], pinned_sb["max_memory_mib"], settings.max_memory_mib, BrokerSettings::MEMORY_RANGE.max].compact.map(&:to_i).min
 
     cpus = payload["cpus"].nil? ? 1 : payload["cpus"]
     memory_mib = payload["memory_mib"].nil? ? 512 : payload["memory_mib"]
@@ -105,7 +121,7 @@ class SandboxesController < PlacementsController
         launch_digest: Digest::SHA256.hexdigest("child:#{session_id}:#{sandbox_id}:#{operation_id}"),
         project: payload["project"].presence || grant["project"].presence || settings.project,
         compartment: compartment,
-        policy_revision: settings.policy_revision,
+        policy_revision: pinned ? pinned.policy_revision : settings.policy_revision,
         repository: payload["repository"].presence || grant["repository"].presence || settings.repository,
         runtime_id: settings.runtime_id,
         provisioner_url: settings.provisioner_uri.to_s,
@@ -130,12 +146,32 @@ class SandboxesController < PlacementsController
       "sandbox child created sandbox_id=#{lease.sandbox_id} parent_session_id=#{lease.parent_session_id} " \
       "superseded=#{superseded_sandbox_ids.size}"
     )
-    render json: {
+    AuditLog.record!(
+      event_type: "launch",
+      session_id: lease.parent_session_id,
+      actor: "dispatcher",
+      capability: "sandbox",
+      action: "create_child",
+      outcome: "allowed",
+      details: {
+        sandbox_id: lease.sandbox_id,
+        policy_revision: lease.policy_revision,
+        cpus: lease.cpus,
+        memory_mib: lease.memory_mib,
+        superseded_sandbox_ids: superseded_sandbox_ids
+      }
+    )
+    response_body = {
       sandbox_id: lease.sandbox_id,
       parent_session_id: lease.parent_session_id,
       status: lease.status,
       superseded_sandbox_ids: superseded_sandbox_ids
-    }, status: :created
+    }
+    if pinned
+      response_body[:policy_revision] = lease.policy_revision
+      response_body[:sandbox_grants] = assigned_sandbox_grants if assigned_sandbox_grants
+    end
+    render json: response_body, status: :created
   rescue ActiveRecord::RecordNotUnique
     refuse("operation_conflict", 409)
   end
@@ -173,6 +209,20 @@ class SandboxesController < PlacementsController
 
   def report(lease, operation)
     Rails.logger.info("sandbox #{operation} operation_id=#{lease.operation_id} session_id=#{lease.session_id} status=#{lease.status}")
+    AuditLog.record!(
+      event_type: operation == "launch" ? "launch" : "request",
+      session_id: lease.session_id || lease.parent_session_id,
+      actor: "dispatcher",
+      capability: "sandbox",
+      action: operation,
+      outcome: "allowed",
+      details: {
+        sandbox_id: lease.sandbox_id,
+        operation_id: lease.operation_id,
+        policy_revision: lease.policy_revision,
+        status: lease.status
+      }
+    )
     raise ProvisionerClient::Unconfirmed if lease.status == "archiving"
     render json: {sandbox_id: lease.sandbox_id, status: lease.status}
   end

@@ -257,8 +257,15 @@ module SecuritySteps
         "Every brokered request, refusal, access request and approval is logged with the session that made it.",
         "No session, gateway or dispatcher can change or delete that log."
       ],
-      status: :someday,
-      note: "Currently logs to Rails.logger; needs trigger-enforced hash-chained AuditEntry table."
+      status: :implemented,
+      files: [
+        "apps/broker/db/migrate/20261215080000_create_audit_entries.rb",
+        "apps/broker/app/models/audit_entry.rb",
+        "apps/broker/app/services/audit_log.rb",
+        "apps/broker/app/controllers/audit_controller.rb",
+        "apps/broker/test/integration/audit_log_and_policy_pinning_test.rb"
+      ],
+      note: "SQLite BEFORE UPDATE/DELETE triggers and read-only /v1/audit API prevent any session, gateway, or dispatcher from modifying or deleting hash-chained audit entries."
     ),
     Rule.new(
       id: "SEC-P26-DURABLE-BACKUPS",

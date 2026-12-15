@@ -64,6 +64,19 @@ class McpController < ActionController::API
     Rails.logger.info(
       "mcp_token issued session_id=#{mcp_token.session_id} toolkit=#{mcp_token.toolkit} connection=#{mcp_token.connection_name} compartment=#{mcp_token.compartment}"
     )
+    AuditLog.record!(
+      event_type: "request",
+      session_id: mcp_token.session_id,
+      actor: "dispatcher",
+      capability: "mcp",
+      action: "create_token",
+      outcome: "allowed",
+      details: {
+        toolkit: mcp_token.toolkit,
+        connection_name: mcp_token.connection_name,
+        compartment: mcp_token.compartment
+      }
+    )
     render json: mcp_token.to_api_hash.merge("token" => raw_token), status: :created
   rescue Connection::NotFound
     refuse("connection_unavailable", 404)
@@ -83,6 +96,15 @@ class McpController < ActionController::API
     end
 
     Rails.logger.info("mcp_tokens revoked session_id=#{session_id} compartment=#{@settings.compartment} count=#{revoked_count}")
+    AuditLog.record!(
+      event_type: "revoke",
+      session_id: session_id,
+      actor: "dispatcher",
+      capability: "mcp",
+      action: "revoke_session",
+      outcome: "allowed",
+      details: {compartment: @settings.compartment, revoked_count: revoked_count}
+    )
     render json: {
       session_id: session_id,
       compartment: @settings.compartment,
@@ -106,6 +128,7 @@ class McpController < ActionController::API
     end
 
     mcp_token = McpToken.authenticate(payload["mcp_token"])
+    @audit_session_id = mcp_token&.session_id
     unless mcp_token && @settings.authorized_compartment?(mcp_token.compartment)
       return refuse("invalid_mcp_token", 403)
     end
@@ -148,6 +171,21 @@ class McpController < ActionController::API
       Rails.logger.info(
         "mcp authorized session_id=#{mcp_token.session_id} toolkit=#{mcp_token.toolkit} method=#{payload["method"]} plane_provided=true compartment=#{mcp_token.compartment}"
       )
+      AuditLog.record!(
+        event_type: "decision",
+        session_id: mcp_token.session_id,
+        actor: "gateway",
+        capability: "mcp",
+        action: payload["tool_name"].presence || payload["method"].presence || "authorize",
+        outcome: "allowed",
+        details: {
+          toolkit: mcp_token.toolkit,
+          method: payload["method"],
+          tool_name: payload["tool_name"],
+          plane_provided: true,
+          compartment: mcp_token.compartment
+        }
+      )
       return render json: {
         authorized: true,
         toolkit: mcp_token.toolkit,
@@ -163,6 +201,21 @@ class McpController < ActionController::API
 
     Rails.logger.info(
       "mcp authorized session_id=#{mcp_token.session_id} toolkit=#{mcp_token.toolkit} method=#{payload["method"]} connection=#{connection.name} compartment=#{mcp_token.compartment}"
+    )
+    AuditLog.record!(
+      event_type: "decision",
+      session_id: mcp_token.session_id,
+      actor: "gateway",
+      capability: "mcp",
+      action: payload["tool_name"].presence || payload["method"].presence || "authorize",
+      outcome: "allowed",
+      details: {
+        toolkit: mcp_token.toolkit,
+        method: payload["method"],
+        tool_name: payload["tool_name"],
+        connection_name: connection.name,
+        compartment: mcp_token.compartment
+      }
     )
     render json: {
       authorized: true,
@@ -264,6 +317,15 @@ class McpController < ActionController::API
 
   def refuse(error, status)
     Rails.logger.info("mcp request refused error=#{error}")
+    AuditLog.record!(
+      event_type: "refusal",
+      session_id: @audit_session_id || request.path_parameters[:session_id],
+      actor: action_name == "authorize" ? "gateway" : "dispatcher",
+      capability: "mcp",
+      action: action_name,
+      outcome: "refused",
+      details: {error: error, status: status}
+    )
     render json: {error: error}, status: status
   end
 end

@@ -1,4 +1,11 @@
+require "json"
+
 class SessionsController < ActionController::API
+  MAX_BODY_BYTES = 32_768
+  WAKE_OR_REPLACE_KEYS = %w[sandbox_grants].freeze
+  SPEND_APPROVAL_KEYS = %w[approval_id metadata].freeze
+  RESERVATION_KEYS = %w[reservations].freeze
+
   before_action :set_no_store
   before_action :authenticate_dispatcher
 
@@ -8,7 +15,7 @@ class SessionsController < ActionController::API
     session_id = request.path_parameters.fetch(:session_id)
     lease = HarnessLease.where(session_id: session_id).order(:id).last
     usage_record = SessionUsage.find_by(session_id: session_id)
-    return refuse("unknown_session", 404) unless lease || usage_record
+    return refuse("unknown_session", 404, session_id: session_id) unless lease || usage_record
 
     record = usage_record || SessionUsage.for_session(session_id)
     effective_token_budget = [lease&.token_budget, @settings.token_budget].compact.min
@@ -23,6 +30,181 @@ class SessionsController < ActionController::API
     render json: record.as_api_json(limits: limits)
   end
 
+  def policy
+    return refuse("invalid_request", 400) unless request.query_string.empty?
+
+    session_id = request.path_parameters.fetch(:session_id)
+    pinned = PinnedSessionPolicy.find_by(session_id: session_id)
+    return refuse("unknown_session", 404, session_id: session_id) unless pinned
+
+    render json: pinned.to_api_hash
+  end
+
+  def wake
+    return refuse("invalid_request", 400) unless request.query_string.empty?
+
+    session_id = request.path_parameters.fetch(:session_id)
+    pinned = PinnedSessionPolicy.find_by(session_id: session_id)
+    return refuse("unknown_session", 404, session_id: session_id) unless pinned
+
+    payload = read_optional_json
+    return if performed?
+    return refuse("invalid_request", 400, session_id: session_id) unless (payload.keys - WAKE_OR_REPLACE_KEYS).empty?
+
+    assigned_sandbox_grants = pinned.narrow_sandbox_grants(payload["sandbox_grants"])
+
+    AuditLog.record!(
+      event_type: "request",
+      session_id: session_id,
+      actor: "dispatcher",
+      capability: "session",
+      action: "wake",
+      outcome: "allowed",
+      details: {
+        policy_revision: pinned.policy_revision,
+        template_name: pinned.template_name,
+        spent_approvals_count: pinned.spent_approvals.size,
+        reservations: pinned.reservations
+      }
+    )
+
+    render json: {
+      session_id: session_id,
+      status: "awake",
+      policy_revision: pinned.policy_revision,
+      template_name: pinned.template_name,
+      granted_scope: pinned.granted_scope,
+      resolved_grants: pinned.resolved_grants,
+      sandbox_grants: assigned_sandbox_grants,
+      spent_approvals: pinned.spent_approvals,
+      reservations: pinned.reservations
+    }
+  rescue PinnedSessionPolicy::GrantEscalation => e
+    refuse("sandbox_grant_escalation", 403, session_id: session_id, detail: e.message)
+  end
+
+  def replace
+    return refuse("invalid_request", 400) unless request.query_string.empty?
+
+    session_id = request.path_parameters.fetch(:session_id)
+    pinned = PinnedSessionPolicy.find_by(session_id: session_id)
+    return refuse("unknown_session", 404, session_id: session_id) unless pinned
+
+    payload = read_optional_json
+    return if performed?
+    return refuse("invalid_request", 400, session_id: session_id) unless (payload.keys - WAKE_OR_REPLACE_KEYS).empty?
+
+    assigned_sandbox_grants = pinned.narrow_sandbox_grants(payload["sandbox_grants"])
+
+    revoked_mcp = ActiveRecord::Base.connection.data_source_exists?("mcp_tokens") ?
+      McpToken.revoke_session!(session_id: session_id, compartment: pinned.compartment) : 0
+    if ActiveRecord::Base.connection.data_source_exists?("stand_ins")
+      StandIn.revoke_session!(session_id, compartment: pinned.compartment)
+    end
+
+    reissued_toolkits = reissue_pinned_mcp_tokens(pinned)
+
+    AuditLog.record!(
+      event_type: "request",
+      session_id: session_id,
+      actor: "dispatcher",
+      capability: "session",
+      action: "replace",
+      outcome: "allowed",
+      details: {
+        policy_revision: pinned.policy_revision,
+        template_name: pinned.template_name,
+        revoked_mcp_tokens: revoked_mcp,
+        reissued_mcp_toolkits: reissued_toolkits,
+        spent_approvals_count: pinned.spent_approvals.size,
+        reservations: pinned.reservations
+      }
+    )
+
+    render json: {
+      session_id: session_id,
+      status: "replaced",
+      policy_revision: pinned.policy_revision,
+      template_name: pinned.template_name,
+      granted_scope: pinned.granted_scope,
+      resolved_grants: pinned.resolved_grants,
+      sandbox_grants: assigned_sandbox_grants,
+      spent_approvals: pinned.spent_approvals,
+      reservations: pinned.reservations,
+      revoked_mcp_tokens: revoked_mcp,
+      reissued_mcp_toolkits: reissued_toolkits
+    }
+  rescue PinnedSessionPolicy::GrantEscalation => e
+    refuse("sandbox_grant_escalation", 403, session_id: session_id, detail: e.message)
+  end
+
+  def spend_approval
+    return refuse("invalid_request", 400) unless request.query_string.empty?
+
+    session_id = request.path_parameters.fetch(:session_id)
+    pinned = PinnedSessionPolicy.find_by(session_id: session_id)
+    return refuse("unknown_session", 404, session_id: session_id) unless pinned
+
+    payload = read_required_json
+    return if performed?
+    return refuse("invalid_request", 400, session_id: session_id) unless (payload.keys - SPEND_APPROVAL_KEYS).empty?
+
+    approval_id = payload["approval_id"]
+    unless approval_id.is_a?(String) && !approval_id.strip.empty?
+      return refuse("invalid_request", 400, session_id: session_id)
+    end
+
+    entry = pinned.record_spent_approval!(approval_id, metadata: payload["metadata"] || {})
+
+    AuditLog.record!(
+      event_type: "approval",
+      session_id: session_id,
+      actor: "dispatcher",
+      capability: "session",
+      action: "spend_approval",
+      outcome: "approved",
+      details: {approval_id: approval_id, metadata: payload["metadata"] || {}}
+    )
+
+    render json: {
+      session_id: session_id,
+      approval: entry,
+      spent_approvals: pinned.spent_approvals
+    }
+  rescue PinnedSessionPolicy::ApprovalAlreadySpent
+    refuse("approval_already_spent", 409, session_id: session_id)
+  end
+
+  def update_reservations
+    return refuse("invalid_request", 400) unless request.query_string.empty?
+
+    session_id = request.path_parameters.fetch(:session_id)
+    pinned = PinnedSessionPolicy.find_by(session_id: session_id)
+    return refuse("unknown_session", 404, session_id: session_id) unless pinned
+
+    payload = read_required_json
+    return if performed?
+    return refuse("invalid_request", 400, session_id: session_id) unless (payload.keys - RESERVATION_KEYS).empty?
+    return refuse("invalid_request", 400, session_id: session_id) unless payload["reservations"].is_a?(Hash)
+
+    merged = pinned.update_reservations!(payload["reservations"])
+
+    AuditLog.record!(
+      event_type: "request",
+      session_id: session_id,
+      actor: "dispatcher",
+      capability: "session",
+      action: "update_reservations",
+      outcome: "allowed",
+      details: {reservations: merged}
+    )
+
+    render json: {
+      session_id: session_id,
+      reservations: merged
+    }
+  end
+
   def revoke
     return refuse("invalid_request", 400) unless request.query_string.empty?
 
@@ -33,6 +215,22 @@ class SessionsController < ActionController::API
       compartment: @settings.compartment,
       stop_harnesses: true,
       notify_provisioner: true
+    )
+
+    AuditLog.record!(
+      event_type: "revoke",
+      session_id: session_id,
+      actor: "dispatcher",
+      capability: "session",
+      action: "revoke",
+      outcome: "allowed",
+      details: {
+        compartment: @settings.compartment,
+        revoked_mcp_tokens: result[:revoked_mcp_tokens],
+        revoked_stand_ins: result[:revoked_stand_ins],
+        cancelled_sandbox_ids: result[:cancelled_sandbox_ids],
+        stopped_harness_ids: result[:stopped_harness_ids]
+      }
     )
 
     render json: {
@@ -61,8 +259,101 @@ class SessionsController < ActionController::API
     refuse("unauthorized", 401)
   end
 
-  def refuse(error, status)
+  def reissue_pinned_mcp_tokens(pinned)
+    mcp_grants = pinned.resolved_grants.dig("mcp")
+    return [] unless mcp_grants.is_a?(Hash) && !mcp_grants.empty?
+    return [] unless ActiveRecord::Base.connection.data_source_exists?("mcp_tokens") &&
+      ActiveRecord::Base.connection.data_source_exists?("connections")
+
+    reissued = []
+    mcp_grants.each do |toolkit, entry|
+      next if toolkit == "sandbox" || !entry.is_a?(Hash)
+
+      connection_name = entry["connection"]
+      next unless connection_name.is_a?(String) && !connection_name.strip.empty?
+
+      connection = Connection.active.find_by(name: connection_name, compartment: pinned.compartment)
+      next unless connection
+
+      upstream_url = entry["upstream_url"].presence || connection.metadata["upstream_url"].presence
+      next if upstream_url.blank?
+
+      allowed_tools = entry["granted"]
+      next unless allowed_tools.is_a?(Array) && !allowed_tools.empty?
+
+      forbidden_tools = entry["forbidden"] if entry["forbidden"].is_a?(Array)
+      McpToken.issue!(
+        session_id: pinned.session_id,
+        compartment: pinned.compartment,
+        toolkit: toolkit,
+        connection_name: connection.name,
+        upstream_url: upstream_url,
+        allowed_tools: allowed_tools,
+        forbidden_tools: forbidden_tools,
+        ttl_seconds: @settings.max_lease_seconds,
+        max_ttl_seconds: @settings.max_lease_seconds
+      )
+      reissued << toolkit
+    end
+    reissued.sort
+  end
+
+  def read_optional_json
+    body = request.body.read(MAX_BODY_BYTES + 1)
+    return {} if body.nil? || body.strip.empty?
+
+    if body.bytesize > MAX_BODY_BYTES || request.media_type != "application/json"
+      refuse("invalid_request", 400)
+      return {}
+    end
+
+    data = JSON.parse(body, allow_duplicate_key: false, max_nesting: 16)
+    unless data.is_a?(Hash)
+      refuse("invalid_request", 400)
+      return {}
+    end
+    data
+  rescue JSON::ParserError
+    refuse("invalid_request", 400)
+    {}
+  end
+
+  def read_required_json
+    unless request.media_type == "application/json"
+      refuse("invalid_request", 400)
+      return {}
+    end
+
+    body = request.body.read(MAX_BODY_BYTES + 1)
+    if body.nil? || body.bytesize > MAX_BODY_BYTES || body.strip.empty?
+      refuse("invalid_request", 400)
+      return {}
+    end
+
+    data = JSON.parse(body, allow_duplicate_key: false, max_nesting: 16)
+    unless data.is_a?(Hash)
+      refuse("invalid_request", 400)
+      return {}
+    end
+    data
+  rescue JSON::ParserError
+    refuse("invalid_request", 400)
+    {}
+  end
+
+  def refuse(error, status, session_id: nil, detail: nil)
     Rails.logger.info("session request refused error=#{error}")
-    render json: {error: error}, status: status
+    AuditLog.record!(
+      event_type: "refusal",
+      session_id: session_id || request.path_parameters[:session_id],
+      actor: "dispatcher",
+      capability: "session",
+      action: action_name,
+      outcome: "refused",
+      details: {error: error, detail: detail}.compact
+    )
+    body = {error: error}
+    body[:detail] = detail if detail
+    render json: body, status: status
   end
 end

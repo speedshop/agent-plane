@@ -9,6 +9,7 @@ class PlacementsTest < ActionDispatch::IntegrationTest
     SandboxLease.delete_all
     HarnessLease.delete_all
     SessionUsage.delete_all
+    PinnedSessionPolicy.delete_all if ActiveRecord::Base.connection.data_source_exists?("pinned_session_policies")
     @operator = OpenSSL::PKey.generate_key("ED25519")
     @broker = OpenSSL::PKey.generate_key("ED25519")
     @runtime_key = OpenSSL::PKey.read(@broker.public_to_pem)

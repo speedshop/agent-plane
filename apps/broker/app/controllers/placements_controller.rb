@@ -54,6 +54,15 @@ class PlacementsController < ActionController::API
 
   def refuse(error, status)
     Rails.logger.info("placement request refused error=#{error}")
+    AuditLog.record!(
+      event_type: "refusal",
+      session_id: @audit_session_id,
+      actor: "dispatcher",
+      capability: controller_name,
+      action: action_name,
+      outcome: "refused",
+      details: {error: error, status: status}
+    )
     render json: {error: error}, status: status
   end
 end

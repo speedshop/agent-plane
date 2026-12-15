@@ -11,7 +11,7 @@ class LaunchAuthorization
 
   class Invalid < StandardError; end
 
-  attr_reader :digest, :resolved
+  attr_reader :digest, :resolved, :pinned_policy
 
   def initialize(token, settings)
     @claims = CompactJws.verify(token, settings.operator_key)
@@ -45,13 +45,24 @@ class LaunchAuthorization
       raise Invalid
     end
 
-    @resolved = settings.authorize_catalog_binding!(
-      project: project,
-      compartment: compartment,
-      policy_revision: policy_revision,
-      repository: repository,
-      template: template
-    )
+    pinned = if session_id.present? && resume_from.present? && ActiveRecord::Base.connection.data_source_exists?("pinned_session_policies")
+      PinnedSessionPolicy.find_by(session_id: session_id)
+    end
+    if pinned
+      unless [project, compartment, repository, policy_revision] == [pinned.project, pinned.compartment, pinned.repository, pinned.policy_revision] &&
+          (template.nil? || template == pinned.template_name)
+        raise Invalid
+      end
+      @pinned_policy = pinned
+    else
+      @resolved = settings.authorize_catalog_binding!(
+        project: project,
+        compartment: compartment,
+        policy_revision: policy_revision,
+        repository: repository,
+        template: template
+      )
+    end
 
     if @claims.key?("workspace")
       workspace = @claims["workspace"]

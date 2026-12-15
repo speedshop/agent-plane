@@ -10,6 +10,15 @@ class InferenceController < ActionController::API
 
   rescue_from InferenceCall::Exhausted do |error|
     Rails.logger.warn("inference refused harness_id=#{@harness || "unknown"} error=session_budget_exhausted reason=#{error.reason}")
+    AuditLog.record!(
+      event_type: "refusal",
+      session_id: resolved_audit_session_id,
+      actor: "gateway",
+      capability: "inference",
+      action: action_name,
+      outcome: "refused",
+      details: {error: "session_budget_exhausted", reason: error.reason, harness_id: @harness}
+    )
     payload = {error: "session_budget_exhausted", reason: error.reason}
     payload[:usage] = error.usage if error.usage
     payload[:limits] = error.limits if error.limits
@@ -35,7 +44,17 @@ class InferenceController < ActionController::API
   def exchange
     data = read_json(4096)
     @harness = data["harness_id"] if data["harness_id"].is_a?(String) && LaunchAuthorization::OPERATION_ID.match?(data["harness_id"])
-    render json: InferenceCall.exchange!(@settings, data)
+    result = InferenceCall.exchange!(@settings, data)
+    AuditLog.record!(
+      event_type: "request",
+      session_id: resolved_audit_session_id,
+      actor: "gateway",
+      capability: "inference",
+      action: "exchange",
+      outcome: "allowed",
+      details: {harness_id: @harness}
+    )
+    render json: result
   end
 
   def resolve
@@ -43,6 +62,7 @@ class InferenceController < ActionController::API
     return refuse("invalid_request", 400) unless (data.keys - RESOLVE_KEYS).empty?
 
     @harness = data["harness_id"] if data["harness_id"].is_a?(String) && LaunchAuthorization::OPERATION_ID.match?(data["harness_id"])
+    @audit_session_id = data["session_id"] if data["session_id"].is_a?(String)
     resolved = ModelRouteResolver.new(@settings).resolve!(
       harness: data["harness"],
       model_id: data["model_id"],
@@ -51,6 +71,20 @@ class InferenceController < ActionController::API
       exclude_routes: data["exclude_routes"],
       harness_id: data["harness_id"],
       session_id: data["session_id"]
+    )
+    AuditLog.record!(
+      event_type: "decision",
+      session_id: resolved_audit_session_id,
+      actor: "gateway",
+      capability: "inference",
+      action: "resolve",
+      outcome: "allowed",
+      details: {
+        harness: data["harness"],
+        model_id: data["model_id"],
+        route: resolved["route"],
+        compartment: data["compartment"]
+      }
     )
     render json: resolved
   end
@@ -125,6 +159,22 @@ class InferenceController < ActionController::API
 
   def refuse(error, status)
     Rails.logger.warn("inference refused harness_id=#{@harness || "unknown"} error=#{error}")
+    AuditLog.record!(
+      event_type: "refusal",
+      session_id: resolved_audit_session_id,
+      actor: "gateway",
+      capability: "inference",
+      action: action_name,
+      outcome: "refused",
+      details: {error: error, harness_id: @harness, status: status}
+    )
     render json: {error: error}, status: status
+  end
+
+  def resolved_audit_session_id
+    return @audit_session_id if @audit_session_id.present?
+    return nil unless @harness.present? && ActiveRecord::Base.connection.data_source_exists?("harness_leases")
+
+    @audit_session_id = HarnessLease.where(harness_id: @harness).pick(:session_id)
   end
 end

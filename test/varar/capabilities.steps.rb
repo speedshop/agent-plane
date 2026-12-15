@@ -190,8 +190,15 @@ module CapabilitiesSteps
       sentences: [
         "The broker records every brokered request, refusal, access request, and decision in an append-only, hash-chained audit log attributed to the session that made it, which no compromised gateway or dispatcher can update or delete, and which never records raw credentials."
       ],
-      status: :someday,
-      note: "Needs append-only, hash-chained AuditEntry table in apps/broker."
+      status: :implemented,
+      files: [
+        "apps/broker/db/migrate/20261215080000_create_audit_entries.rb",
+        "apps/broker/app/models/audit_entry.rb",
+        "apps/broker/app/services/audit_log.rb",
+        "apps/broker/app/controllers/audit_controller.rb",
+        "apps/broker/test/integration/audit_log_and_policy_pinning_test.rb"
+      ],
+      note: "SQLite trigger-enforced append-only, SHA-256 hash-chained audit_entries table with recursive credential scrubbing, chain verification, and read-only /v1/audit endpoints."
     ),
     Rule.new(
       id: "CAP-HARDWARE-AUTH-AND-REVOCATION",
@@ -388,8 +395,17 @@ module CapabilitiesSteps
         "Waking or replacing an identity does not refresh the policy, restore spent approvals or reset reservations.",
         "A catalog edit affects new launches only."
       ],
-      status: :someday,
-      note: "Needs immutable per-session policy revision pinning across wake and identity replacement."
+      status: :implemented,
+      files: [
+        "apps/broker/db/migrate/20261215080001_create_pinned_session_policies.rb",
+        "apps/broker/app/models/pinned_session_policy.rb",
+        "apps/broker/app/services/harness_launch.rb",
+        "apps/broker/app/services/sandbox_launch.rb",
+        "apps/broker/app/controllers/sessions_controller.rb",
+        "apps/broker/app/controllers/sandboxes_controller.rb",
+        "apps/broker/test/integration/audit_log_and_policy_pinning_test.rb"
+      ],
+      note: "PinnedSessionPolicy pins resolved catalog revision, granted scope, and sandbox grants per session; wake and identity replacement preserve pinned policy, spent approvals, and reservations while rejecting sandbox grant escalation."
     ),
     Rule.new(
       id: "CAP-PROPOSE-CATALOG-CHANGE",

@@ -1,6 +1,6 @@
 class PoliciesController < ActionController::API
   MAX_BODY_BYTES = 65_536
-  EVALUATE_KEYS = %w[grants use reservations].freeze
+  EVALUATE_KEYS = %w[grants use reservations session_id].freeze
   VALIDATE_SCOPE_KEYS = %w[capability scope action_scope resource_scope credential_name underlying_credential delivery].freeze
 
   before_action :authenticate_dispatcher
@@ -10,15 +10,41 @@ class PoliciesController < ActionController::API
     return unless payload
 
     return refuse("invalid_request", 400) unless (payload.keys - EVALUATE_KEYS).empty?
-    return refuse("invalid_request", 400) unless payload["grants"].is_a?(Hash) && payload["use"].is_a?(Hash)
+    return refuse("invalid_request", 400) unless payload["use"].is_a?(Hash)
     if payload.key?("reservations") && !payload["reservations"].nil? && !payload["reservations"].is_a?(Hash)
       return refuse("invalid_request", 400)
     end
 
-    policy = GrantPolicy.new(payload["grants"])
-    result = policy.evaluate(payload["use"], reservations: payload["reservations"])
+    session_id = payload["session_id"]
+    if session_id.present?
+      return refuse("invalid_request", 400) unless session_id.is_a?(String)
+      pinned = PinnedSessionPolicy.find_by(session_id: session_id)
+      return refuse("unknown_session", 404, session_id: session_id) unless pinned
+      grants_hash = payload["grants"].is_a?(Hash) ? payload["grants"] : pinned.resolved_grants
+      effective_reservations = payload.key?("reservations") ? payload["reservations"] : pinned.reservations
+    else
+      return refuse("invalid_request", 400) unless payload["grants"].is_a?(Hash)
+      grants_hash = payload["grants"]
+      effective_reservations = payload["reservations"]
+    end
+
+    policy = GrantPolicy.new(grants_hash)
+    result = policy.evaluate(payload["use"], reservations: effective_reservations)
     Rails.logger.info(
       "policy evaluated capability=#{payload["use"]["capability"]} classification=#{result["classification"]} decision=#{result["decision"]}"
+    )
+    AuditLog.record!(
+      event_type: "decision",
+      session_id: session_id,
+      actor: "dispatcher",
+      capability: payload["use"]["capability"].to_s,
+      action: (payload["use"]["tool"] || payload["use"]["action"] || "evaluate").to_s,
+      outcome: result["decision"] == "allow" ? "allowed" : "refused",
+      details: {
+        classification: result["classification"],
+        offer_access_request: result["offer_access_request"],
+        use: payload["use"]
+      }
     )
     render json: result
   rescue GrantPolicy::InvalidPolicy => e
@@ -95,8 +121,17 @@ class PoliciesController < ActionController::API
     nil
   end
 
-  def refuse(error, status, detail: nil)
+  def refuse(error, status, detail: nil, session_id: nil)
     Rails.logger.info("policy request refused error=#{error}")
+    AuditLog.record!(
+      event_type: "refusal",
+      session_id: session_id,
+      actor: "dispatcher",
+      capability: "policy",
+      action: action_name,
+      outcome: "refused",
+      details: {error: error, detail: detail}.compact
+    )
     body = {error: error}
     body[:detail] = detail if detail.present?
     render json: body, status: status
