@@ -89,7 +89,7 @@ class NomadDispatch
     request = session.build_request(:post, endpoint, headers: {"X-Nomad-Token" => @token}, json: {Meta: {placement: placement}})
     request.on(:headers) { raise ProvisionerClient::Unconfirmed if Time.now.to_i >= lease.expires_at }
     reply = session.request(request)
-    raise ProvisionerClient::Unconfirmed unless reply.is_a?(HTTPX::Response) && reply.status == 200
+    ensure_ok_reply!(reply, step: "dispatch_parameterized_job")
 
     result = NomadHttp.json(reply)
     dispatched_id = result["DispatchedJobID"] if result.is_a?(Hash)
@@ -114,7 +114,7 @@ class NomadDispatch
     request = session.build_request(:post, endpoint, headers: {"X-Nomad-Token" => @token}, json: {Job: job})
     request.on(:headers) { raise ProvisionerClient::Unconfirmed if Time.now.to_i >= lease.expires_at }
     reply = session.request(request)
-    raise ProvisionerClient::Unconfirmed unless reply.is_a?(HTTPX::Response) && reply.status == 200
+    ensure_ok_reply!(reply, step: "submit_sandbox_job")
 
     result = NomadHttp.json(reply)
     eval_id = result["EvalID"] if result.is_a?(Hash)
@@ -133,7 +133,7 @@ class NomadDispatch
     request = session.build_request(:get, endpoint, headers: {"X-Nomad-Token" => @token})
     request.on(:headers) { raise ProvisionerClient::Unconfirmed if Time.now.to_i >= lease.expires_at }
     reply = session.request(request)
-    raise ProvisionerClient::Unconfirmed unless reply.is_a?(HTTPX::Response) && reply.status == 200
+    ensure_ok_reply!(reply, step: "fetch_sandbox_template")
 
     template = NomadHttp.json(reply, max_nesting: 16)
     raise ProvisionerClient::Unconfirmed unless template.is_a?(Hash)
@@ -141,6 +141,19 @@ class NomadDispatch
   ensure
     reply&.close
     session&.close
+  end
+
+  def ensure_ok_reply!(reply, step:)
+    return if reply.is_a?(HTTPX::Response) && reply.status == 200
+
+    if reply.is_a?(HTTPX::Response)
+      Rails.logger.warn("nomad request failed step=#{step} status=#{reply.status}")
+    elsif reply.is_a?(HTTPX::ErrorResponse)
+      Rails.logger.warn("nomad request failed step=#{step} error=#{reply.error.class}")
+    else
+      Rails.logger.warn("nomad request failed step=#{step} reply=#{reply.class}")
+    end
+    raise ProvisionerClient::Unconfirmed
   end
 
   def build_sandbox_job(template, lease, placement)
