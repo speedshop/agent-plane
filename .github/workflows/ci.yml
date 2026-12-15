@@ -4,12 +4,223 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Detect Changes
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+      rails: ${{ steps.filter.outputs.rails }}
+      rails_apps: ${{ steps.filter.outputs.rails_apps }}
+      go: ${{ steps.filter.outputs.go }}
+      pi: ${{ steps.filter.outputs.pi }}
+      adapter: ${{ steps.filter.outputs.adapter }}
+      harness_integration: ${{ steps.filter.outputs.harness_integration }}
+      harnesses: ${{ steps.filter.outputs.harnesses }}
+      e2e: ${{ steps.filter.outputs.e2e }}
+      blackbox_e2e: ${{ steps.filter.outputs.blackbox_e2e }}
+      blackbox_kvm: ${{ steps.filter.outputs.blackbox_kvm }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 0
+      - name: Classify changed paths
+        id: filter
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # On push to main or manual dispatch, run the full suite.
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            cat <<'EOF' >> "$GITHUB_OUTPUT"
+          rust=true
+          rails=true
+          rails_apps=["apps/broker","apps/dispatcher","apps/provisioner"]
+          go=true
+          pi=true
+          adapter=true
+          harness_integration=true
+          harnesses=["codex","claude","pi","agy"]
+          e2e=true
+          blackbox_e2e=true
+          blackbox_kvm=true
+          EOF
+            exit 0
+          fi
+
+          git fetch --no-tags --depth=1 origin "${{ github.base_ref }}" || true
+          BASE_SHA="${{ github.event.pull_request.base.sha }}"
+          FILES="$(git diff --name-only "${BASE_SHA}...HEAD" || git diff --name-only "origin/${{ github.base_ref }}...HEAD")"
+          echo "Changed files:"
+          echo "$FILES"
+
+          all=false
+          rust=false
+          rails_broker=false
+          rails_dispatcher=false
+          rails_provisioner=false
+          go=false
+          pi=false
+          adapter=false
+          h_codex=false
+          h_claude=false
+          h_pi=false
+          h_agy=false
+          e2e=false
+          blackbox_e2e=false
+          blackbox_kvm=false
+
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            case "$f" in
+              .github/workflows/ci.yml|mise.toml|Gemfile|Gemfile.lock)
+                all=true
+                ;;
+              README.md)
+                # ap/tests/catalog_validate.rs validates the README template YAML.
+                rust=true
+                ;;
+              ap/*)
+                rust=true
+                e2e=true
+                blackbox_e2e=true
+                ;;
+              runtime/*)
+                rust=true
+                blackbox_kvm=true
+                ;;
+              harnesses/guest/*)
+                rust=true
+                h_codex=true
+                h_claude=true
+                h_pi=true
+                h_agy=true
+                blackbox_e2e=true
+                ;;
+              apps/broker/*)
+                rails_broker=true
+                e2e=true
+                blackbox_e2e=true
+                ;;
+              apps/dispatcher/*)
+                rails_dispatcher=true
+                e2e=true
+                blackbox_e2e=true
+                ;;
+              apps/provisioner/*)
+                rails_provisioner=true
+                e2e=true
+                blackbox_e2e=true
+                blackbox_kvm=true
+                ;;
+              gateways/*)
+                go=true
+                e2e=true
+                blackbox_e2e=true
+                ;;
+              harnesses/pi/*)
+                pi=true
+                h_pi=true
+                blackbox_e2e=true
+                ;;
+              harnesses/adapter/*)
+                adapter=true
+                blackbox_e2e=true
+                ;;
+              harnesses/codex/*)
+                h_codex=true
+                blackbox_e2e=true
+                ;;
+              harnesses/claude/*)
+                h_claude=true
+                blackbox_e2e=true
+                ;;
+              harnesses/agy/*)
+                h_agy=true
+                blackbox_e2e=true
+                ;;
+              harnesses/tests/*)
+                h_codex=true
+                h_claude=true
+                h_pi=true
+                h_agy=true
+                ;;
+              test/e2e/*)
+                e2e=true
+                ;;
+              test/blackbox/*)
+                blackbox_e2e=true
+                blackbox_kvm=true
+                ;;
+              test/varar/*|test/varar_test.rb)
+                blackbox_e2e=true
+                ;;
+            esac
+          done <<< "$FILES"
+
+          if [ "$all" = true ]; then
+            rust=true
+            rails_broker=true
+            rails_dispatcher=true
+            rails_provisioner=true
+            go=true
+            pi=true
+            adapter=true
+            h_codex=true
+            h_claude=true
+            h_pi=true
+            h_agy=true
+            e2e=true
+            blackbox_e2e=true
+            blackbox_kvm=true
+          fi
+
+          rails_list=()
+          [ "$rails_broker" = true ] && rails_list+=('"apps/broker"')
+          [ "$rails_dispatcher" = true ] && rails_list+=('"apps/dispatcher"')
+          [ "$rails_provisioner" = true ] && rails_list+=('"apps/provisioner"')
+          if [ "${#rails_list[@]}" -gt 0 ]; then
+            rails=true
+            rails_apps="[$(IFS=,; echo "${rails_list[*]}")]"
+          else
+            rails=false
+            rails_apps="[]"
+          fi
+
+          harness_list=()
+          [ "$h_codex" = true ] && harness_list+=('"codex"')
+          [ "$h_claude" = true ] && harness_list+=('"claude"')
+          [ "$h_pi" = true ] && harness_list+=('"pi"')
+          [ "$h_agy" = true ] && harness_list+=('"agy"')
+          if [ "${#harness_list[@]}" -gt 0 ]; then
+            harness_integration=true
+            harnesses="[$(IFS=,; echo "${harness_list[*]}")]"
+          else
+            harness_integration=false
+            harnesses="[]"
+          fi
+
+          {
+            echo "rust=${rust}"
+            echo "rails=${rails}"
+            echo "rails_apps=${rails_apps}"
+            echo "go=${go}"
+            echo "pi=${pi}"
+            echo "adapter=${adapter}"
+            echo "harness_integration=${harness_integration}"
+            echo "harnesses=${harnesses}"
+            echo "e2e=${e2e}"
+            echo "blackbox_e2e=${blackbox_e2e}"
+            echo "blackbox_kvm=${blackbox_kvm}"
+          } | tee -a "$GITHUB_OUTPUT"
+
   spec-and-lint:
     name: Spec & Lint
     runs-on: ubuntu-latest
@@ -23,6 +234,8 @@ jobs:
 
   rust:
     name: Rust (ap, runtime, guest)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -38,12 +251,14 @@ jobs:
       - run: (cd harnesses/guest && cargo test)
 
   rails:
-    name: Rails (broker, dispatcher, provisioner)
+    name: Rails (${{ matrix.app }})
+    needs: changes
+    if: needs.changes.outputs.rails == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        app: [apps/broker, apps/dispatcher, apps/provisioner]
+        app: ${{ fromJson(needs.changes.outputs.rails_apps) }}
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2
@@ -58,6 +273,8 @@ jobs:
 
   go:
     name: Go (gateways)
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -74,6 +291,8 @@ jobs:
 
   pi:
     name: Pi Harness Sandbox Tests
+    needs: changes
+    if: needs.changes.outputs.pi == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -84,6 +303,8 @@ jobs:
 
   adapter:
     name: Harness Adapter Integration Tests
+    needs: changes
+    if: needs.changes.outputs.adapter == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -94,20 +315,14 @@ jobs:
 
   harness-integration:
     name: Harness Integration Tests (${{ matrix.harness }})
+    needs: changes
+    if: needs.changes.outputs.harness_integration == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - harness: codex
-            env_var: AP_HARNESS_IMAGE_CODEX
-          - harness: claude
-            env_var: AP_HARNESS_IMAGE_CLAUDE
-          - harness: pi
-            env_var: AP_HARNESS_IMAGE_PI
-          - harness: agy
-            env_var: AP_HARNESS_IMAGE_AGY
+        harness: ${{ fromJson(needs.changes.outputs.harnesses) }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -132,6 +347,8 @@ jobs:
 
   e2e:
     name: Control Plane E2E
+    needs: changes
+    if: needs.changes.outputs.e2e == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -159,6 +376,8 @@ jobs:
 
   blackbox-e2e:
     name: Black-Box E2E (Docker + VCR)
+    needs: changes
+    if: needs.changes.outputs.blackbox_e2e == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -184,6 +403,8 @@ jobs:
 
   blackbox-kvm:
     name: Black-Box E2E (KVM + smolvm)
+    needs: changes
+    if: needs.changes.outputs.blackbox_kvm == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
