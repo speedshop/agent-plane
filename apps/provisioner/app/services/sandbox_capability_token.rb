@@ -10,6 +10,7 @@ class SandboxCapabilityToken
 
   def self.secret
     ENV["PROVISIONER_SANDBOX_CAPABILITY_SECRET"].presence ||
+      ENV["PROVISIONER_BROKER_TOKEN"].presence ||
       ENV["PROVISIONER_TOKEN"].presence ||
       DEFAULT_SECRET
   end
