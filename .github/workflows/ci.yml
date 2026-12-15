@@ -90,7 +90,45 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - run: node --test harnesses/adapter/test/adapter.integration.test.mjs
+      - run: node --test harnesses/adapter/test/*.test.mjs
+
+  harness-integration:
+    name: Harness Integration Tests (${{ matrix.harness }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - harness: codex
+            env_var: AP_HARNESS_IMAGE_CODEX
+          - harness: claude
+            env_var: AP_HARNESS_IMAGE_CLAUDE
+          - harness: pi
+            env_var: AP_HARNESS_IMAGE_PI
+          - harness: agy
+            env_var: AP_HARNESS_IMAGE_AGY
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: docker/setup-buildx-action@v3
+      - name: Build ${{ matrix.harness }} harness image
+        uses: docker/build-push-action@v6
+        with:
+          context: harnesses/${{ matrix.harness }}
+          load: true
+          tags: ap-harness-integration-${{ matrix.harness }}:ci
+          cache-from: type=gha,scope=harness-${{ matrix.harness }}
+          cache-to: type=gha,mode=max,scope=harness-${{ matrix.harness }}
+      - name: Run ${{ matrix.harness }} harness integration tests
+        env:
+          AP_HARNESS_IMAGE_CODEX: ap-harness-integration-codex:ci
+          AP_HARNESS_IMAGE_CLAUDE: ap-harness-integration-claude:ci
+          AP_HARNESS_IMAGE_PI: ap-harness-integration-pi:ci
+          AP_HARNESS_IMAGE_AGY: ap-harness-integration-agy:ci
+        run: node --test harnesses/tests/${{ matrix.harness }}.integration.test.mjs
 
   e2e:
     name: Control Plane E2E

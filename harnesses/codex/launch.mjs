@@ -167,8 +167,8 @@ if (agentsParts.length > 0) {
 }
 
 const codexFlags = [
-  '--sandbox', 'read-only',
-  '--ask-for-approval', 'never',
+  '-c', 'sandbox_mode="read-only"',
+  '-c', 'approval_policy="never"',
   '-c', 'features.shell_tool=false',
   '-c', 'features.unified_exec=false',
   '-c', 'features.daemon_auto_start=false',
@@ -269,8 +269,9 @@ if (mode === 'tui') {
       const turnFlags = thinkingLevel
         ? [...codexFlags, '-c', `model_reasoning_effort=${thinkingLevel}`]
         : codexFlags;
+      const isFirstTurn = turnIndex === 0;
       const execArgs =
-        turnIndex === 0
+        isFirstTurn
           ? ['--no-daemon', 'exec', '--skip-git-repo-check', '--json', ...turnFlags, '-']
           : [
               '--no-daemon',
@@ -293,13 +294,22 @@ if (mode === 'tui') {
         {
           cwd: '/work',
           env: codexEnv,
-          stdio: ['pipe', 'pipe', 'inherit'],
+          stdio: ['pipe', 'pipe', 'pipe'],
         },
       );
       activeChild = child;
       turnIndex += 1;
 
       let lineBuf = '';
+      let stderrTail = '';
+      let sawTerminalEvent = false;
+
+      const emitFailure = message => {
+        if (sawTerminalEvent) return;
+        sawTerminalEvent = true;
+        process.stdout.write(`${JSON.stringify({ type: 'turn.failed', error: { message } })}\n`);
+      };
+
       child.stdout.on('data', chunk => {
         process.stdout.write(chunk);
         lineBuf += chunk.toString('utf8');
@@ -313,21 +323,41 @@ if (mode === 'tui') {
             if (event && event.type === 'thread.started' && typeof event.thread_id === 'string') {
               threadId = event.thread_id;
             }
+            if (event && (event.type === 'turn.completed' || event.type === 'turn.failed' || event.type === 'error')) {
+              sawTerminalEvent = true;
+            }
           } catch {
             // Ignore non-JSON lines while sniffing thread_id.
           }
         }
       });
 
-      child.on('error', error => {
-        console.error(`Cannot start hosted Codex: ${error.message}`);
-        process.stdout.write(`${JSON.stringify({ type: 'turn.failed', error: { message: error.message } })}\n`);
+      child.stderr.on('data', chunk => {
+        process.stderr.write(chunk);
+        stderrTail = (stderrTail + chunk.toString('utf8')).slice(-4096);
       });
 
-      child.on('close', code => {
+      child.on('error', error => {
+        console.error(`Cannot start hosted Codex: ${error.message}`);
+        if (isFirstTurn && !threadId) turnIndex = 0;
+        emitFailure(`Cannot start hosted Codex: ${error.message}`);
+      });
+
+      child.on('close', (code, signal) => {
         activeChild = null;
         if (code === 75) {
           console.error('Hosted Codex data directory already has an active writer');
+        }
+        if (isFirstTurn && !threadId && (code !== 0 || signal)) {
+          turnIndex = 0;
+        }
+        if (!terminating && !sawTerminalEvent && (code !== 0 || signal)) {
+          const reason =
+            code === 75
+              ? 'Hosted Codex data directory already has an active writer'
+              : `Hosted Codex exited with ${signal ? `signal ${signal}` : `code ${code}`}`;
+          const detail = stderrTail.trim();
+          emitFailure(detail ? `${reason}: ${detail}` : reason);
         }
         resolve(code ?? 0);
       });

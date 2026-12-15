@@ -88,6 +88,10 @@ run = "(cd harnesses/pi && node --test sandbox.test.mjs)"
 description = "Run harness adapter integration tests"
 run = "node --test harnesses/adapter/test/*.test.mjs"
 
+[tasks."test:harnesses"]
+description = "Run containerized harness integration tests for codex, claude, pi, and agy"
+run = "node --test harnesses/tests/*.integration.test.mjs"
+
 [tasks."test:e2e"]
 description = "Run localhost control-plane, Story A, Self-Hosting, and Client Cutover E2E suites"
 run = """
