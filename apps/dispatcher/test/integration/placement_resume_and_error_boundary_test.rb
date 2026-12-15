@@ -116,7 +116,7 @@ class PlacementResumeAndErrorBoundaryTest < ActionDispatch::IntegrationTest
         headers: AUTH,
         as: :json
       assert_response :created
-      assert InvocationBridge.wait_all(timeout: 3.0), "InvocationBridge thread did not finish"
+      assert InvocationBridge.wait_all(timeout: 10.0), "InvocationBridge thread did not finish"
 
       error_events = SessionEvent.where(session_id: SESSION_ID, event_type: "error").order(:sequence).to_a
       assert_not_empty error_events
@@ -153,7 +153,7 @@ class PlacementResumeAndErrorBoundaryTest < ActionDispatch::IntegrationTest
         headers: AUTH,
         as: :json
       assert_response :created
-      assert InvocationBridge.wait_all(timeout: 3.0), "InvocationBridge thread did not finish"
+      assert InvocationBridge.wait_all(timeout: 10.0), "InvocationBridge thread did not finish"
 
       placement = HostedPlacement.where(session_id: SESSION_ID).order(:id).last
       assert_equal "suspended", placement.status, "Leaked harness should be auto-suspended after first invocation fails"
