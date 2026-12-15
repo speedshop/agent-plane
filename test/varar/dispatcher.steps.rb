@@ -108,8 +108,16 @@ module DispatcherSteps
         "The state of its sessions' access requests, as the access broker reports them.",
         "An invocation waiting on one is in `needs approval`."
       ],
-      status: :someday,
-      note: "Needs broker access-request state sync and `needs approval` invocation state."
+      status: :implemented,
+      files: [
+        "apps/dispatcher/db/migrate/20261215080000_create_session_access_requests.rb",
+        "apps/dispatcher/app/models/session_access_request.rb",
+        "apps/dispatcher/app/controllers/session_access_requests_controller.rb",
+        "apps/dispatcher/app/services/state_hook_service.rb",
+        "apps/dispatcher/app/models/hosted_placement.rb",
+        "apps/dispatcher/test/integration/access_request_state_sync_test.rb"
+      ],
+      note: "Dispatcher syncs broker-reported access-request states via /v1/sessions/:id/access_requests, transitions waiting invocations to needs_approval with approval_url in SSE events and GET /v1/sessions/:id, and transitions cleanly back to running/failed on resolution."
     ),
     Rule.new(
       id: "DISP-INVOCATION-TUNNELING",

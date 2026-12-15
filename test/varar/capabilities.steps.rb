@@ -536,8 +536,15 @@ module CapabilitiesSteps
         "Only `requestable` uses qualify.",
         "Neither the gateways nor the dispatcher decide approvals."
       ],
-      status: :someday,
-      note: "Needs access request filing API in apps/broker."
+      status: :implemented,
+      files: [
+        "apps/broker/db/migrate/20261215110000_create_access_requests_and_hardware_authenticators.rb",
+        "apps/broker/app/models/access_request.rb",
+        "apps/broker/app/services/access_request_service.rb",
+        "apps/broker/app/controllers/access_requests_controller.rb",
+        "apps/broker/test/integration/pluggable_approvals_and_access_requests_test.rb"
+      ],
+      note: "Session identities file access requests directly via POST /v1/access_requests for pinned requestable uses only; sandbox identities, gateways, and dispatcher are refused from filing/deciding approvals."
     ),
     Rule.new(
       id: "CAP-ACCESS-REQUEST-OPERATOR-UI",
@@ -549,8 +556,18 @@ module CapabilitiesSteps
         "Approving always requires a hardware authenticator's assertion bound to that one request; if a capability does not warrant a hardware assertion, it belongs in `granted` rather than `requestable`.",
         "An approved grant goes to the session's identity, never the sandbox's."
       ],
-      status: :someday,
-      note: "Needs pluggable ApprovalProvider interface, built-in HTTPS WebAuthn approval UI with mandatory hardware assertion, and approval_url surfacing."
+      status: :implemented,
+      files: [
+        "apps/broker/app/models/hardware_authenticator.rb",
+        "apps/broker/app/services/approval_providers/base.rb",
+        "apps/broker/app/services/approval_providers/webauthn_provider.rb",
+        "apps/broker/app/services/approval_providers/external_webhook_provider.rb",
+        "apps/broker/app/services/approval_providers/registry.rb",
+        "apps/broker/app/controllers/approvals_controller.rb",
+        "apps/broker/app/controllers/authenticators_controller.rb",
+        "apps/broker/test/integration/pluggable_approvals_and_access_requests_test.rb"
+      ],
+      note: "Pluggable ApprovalProviders (built-in HTTPS WebAuthn UI at /approvals/:request_id with X-Frame-Options: DENY and CSP frame-ancestors 'none', plus ExternalWebhookProvider for Secure Enclave/Okta/Duo/PAM) enforce hardware authenticator assertions bound to (request_id, arguments_sha256, nonce), display only broker-held canonical arguments, and issue grants strictly to the session identity."
     ),
     Rule.new(
       id: "CAP-ACCESS-REQUEST-ISSUANCE",
@@ -560,8 +577,15 @@ module CapabilitiesSteps
         "It issues only the exact approved tool call (consumed atomically on execution) or a short-lived grant within that scope and project.",
         "Every approved grant expires, unless it is for a single use."
       ],
-      status: :someday,
-      note: "Needs atomic single-use and short-lived approved grant issuance in apps/broker."
+      status: :implemented,
+      files: [
+        "apps/broker/app/models/capability_grant.rb",
+        "apps/broker/app/services/capability_grant_service.rb",
+        "apps/broker/app/services/access_request_service.rb",
+        "apps/broker/app/services/mcp_gateway_authorization_service.rb",
+        "apps/broker/test/integration/pluggable_approvals_and_access_requests_test.rb"
+      ],
+      note: "AccessRequestService#decide! rechecks pinned requestable scope on approval and issues either an atomically single-use exact-(tool_name, arguments_sha256) CapabilityGrant or an expiring short-lived CapabilityGrant within scope and project."
     ),
     Rule.new(
       id: "CAP-ACCESS-REQUEST-GUARDRAILS",
@@ -573,8 +597,14 @@ module CapabilitiesSteps
         "Approving never changes the template.",
         "If a compromised gateway forwards an unapproved call anyway, the access broker refuses it."
       ],
-      status: :someday,
-      note: "Needs per-session request rate limiting, expiry-as-refusal, and broker-side refusal of unapproved calls."
+      status: :implemented,
+      files: [
+        "apps/broker/app/services/access_request_service.rb",
+        "apps/broker/app/services/mcp_gateway_authorization_service.rb",
+        "apps/broker/app/controllers/access_requests_controller.rb",
+        "apps/broker/test/integration/pluggable_approvals_and_access_requests_test.rb"
+      ],
+      note: "Per-session lifetime rate limiting across rotated identities (429 access_request_rate_limited), automatic expiry-as-refusal (410 request_expired), immutable pinned policy/templates, and fail-closed broker refusal of unapproved gateway calls."
     ),
     Rule.new(
       id: "CAP-MCP-CONFIG-DRIVEN-TOOLKITS",

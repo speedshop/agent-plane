@@ -67,6 +67,17 @@ Rails.application.routes.draw do
     get "audit/verify", to: "audit#verify"
     match "audit", to: "audit#method_not_allowed", via: %i[post put patch delete]
     match "audit/*path", to: "audit#method_not_allowed", via: %i[post put patch delete]
+    get "authenticators", to: "authenticators#index"
+    post "authenticators", to: "authenticators#create"
+    post "authenticators/:credential_id/revoke", to: "authenticators#revoke",
+      constraints: {credential_id: /[A-Za-z0-9._-]{4,256}/}
+    get "access_requests", to: "access_requests#index"
+    post "access_requests", to: "access_requests#create"
+    post "access_requests/expire", to: "access_requests#expire"
+    get "access_requests/:request_id", to: "access_requests#show",
+      constraints: {request_id: /[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}/}
+    post "access_requests/:request_id/decide", to: "access_requests#decide",
+      constraints: {request_id: /[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}/}
     get "sessions/:session_id/usage", to: "sessions#usage", constraints: {session_id: /[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}/}
     get "sessions/:session_id/policy", to: "sessions#policy", constraints: {session_id: /[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}/}
     post "sessions/:session_id/wake", to: "sessions#wake", constraints: {session_id: /[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}/}
@@ -82,4 +93,8 @@ Rails.application.routes.draw do
   post "/v1/sandboxes/:id/cancel", to: "sandboxes#cancel", constraints: {id: /[a-f0-9]{32}/}, format: false
   get "/v1/sandboxes/:id", to: "sandboxes#show", constraints: {id: /[a-f0-9]{32}/}, format: false
   post "/mcp/catalog", to: "catalog_mcp#handle", format: false
+  get "/approvals/:request_id", to: "approvals#show",
+    constraints: {request_id: /[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}/}, format: false
+  post "/approvals/:request_id/decide", to: "approvals#decide",
+    constraints: {request_id: /[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}/}, format: false
 end

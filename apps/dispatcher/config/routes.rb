@@ -31,6 +31,7 @@ Rails.application.routes.draw do
       post "clients/attach", on: :member, action: :attach_client
       post "clients/detach", on: :member, action: :detach_client
       post :state_hooks, on: :member, to: "session_state_hooks#create"
+      resources :access_requests, only: %i[index create], controller: "session_access_requests"
       resource :transcript, only: %i[show create], controller: "session_transcripts"
       resource :state, only: %i[show create], controller: "session_states"
       resource :usage, only: %i[show create], controller: "session_usages"

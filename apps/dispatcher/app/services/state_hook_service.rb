@@ -4,7 +4,7 @@ class StateHookService
   class InvalidState < StandardError; end
 
   class << self
-    def ingest!(placement:, state:, invocation_id: nil, reason: nil, harness: nil, summary: nil)
+    def ingest!(placement:, state:, invocation_id: nil, reason: nil, harness: nil, summary: nil, extra_payload: {})
       unless SessionState::ALLOWED_STATES.include?(state)
         raise InvalidState, "Unsupported state: #{state.inspect}"
       end
@@ -25,7 +25,7 @@ class StateHookService
         "reason" => reason,
         "harness" => effective_harness,
         "summary" => summary
-      }.compact
+      }.merge(extra_payload.is_a?(Hash) ? extra_payload.transform_keys(&:to_s) : {}).compact
 
       event = SessionEvent.append!(
         placement: placement,

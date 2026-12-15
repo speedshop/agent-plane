@@ -2,6 +2,8 @@ require "json"
 require "securerandom"
 
 class CapabilityGrant < ActiveRecord::Base
+  class GrantAlreadyConsumed < StandardError; end
+
   IDENTITY_TYPES = %w[session sandbox].freeze
   CAPABILITIES = %w[git mcp inference database upstream_api dynamic_secret channel].freeze
   SANDBOX_CAPABILITIES = %w[git upstream_api dynamic_secret database].freeze
@@ -9,7 +11,7 @@ class CapabilityGrant < ActiveRecord::Base
   SOURCES = %w[template approved_access_request].freeze
   ID_FORMAT = /\A[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}\z/
 
-  scope :active, ->(at: Time.current) { where(revoked_at: nil).where("expires_at IS NULL OR expires_at > ?", at) }
+  scope :active, ->(at: Time.current) { where(revoked_at: nil, consumed_at: nil).where("expires_at IS NULL OR expires_at > ?", at) }
   scope :for_identity, ->(identity_type, identity_id) { where(identity_type: identity_type.to_s, identity_id: identity_id.to_s) }
   scope :for_session, ->(session_id) { where(session_id: session_id.to_s) }
   scope :for_capability, ->(capability) { where(capability: capability.to_s) }
@@ -34,12 +36,38 @@ class CapabilityGrant < ActiveRecord::Base
     revoked_at.present?
   end
 
+  def consumed?
+    consumed_at.present?
+  end
+
   def expired?(at: Time.current)
     expires_at.present? && expires_at <= at
   end
 
   def active?(at: Time.current)
-    !revoked? && !expired?(at: at)
+    !revoked? && !consumed? && !expired?(at: at)
+  end
+
+  def consume_single_use!(at: Time.current)
+    return self unless single_use?
+
+    rows = self.class.where(id: id, single_use: true, consumed_at: nil, revoked_at: nil)
+      .where("expires_at IS NULL OR expires_at > ?", at)
+      .update_all(consumed_at: at, updated_at: at)
+    raise GrantAlreadyConsumed, "Single-use grant #{grant_id} has already been consumed" unless rows == 1
+
+    reload
+    if access_request_id.present? && ActiveRecord::Base.connection.data_source_exists?("access_requests")
+      AccessRequest.where(request_id: access_request_id, status: "approved")
+        .update_all(status: "consumed", consumed_at: at, updated_at: at)
+    end
+    if access_request_id.present? && session_id.present? && ActiveRecord::Base.connection.data_source_exists?("pinned_session_policies")
+      pinned = PinnedSessionPolicy.find_by(session_id: session_id)
+      if pinned && !pinned.approval_spent?(access_request_id)
+        pinned.record_spent_approval!(access_request_id, metadata: {grant_id: grant_id, tool_name: tool_name})
+      end
+    end
+    self
   end
 
   def revoke!(at: Time.current)
@@ -53,6 +81,10 @@ class CapabilityGrant < ActiveRecord::Base
     return false unless raw_target.is_a?(Hash)
 
     target = raw_target.transform_keys(&:to_s)
+    if single_use?
+      return false unless matches_single_use_binding?(target)
+    end
+
     s = scope
     return false if s.empty?
 
@@ -84,9 +116,14 @@ class CapabilityGrant < ActiveRecord::Base
       "capability" => capability,
       "scope" => scope,
       "source" => source,
-      "status" => revoked? ? "revoked" : (expired?(at: at) ? "expired" : "active"),
+      "single_use" => single_use?,
+      "tool_name" => tool_name,
+      "arguments_sha256" => arguments_sha256,
+      "access_request_id" => access_request_id,
+      "status" => revoked? ? "revoked" : (consumed? ? "consumed" : (expired?(at: at) ? "expired" : "active")),
       "transferred_from_identity_id" => transferred_from_identity_id,
       "expires_at" => expires_at&.utc&.iso8601(6),
+      "consumed_at" => consumed_at&.utc&.iso8601(6),
       "revoked_at" => revoked_at&.utc&.iso8601(6),
       "created_at" => created_at&.utc&.iso8601(6)
     }
@@ -97,6 +134,26 @@ class CapabilityGrant < ActiveRecord::Base
   end
 
   private
+
+  def matches_single_use_binding?(target)
+    if tool_name.present?
+      req_tool = target["tool"].presence || target["tool_name"].presence
+      return false unless req_tool == tool_name
+    end
+
+    if arguments_sha256.present?
+      req_digest = if target["arguments_sha256"].is_a?(String) && !target["arguments_sha256"].empty?
+        target["arguments_sha256"]
+      elsif target.key?("arguments")
+        AccessRequest.compute_arguments_sha256(AccessRequest.canonical_arguments_json(target["arguments"]))
+      else
+        return false
+      end
+      return false unless ActiveSupport::SecurityUtils.secure_compare(req_digest, arguments_sha256)
+    end
+
+    true
+  end
 
   def match_git?(s, target)
     repos = s["repositories"]

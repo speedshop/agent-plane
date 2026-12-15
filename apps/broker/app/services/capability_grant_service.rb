@@ -63,11 +63,12 @@ class CapabilityGrantService
     new.revoke_session!(session_id: session_id, compartment: compartment, at: at)
   end
 
-  def issue!(identity_type:, identity_id:, capability:, scope:, session_id: nil, compartment: "default", source: "template", expires_at: nil, ttl_seconds: nil, template_sandbox_grants: nil, at: Time.current)
+  def issue!(identity_type:, identity_id:, capability:, scope:, session_id: nil, compartment: "default", source: "template", expires_at: nil, ttl_seconds: nil, template_sandbox_grants: nil, single_use: false, tool_name: nil, arguments_sha256: nil, access_request_id: nil, at: Time.current)
     type = identity_type.to_s
     cap = capability.to_s
     src = (source.presence || "template").to_s
     comp = compartment.presence || "default"
+    is_single_use = single_use == true
 
     validate_identity!(type, identity_id)
     raise InvalidRequest.new("unsupported capability", code: "invalid_request") unless CapabilityGrant::CAPABILITIES.include?(cap)
@@ -88,6 +89,10 @@ class CapabilityGrantService
       )
     end
 
+    if src == "approved_access_request" && !is_single_use && resolved_expiry.nil?
+      raise InvalidRequest.new("every non-single-use approved grant must have an expiry", code: "expiry_required")
+    end
+
     grant = CapabilityGrant.create!(
       grant_id: "grt_#{SecureRandom.hex(16)}",
       identity_type: type,
@@ -97,6 +102,10 @@ class CapabilityGrantService
       capability: cap,
       scope_json: JSON.generate(normalized_scope),
       source: src,
+      single_use: is_single_use,
+      tool_name: tool_name.presence,
+      arguments_sha256: arguments_sha256.presence,
+      access_request_id: access_request_id.presence,
       expires_at: resolved_expiry
     )
 
@@ -276,6 +285,23 @@ class CapabilityGrantService
         raise GrantDenied.new("parent session is closed", code: "grant_denied", reason: "session_closed")
       end
 
+      if matched.single_use?
+        begin
+          matched.consume_single_use!(at: at)
+        rescue CapabilityGrant::GrantAlreadyConsumed => e
+          audit_refusal!(
+            session_id: grant_session_id,
+            actor: identity_id,
+            capability: cap,
+            action: "authorize_grant",
+            error: "grant_already_consumed",
+            detail: e.message,
+            extra: {identity_type: type, identity_id: identity_id, grant_id: matched.grant_id, target: target, reason: "grant_already_consumed"}
+          )
+          raise GrantDenied.new(e.message, code: "grant_already_consumed", reason: "grant_already_consumed")
+        end
+      end
+
       AuditLog.record!(
         event_type: "decision",
         session_id: grant_session_id,
@@ -288,24 +314,27 @@ class CapabilityGrantService
           identity_type: type,
           identity_id: identity_id,
           source: matched.source,
+          single_use: matched.single_use?,
+          consumed: matched.consumed?,
           target: target
         }
       )
 
-      return {authorized: true, grant: matched}
+      return {authorized: true, grant: matched, consumed: matched.consumed?}
     end
 
     reason = classify_denial_reason(all_grants, target, at: at)
+    error_code = (reason == "grant_already_consumed") ? "grant_already_consumed" : "grant_denied"
     audit_refusal!(
       session_id: effective_session_id,
       actor: identity_id,
       capability: cap,
       action: "authorize_grant",
-      error: "grant_denied",
+      error: error_code,
       detail: "no active grant covers this request (#{reason})",
       extra: {identity_type: type, identity_id: identity_id, target: target, reason: reason}
     )
-    raise GrantDenied.new("no active grant covers this request (#{reason})", code: "grant_denied", reason: reason)
+    raise GrantDenied.new("no active grant covers this request (#{reason})", code: error_code, reason: reason)
   end
 
   def transfer!(identity_type:, from_identity_id:, to_identity_id:, session_id: nil, compartment: nil, at: Time.current)
@@ -335,6 +364,10 @@ class CapabilityGrantService
           capability: old_grant.capability,
           scope_json: old_grant.scope_json,
           source: old_grant.source,
+          single_use: old_grant.single_use?,
+          tool_name: old_grant.tool_name,
+          arguments_sha256: old_grant.arguments_sha256,
+          access_request_id: old_grant.access_request_id,
           expires_at: old_grant.expires_at,
           transferred_from_identity_id: from_identity_id
         )
@@ -640,6 +673,7 @@ class CapabilityGrantService
   def classify_denial_reason(all_grants, target, at:)
     matching_any = all_grants.select { |g| g.matches_request?(target) }
     return "scope_not_granted" if matching_any.empty?
+    return "grant_already_consumed" if matching_any.any?(&:consumed?)
     return "grant_revoked" if matching_any.any?(&:revoked?)
     return "grant_expired" if matching_any.any? { |g| g.expired?(at: at) }
 

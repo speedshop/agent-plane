@@ -1,7 +1,7 @@
 class McpController < ActionController::API
   MAX_BODY_BYTES = 32_768
   CREATE_KEYS = %w[session_id compartment toolkit connection_name upstream_url allowed_tools forbidden_tools ttl_seconds sandbox_grant metadata].freeze
-  AUTHORIZE_KEYS = %w[mcp_token toolkit server method tool_name tool session_id].freeze
+  AUTHORIZE_KEYS = %w[mcp_token toolkit server method tool_name tool session_id arguments arguments_sha256].freeze
 
   before_action :set_no_store
   before_action :authenticate_dispatcher, only: %i[create_token revoke_session]
@@ -258,10 +258,13 @@ class McpController < ActionController::API
   end
 
   def authorize_with_exchanged_token(payload)
-    %w[server toolkit tool tool_name method session_id mcp_token].each do |field|
+    %w[server toolkit tool tool_name method session_id mcp_token arguments_sha256].each do |field|
       if payload.key?(field) && !payload[field].nil? && !payload[field].is_a?(String)
         return refuse("invalid_request", 400)
       end
+    end
+    if payload.key?("arguments") && !payload["arguments"].nil? && !payload["arguments"].is_a?(Hash)
+      return refuse("invalid_request", 400)
     end
 
     result = McpGatewayAuthorizationService.authorize!(
@@ -271,6 +274,8 @@ class McpController < ActionController::API
       method: payload["method"],
       claimed_session_id: payload["session_id"],
       mcp_token_raw: payload["mcp_token"],
+      arguments: payload["arguments"],
+      arguments_sha256: payload["arguments_sha256"],
       settings: @settings
     )
     render json: result

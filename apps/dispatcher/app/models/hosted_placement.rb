@@ -177,6 +177,18 @@ class HostedPlacement < ActiveRecord::Base
       "cost_usd" => usage_hash["cost_usd"]
     )
     result["state"] = latest_state.state if latest_state
+    if ActiveRecord::Base.connection.data_source_exists?("session_access_requests")
+      pending_reqs = SessionAccessRequest.where(
+        owner: owner,
+        broker_id: broker_id,
+        session_id: session_id,
+        status: "pending"
+      ).order(:id).to_a
+      unless pending_reqs.empty?
+        result["pending_access_requests"] = pending_reqs.map(&:as_api_json)
+        result["approval_url"] = pending_reqs.last.approval_url
+      end
+    end
     result["workspace_seconds"] = workspace_seconds unless workspace_seconds.nil?
     result["forked_from_session_id"] = forked_from_session_id unless forked_from_session_id.nil?
     result["handed_off_from_harness"] = handed_off_from_harness unless handed_off_from_harness.nil?

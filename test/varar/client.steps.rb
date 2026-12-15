@@ -45,8 +45,15 @@ module ClientSteps
       sentences: [
         "A person decides access requests through the [access broker's configured approval provider](6_capabilities.md#access-requests), never inside a client's UI; a client may surface the approval URL to the operator."
       ],
-      status: :someday,
-      note: "Needs dedicated access broker operator approval UI outside clients."
+      status: :implemented,
+      files: [
+        "apps/broker/app/controllers/approvals_controller.rb",
+        "apps/broker/app/services/approval_providers/webauthn_provider.rb",
+        "apps/broker/app/services/approval_providers/external_webhook_provider.rb",
+        "apps/dispatcher/app/controllers/session_access_requests_controller.rb",
+        "apps/dispatcher/test/integration/access_request_state_sync_test.rb"
+      ],
+      note: "Broker's built-in /approvals/:request_id UI sets X-Frame-Options: DENY and CSP frame-ancestors 'none' so approvals can never be embedded in a client UI; Dispatcher refuses client/dispatcher decision attempts and only surfaces approval_url."
     ),
     Rule.new(
       id: "CLI-API-CLIENT",

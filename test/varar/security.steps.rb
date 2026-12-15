@@ -118,8 +118,14 @@ module SecuritySteps
       sentences: [
         "The ceiling does not reach a stand-in's traffic, which the access broker does not check: the operator's choice of credential is its only limit."
       ],
-      status: :someday,
-      note: "Needs access request workflow for requestable MCP tools and stand-in issuance."
+      status: :implemented,
+      files: [
+        "apps/broker/app/services/access_request_service.rb",
+        "apps/broker/app/controllers/access_requests_controller.rb",
+        "apps/broker/app/services/mcp_gateway_authorization_service.rb",
+        "apps/broker/test/integration/pluggable_approvals_and_access_requests_test.rb"
+      ],
+      note: "Requestable brokered tools require explicit per-request hardware-authenticated access requests while stand-in egress remains bounded by the operator's chosen upstream credential."
     ),
     Rule.new(
       id: "SEC-P11-HARDWARE-AUTHENTICATOR",
@@ -127,8 +133,15 @@ module SecuritySteps
       sentences: [
         "An operator approves an access request with an assertion from a hardware authenticator the tenant enrolls for them, which the access broker binds to that one request."
       ],
-      status: :someday,
-      note: "Needs WebAuthn/FIDO2 enrollment and approval flow in apps/broker."
+      status: :implemented,
+      files: [
+        "apps/broker/app/models/hardware_authenticator.rb",
+        "apps/broker/app/services/approval_providers/webauthn_provider.rb",
+        "apps/broker/app/services/approval_providers/external_webhook_provider.rb",
+        "apps/broker/app/controllers/authenticators_controller.rb",
+        "apps/broker/test/integration/pluggable_approvals_and_access_requests_test.rb"
+      ],
+      note: "HardwareAuthenticator stores enrolled ECDSA P-256 / Ed25519 keys with monotonic sign_count anti-replay; WebAuthn and external providers verify assertions bound to (request_id, arguments_sha256, challenge_nonce)."
     ),
     Rule.new(
       id: "SEC-P12-APPROVAL-EXACT-ARGS",
@@ -137,8 +150,14 @@ module SecuritySteps
         "The approval shows what the action does: the session, the project, the compartment, the capability and the exact action with its arguments.",
         "It never shows the agent's explanation as fact."
       ],
-      status: :someday,
-      note: "Needs broker operator approval UI."
+      status: :implemented,
+      files: [
+        "apps/broker/app/models/access_request.rb",
+        "apps/broker/app/controllers/approvals_controller.rb",
+        "apps/broker/app/controllers/access_requests_controller.rb",
+        "apps/broker/test/integration/pluggable_approvals_and_access_requests_test.rb"
+      ],
+      note: "Built-in /approvals/:request_id HTML UI displays broker-held session, project, compartment, capability, tool_name, canonical arguments_json, and arguments_sha256 while discarding and never rendering agent explanations."
     ),
     Rule.new(
       id: "SEC-P13-SINGLE-USE-APPROVAL",
@@ -147,8 +166,15 @@ module SecuritySteps
         "An approval grants that one action, or a short-lived grant within the session's compartment, and nothing else.",
         "It cannot be replayed for another request."
       ],
-      status: :someday,
-      note: "Needs atomic single-use grant consumption in apps/broker."
+      status: :implemented,
+      files: [
+        "apps/broker/app/models/capability_grant.rb",
+        "apps/broker/app/services/capability_grant_service.rb",
+        "apps/broker/app/services/access_request_service.rb",
+        "apps/broker/app/services/mcp_gateway_authorization_service.rb",
+        "apps/broker/test/integration/pluggable_approvals_and_access_requests_test.rb"
+      ],
+      note: "Single-use approvals bind (tool_name, arguments_sha256) and consume atomically via conditional SQL update (rejecting replays with 403 grant_already_consumed); short-lived approvals require an explicit TTL within the session's compartment."
     ),
     Rule.new(
       id: "SEC-P14-BROKER-ADMIN-AUTH",
@@ -180,8 +206,13 @@ module SecuritySteps
         "Repeated requests are rate-limited per session, so a session cannot wear an operator down.",
         "An unanswered request expires and counts as refused."
       ],
-      status: :someday,
-      note: "Needs per-session access request rate limiter and expiry job."
+      status: :implemented,
+      files: [
+        "apps/broker/app/services/access_request_service.rb",
+        "apps/broker/app/controllers/access_requests_controller.rb",
+        "apps/broker/test/integration/pluggable_approvals_and_access_requests_test.rb"
+      ],
+      note: "AccessRequestService enforces per-session lifetime request limits across all identities (429 access_request_rate_limited) and transitions undecided requests past expires_at to expired/refused (410 request_expired)."
     ),
     Rule.new(
       id: "SEC-P17-MODEL-GATEWAY-PATH",
