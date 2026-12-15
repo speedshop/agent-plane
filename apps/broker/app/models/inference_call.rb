@@ -19,12 +19,18 @@ class InferenceCall < ActiveRecord::Base
     "codex" => "responses",
     "agy" => "chat/completions"
   }.freeze
+  ALLOWED_ROUTES = {
+    "pi" => %w[chat/completions messages].freeze,
+    "claude" => %w[messages].freeze,
+    "codex" => %w[responses].freeze,
+    "agy" => %w[chat/completions].freeze
+  }.freeze
   PROOF = /\Av1\.(\d{1,12})\.([a-f0-9]{32})\.([a-f0-9]{64})\z/
 
   def self.active!(settings, harness_id, route, model_id, now)
     lease = HarnessLease.authorized(settings).find_by(harness_id: harness_id, status: "running")
-    unless lease && ROUTES[lease.harness] == route &&
-        lease.model_id == model_id && lease.request_limit.present?
+    unless lease && ALLOWED_ROUTES.fetch(lease.harness, []).include?(route) &&
+        (settings.catalog || lease.model_id == model_id) && lease.request_limit.present?
       raise Forbidden
     end
 

@@ -15,6 +15,8 @@ class HarnessContextAndMcpTest < PlacementsTest
   end
 
   teardown do
+    InferenceCall.delete_all
+    ModelRoute.delete_all
     FileUtils.remove_entry(@catalog_dir) if @catalog_dir && Dir.exist?(@catalog_dir)
   end
 
@@ -212,6 +214,125 @@ class HarnessContextAndMcpTest < PlacementsTest
 
     assert_includes log_io.string, "personal-gtd"
     assert_includes log_io.string, "gtd"
+  end
+
+  test "BUG-006 & BUG-022: Pi harness can use messages route for Anthropic models and switch models mid-session within policy" do
+    write_catalog_file("routes.yml", <<~YAML)
+      anthropic:
+        provider: anthropic
+        inference_provider: anthropic
+        auth_mode: api_key
+        priority: 10
+        base_url: https://api.anthropic.com
+        allowed_harnesses: [pi, claude]
+        inference_policies:
+          - unrestricted
+      openai:
+        provider: openai
+        inference_provider: openai
+        auth_mode: api_key
+        priority: 10
+        base_url: https://api.openai.com
+        allowed_harnesses: [pi]
+        inference_policies:
+          - unrestricted
+    YAML
+    write_catalog_file("models.yml", <<~YAML)
+      models:
+        - id: claude-haiku-5-5
+          route: anthropic
+          harnesses: [pi, claude]
+          thinking_levels: [low]
+        - id: gpt-6.1-terra
+          route: openai
+          harnesses: [pi]
+          thinking_levels: [low]
+    YAML
+    write_catalog_file("projects.yml", <<~YAML)
+      default_template: scratch
+      projects:
+        - name: scratch
+          compartment: personal
+          inference_policy: unrestricted
+          default_template: scratch
+          repositories: []
+    YAML
+    write_catalog_file("templates/scratch.yml", <<~YAML)
+      name: scratch
+      scope: project-pinned
+      project: scratch
+      compartment: personal
+      harnesses:
+        - pi
+        - claude
+      grants:
+        inference:
+          policy: unrestricted
+          models:
+            - claude-haiku-5-5
+            - gpt-6.1-terra
+          default:
+            model: gpt-6.1-terra
+            thinking: low
+    YAML
+
+    @env.merge!(
+      "BROKER_CATALOG_PATH" => @catalog_dir,
+      "BROKER_HOST_KEY_FILE" => @host_key_file,
+      "BROKER_GATEWAY_TOKEN" => SecureRandom.hex(32),
+      "BROKER_SESSION_REQUEST_LIMIT" => "100",
+      "BROKER_ROUTE_ANTHROPIC_API_KEY" => "test-anthropic-key-#{SecureRandom.hex(12)}"
+    )
+    configure
+
+    settings = BrokerSettings.current
+    lease = HarnessLease.create!(
+      session_id: SecureRandom.hex(16),
+      harness_id: SecureRandom.hex(16),
+      operation_id: SecureRandom.hex(16),
+      launch_digest: SecureRandom.hex(32),
+      runtime_id: settings.runtime_id,
+      provisioner_url: settings.provisioner_uri.to_s,
+      project: "scratch",
+      compartment: "personal",
+      repository: "scratch",
+      policy_revision: settings.catalog.resolved_revision,
+      template: "scratch",
+      harness: "pi",
+      interface: "rpc",
+      model_id: "gpt-6.1-terra",
+      status: "running",
+      request_limit: 100,
+      cpus: 1,
+      memory_mib: 1536,
+      expires_at: Time.now.to_i + 600
+    )
+
+    # Pi launched on gpt-6.1-terra switches mid-session to claude-haiku-5-5 over Anthropic /v1/messages
+    now = Time.now.to_i
+    nonce = SecureRandom.hex(16)
+    message = ["ap-model-request-v1", lease.harness_id, "messages", "claude-haiku-5-5", now.to_s, nonce].join("\n")
+    sig = OpenSSL::HMAC.hexdigest("SHA256", lease.token(settings, "model"), message)
+    result = InferenceCall.exchange!(settings, {
+      "harness_id" => lease.harness_id,
+      "route" => "messages",
+      "model" => "claude-haiku-5-5",
+      "proof" => "v1.#{now}.#{nonce}.#{sig}"
+    })
+    assert result[:ticket].present?
+
+    # Disallowed model not in template is still rejected
+    bad_nonce = SecureRandom.hex(16)
+    bad_msg = ["ap-model-request-v1", lease.harness_id, "messages", "disallowed-model", now.to_s, bad_nonce].join("\n")
+    bad_sig = OpenSSL::HMAC.hexdigest("SHA256", lease.token(settings, "model"), bad_msg)
+    assert_raises(InferenceCall::Forbidden) do
+      InferenceCall.exchange!(settings, {
+        "harness_id" => lease.harness_id,
+        "route" => "messages",
+        "model" => "disallowed-model",
+        "proof" => "v1.#{now}.#{bad_nonce}.#{bad_sig}"
+      })
+    end
   end
 
   private
