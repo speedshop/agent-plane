@@ -153,6 +153,82 @@ class SandboxMcpService
     ]
   end
 
+  def self.build_instructions(grant)
+    lines = ["Sandbox environment contract:"]
+
+    network_desc = format_network_policy(grant["network"])
+    lines << "Network policy: #{network_desc}."
+
+    granted_parts = []
+    granted_parts << "cpu=#{grant["max_cpus"]}" unless grant["max_cpus"].nil?
+    granted_parts << "memory_mib=#{grant["max_memory_mib"]}" unless grant["max_memory_mib"].nil?
+    granted_parts << "max_concurrent=#{grant["max_concurrent"]}" unless grant["max_concurrent"].nil?
+    features = Array(grant["allowed_features"]).map(&:to_s).reject(&:empty?)
+    granted_parts << "allowed_features=#{features.empty? ? "none" : features.join(", ")}"
+    lines << "Granted compute bounds: #{granted_parts.join(", ")}."
+
+    requestable = grant["requestable"].is_a?(Hash) && !grant["requestable"].empty? ? grant["requestable"] : nil
+    if requestable
+      lines << "Requestable compute bounds: #{format_requestable_bounds(requestable)}."
+    end
+
+    snapshot_status = grant["snapshot_status"].is_a?(String) && !grant["snapshot_status"].strip.empty? ? grant["snapshot_status"] : "base"
+    snapshot_desc = if snapshot_status == "warm"
+      "warm (pre-built project snapshot)"
+    else
+      "#{snapshot_status} (bare base image)"
+    end
+    lines << "Snapshot status: #{snapshot_desc}."
+
+    if requestable
+      lines << "To request higher compute bounds, features, or network access within requestable limits, pass them to create_sandbox (e.g. resources, features)."
+    end
+
+    if grant["can_propose_catalog_change"] == true
+      lines << "If you need capabilities or dependencies beyond the active grant, you can call propose_catalog_change to propose a catalog update."
+    end
+
+    lines.join("\n")
+  end
+
+  def self.format_network_policy(network)
+    return "none" if network.nil?
+    return network if network.is_a?(String) && !network.strip.empty?
+    return "none" unless network.is_a?(Hash)
+
+    mode = network["mode"].is_a?(String) && !network["mode"].strip.empty? ? network["mode"] : "none"
+    details = []
+    allow_hosts = Array(network["allow_hosts"]).map(&:to_s).reject(&:empty?)
+    allow_patterns = Array(network["allow_patterns"]).map(&:to_s).reject(&:empty?)
+    allow_private = Array(network["allow_private"]).map(&:to_s).reject(&:empty?)
+    deny_cidrs = Array(network["deny_cidrs"]).map(&:to_s).reject(&:empty?)
+
+    details << "allow_hosts=#{allow_hosts.join(", ")}" unless allow_hosts.empty?
+    details << "allow_patterns=#{allow_patterns.join(", ")}" unless allow_patterns.empty?
+    details << "allow_private=#{allow_private.join(", ")}" unless allow_private.empty?
+    details << "deny_cidrs=#{deny_cidrs.join(", ")}" unless deny_cidrs.empty?
+
+    details.empty? ? mode : "#{mode} (#{details.join("; ")})"
+  end
+
+  def self.format_requestable_bounds(requestable)
+    parts = []
+    cpu = requestable["cpu"] || requestable["cpus"] || requestable["max_cpus"]
+    parts << "cpu=#{cpu}" unless cpu.nil?
+    mem = requestable["memory_mib"] || requestable["max_memory_mib"]
+    parts << "memory_mib=#{mem}" unless mem.nil?
+    max_c = requestable["max_concurrent"]
+    parts << "max_concurrent=#{max_c}" unless max_c.nil?
+    if requestable.key?("network")
+      parts << "network=#{format_network_policy(requestable["network"])}"
+    end
+    feats = requestable["features"] || requestable["allowed_features"]
+    if feats.is_a?(Array) && !feats.empty?
+      parts << "features=#{feats.map(&:to_s).join(", ")}"
+    end
+    parts.join(", ")
+  end
+
   def self.workspaces_root
     data_dir = ENV["PROVISIONER_DATA_DIR"].presence || Rails.root.join("storage").to_s
     File.join(data_dir, "workspaces")

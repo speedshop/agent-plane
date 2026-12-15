@@ -466,7 +466,11 @@ printf '%s\n' "$new""#,
                 true
             };
             if changed {
-                self.hook(crate::scripts::DEFAULT_SETUP_PATH).await?;
+                self.hook(
+                    crate::scripts::DEFAULT_SETUP_PATH,
+                    lease.setup_script.as_deref(),
+                )
+                .await?;
             }
         }
         if let Some(git) = space
@@ -477,7 +481,11 @@ printf '%s\n' "$new""#,
             self.configure_git(git).await?;
         }
         self.start_services().await?;
-        self.hook(crate::scripts::DEFAULT_RESUME_PATH).await
+        self.hook(
+            crate::scripts::DEFAULT_RESUME_PATH,
+            lease.resume_script.as_deref(),
+        )
+        .await
     }
 
     async fn configure_git(&self, git: &crate::lease::GitConfig) -> Result<()> {
@@ -556,20 +564,20 @@ printf '%s\n' "$new""#,
         Ok(())
     }
 
-    async fn hook(&self, path: &str) -> Result<()> {
+    async fn hook(&self, path: &str, catalog_script: Option<&str>) -> Result<()> {
         let path = crate::scripts::validate_relative_script_path(path)?;
+        let (script, stdin) = match catalog_script {
+            Some(body) => (
+                crate::scripts::guest_hook_with_catalog_fallback(),
+                body.as_bytes().to_vec(),
+            ),
+            None => (
+                r#"if test -f "$1"; then "$1" </dev/null; fi; sync"#,
+                Vec::new(),
+            ),
+        };
         let result = self
-            .exec(
-                REPO,
-                &[
-                    "/bin/sh",
-                    "-ec",
-                    r#"if test -f "$1"; then "$1"; fi; sync"#,
-                    "sh",
-                    path,
-                ],
-                vec![],
-            )
+            .exec(REPO, &["/bin/sh", "-ec", script, "sh", path], stdin)
             .await?;
         ensure!(result.exit_code == 0, "{path} failed");
         Ok(())
@@ -967,24 +975,71 @@ pub async fn standalone(
                 }
             };
             let output = if let Some(command) = &lease.command {
-                let setup = if base.is_some() && base == commit {
-                    ""
+                let run_setup = !(base.is_some() && base == commit);
+                if lease.setup_script.is_some() || lease.resume_script.is_some() {
+                    if run_setup {
+                        guest
+                            .hook(
+                                crate::scripts::DEFAULT_SETUP_PATH,
+                                lease.setup_script.as_deref(),
+                            )
+                            .await?;
+                    }
+                    guest
+                        .hook(
+                            crate::scripts::DEFAULT_RESUME_PATH,
+                            lease.resume_script.as_deref(),
+                        )
+                        .await?;
+                    guest
+                        .exec(
+                            REPO,
+                            &[
+                                "/bin/sh",
+                                "-ec",
+                                r#"cat >/tmp/ap-command
+test "$(wc -c </tmp/ap-command)" = "$1"
+exec /bin/sh /tmp/ap-command </dev/null"#,
+                                "sh",
+                                &command.len().to_string(),
+                            ],
+                            command.as_bytes().to_vec(),
+                        )
+                        .await?
                 } else {
-                    crate::scripts::DEFAULT_SETUP_PATH
-                };
+                    let setup = if run_setup {
+                        crate::scripts::DEFAULT_SETUP_PATH
+                    } else {
+                        ""
+                    };
+                    guest
+                        .exec(
+                            REPO,
+                            &[
+                                "/bin/sh",
+                                "-ec",
+                                machine::START,
+                                "sh",
+                                "",
+                                &command.len().to_string(),
+                                setup,
+                            ],
+                            command.as_bytes().to_vec(),
+                        )
+                        .await?
+                }
+            } else if let Some(catalog_setup) = lease.setup_script.as_deref() {
                 guest
                     .exec(
                         REPO,
                         &[
                             "/bin/sh",
                             "-ec",
-                            machine::START,
+                            crate::snapshot::catalog_setup_command(),
                             "sh",
-                            "",
-                            &command.len().to_string(),
-                            setup,
+                            crate::scripts::DEFAULT_SETUP_PATH,
                         ],
-                        command.as_bytes().to_vec(),
+                        catalog_setup.as_bytes().to_vec(),
                     )
                     .await?
             } else {

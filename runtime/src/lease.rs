@@ -39,6 +39,10 @@ pub struct Lease {
     pub git_ref: Option<String>,
     #[serde(default)]
     pub network: Option<SandboxNetworkPolicy>,
+    #[serde(default)]
+    pub setup_script: Option<String>,
+    #[serde(default)]
+    pub resume_script: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -382,6 +386,12 @@ fn valid_scratch_git_url(url: &str) -> bool {
             .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
 }
 
+pub const MAX_SCRIPT_BYTES: usize = 65_536;
+
+fn valid_script_body(script: &str) -> bool {
+    !script.trim().is_empty() && script.len() <= MAX_SCRIPT_BYTES && !script.contains('\0')
+}
+
 fn valid_git_ref(git_ref: &str) -> bool {
     !git_ref.is_empty()
         && git_ref.len() <= 256
@@ -577,6 +587,14 @@ impl Lease {
                 .as_ref()
                 .is_none_or(SandboxNetworkPolicy::validate),
             "invalid network policy"
+        );
+        ensure!(
+            lease.setup_script.as_deref().is_none_or(valid_script_body),
+            "invalid setup script"
+        );
+        ensure!(
+            lease.resume_script.as_deref().is_none_or(valid_script_body),
+            "invalid resume script"
         );
         wait_for_issue(lease.iat).await?;
         Ok(lease)

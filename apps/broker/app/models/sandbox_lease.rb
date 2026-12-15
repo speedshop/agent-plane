@@ -1,5 +1,6 @@
 class SandboxLease < ActiveRecord::Base
   ACTIVE = %w[reserved starting running].freeze
+  MAX_SCRIPT_BYTES = 65_536
   scope :active_at, ->(now) { where("expires_at > ?", now) }
 
   def self.authorized(settings)
@@ -11,10 +12,12 @@ class SandboxLease < ActiveRecord::Base
     end
   end
 
-  def sign!(settings, now, command, network: nil)
+  def sign!(settings, now, command, network: nil, setup_script: nil, resume_script: nil)
     claims = {"aud" => runtime_id, "jti" => operation_id, "sub" => sandbox_id, "iat" => now, "exp" => expires_at,
       "repository" => repository, "cpus" => cpus, "memory_mib" => memory_mib}
     claims["network"] = SandboxNetworkPolicy.validate!(network) unless network.nil?
+    claims["setup_script"] = validate_script!(setup_script, "setup_script") unless setup_script.nil?
+    claims["resume_script"] = validate_script!(resume_script, "resume_script") unless resume_script.nil?
     if workspace_id
       token = settings.workspace_token(session_id, sandbox_id, bound_harness_id)
       workspace_claims = {"session_id" => session_id, "resume_from" => resume_from, "id" => workspace_id,
@@ -106,6 +109,16 @@ class SandboxLease < ActiveRecord::Base
   end
 
   private
+
+  def validate_script!(value, name)
+    unless value.is_a?(String) && value.valid_encoding? &&
+        (value.encoding == Encoding::UTF_8 || value.ascii_only?) &&
+        !value.strip.empty? && value.bytesize <= MAX_SCRIPT_BYTES && !value.include?("\0")
+      raise ArgumentError, "Invalid #{name}"
+    end
+
+    value.encode(Encoding::UTF_8)
+  end
 
   def issue_git_stand_in(settings, now)
     catalog = settings.catalog

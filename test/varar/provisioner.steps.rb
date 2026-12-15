@@ -104,8 +104,18 @@ module ProvisionerSteps
       sentences: [
         "Checked-in `.agents/setup` and `.agents/resume` in the repository are preferred; for external repositories an operator cannot commit to, `setup` and `resume` may be declared on the project in the template catalog (`projects.yml`) instead, using simple override (repo script when present, otherwise catalog script) with no hidden mutable setup state stored in the provisioner."
       ],
-      status: :todo,
-      note: "Needs repo-first simple override with projects.yml setup/resume fallback passed into snapshot builds and sandbox boot."
+      status: :implemented,
+      files: [
+        "apps/broker/app/services/template_catalog.rb",
+        "apps/broker/app/models/sandbox_lease.rb",
+        "apps/provisioner/app/services/sandbox_lease.rb",
+        "runtime/src/lease.rs",
+        "runtime/src/scripts.rs",
+        "runtime/src/snapshot.rs",
+        "runtime/src/workspace.rs",
+        "runtime/tests/setup_override_test.rs"
+      ],
+      note: "Repo .agents/setup and .agents/resume take precedence; projects.yml setup/resume fallbacks are signed into broker leases and executed in-guest without polluting /workspace/repo."
     ),
     Rule.new(
       id: "PROV-SANDBOX-MCP-INSTRUCTIONS",
@@ -114,8 +124,14 @@ module ProvisionerSteps
         "In its MCP `initialize` `instructions`, the sandbox capability advertises the session's active `network` policy, `granted` and `requestable` compute bounds, allowed features, snapshot status (warm project snapshot or bare base image), and how to unblock via `requestable` or (when granted) [`propose_catalog_change`](6_capabilities.md#catalog-change-proposals).",
         "Because sandbox-less sessions do not connect to the sandbox capability, they pay zero prompt overhead."
       ],
-      status: :todo,
-      note: "Needs MCP initialize instructions on provisioner /mcp/sandbox advertising active network policy, bounds, snapshot status, and unblock paths."
+      status: :implemented,
+      files: [
+        "apps/broker/app/controllers/mcp_controller.rb",
+        "apps/provisioner/app/controllers/sandbox_mcp_controller.rb",
+        "apps/provisioner/app/services/sandbox_mcp_service.rb",
+        "apps/provisioner/test/integration/sandbox_instructions_and_setup_test.rb"
+      ],
+      note: "Provisioner /mcp/sandbox initialize returns instructions advertising active network policy, granted/requestable bounds, features, snapshot status, and conditional unblock guidance."
     ),
     Rule.new(
       id: "PROV-SNAPSHOT-BUILD",
