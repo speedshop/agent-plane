@@ -188,6 +188,7 @@ enum Status {
     Running,
     Stopping,
     Suspended,
+    Archived,
     Exited,
     Expired,
 }
@@ -199,6 +200,7 @@ impl Status {
             Self::Running => "running",
             Self::Stopping => "stopping",
             Self::Suspended => "suspended",
+            Self::Archived => "archived",
             Self::Exited => "exited",
             Self::Expired => "expired",
         }
@@ -251,6 +253,19 @@ pub enum SessionCommand<'a> {
         defer: bool,
     },
     List,
+    Inspect {
+        id: &'a str,
+        json: bool,
+    },
+    Transcript {
+        id: &'a str,
+        json: bool,
+    },
+    End {
+        id: &'a str,
+        reason: Option<&'a str>,
+        json: bool,
+    },
     PickResume,
     Resume(&'a str, Option<&'a str>),
     ResumeRpcTail(&'a str),
@@ -263,6 +278,45 @@ impl<'a> SessionCommand<'a> {
     pub fn parse(args: &'a [String]) -> Option<Self> {
         match args {
             [verb] if verb == "sessions" => Some(Self::List),
+            [verb, id] if matches!(verb.as_str(), "inspect" | "session") && valid_id(id) => {
+                Some(Self::Inspect { id, json: false })
+            }
+            [verb, id, flag]
+                if matches!(verb.as_str(), "inspect" | "session")
+                    && valid_id(id)
+                    && flag == "--json" =>
+            {
+                Some(Self::Inspect { id, json: true })
+            }
+            [verb, sub, id] if verb == "sessions" && sub == "inspect" && valid_id(id) => {
+                Some(Self::Inspect { id, json: false })
+            }
+            [verb, sub, id, flag]
+                if verb == "sessions" && sub == "inspect" && valid_id(id) && flag == "--json" =>
+            {
+                Some(Self::Inspect { id, json: true })
+            }
+            [verb, id] if verb == "transcript" && valid_id(id) => {
+                Some(Self::Transcript { id, json: false })
+            }
+            [verb, id, flag] if verb == "transcript" && valid_id(id) && flag == "--json" => {
+                Some(Self::Transcript { id, json: true })
+            }
+            [verb, sub, id] if verb == "sessions" && sub == "transcript" && valid_id(id) => {
+                Some(Self::Transcript { id, json: false })
+            }
+            [verb, sub, id, flag]
+                if verb == "sessions"
+                    && sub == "transcript"
+                    && valid_id(id)
+                    && flag == "--json" =>
+            {
+                Some(Self::Transcript { id, json: true })
+            }
+            [verb, id, rest @ ..] if verb == "end" && valid_id(id) => parse_end_flags(id, rest),
+            [verb, sub, id, rest @ ..] if verb == "sessions" && sub == "end" && valid_id(id) => {
+                parse_end_flags(id, rest)
+            }
             [verb] if verb == "resume" => Some(Self::PickResume),
             [verb, id] if verb == "resume" && valid_id(id) => Some(Self::Resume(id, None)),
             [verb, id, flag, interface]
@@ -313,6 +367,26 @@ impl<'a> SessionCommand<'a> {
             _ => None,
         }
     }
+}
+
+fn parse_end_flags<'a>(id: &'a str, rest: &'a [String]) -> Option<SessionCommand<'a>> {
+    let mut options = rest.iter();
+    let mut reason = None;
+    let mut json = false;
+    while let Some(flag) = options.next() {
+        match flag.as_str() {
+            "--json" if !json => json = true,
+            "--reason" if reason.is_none() => {
+                let value = options.next()?.as_str();
+                if value.trim().is_empty() {
+                    return None;
+                }
+                reason = Some(value);
+            }
+            _ => return None,
+        }
+    }
+    Some(SessionCommand::End { id, reason, json })
 }
 
 #[derive(Deserialize, Serialize)]
@@ -650,6 +724,137 @@ fn list(dispatcher: &Dispatcher) -> Result<()> {
         )?;
         Ok(())
     })
+}
+
+fn inspect_session(dispatcher: &Dispatcher, id: &str, as_json: bool) -> Result<()> {
+    let raw: serde_json::Value =
+        read_response(dispatcher.get(&format!("{SESSIONS}/{id}"), REQUEST_LIMIT))
+            .map_err(|error| error.for_operation("session inspect"))?;
+    ensure!(
+        raw.get("session_id").and_then(serde_json::Value::as_str) == Some(id),
+        "Dispatcher returned a mismatched session ID"
+    );
+    let mut stdout = io::stdout().lock();
+    if as_json {
+        writeln!(stdout, "{}", serde_json::to_string_pretty(&raw)?)?;
+        return Ok(());
+    }
+    let field = |key: &str| {
+        raw.get(key)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("-")
+    };
+    writeln!(stdout, "Session: {}", field("session_id"))?;
+    writeln!(stdout, "Harness ID: {}", field("harness_id"))?;
+    writeln!(stdout, "Status: {}", field("status"))?;
+    writeln!(stdout, "Harness: {}", field("harness"))?;
+    writeln!(stdout, "Interface: {}", field("interface"))?;
+    writeln!(stdout, "Model: {}", field("model_id"))?;
+    writeln!(stdout, "Sandbox: {}", field("sandbox_id"))?;
+    if let Some(project) = raw.get("project").and_then(serde_json::Value::as_str) {
+        writeln!(stdout, "Project: {project}")?;
+    }
+    if let Some(state) = raw.get("state").and_then(serde_json::Value::as_str) {
+        writeln!(stdout, "State: {state}")?;
+    }
+    Ok(())
+}
+
+fn read_transcript(dispatcher: &Dispatcher, id: &str, as_json: bool) -> Result<()> {
+    #[derive(Deserialize)]
+    struct TranscriptPage {
+        session_id: String,
+        entries: Vec<serde_json::Value>,
+        #[serde(default)]
+        next_after: Option<u64>,
+    }
+
+    let mut all_entries = Vec::new();
+    let mut after: Option<u64> = None;
+    loop {
+        let path = match after {
+            Some(cursor) => format!("{SESSIONS}/{id}/transcript?after={cursor}"),
+            None => format!("{SESSIONS}/{id}/transcript"),
+        };
+        let page: TranscriptPage = read_response(dispatcher.get(&path, REQUEST_LIMIT))
+            .map_err(|error| error.for_operation("transcript read"))?;
+        ensure!(
+            page.session_id == id,
+            "Dispatcher returned a mismatched transcript session ID"
+        );
+        if let (Some(prev), Some(next)) = (after, page.next_after) {
+            ensure!(next > prev, "invalid transcript cursor");
+        }
+        all_entries.extend(page.entries);
+        match page.next_after {
+            Some(next) => after = Some(next),
+            None => break,
+        }
+    }
+
+    let mut stdout = io::stdout().lock();
+    if as_json {
+        let output = json!({
+            "session_id": id,
+            "entries": all_entries,
+        });
+        writeln!(stdout, "{}", serde_json::to_string_pretty(&output)?)?;
+        return Ok(());
+    }
+    if all_entries.is_empty() {
+        writeln!(stdout, "No transcript entries for session {id}.")?;
+        return Ok(());
+    }
+    for entry in &all_entries {
+        let seq = entry
+            .get("sequence")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        if let (Some(role), Some(content)) = (
+            entry.get("role").and_then(serde_json::Value::as_str),
+            entry.get("content").and_then(serde_json::Value::as_str),
+        ) {
+            let line = format!("[#{seq}] {role}: {content}\n");
+            super::write_output(&mut stdout, &line)?;
+        } else {
+            let kind = entry
+                .get("kind")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("entry");
+            let body = match entry.get("payload") {
+                Some(serde_json::Value::String(s)) => s.clone(),
+                Some(val) => serde_json::to_string(val)?,
+                None => String::new(),
+            };
+            let line = format!("[#{seq}] {kind}: {body}\n");
+            super::write_output(&mut stdout, &line)?;
+        }
+    }
+    Ok(())
+}
+
+fn end_session(
+    dispatcher: &Dispatcher,
+    id: &str,
+    reason: Option<&str>,
+    as_json: bool,
+) -> Result<()> {
+    let body = json!({
+        "ended_by": "client",
+        "reason": reason.unwrap_or("session_ended"),
+    });
+    let receipt: serde_json::Value = read_response(dispatcher.post(
+        &format!("{SESSIONS}/{id}/end"),
+        body.to_string(),
+    ))
+    .map_err(|error| error.for_operation("session end"))?;
+    let mut stdout = io::stdout().lock();
+    if as_json {
+        writeln!(stdout, "{}", serde_json::to_string_pretty(&receipt)?)?;
+    } else {
+        writeln!(stdout, "Session {id} ended.")?;
+    }
+    Ok(())
 }
 
 fn pick_resume(dispatcher: &Dispatcher) -> Result<Option<HostedSession>> {
@@ -1074,6 +1279,18 @@ pub fn session(home: &Path, uid: u32, command: SessionCommand<'_>) -> Result<Exi
     let (id, selection, expected) = match command {
         SessionCommand::List => {
             list(&Dispatcher::open(&home, &config)?)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        SessionCommand::Inspect { id, json } => {
+            inspect_session(&Dispatcher::open(&home, &config)?, id, json)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        SessionCommand::Transcript { id, json } => {
+            read_transcript(&Dispatcher::open(&home, &config)?, id, json)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        SessionCommand::End { id, reason, json } => {
+            end_session(&Dispatcher::open(&home, &config)?, id, reason, json)?;
             return Ok(ExitCode::SUCCESS);
         }
         SessionCommand::Discard(id) => {

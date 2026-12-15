@@ -113,7 +113,12 @@ class HostedLaunch
     begin
       placement.record_result!(broker.launch_harness(launch_token))
     rescue BrokerClient::Unconfirmed, BrokerClient::RequestRejected, HostedPlacement::Conflict => error
-      if placement.sandbox_id.present?
+      has_open_sandboxes = placement.sandbox_id.present? || SandboxOperation.where(
+        broker_id: placement.broker_id,
+        session_id: placement.session_id,
+        identity_state: "open"
+      ).exists?
+      if has_open_sandboxes
         SessionLifecycleService.rollback_startup!(
           placement: placement,
           broker: broker,

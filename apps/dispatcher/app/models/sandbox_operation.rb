@@ -10,6 +10,7 @@ class SandboxOperation < ActiveRecord::Base
 
   scope :confirmed, -> { where.not(sandbox_id: nil) }
   scope :workspaces, -> { where.not(session_id: nil) }
+  scope :open_identities, -> { where(identity_state: "open") }
 
   def self.record_demand!(result, bindings)
     identity = {broker_id: bindings.fetch("broker_id"), operation_id: result.fetch("operation_id")}
@@ -76,6 +77,32 @@ class SandboxOperation < ActiveRecord::Base
       "started_by_client" => started_by_client
     }
     workspace? ? result.merge("session_id" => session_id, "resume_from" => resume_from) : result
+  end
+
+  def sandbox_grants
+    return [] if sandbox_grants_json.blank?
+
+    parsed = JSON.parse(sandbox_grants_json)
+    parsed.is_a?(Array) ? parsed : []
+  rescue JSON::ParserError
+    []
+  end
+
+  def identity_open?
+    identity_state == "open"
+  end
+
+  def identity_closed?
+    identity_state == "closed" || identity_closed_at.present?
+  end
+
+  def identity_metadata
+    sandbox_metadata.merge(
+      "role" => role.presence || (workspace? ? "primary" : "standalone"),
+      "identity_state" => identity_state.presence || (identity_closed_at.present? ? "closed" : "open"),
+      "identity_closed_at" => identity_closed_at&.utc&.iso8601(6),
+      "sandbox_grants" => sandbox_grants
+    )
   end
 
   def snapshot

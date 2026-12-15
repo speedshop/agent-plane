@@ -33,8 +33,18 @@ module DispatcherSteps
         "The session API: start, list, inspect, submit and cancel structured invocations, stream transcript events over SSE or WebSocket, read the transcript, get an attach handle, suspend, archive, end.",
         "A client may also start, list, inspect, and cancel standalone sandboxes in a project without starting a session or harness, and ask for a new [snapshot](3_provisioner.md#snapshots) of a project."
       ],
-      status: :someday,
-      note: "Start/list/inspect/end/attach and standalone sandboxes exist; needs structured invocations, SSE/WS streaming, transcripts, suspend/archive, and snapshot trigger."
+      status: :implemented,
+      files: [
+        "apps/dispatcher/config/routes.rb",
+        "apps/dispatcher/app/controllers/sessions_controller.rb",
+        "apps/dispatcher/app/controllers/session_invocations_controller.rb",
+        "apps/dispatcher/app/controllers/session_events_controller.rb",
+        "apps/dispatcher/app/controllers/session_transcripts_controller.rb",
+        "apps/dispatcher/app/controllers/sandboxes_controller.rb",
+        "apps/dispatcher/app/controllers/project_snapshots_controller.rb",
+        "apps/dispatcher/test/integration/session_api_and_identity_lifecycle_test.rb"
+      ],
+      note: "Complete session API (start, list, inspect, structured invocations & cancel, SSE event stream, encrypted transcript read, attach handle, suspend, archive, end), standalone sandbox API, and project snapshot trigger endpoints (/v1/projects/:id/snapshots and /v1/snapshots)."
     ),
     Rule.new(
       id: "DISP-PROJECT-MODEL",
@@ -121,8 +131,17 @@ module DispatcherSteps
         "It closes each sandbox's identity when that sandbox suspends, ends, or fails to start, and closes the session's identity and all of its sandboxes' identities when the session suspends, ends, or fails to launch.",
         "When a harness or sandbox wakes or is replaced, it opens a new identity only after the access broker confirms the old one is closed."
       ],
-      status: :someday,
-      note: "Launch forwarding to broker exists; needs full suspend/wake/replace closure confirmation and multi-sandbox identity lifecycle."
+      status: :implemented,
+      files: [
+        "apps/dispatcher/app/services/hosted_launch.rb",
+        "apps/dispatcher/app/services/session_lifecycle_service.rb",
+        "apps/dispatcher/app/controllers/sessions_controller.rb",
+        "apps/dispatcher/app/controllers/session_sandboxes_controller.rb",
+        "apps/dispatcher/app/controllers/sandboxes_controller.rb",
+        "apps/dispatcher/app/models/sandbox_operation.rb",
+        "apps/dispatcher/test/integration/session_api_and_identity_lifecycle_test.rb"
+      ],
+      note: "Dispatcher forwards verified launches to Broker, tracks separate identities and narrower template grants for additional/standalone sandboxes, closes individual sandbox identities on suspend/end/start-failure and session + all sandbox identities on session suspend/end/launch-failure, and refuses to open wake/replacement identities until Broker confirms old identity closure."
     ),
     Rule.new(
       id: "DISP-INTERCOM-SCOPING",

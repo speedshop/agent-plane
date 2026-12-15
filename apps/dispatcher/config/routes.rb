@@ -30,10 +30,17 @@ Rails.application.routes.draw do
       post "harness/suspend", on: :member, action: :harness_suspend
       post "clients/attach", on: :member, action: :attach_client
       post "clients/detach", on: :member, action: :detach_client
+      post :state_hooks, on: :member, to: "session_state_hooks#create"
       resource :transcript, only: %i[show create], controller: "session_transcripts"
       resource :state, only: %i[show create], controller: "session_states"
       resource :usage, only: %i[show create], controller: "session_usages"
       resources :attachments, only: :create, controller: "session_attachments"
+      resources :sandboxes, controller: "session_sandboxes", only: %i[index create], param: :sandbox_id,
+        constraints: {session_id: /[0-9a-f]{32}/, sandbox_id: /[0-9a-f]{32}/} do
+        post :suspend, on: :member
+        post :end, on: :member, action: :end_sandbox
+        post :wake, on: :member
+      end
       resources :invocations, controller: "session_invocations", only: %i[index create], param: :invocation_id,
         constraints: {session_id: /[0-9a-f]{32}/, invocation_id: /[0-9a-f]{32}/} do
         post :cancel, on: :member
@@ -42,9 +49,11 @@ Rails.application.routes.draw do
         constraints: {session_id: /[0-9a-f]{32}/}
     end
 
-    resources :projects, only: :index do
+    resources :projects, only: :index, constraints: {id: /[A-Za-z0-9][A-Za-z0-9._-]{0,63}/} do
       post :resolve, on: :collection
+      post :snapshots, on: :member, to: "project_snapshots#create"
     end
+    post "snapshots", to: "project_snapshots#create"
 
     get "models", to: "models#index"
     post "models/validate", to: "models#validate"

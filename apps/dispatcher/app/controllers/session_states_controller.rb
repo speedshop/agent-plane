@@ -7,7 +7,8 @@ class SessionStatesController < OperatorController
   ALLOWED_KEYS = %w[state invocation_id reason].freeze
 
   def create
-    return render_error("unknown_session", 404) unless session_exists?
+    placement = confirmed_placements.where(session_id: session_id).order(:id).last
+    return render_error("unknown_session", 404) unless placement
     return render_error("invalid_request", 400) unless request.media_type == "application/json" && request.query_string.empty?
 
     body = parse_body
@@ -16,15 +17,13 @@ class SessionStatesController < OperatorController
     state = body["state"]
     return render_error("invalid_state", 422) unless SessionState::ALLOWED_STATES.include?(state)
 
-    record = SessionState.record!(
-      owner: @owner,
-      broker_id: configuration.broker_id,
-      session_id: session_id,
+    result = StateHookService.ingest!(
+      placement: placement,
       state: state,
       invocation_id: body["invocation_id"],
       reason: body["reason"]
     )
-    render json: {session_id: session_id, current: record.as_api_json}, status: :created
+    render json: {session_id: session_id, current: result.fetch("state").as_api_json}, status: :created
   end
 
   def show

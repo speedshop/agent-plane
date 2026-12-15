@@ -30,13 +30,20 @@ class SandboxesController < OperatorController
           compute_surface: configuration.compute_surface,
           started_by_type: launch.session_id ? "session" : "operator",
           started_by_id: launch.session_id || @owner,
-          started_by_client: request_client_name
+          started_by_client: request_client_name,
+          role: launch.session_id ? "primary" : "standalone",
+          identity_state: "open"
         ))
       end
     end
     return render_error("operation_conflict", 409) unless operation.launch_digest == launch.digest
 
-    result = broker.launch(@launch_token, workspace: operation.workspace?)
+    begin
+      result = broker.launch(@launch_token, workspace: operation.workspace?)
+    rescue BrokerClient::Unconfirmed, BrokerClient::RequestRejected
+      operation.update_columns(identity_state: "closed", identity_closed_at: Time.current, updated_at: Time.current) if operation.persisted?
+      raise
+    end
     render json: operation.record_result!(result).slice("sandbox_id", "status")
   end
 
@@ -70,6 +77,7 @@ class SandboxesController < OperatorController
     result = broker.cancel(operation.sandbox_id, @launch_token)
     snapshot = operation.record_result!(result)
     raise BrokerClient::Unconfirmed unless BrokerClient::CANCEL_STATUSES.include?(snapshot["status"])
+    operation.update_columns(identity_state: "closed", identity_closed_at: Time.current, updated_at: Time.current)
 
     render json: snapshot.slice("sandbox_id", "status")
   end
@@ -100,6 +108,7 @@ class SandboxesController < OperatorController
     result = broker.lifecycle(action, operation.sandbox_id, @launch_token)
     snapshot = operation.record_result!(result)
     raise BrokerClient::Unconfirmed unless BrokerClient::LIFECYCLE_STATUSES.fetch(action).include?(snapshot["status"])
+    operation.update_columns(identity_state: "closed", identity_closed_at: Time.current, updated_at: Time.current)
 
     render json: snapshot.slice("sandbox_id", "status")
   end

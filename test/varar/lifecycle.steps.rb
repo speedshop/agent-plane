@@ -87,9 +87,17 @@ module LifecycleSteps
       sentences: [
         "The state hook reports each invocation's state, and the dispatcher updates subscribed clients (and sends notifications where configured)."
       ],
-      status: :someday,
+      status: :implemented,
       tags: [:every_harness],
-      note: "Needs state hook ingestion in Dispatcher, client subscriptions, and notification dispatch."
+      files: [
+        "apps/dispatcher/app/controllers/session_state_hooks_controller.rb",
+        "apps/dispatcher/app/controllers/session_states_controller.rb",
+        "apps/dispatcher/app/services/state_hook_service.rb",
+        "apps/dispatcher/app/services/notification_dispatcher.rb",
+        "apps/dispatcher/app/controllers/session_events_controller.rb",
+        "apps/dispatcher/test/integration/session_api_and_identity_lifecycle_test.rb"
+      ],
+      note: "POST /v1/sessions/:id/state_hooks (and /state) persist invocation state via StateHookService, emit state_change SessionEvents for subscribed SSE clients, and dispatch non-blocking HTTP/ntfy notifications via NotificationDispatcher when DISPATCHER_NOTIFY_URL is configured."
     ),
     Rule.new(
       id: "LIFECYCLE-ENCRYPTED-TRANSCRIPT-SAVE",

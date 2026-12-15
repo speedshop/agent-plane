@@ -81,8 +81,15 @@ module ClientSteps
       sentences: [
         "Every kind of client can start, list, inspect and end sessions, and read transcripts."
       ],
-      status: :someday,
-      note: "Start/list/inspect/end exist for terminal CLI; needs transcript API and multi-client support."
+      status: :implemented,
+      files: [
+        "ap/src/client/session.rs",
+        "ap/src/main.rs",
+        "ap/tests/session_ops.rs",
+        "apps/dispatcher/app/controllers/sessions_controller.rb",
+        "apps/dispatcher/app/controllers/session_transcripts_controller.rb"
+      ],
+      note: "Terminal CLI (ap new/sessions/inspect/transcript/end) and GUI clients can start, list, inspect, end sessions, and read paginated decrypted transcripts through the Dispatcher session API."
     ),
     Rule.new(
       id: "CLI-TERMINAL-PANE-ATTACH",

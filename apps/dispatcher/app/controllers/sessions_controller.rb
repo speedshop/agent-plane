@@ -73,7 +73,14 @@ class SessionsController < OperatorController
 
   def suspend
     HostedLaunch.verify_suspend!(@launch_token, configuration, @placement)
-    render json: @placement.record_result!(broker.suspend_harness(@placement.harness_id, @launch_token))
+    result = @placement.record_result!(broker.suspend_harness(@placement.harness_id, @launch_token))
+    SessionLifecycleService.close_all_session_sandboxes!(
+      placement: @placement,
+      broker: broker,
+      reason: "session_suspended",
+      require_broker_confirmation: false
+    )
+    render json: result
   end
 
   def archive
@@ -284,7 +291,16 @@ class SessionsController < OperatorController
   def sandbox_wake
     return render_error("invalid_request", 400) unless request.query_string.empty?
 
-    placement = SessionLifecycleService.wake_sandbox!(placement: @placement, reason: "tool_call")
+    body = parse_control_body(SANDBOX_SUSPEND_BODY_KEYS, allow_empty: true)
+    return render_error("invalid_request", 400) unless body
+
+    require_confirmation = body.key?("confirm_broker_closure") ? (body["confirm_broker_closure"] == true) : false
+    placement = SessionLifecycleService.wake_sandbox!(
+      placement: @placement,
+      reason: body["reason"].presence || "tool_call",
+      broker: broker,
+      require_broker_confirmation: require_confirmation
+    )
     render json: placement.metadata
   end
 
@@ -321,16 +337,29 @@ class SessionsController < OperatorController
   def attach_client
     return render_error("invalid_request", 400) unless request.query_string.empty?
 
+    body = parse_control_body(HARNESS_SUSPEND_BODY_KEYS, allow_empty: true)
+    return render_error("invalid_request", 400) unless body
+
+    require_confirmation = body.key?("confirm_broker_closure") ? (body["confirm_broker_closure"] == true) : false
     result = SessionLifecycleService.wake_harness!(
       placement: @placement,
       trigger: "attach",
-      attach: true
+      attach: true,
+      broker: broker,
+      require_broker_confirmation: require_confirmation
     )
 
-    render json: result.fetch("placement").metadata.merge(
+    placed = result.fetch("placement")
+    render json: placed.metadata.merge(
       "harness_woken" => result.fetch("woken"),
       "resumed_from" => result.fetch("resumed_from"),
-      "transcript_entries" => result.fetch("transcript_entries")
+      "transcript_entries" => result.fetch("transcript_entries"),
+      "attach_handle" => {
+        "session_id" => placed.session_id,
+        "harness_id" => placed.harness_id,
+        "pane_path" => "/v1/sessions/#{placed.session_id}/pane",
+        "interface" => placed.interface
+      }
     )
   end
 
