@@ -214,9 +214,15 @@ module ClientSteps
       sentences: [
         "**In-place cross-harness handoff:** Handing off a session from one harness to another stops the previous harness, closes its session identity (refused within one minute), validates `allowed_harnesses` and the project's inference policy for the target harness, opens a fresh session identity on the same session, and attaches the new harness (seeded with handoff context) to the same session's existing sandbox endpoint—preserving uncommitted workspace state without ever mounting a sandbox disk across sessions."
       ],
-      status: :someday,
+      status: :implemented,
+      files: [
+        "apps/dispatcher/app/controllers/sessions_controller.rb",
+        "apps/dispatcher/app/models/hosted_placement.rb",
+        "apps/dispatcher/app/models/session_transcript.rb",
+        "apps/dispatcher/test/integration/handoff_fork_and_transcripts_test.rb"
+      ],
       tags: [:every_harness],
-      note: "Needs in-place harness handoff preserving the same session's sandbox endpoint."
+      note: "POST /v1/sessions/:id/handoff validates allowed_harnesses/policy, rotates harness_id, records handoff context, and preserves session_id and sandbox_endpoint_id."
     ),
     Rule.new(
       id: "CLI-GUI-CONTEXT-FORKING",
@@ -224,8 +230,14 @@ module ClientSteps
       sentences: [
         "**Context forking:** Forking a session starts a new session in the same compartment seeded with the forked context, with an isolated sandbox and transcript and zero inherited grants or temporary approvals."
       ],
-      status: :someday,
-      note: "Needs session forking into a new isolated session with zero inherited grants."
+      status: :implemented,
+      files: [
+        "apps/dispatcher/app/controllers/sessions_controller.rb",
+        "apps/dispatcher/app/models/hosted_placement.rb",
+        "apps/dispatcher/app/models/session_transcript.rb",
+        "apps/dispatcher/test/integration/handoff_fork_and_transcripts_test.rb"
+      ],
+      note: "POST /v1/sessions/:id/fork creates an isolated session with fresh session_id/harness_id, nil sandbox_endpoint_id, zero inherited grants, and re-encrypted seeded transcript."
     ),
     Rule.new(
       id: "CLI-GUI-UPFRONT-MODEL-VALIDATION",

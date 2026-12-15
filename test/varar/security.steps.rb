@@ -191,8 +191,14 @@ module SecuritySteps
       sentences: [
         "Storage that holds confidential information is encrypted at rest, and transcripts are copied only to such storage."
       ],
-      status: :someday,
-      note: "Transcripts currently live on local harness host disk; needs durable encrypted off-host storage."
+      status: :implemented,
+      files: [
+        "apps/dispatcher/app/services/transcript_cipher.rb",
+        "apps/dispatcher/app/models/session_transcript.rb",
+        "apps/dispatcher/app/controllers/session_transcripts_controller.rb",
+        "apps/dispatcher/test/integration/handoff_fork_and_transcripts_test.rb"
+      ],
+      note: "Dispatcher persists durable session transcripts encrypted at rest with AES-256-GCM (TranscriptCipher) outside harness hosts."
     ),
     Rule.new(
       id: "SEC-P20-INTERCOM-COMPARTMENT",

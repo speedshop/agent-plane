@@ -36,9 +36,13 @@ class SessionTranscriptsController < OperatorController
     end
 
     scope = scoped_entries
-    return render_error("unknown_session", 404) unless session_readable?(session_id, has_records: scope.exists?)
+    durable_scope = scoped_durable_entries
+    has_entries = scope.exists?
+    has_durable = durable_scope.exists?
+    return render_error("unknown_session", 404) unless session_readable?(session_id, has_records: has_entries || has_durable)
 
-    query = after ? scope.where("sequence > ?", after.to_i) : scope
+    active_scope = has_entries ? scope : durable_scope
+    query = after ? active_scope.where("sequence > ?", after.to_i) : active_scope
     entries = query.order(:sequence).limit(PAGE_SIZE + 1).to_a
     if entries.size > PAGE_SIZE
       entries.pop
@@ -64,6 +68,10 @@ class SessionTranscriptsController < OperatorController
 
   def scoped_entries
     TranscriptEntry.where(owner: @owner, broker_id: configuration.broker_id, session_id: session_id)
+  end
+
+  def scoped_durable_entries
+    SessionTranscript.where(owner: @owner, broker_id: configuration.broker_id, session_id: session_id)
   end
 
   def bindings

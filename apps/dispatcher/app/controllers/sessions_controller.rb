@@ -1,9 +1,12 @@
 class SessionsController < OperatorController
   PAGE_SIZE = 100
   INDEX_QUERY_KEYS = %w[after compartment project].freeze
+  HANDOFF_BODY_KEYS = %w[target_harness model thinking_level].freeze
+  FORK_BODY_KEYS = %w[harness model thinking_level].freeze
+  MAX_CONTROL_BODY_BYTES = 16_384
 
   before_action :load_launch_token, only: %i[create suspend]
-  before_action :load_placement, only: %i[show suspend pane]
+  before_action :load_placement, only: %i[show suspend pane handoff fork]
 
   rescue_from BrokerClient::Unconfirmed do
     Rails.logger.warn("Broker did not confirm hosted session request")
@@ -76,7 +79,184 @@ class SessionsController < OperatorController
     render json: {sessions: scope.find(page.map(&:last)).map(&:metadata), next_after: next_after}
   end
 
+  def handoff
+    return render_error("invalid_request", 400) unless request.media_type == "application/json" && request.query_string.empty?
+
+    body = parse_control_body(HANDOFF_BODY_KEYS)
+    return render_error("invalid_request", 400) unless body
+
+    target_harness = body["target_harness"]
+    unless target_harness.is_a?(String) && TemplateCatalog::SUPPORTED_HARNESSES.include?(target_harness)
+      return render json: {error: "invalid_harness", reason: "Unsupported target harness: #{target_harness.inspect}"}, status: 422
+    end
+
+    resolved_model_id = validate_target_policy!(
+      target_harness: target_harness,
+      requested_model: body["model"],
+      thinking_level: body["thinking_level"]
+    )
+
+    previous_harness = @placement.harness
+    handed_off = @placement.handoff!(target_harness: target_harness, model_id: resolved_model_id)
+
+    SessionTranscript.append!(
+      placement: handed_off,
+      role: "system",
+      content: "Handed off session from #{previous_harness} to #{target_harness}",
+      harness: target_harness
+    )
+
+    SessionEvent.append!(
+      placement: handed_off,
+      event_type: "state_change",
+      payload: {
+        "state" => "handed_off",
+        "from_harness" => previous_harness,
+        "to_harness" => target_harness,
+        "harness_id" => handed_off.harness_id
+      }
+    )
+
+    transcript_count = SessionTranscript.where(
+      session_id: handed_off.session_id,
+      owner: @owner,
+      broker_id: configuration.broker_id
+    ).count
+
+    render json: {
+      session_id: handed_off.session_id,
+      harness: handed_off.harness,
+      previous_harness: previous_harness,
+      harness_id: handed_off.harness_id,
+      sandbox_endpoint_id: handed_off.sandbox_endpoint_id,
+      transcript_entries: transcript_count
+    }
+  end
+
+  def fork
+    return render_error("invalid_request", 400) unless request.query_string.empty?
+
+    body = parse_control_body(FORK_BODY_KEYS, allow_empty: true)
+    return render_error("invalid_request", 400) unless body
+
+    target_harness = body["harness"] || @placement.harness
+    unless target_harness.is_a?(String) && TemplateCatalog::SUPPORTED_HARNESSES.include?(target_harness)
+      return render json: {error: "invalid_harness", reason: "Unsupported harness: #{target_harness.inspect}"}, status: 422
+    end
+
+    resolved_model_id = validate_target_policy!(
+      target_harness: target_harness,
+      requested_model: body["model"],
+      thinking_level: body["thinking_level"]
+    )
+
+    forked = @placement.fork_session!(harness: target_harness, model_id: resolved_model_id)
+    seeded = SessionTranscript.copy_to_fork!(source_session_id: @placement.session_id, target_placement: forked)
+
+    SessionEvent.append!(
+      placement: forked,
+      event_type: "state_change",
+      payload: {
+        "state" => "forked",
+        "forked_from_session_id" => @placement.session_id,
+        "harness" => forked.harness,
+        "harness_id" => forked.harness_id
+      }
+    )
+
+    render json: {
+      session_id: forked.session_id,
+      forked_from_session_id: @placement.session_id,
+      harness: forked.harness,
+      harness_id: forked.harness_id,
+      sandbox_endpoint_id: forked.sandbox_endpoint_id,
+      seeded_entries: seeded
+    }, status: :created
+  end
+
   private
+
+  def parse_control_body(allowed_keys, allow_empty: false)
+    bytes = request.body.read(MAX_CONTROL_BODY_BYTES + 1)
+    if bytes.nil? || bytes.empty?
+      return allow_empty ? {} : nil
+    end
+    return nil if bytes.bytesize > MAX_CONTROL_BODY_BYTES
+    return nil unless request.media_type == "application/json"
+
+    parsed = JSON.parse(bytes, allow_comments: false, allow_duplicate_key: false, max_nesting: 8)
+    return nil unless parsed.is_a?(Hash) && (parsed.keys - allowed_keys).empty?
+
+    if parsed.key?("model") && !parsed["model"].nil?
+      return nil unless parsed["model"].is_a?(String) && HostedLaunch::MODEL_ID.match?(parsed["model"])
+    end
+
+    if parsed.key?("thinking_level") && !parsed["thinking_level"].nil?
+      return nil unless parsed["thinking_level"].is_a?(String) && SessionInvocation::THINKING_LEVEL_PATTERN.match?(parsed["thinking_level"])
+    end
+
+    parsed
+  rescue JSON::ParserError
+    nil
+  end
+
+  def validate_target_policy!(target_harness:, requested_model:, thinking_level:)
+    if configuration.catalog
+      resolved = begin
+        configuration.catalog.verify_binding!(
+          project: @placement.project,
+          compartment: @placement.compartment,
+          repository: @placement.repository
+        )
+      rescue TemplateCatalog::InvalidBinding => error
+        raise TemplateCatalog::InvalidModelSelection.new(error.message, code: "policy_not_allowed")
+      end
+
+      unless resolved.template.allows_harness?(target_harness)
+        raise TemplateCatalog::InvalidModelSelection.new(
+          "Harness #{target_harness} is not allowed in template #{resolved.template.name}",
+          code: "harness_not_in_template"
+        )
+      end
+
+      candidate_model = requested_model
+      if candidate_model.nil?
+        begin
+          result = configuration.catalog.validate_model_selection(
+            resolved: resolved,
+            harness: target_harness,
+            model_id: @placement.model_id,
+            thinking_level: thinking_level
+          )
+          return result["model"]
+        rescue TemplateCatalog::InvalidModelSelection => error
+          raise if error.code == "harness_not_in_template" || error.code == "invalid_thinking_level"
+
+          discovered = configuration.catalog.discover_models(resolved: resolved, harness: target_harness)
+          fallback_model = discovered.dig("default", "model")
+          raise unless fallback_model
+
+          candidate_model = fallback_model
+        end
+      end
+
+      result = configuration.catalog.validate_model_selection(
+        resolved: resolved,
+        harness: target_harness,
+        model_id: candidate_model,
+        thinking_level: thinking_level
+      )
+      result["model"]
+    else
+      if thinking_level && !TemplateCatalog::DEFAULT_THINKING_LEVELS.include?(thinking_level)
+        raise TemplateCatalog::InvalidModelSelection.new(
+          "Thinking level #{thinking_level.inspect} is not supported",
+          code: "invalid_thinking_level"
+        )
+      end
+      requested_model || @placement.model_id
+    end
+  end
 
   def load_placement
     @placement = placements.where(session_id: request.path_parameters.fetch(:id)).order(:id).last

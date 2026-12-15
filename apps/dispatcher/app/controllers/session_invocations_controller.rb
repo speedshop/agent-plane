@@ -40,6 +40,14 @@ class SessionInvocationsController < OperatorController
       resumed_from: previous_harness_id
     )
 
+    SessionTranscript.append!(
+      placement: @placement,
+      role: "user",
+      content: invocation.prompt,
+      invocation_id: invocation.invocation_id,
+      harness: @placement.harness
+    )
+
     if previous_harness_id
       SessionEvent.append!(
         placement: @placement,

@@ -7,12 +7,12 @@ class InvocationBridgeTest < ActionDispatch::IntegrationTest
   self.use_transactional_tests = false
 
   setup do
-    [SessionEvent, SessionInvocation, SessionState, SessionUsage, TranscriptEntry, HostedPlacement, SandboxOperation].each(&:delete_all)
+    [SessionTranscript, SessionEvent, SessionInvocation, SessionState, SessionUsage, TranscriptEntry, HostedPlacement, SandboxOperation].each(&:delete_all)
   end
 
   teardown do
     InvocationBridge.wait_all(timeout: 5.0)
-    [SessionEvent, SessionInvocation, SessionState, SessionUsage, TranscriptEntry, HostedPlacement, SandboxOperation].each(&:delete_all)
+    [SessionTranscript, SessionEvent, SessionInvocation, SessionState, SessionUsage, TranscriptEntry, HostedPlacement, SandboxOperation].each(&:delete_all)
   end
 
   AUTH = {"Authorization" => "Bearer #{OPERATOR_TOKEN}"}.freeze

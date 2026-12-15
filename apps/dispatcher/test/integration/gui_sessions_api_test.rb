@@ -4,8 +4,8 @@ class GuiSessionsApiTest < ActionDispatch::IntegrationTest
   include SandboxFixtures
 
   self.use_transactional_tests = false
-  setup { [SessionEvent, SessionInvocation, HostedPlacement, SandboxOperation].each(&:delete_all) }
-  teardown { [SessionEvent, SessionInvocation, HostedPlacement, SandboxOperation].each(&:delete_all) }
+  setup { [SessionTranscript, SessionEvent, SessionInvocation, HostedPlacement, SandboxOperation].each(&:delete_all) }
+  teardown { [SessionTranscript, SessionEvent, SessionInvocation, HostedPlacement, SandboxOperation].each(&:delete_all) }
 
   PATH = "/v1/sessions"
   BROKER_PATH = "/v1/harnesses"

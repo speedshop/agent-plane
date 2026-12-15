@@ -319,6 +319,14 @@ class InvocationBridge
               }
             )
 
+            SessionTranscript.append!(
+              placement: placement,
+              role: "assistant",
+              content: accumulated_text,
+              invocation_id: invocation.invocation_id,
+              harness: placement.harness
+            )
+
             if last_recorded_state != "finished"
               SessionState.record!(
                 owner: placement.owner,

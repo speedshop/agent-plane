@@ -5,10 +5,10 @@ class SessionTranscriptsApiTest < ActionDispatch::IntegrationTest
 
   self.use_transactional_tests = false
   setup do
-    [TranscriptEntry, HostedPlacement, SandboxOperation].each(&:delete_all)
+    [SessionTranscript, TranscriptEntry, HostedPlacement, SandboxOperation].each(&:delete_all)
   end
   teardown do
-    [TranscriptEntry, HostedPlacement, SandboxOperation].each(&:delete_all)
+    [SessionTranscript, TranscriptEntry, HostedPlacement, SandboxOperation].each(&:delete_all)
   end
 
   AUTH = {"Authorization" => "Bearer #{OPERATOR_TOKEN}"}.freeze

@@ -70,6 +70,9 @@ class HostedPlacement < ActiveRecord::Base
   def metadata
     result = slice(*METADATA_FIELDS)
     result["workspace_seconds"] = workspace_seconds unless workspace_seconds.nil?
+    result["forked_from_session_id"] = forked_from_session_id unless forked_from_session_id.nil?
+    result["handed_off_from_harness"] = handed_off_from_harness unless handed_off_from_harness.nil?
+    result["sandbox_endpoint_id"] = sandbox_endpoint_id unless sandbox_endpoint_id.nil?
     result
   end
 
@@ -99,10 +102,62 @@ class HostedPlacement < ActiveRecord::Base
           "interface" => interface,
           "model_id" => model_id,
           "sandbox_id" => sandbox_id,
+          "sandbox_endpoint_id" => sandbox_endpoint_id,
           "workspace_seconds" => workspace_seconds,
           "resume_from" => harness_id,
           "operation_id" => SecureRandom.hex(16),
           "launch_digest" => "resume:#{launch_digest}",
+          "harness_id" => SecureRandom.hex(16),
+          "status" => "running"
+        )
+      )
+    end
+  end
+
+  def handoff!(target_harness:, model_id: nil)
+    with_lock do
+      raise Conflict unless latest_confirmed == self
+      raise Conflict if status == "stopping"
+
+      previous_harness = harness
+      previous_harness_id = harness_id
+      update!(status: "exited") unless TERMINAL_STATUSES.include?(status)
+
+      self.class.create!(
+        slice(*SCOPE_FIELDS).merge(
+          "session_id" => session_id,
+          "harness" => target_harness,
+          "handed_off_from_harness" => previous_harness,
+          "interface" => interface,
+          "model_id" => model_id || self.model_id,
+          "sandbox_id" => sandbox_id,
+          "sandbox_endpoint_id" => sandbox_endpoint_id,
+          "workspace_seconds" => workspace_seconds,
+          "resume_from" => previous_harness_id,
+          "operation_id" => SecureRandom.hex(16),
+          "launch_digest" => "handoff:#{previous_harness_id}:#{target_harness}:#{SecureRandom.hex(8)}",
+          "harness_id" => SecureRandom.hex(16),
+          "status" => "running"
+        )
+      )
+    end
+  end
+
+  def fork_session!(harness: nil, model_id: nil)
+    transaction do
+      self.class.create!(
+        slice(*SCOPE_FIELDS).merge(
+          "session_id" => SecureRandom.hex(16),
+          "harness" => harness || self.harness,
+          "forked_from_session_id" => session_id,
+          "interface" => interface,
+          "model_id" => model_id || self.model_id,
+          "sandbox_id" => nil,
+          "sandbox_endpoint_id" => nil,
+          "workspace_seconds" => workspace_seconds,
+          "resume_from" => nil,
+          "operation_id" => SecureRandom.hex(16),
+          "launch_digest" => "fork:#{session_id}:#{SecureRandom.hex(8)}",
           "harness_id" => SecureRandom.hex(16),
           "status" => "running"
         )
