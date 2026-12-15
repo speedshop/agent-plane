@@ -103,7 +103,8 @@ impl Selection {
                 (self.harness, self.interface),
                 (_, Interface::Tui)
                     | (Harness::Pi, Interface::Rpc)
-                    | (Harness::Claude, Interface::StreamJson)
+                    | (Harness::Claude, Interface::StreamJson | Interface::Rpc)
+                    | (Harness::Codex | Harness::Agy, Interface::Rpc)
             ),
             "--interface must be tui or rpc for pi, or tui or stream-json for claude"
         );

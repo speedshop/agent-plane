@@ -798,16 +798,19 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
         );
 
         // 3. Provisioner unified /mcp/sandbox JSON-RPC tools: initialize, tools/list, list_sandboxes, and compute grant bounds enforcement.
-        const capToken = signSandboxCapabilityToken({
-          session_id: mcpSessionId,
-          compartment: target.compartment,
-          project: target.project,
-          repository: target.repository,
-          exp: Math.floor(Date.now() / 1000) + 300,
-          max_concurrent: 4,
-          max_cpus: 2,
-          max_memory_mib: 1024,
-        });
+        const capToken = signSandboxCapabilityToken(
+          {
+            session_id: mcpSessionId,
+            compartment: target.compartment,
+            project: target.project,
+            repository: target.repository,
+            exp: Math.floor(Date.now() / 1000) + 300,
+            max_concurrent: 4,
+            max_cpus: 2,
+            max_memory_mib: 1024,
+          },
+          target.tokens.provisioner
+        );
         const mcpHeaders = { Authorization: `Bearer ${capToken}` };
 
         const initRes = await httpRequest(`${target.urls.provisioner}/mcp/sandbox`, {

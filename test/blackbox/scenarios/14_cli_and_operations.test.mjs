@@ -64,7 +64,7 @@ while True:
     if time.monotonic() >= deadline:
         timed_out = True
         break
-    if not sent and stdin_data and time.monotonic() - start > 0.25:
+    if not sent and stdin_data and (b"PANE_READY:" in out or time.monotonic() - start > 2.0):
         try:
             os.write(fd, stdin_data)
         except OSError:
