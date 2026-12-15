@@ -118,3 +118,28 @@ jobs:
       - run: bundle exec ruby test/e2e/mcp_gateway_and_cutover_e2e_test.rb
       - run: bundle exec ruby test/e2e/story_a_t3_e2e_test.rb
       - run: bundle exec ruby test/e2e/unified_sandbox_capability_e2e_test.rb
+
+  blackbox-e2e:
+    name: Black-Box E2E (Docker + VCR)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ap -> target
+      - run: bundle install
+      - run: (cd ap && cargo build)
+      - run: node --test test/blackbox/vcr/vcr.test.mjs
+      - name: Run full-stack Docker Compose black-box E2E suite (VCR replay)
+        env:
+          VCR_MODE: replay
+        run: node test/blackbox/run.mjs
+      - name: Verify Varar oaths against black-box results
+        env:
+          VARAR_BLACKBOX_RESULTS: test/blackbox/oath-results.json
+        run: bundle exec ruby test/varar_test.rb

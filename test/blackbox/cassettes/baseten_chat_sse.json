@@ -1,0 +1,42 @@
+{
+  "name": "baseten_chat_sse",
+  "interactions": [
+    {
+      "id": "baseten-models-list",
+      "request": {
+        "provider": "baseten",
+        "method": "GET",
+        "path": "/v1/models"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"object\":\"list\",\"data\":[{\"id\":\"claude-sonnet-4-5\",\"object\":\"model\"},{\"id\":\"gpt-5.4\",\"object\":\"model\"}]}"
+      }
+    },
+    {
+      "id": "baseten-chat-sse-1",
+      "request": {
+        "provider": "baseten",
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "model": "*",
+        "stream": true,
+        "turn_hint": "chat"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/event-stream; charset=utf-8"
+        },
+        "sse_chunks": [
+          "data: {\"id\":\"chatcmpl-vcr-baseten-1\",\"object\":\"chat.completion.chunk\",\"created\":1760000003,\"model\":\"claude-sonnet-4-5\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hello from VCR Baseten.\"},\"finish_reason\":null}]}\n\n",
+          "data: {\"id\":\"chatcmpl-vcr-baseten-1\",\"object\":\"chat.completion.chunk\",\"created\":1760000003,\"model\":\"claude-sonnet-4-5\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":180,\"completion_tokens\":45,\"total_tokens\":225}}\n\n",
+          "data: [DONE]\n\n"
+        ]
+      }
+    }
+  ]
+}

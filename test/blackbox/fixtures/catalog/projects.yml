@@ -1,0 +1,23 @@
+default_template: scratch
+project_rules: []
+projects:
+  - name: demo-app
+    title: Demo Application
+    compartment: personal
+    inference_policy: unrestricted
+    default_template: scratch
+    repositories:
+      - octocat/Hello-World
+  - name: strict-app
+    title: Strict Client Application
+    compartment: strict-client
+    inference_policy: zero-data-retention
+    default_template: client-strict
+    repositories:
+      - octocat/Strict-Repo
+  - name: scratch
+    title: Scratch Workspace
+    compartment: personal
+    inference_policy: unrestricted
+    default_template: scratch
+    repositories: []

@@ -1,0 +1,65 @@
+{
+  "name": "openai_chat_sse",
+  "interactions": [
+    {
+      "id": "openai-models-list",
+      "request": {
+        "provider": "openai",
+        "method": "GET",
+        "path": "/v1/models"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"object\":\"list\",\"data\":[{\"id\":\"gpt-5.2\",\"object\":\"model\",\"owned_by\":\"openai\"},{\"id\":\"gpt-5.4\",\"object\":\"model\",\"owned_by\":\"openai\"},{\"id\":\"gpt-day0-preview\",\"object\":\"model\",\"owned_by\":\"openai\"}]}"
+      }
+    },
+    {
+      "id": "openai-chat-sse-1",
+      "request": {
+        "provider": "openai",
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "model": "*",
+        "stream": true,
+        "turn_hint": "chat"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/event-stream; charset=utf-8"
+        },
+        "sse_chunks": [
+          "data: {\"id\":\"chatcmpl-vcr-001\",\"object\":\"chat.completion.chunk\",\"created\":1760000000,\"model\":\"gpt-5.4\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hello \"},\"finish_reason\":null}]}\n\n",
+          "data: {\"id\":\"chatcmpl-vcr-001\",\"object\":\"chat.completion.chunk\",\"created\":1760000000,\"model\":\"gpt-5.4\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"from VCR OpenAI.\"},\"finish_reason\":null}]}\n\n",
+          "data: {\"id\":\"chatcmpl-vcr-001\",\"object\":\"chat.completion.chunk\",\"created\":1760000000,\"model\":\"gpt-5.4\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":30,\"total_tokens\":150}}\n\n",
+          "data: [DONE]\n\n"
+        ]
+      }
+    },
+    {
+      "id": "openai-responses-sse-1",
+      "request": {
+        "provider": "openai",
+        "method": "POST",
+        "path": "/v1/responses",
+        "model": "*",
+        "stream": true,
+        "turn_hint": "responses"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/event-stream; charset=utf-8"
+        },
+        "sse_chunks": [
+          "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp-vcr-001\",\"status\":\"in_progress\",\"model\":\"gpt-5.4\"}}\n\n",
+          "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello from VCR Responses API.\"}\n\n",
+          "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp-vcr-001\",\"status\":\"completed\",\"usage\":{\"input_tokens\":100,\"output_tokens\":25,\"total_tokens\":125}}}\n\n"
+        ]
+      }
+    }
+  ]
+}

@@ -164,7 +164,14 @@ class CatalogProposalsController < ActionController::API
 
   def authenticate_dispatcher
     candidate = bearer_token
-    return if candidate && ActiveSupport::SecurityUtils.secure_compare(@settings.dispatcher_token, candidate)
+    if candidate.present?
+      if @settings.operator_token.present? && ActiveSupport::SecurityUtils.secure_compare(@settings.operator_token, candidate)
+        return
+      end
+      if ActiveSupport::SecurityUtils.secure_compare(@settings.dispatcher_token, candidate)
+        return
+      end
+    end
 
     response.headers["WWW-Authenticate"] = "Bearer"
     refuse("unauthorized", 401)

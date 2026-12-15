@@ -1,0 +1,211 @@
+#!/usr/bin/env node
+// Target-agnostic parallel black-box E2E test runner.
+// Usage:
+//   node test/blackbox/run.mjs
+//   AP_E2E_TARGET=live AP_DISPATCHER_URL=https://... AP_OPERATOR_TOKEN=... node test/blackbox/run.mjs
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { bootstrapState, DEFAULT_STATE_DIR } from "./bootstrap.mjs";
+import { DEFAULT_OATHS_LOG, DEFAULT_OATHS_OUT, finalizeOathResults } from "./lib/oaths.mjs";
+import { startLocalStack } from "./local_stack.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, "../..");
+const COMPOSE_FILE = path.join(__dirname, "docker-compose.yml");
+const SCENARIOS_DIR = path.join(__dirname, "scenarios");
+
+function dockerAvailable() {
+  const res = spawnSync("docker", ["info"], { stdio: "ignore" });
+  return res.status === 0;
+}
+
+function ensureApBinary() {
+  if (process.env.AP_BIN && fs.existsSync(process.env.AP_BIN)) return process.env.AP_BIN;
+  const debugBin = path.join(REPO_ROOT, "ap", "target", "debug", "ap");
+  if (fs.existsSync(debugBin)) return debugBin;
+  console.log("[blackbox] building ap CLI binary...");
+  const build = spawnSync("cargo", ["build", "--manifest-path", path.join(REPO_ROOT, "ap", "Cargo.toml")], {
+    cwd: REPO_ROOT,
+    stdio: "inherit",
+  });
+  if (build.status !== 0) {
+    throw new Error("failed to build ap CLI binary");
+  }
+  return debugBin;
+}
+
+function listScenarioFiles() {
+  return fs
+    .readdirSync(SCENARIOS_DIR)
+    .filter((f) => f.endsWith(".test.mjs"))
+    .sort()
+    .map((f) => path.join(SCENARIOS_DIR, f));
+}
+
+async function waitForUrl(url, timeoutMs = 60_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(url);
+      if (res.ok) return;
+    } catch {
+      // retry
+    }
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  throw new Error(`Timed out waiting for ${url}`);
+}
+
+async function main() {
+  const targetMode = (process.env.AP_E2E_TARGET || (process.env.AP_DISPATCHER_URL ? "live" : "ephemeral")).toLowerCase();
+  const stateDir = process.env.AP_BLACKBOX_STATE_DIR || DEFAULT_STATE_DIR;
+  const oathsLog = process.env.AP_BLACKBOX_OATHS_LOG || DEFAULT_OATHS_LOG;
+  const oathsOut = process.env.AP_BLACKBOX_OATHS_OUT || DEFAULT_OATHS_OUT;
+
+  fs.mkdirSync(stateDir, { recursive: true });
+  if (fs.existsSync(oathsLog)) fs.unlinkSync(oathsLog);
+
+  const scenarios = listScenarioFiles();
+  const concurrency = String(process.env.AP_E2E_CONCURRENCY || 8);
+
+  if (targetMode === "live") {
+    console.log(`[blackbox] running ${scenarios.length} scenarios in LIVE mode against ${process.env.AP_DISPATCHER_URL}`);
+    const testRun = spawnSync(
+      process.execPath,
+      ["--test", `--test-concurrency=${concurrency}`, ...scenarios],
+      {
+        cwd: REPO_ROOT,
+        env: { ...process.env, AP_E2E_TARGET: "live", AP_BLACKBOX_OATHS_LOG: oathsLog },
+        stdio: "inherit",
+      }
+    );
+    const summary = finalizeOathResults(oathsLog, oathsOut);
+    console.log(`[blackbox] recorded ${summary.passed_oaths}/${summary.total_oaths} oaths to ${oathsOut}`);
+    process.exit(testRun.status ?? 1);
+  }
+
+  ensureApBinary();
+
+  const supervisor = (process.env.AP_E2E_SUPERVISOR || (dockerAvailable() ? "docker" : "local")).toLowerCase();
+  let cleanup = async () => {};
+  let extraEnv = {
+    AP_E2E_TARGET: "ephemeral",
+    AP_BLACKBOX_OATHS_LOG: oathsLog,
+    AP_BLACKBOX_DOCKER: supervisor === "docker" ? "1" : "0",
+  };
+
+  try {
+    if (supervisor === "docker") {
+      console.log("[blackbox] bootstrapping ephemeral keys & config for Docker Compose stack...");
+      const stack = bootstrapState({ stateDir, mode: "ephemeral-docker" });
+      const envFile = path.join(stateDir, "env");
+      const projectName = process.env.AP_BLACKBOX_COMPOSE_PROJECT || "ap-blackbox";
+      extraEnv.AP_BLACKBOX_COMPOSE_PROJECT = projectName;
+      extraEnv.AP_BLACKBOX_COMPOSE_ENV = envFile;
+
+      const composeArgs = ["--project-name", projectName, "--env-file", envFile, "-f", COMPOSE_FILE];
+      cleanup = async () => {
+        if (process.env.AP_BLACKBOX_KEEP_STACK === "1") {
+          console.log("[blackbox] AP_BLACKBOX_KEEP_STACK=1 set; leaving Docker Compose stack running.");
+          return;
+        }
+        console.log("[blackbox] tearing down Docker Compose stack...");
+        spawnSync("docker", ["compose", ...composeArgs, "down", "-v", "--remove-orphans"], {
+          cwd: REPO_ROOT,
+          stdio: "inherit",
+        });
+        fs.rmSync(stateDir, { recursive: true, force: true });
+      };
+
+      console.log("[blackbox] building & booting Docker Compose stack (vcr, provisioner, broker, dispatcher, model-gateway, mcp-gateway)...");
+      const up = spawnSync("docker", ["compose", ...composeArgs, "up", "-d", "--build", "--wait"], {
+        cwd: REPO_ROOT,
+        stdio: "inherit",
+      });
+      if (up.status !== 0) {
+        spawnSync("docker", ["compose", ...composeArgs, "logs", "--tail=80"], {
+          cwd: REPO_ROOT,
+          stdio: "inherit",
+        });
+        throw new Error("docker compose up failed");
+      }
+
+      await Promise.all([
+        waitForUrl(`${stack.urls.vcr}/health`),
+        waitForUrl(`${stack.urls.provisioner}/health`),
+        waitForUrl(`${stack.urls.broker}/health`),
+        waitForUrl(`${stack.urls.dispatcher}/health`),
+      ]);
+      console.log("[blackbox] all services healthy! Running parallel black-box scenarios...");
+    } else {
+      console.log("[blackbox] Docker unavailable or AP_E2E_SUPERVISOR=local; booting local process-supervisor stack...");
+      const local = await startLocalStack({ stateDir });
+      cleanup = async () => {
+        console.log("[blackbox] stopping local process-supervisor stack...");
+        await local.stop();
+      };
+      console.log("[blackbox] local stack healthy! Running parallel black-box scenarios...");
+    }
+
+    const parallelScenarios = scenarios.filter((s) => !path.basename(s).startsWith("07_"));
+    const chaosScenarios = scenarios.filter((s) => path.basename(s).startsWith("07_"));
+
+    const testRun = spawnSync(
+      process.execPath,
+      ["--test", `--test-concurrency=${concurrency}`, ...parallelScenarios],
+      {
+        cwd: REPO_ROOT,
+        env: { ...process.env, ...extraEnv },
+        stdio: "inherit",
+      }
+    );
+
+    let finalStatus = testRun.status ?? 1;
+    if (finalStatus === 0 && chaosScenarios.length > 0) {
+      console.log("[blackbox] parallel scenarios passed; running deploy chaos scenario...");
+      const chaosRun = spawnSync(
+        process.execPath,
+        ["--test", ...chaosScenarios],
+        {
+          cwd: REPO_ROOT,
+          env: { ...process.env, ...extraEnv },
+          stdio: "inherit",
+        }
+      );
+      finalStatus = chaosRun.status ?? 1;
+    }
+
+    const summary = finalizeOathResults(oathsLog, oathsOut);
+    console.log(
+      `[blackbox] oath verification summary: ${summary.passed_oaths}/${summary.total_oaths} passed (${summary.failed_oaths} failed) -> ${oathsOut}`
+    );
+
+    if (finalStatus !== 0) {
+      if (supervisor === "docker") {
+        const composeArgs = [
+          "--project-name",
+          extraEnv.AP_BLACKBOX_COMPOSE_PROJECT,
+          "--env-file",
+          extraEnv.AP_BLACKBOX_COMPOSE_ENV,
+          "-f",
+          COMPOSE_FILE,
+        ];
+        spawnSync("docker", ["compose", ...composeArgs, "logs", "--tail=40"], {
+          cwd: REPO_ROOT,
+          stdio: "inherit",
+        });
+      }
+      process.exitCode = finalStatus;
+    }
+  } finally {
+    await cleanup();
+  }
+}
+
+main().catch((err) => {
+  console.error("[blackbox] fatal:", err);
+  process.exit(1);
+});

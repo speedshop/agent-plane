@@ -1,0 +1,20 @@
+{
+  "name": "models_dev",
+  "interactions": [
+    {
+      "id": "models-dev-api-json",
+      "request": {
+        "provider": "models.dev",
+        "method": "GET",
+        "path": "/api.json"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"anthropic\":{\"models\":{\"claude-sonnet-4-0\":{\"id\":\"claude-sonnet-4-0\",\"family\":\"claude-sonnet\",\"release_date\":\"2025-05-22\",\"reasoning\":true,\"reasoning_options\":[\"low\",\"medium\",\"high\"],\"tool_call\":true,\"modalities\":{\"input\":[\"text\",\"image\"],\"output\":[\"text\"]},\"limit\":{\"context\":200000,\"output\":64000},\"cost\":{\"input\":3.0,\"output\":15.0}},\"claude-sonnet-4-5\":{\"id\":\"claude-sonnet-4-5\",\"family\":\"claude-sonnet\",\"release_date\":\"2025-09-29\",\"reasoning\":true,\"reasoning_options\":[\"low\",\"medium\",\"high\",\"xhigh\"],\"tool_call\":true,\"modalities\":{\"input\":[\"text\",\"image\"],\"output\":[\"text\"]},\"limit\":{\"context\":200000,\"output\":64000},\"cost\":{\"input\":3.0,\"output\":15.0}}}},\"openai\":{\"models\":{\"gpt-5.2\":{\"id\":\"gpt-5.2\",\"family\":\"gpt-5\",\"release_date\":\"2025-08-01\",\"reasoning\":true,\"reasoning_options\":[\"low\",\"medium\",\"high\"],\"tool_call\":true,\"modalities\":{\"input\":[\"text\",\"image\"],\"output\":[\"text\"]},\"limit\":{\"context\":256000,\"output\":32000},\"cost\":{\"input\":2.5,\"output\":10.0}},\"gpt-5.4\":{\"id\":\"gpt-5.4\",\"family\":\"gpt-5\",\"release_date\":\"2026-02-15\",\"reasoning\":true,\"reasoning_options\":[\"low\",\"medium\",\"high\",\"xhigh\"],\"tool_call\":true,\"modalities\":{\"input\":[\"text\",\"image\"],\"output\":[\"text\"]},\"limit\":{\"context\":256000,\"output\":64000},\"cost\":{\"input\":3.0,\"output\":12.0}}}},\"baseten\":{\"models\":{\"claude-sonnet-4-5\":{\"id\":\"claude-sonnet-4-5\",\"family\":\"claude-sonnet\",\"release_date\":\"2025-09-29\",\"reasoning\":true,\"reasoning_options\":[\"low\",\"medium\",\"high\",\"xhigh\"],\"tool_call\":true,\"limit\":{\"context\":200000,\"output\":64000},\"cost\":{\"input\":2.5,\"output\":12.0}}}}}"
+      }
+    }
+  ]
+}

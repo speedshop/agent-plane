@@ -7,6 +7,9 @@
 # Today most rules are declarative status overlays verified for verbatim match
 # against the spec via Varar. As automated checks are wired up, replace or
 # augment `verify!` with real executable assertions per rule ID.
+require "json"
+require "set"
+
 module SpecRules
   VALID_STATUSES = %i[implemented todo someday].freeze
   VALID_TAGS = %i[every_harness].freeze
@@ -54,10 +57,41 @@ module SpecRules
     entry
   end
 
+  def blackbox_results
+    return @blackbox_results if defined?(@blackbox_results)
+
+    path = ENV["VARAR_BLACKBOX_RESULTS"].to_s.strip
+    if path.empty?
+      @blackbox_results = nil
+    else
+      raise ArgumentError, "VARAR_BLACKBOX_RESULTS file not found: #{path}" unless File.file?(path)
+
+      parsed = JSON.parse(File.read(path))
+      @blackbox_results = parsed.fetch("oaths", {})
+      @blackbox_results_path = path
+      @verified_blackbox_oaths = Set.new
+      at_exit do
+        unless @verified_blackbox_oaths.empty?
+          puts "[varar] live black-box E2E verified #{@verified_blackbox_oaths.size} oaths from #{@blackbox_results_path}"
+        end
+      end
+    end
+    @blackbox_results
+  end
+
+  def verified_blackbox_oaths
+    @verified_blackbox_oaths ||= Set.new
+  end
+
   def verify!(id)
     rule = all_rules.fetch(id)
-    # Declarative status overlay: Varar confirms the verbatim sentence matches
-    # the pristine Markdown document. Replace with live assertions as wired.
+    if (results = blackbox_results) && results.key?(id)
+      entry = results.fetch(id)
+      unless entry["passed"] == true
+        raise "Black-box E2E oath #{id} failed: #{entry["last_detail"] || "unknown failure"}"
+      end
+      verified_blackbox_oaths.add(id)
+    end
     rule.status
   end
 end

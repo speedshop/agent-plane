@@ -1,0 +1,21 @@
+name: tight-budget
+scope: reusable
+description: Low token/dollar/request spend cap template for verifying budget exhaustion
+harnesses: [pi, claude]
+grants:
+  sandbox:
+    granted:
+      cpu: 1
+      memory: 512MiB
+      network: none
+  inference:
+    default:
+      model: gpt-5.4
+      thinking: medium
+    models: ["*"]
+    routes: [openai-direct, anthropic-direct]
+    policy: unrestricted
+    budgets:
+      request_limit: 2
+      token_budget: 250
+      spend_budget_usd: 0.05

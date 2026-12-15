@@ -1,0 +1,59 @@
+anthropic-direct:
+  provider: anthropic
+  billing: api_key
+  priority: 40
+  tags:
+    - usa-no-train
+  upstream_url: http://127.0.0.1:8999/anthropic/v1/messages
+  models_url: http://127.0.0.1:8999/anthropic/v1/models
+  inference_policies:
+    - unrestricted
+    - zero-data-retention
+  allowed_harnesses:
+    - claude
+    - pi
+
+openai-direct:
+  provider: openai
+  billing: api_key
+  priority: 30
+  tags:
+    - usa-no-train
+  upstream_url: http://127.0.0.1:8999/openai/v1/chat/completions
+  models_url: http://127.0.0.1:8999/openai/v1/models
+  inference_policies:
+    - unrestricted
+    - zero-data-retention
+  allowed_harnesses:
+    - pi
+    - codex
+
+baseten-zdr:
+  provider: baseten
+  billing: api_key
+  priority: 50
+  tags:
+    - usa-no-train
+    - subscription
+  upstream_url: http://127.0.0.1:8999/baseten/v1/chat/completions
+  models_url: http://127.0.0.1:8999/baseten/v1/models
+  inference_policies:
+    - unrestricted
+    - zero-data-retention
+  allowed_harnesses:
+    - claude
+    - pi
+    - codex
+
+vertex-primary:
+  provider: google-vertex
+  billing: api_key
+  priority: 10
+  tags:
+    - usa-no-train
+  upstream_url: http://127.0.0.1:8999/google-vertex/v1/endpoints/openapi
+  inference_policies:
+    - unrestricted
+    - zero-data-retention
+  allowed_harnesses:
+    - pi

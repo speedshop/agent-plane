@@ -1,0 +1,19 @@
+name: compute-2g
+scope: reusable
+description: Non-default 2GiB memory sandbox template exercising Broker-to-Provisioner Nomad dynamic resources
+harnesses: [pi, claude]
+grants:
+  sandbox:
+    granted:
+      cpu: 1
+      memory: 2GiB
+      network: none
+  inference:
+    default:
+      model: claude-sonnet-4-5
+      thinking: medium
+    models: ["*"]
+    routes: [anthropic-direct, baseten-zdr]
+    policy: unrestricted
+    budgets:
+      request_limit: 50

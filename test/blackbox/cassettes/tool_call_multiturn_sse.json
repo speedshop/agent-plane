@@ -1,0 +1,49 @@
+{
+  "name": "tool_call_multiturn_sse",
+  "interactions": [
+    {
+      "id": "openai-tool-turn-1",
+      "request": {
+        "provider": "openai",
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "model": "*",
+        "stream": true,
+        "turn_hint": "tool_call"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/event-stream; charset=utf-8"
+        },
+        "sse_chunks": [
+          "data: {\"id\":\"chatcmpl-vcr-tool-1\",\"object\":\"chat.completion.chunk\",\"created\":1760000001,\"model\":\"gpt-5.4\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"id\":\"call_vcr_1\",\"type\":\"function\",\"function\":{\"name\":\"read_status\",\"arguments\":\"{\\\"target\\\":\\\"health\\\"}\"}}]},\"finish_reason\":null}]}\n\n",
+          "data: {\"id\":\"chatcmpl-vcr-tool-1\",\"object\":\"chat.completion.chunk\",\"created\":1760000001,\"model\":\"gpt-5.4\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":160,\"completion_tokens\":40,\"total_tokens\":200}}\n\n",
+          "data: [DONE]\n\n"
+        ]
+      }
+    },
+    {
+      "id": "openai-tool-turn-2",
+      "request": {
+        "provider": "openai",
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "model": "*",
+        "stream": true,
+        "turn_hint": "tool_followup"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/event-stream; charset=utf-8"
+        },
+        "sse_chunks": [
+          "data: {\"id\":\"chatcmpl-vcr-tool-2\",\"object\":\"chat.completion.chunk\",\"created\":1760000002,\"model\":\"gpt-5.4\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Tool reported healthy.\"},\"finish_reason\":null}]}\n\n",
+          "data: {\"id\":\"chatcmpl-vcr-tool-2\",\"object\":\"chat.completion.chunk\",\"created\":1760000002,\"model\":\"gpt-5.4\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":210,\"completion_tokens\":20,\"total_tokens\":230}}\n\n",
+          "data: [DONE]\n\n"
+        ]
+      }
+    }
+  ]
+}

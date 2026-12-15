@@ -94,6 +94,15 @@ bundle exec ruby test/e2e/mcp_gateway_and_cutover_e2e_test.rb
 bundle exec ruby test/e2e/nomad_deploy_validation_test.rb
 """
 
+[tasks."e2e:blackbox"]
+description = "Run full-stack Docker Compose + VCR parallel black-box E2E suite and verify Varar oath results"
+run = """
+set -euo pipefail
+node --test test/blackbox/vcr/vcr.test.mjs
+node test/blackbox/run.mjs
+VARAR_BLACKBOX_RESULTS=test/blackbox/oath-results.json bundle exec ruby test/varar_test.rb
+"""
+
 [tasks.test]
 description = "Run Varar spec checks and every lint"
 depends = ["spec:test", "lint"]

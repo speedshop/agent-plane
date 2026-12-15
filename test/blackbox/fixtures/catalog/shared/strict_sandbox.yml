@@ -1,0 +1,4 @@
+granted:
+  cpu: 1
+  memory: 1GiB
+  network: none

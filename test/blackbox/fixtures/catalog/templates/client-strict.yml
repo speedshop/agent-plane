@@ -1,0 +1,16 @@
+name: client-strict
+scope: reusable
+description: Strict client template using YAML $include, ordered inference routes, and Starlark guardrails
+harnesses: [claude, pi]
+grants:
+  sandbox:
+    $include: ../shared/strict_sandbox.yml
+  inference:
+    default:
+      model: claude-sonnet-4-5
+      thinking: high
+    models: ["*"]
+    routes: [baseten-zdr, anthropic-direct]
+    policy: zero-data-retention
+    budgets:
+      request_limit: 50

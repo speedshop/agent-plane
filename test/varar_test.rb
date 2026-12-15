@@ -54,4 +54,17 @@ class SpecRulesIntegrityTest < Minitest::Test
       end
     end
   end
+
+  def test_blackbox_oath_results_all_exist_and_passed_when_provided
+    results = SpecRules.blackbox_results
+    return unless results
+
+    refute_empty results, "expected VARAR_BLACKBOX_RESULTS to contain at least one verified oath"
+    results.each do |oath_id, entry|
+      assert SpecRules.all_rules.key?(oath_id),
+        "Black-box oath #{oath_id} is not registered in SpecRules"
+      assert_equal true, entry["passed"],
+        "Black-box oath #{oath_id} did not pass: #{entry["last_detail"]}"
+    end
+  end
 end

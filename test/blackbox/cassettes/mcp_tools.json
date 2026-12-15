@@ -1,0 +1,21 @@
+{
+  "name": "mcp_tools",
+  "interactions": [
+    {
+      "id": "mcp-post-default",
+      "request": {
+        "provider": "mcp",
+        "method": "POST",
+        "path": "/demo",
+        "model": "*"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"mcp-vcr-ok\"}]}}"
+      }
+    }
+  ]
+}

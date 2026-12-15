@@ -1,0 +1,224 @@
+services:
+  vcr:
+    image: node:22-alpine
+    working_dir: /vcr
+    command: ["node", "/vcr/vcr/server.mjs"]
+    environment:
+      VCR_HOST: "0.0.0.0"
+      VCR_PORT: "8999"
+      VCR_MODE: "${VCR_MODE:-replay}"
+      VCR_CASSETTES_DIR: "/vcr/cassettes"
+      VCR_CHUNK_DELAY_MS: "${VCR_CHUNK_DELAY_MS:-1}"
+      VCR_FAKE_RUNTIME_SOCKET: "/run/ap-sockets/runtime.sock"
+      VCR_FAKE_RUNTIME_TOKEN: "${PROVISIONER_RUNTIME_TOKEN}"
+    volumes:
+      - ./vcr:/vcr/vcr:ro
+      - ./cassettes:/vcr/cassettes:rw
+      - ap-sockets:/run/ap-sockets
+    ports:
+      - "127.0.0.1:${AP_BLACKBOX_VCR_PORT:-18999}:8999"
+      - "127.0.0.1:${AP_BLACKBOX_BROKER_PORT:-14060}:4060"
+      - "127.0.0.1:${AP_BLACKBOX_DISPATCHER_PORT:-13000}:3000"
+      - "127.0.0.1:${AP_BLACKBOX_PROVISIONER_PORT:-13001}:3001"
+      - "127.0.0.1:${AP_BLACKBOX_PROVISIONER_NOMAD_PORT:-13002}:3002"
+      - "127.0.0.1:${AP_BLACKBOX_MCP_PORT:-18082}:8082"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8999/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
+  provisioner:
+    build:
+      context: ../../apps/provisioner
+      dockerfile: Dockerfile
+    network_mode: "service:vcr"
+    depends_on:
+      vcr:
+        condition: service_healthy
+    environment:
+      RAILS_ENV: production
+      PORT: "3001"
+      BIND_ADDRESS: "0.0.0.0"
+      SECRET_KEY_BASE: "${SECRET_KEY_BASE_PROVISIONER}"
+      PROVISIONER_SURFACE: "direct"
+      PROVISIONER_DATA_DIR: "/app/storage"
+      PROVISIONER_RUNTIME_ID: "${BROKER_RUNTIME_ID}"
+      PROVISIONER_BROKER_TOKEN: "${BROKER_PROVISIONER_TOKEN}"
+      PROVISIONER_RUNTIME_TOKEN: "${PROVISIONER_RUNTIME_TOKEN}"
+      PROVISIONER_LEASE_PUBLIC_KEY_FILE: "/keys/broker.pem"
+      PROVISIONER_RUNTIME_SOCKET: "/run/ap-sockets/runtime.sock"
+    volumes:
+      - "${AP_BLACKBOX_KEYS_DIR}:/keys:ro"
+      - ap-sockets:/run/ap-sockets
+    healthcheck:
+      test: ["CMD", "ruby", "-rnet/http", "-e", "exit(Net::HTTP.get_response(URI('http://127.0.0.1:3001/health')).code.to_i == 200 ? 0 : 1)"]
+      interval: 1s
+      timeout: 3s
+      retries: 45
+
+  provisioner-nomad:
+    build:
+      context: ../../apps/provisioner
+      dockerfile: Dockerfile
+    network_mode: "service:vcr"
+    depends_on:
+      vcr:
+        condition: service_healthy
+    environment:
+      RAILS_ENV: production
+      PORT: "3002"
+      BIND_ADDRESS: "0.0.0.0"
+      SECRET_KEY_BASE: "${SECRET_KEY_BASE_PROVISIONER}"
+      PROVISIONER_SURFACE: "nomad"
+      PROVISIONER_DATA_DIR: "/app/storage"
+      PROVISIONER_RUNTIME_ID: "${BROKER_RUNTIME_ID}"
+      PROVISIONER_BROKER_TOKEN: "${BROKER_PROVISIONER_TOKEN}"
+      PROVISIONER_RUNTIME_TOKEN: "${PROVISIONER_RUNTIME_TOKEN}"
+      PROVISIONER_LEASE_PUBLIC_KEY_FILE: "/keys/broker.pem"
+      PROVISIONER_RUNTIME_SOCKET: "/run/ap-sockets/runtime.sock"
+    volumes:
+      - "${AP_BLACKBOX_KEYS_DIR}:/keys:ro"
+      - ap-sockets:/run/ap-sockets
+    healthcheck:
+      test: ["CMD", "ruby", "-rnet/http", "-e", "exit(Net::HTTP.get_response(URI('http://127.0.0.1:3002/health')).code.to_i == 200 ? 0 : 1)"]
+      interval: 1s
+      timeout: 3s
+      retries: 45
+
+  broker:
+    build:
+      context: ../../apps/broker
+      dockerfile: Dockerfile
+    network_mode: "service:vcr"
+    depends_on:
+      vcr:
+        condition: service_healthy
+      provisioner:
+        condition: service_healthy
+    command: ["sh", "-c", "bin/rails db:migrate && exec bundle exec puma -C config/puma.rb"]
+    environment:
+      RAILS_ENV: production
+      PORT: "4060"
+      BROKER_BIND: "0.0.0.0"
+      RAILS_MAX_THREADS: "8"
+      SECRET_KEY_BASE: "${SECRET_KEY_BASE_BROKER}"
+      BROKER_DB_PATH: "/var/lib/broker/production.sqlite3"
+      BROKER_ID: "${BROKER_ID}"
+      BROKER_PROJECT: "${BROKER_PROJECT}"
+      BROKER_COMPARTMENT: "${BROKER_COMPARTMENT}"
+      BROKER_REPOSITORY: "${BROKER_REPOSITORY}"
+      BROKER_POLICY_REVISION: "${BROKER_POLICY_REVISION}"
+      BROKER_CATALOG_PATH: "/catalog"
+      BROKER_OPERATOR_PUBLIC_KEY_FILE: "/keys/operator.pem"
+      BROKER_LEASE_PRIVATE_KEY_FILE: "/keys/signing.pem"
+      BROKER_HOST_KEY_FILE: "/keys/host.key"
+      BROKER_OPERATOR_TOKEN: "${OPERATOR_TOKEN}"
+      BROKER_DISPATCHER_TOKEN: "${DISPATCHER_TOKEN}"
+      BROKER_PROVISIONER_TOKEN: "${BROKER_PROVISIONER_TOKEN}"
+      BROKER_GATEWAY_TOKEN: "${GATEWAY_TOKEN}"
+      BROKER_RUNTIME_ID: "${BROKER_RUNTIME_ID}"
+      BROKER_PROVISIONER_URL: "http://127.0.0.1:3001"
+      BROKER_DISPATCHER_URL: "http://127.0.0.1:3000"
+      BROKER_PUBLIC_ORIGIN: "http://127.0.0.1:${AP_BLACKBOX_BROKER_PORT:-14060}"
+      BROKER_MAX_CPUS: "4"
+      BROKER_MAX_MEMORY_MIB: "4096"
+      BROKER_MAX_LEASE_SECONDS: "300"
+      BROKER_SESSION_REQUEST_LIMIT: "100"
+      BROKER_429_MAX_RETRIES: "3"
+      BROKER_429_BASE_DELAY_SECONDS: "0.05"
+      BROKER_429_MAX_DELAY_SECONDS: "0.2"
+      BROKER_429_JITTER_RATIO: "0.0"
+      BROKER_ROUTE_ANTHROPIC_DIRECT_API_KEY: "vcr-dummy-anthropic-api-key-000000"
+      BROKER_ROUTE_OPENAI_DIRECT_API_KEY: "vcr-dummy-openai-api-key-00000000"
+      BROKER_ROUTE_BASETEN_ZDR_API_KEY: "vcr-dummy-baseten-api-key-0000000"
+      BROKER_ROUTE_VERTEX_PRIMARY_API_KEY: "vcr-dummy-vertex-api-key-00000000"
+    volumes:
+      - "${AP_BLACKBOX_KEYS_DIR}:/keys:ro"
+      - "${AP_BLACKBOX_CATALOG_DIR}:/catalog:ro"
+      - ap-sockets:/run/ap-sockets
+    healthcheck:
+      test: ["CMD", "ruby", "-rnet/http", "-e", "exit(Net::HTTP.get_response(URI('http://127.0.0.1:4060/health')).code.to_i == 200 ? 0 : 1)"]
+      interval: 1s
+      timeout: 3s
+      retries: 45
+
+  dispatcher:
+    build:
+      context: ../../apps/dispatcher
+      dockerfile: Dockerfile
+    network_mode: "service:vcr"
+    depends_on:
+      broker:
+        condition: service_healthy
+    environment:
+      RAILS_ENV: production
+      PORT: "3000"
+      SECRET_KEY_BASE: "${SECRET_KEY_BASE_DISPATCHER}"
+      DISPATCHER_DATA_DIR: "/app/storage"
+      DISPATCHER_OPERATOR_TOKEN: "${OPERATOR_TOKEN}"
+      DISPATCHER_OPERATOR_PUBLIC_KEY_FILE: "/keys/operator.pem"
+      DISPATCHER_BROKER_TOKEN: "${DISPATCHER_TOKEN}"
+      DISPATCHER_BROKER_ID: "${BROKER_ID}"
+      DISPATCHER_BROKER_URL: "http://127.0.0.1:4060"
+      DISPATCHER_PROJECT: "${BROKER_PROJECT}"
+      DISPATCHER_COMPARTMENT: "${BROKER_COMPARTMENT}"
+      DISPATCHER_REPOSITORY: "${BROKER_REPOSITORY}"
+      DISPATCHER_POLICY_REVISION: "${BROKER_POLICY_REVISION}"
+      DISPATCHER_CATALOG_PATH: "/catalog"
+      MODELS_DEV_API_URL: "http://127.0.0.1:8999/models.dev/api.json"
+    volumes:
+      - "${AP_BLACKBOX_KEYS_DIR}:/keys:ro"
+      - "${AP_BLACKBOX_CATALOG_DIR}:/catalog:ro"
+    healthcheck:
+      test: ["CMD", "ruby", "-rnet/http", "-e", "exit(Net::HTTP.get_response(URI('http://127.0.0.1:3000/health')).code.to_i == 200 ? 0 : 1)"]
+      interval: 1s
+      timeout: 3s
+      retries: 45
+
+  model-gateway:
+    build:
+      context: ../../gateways/model
+      dockerfile: Dockerfile
+    network_mode: "service:vcr"
+    depends_on:
+      broker:
+        condition: service_healthy
+    environment:
+      GATEWAY_TOKEN_FILE: "/keys/gateway.token"
+      GATEWAY_SOCKET: "/run/ap-sockets/gateway.sock"
+      GATEWAY_BROKER_URL: "http://127.0.0.1:4060"
+    volumes:
+      - "${AP_BLACKBOX_KEYS_DIR}:/keys:ro"
+      - ap-sockets:/run/ap-sockets
+
+  mcp-gateway:
+    build:
+      context: ../../gateways/mcp
+      dockerfile: Dockerfile
+    network_mode: "service:vcr"
+    depends_on:
+      broker:
+        condition: service_healthy
+    environment:
+      MCP_LISTEN_ADDR: "0.0.0.0:8082"
+      MCP_BROKER_URL: "http://127.0.0.1:4060"
+      MCP_BROKER_TOKEN: "${GATEWAY_TOKEN}"
+
+  t3-server:
+    profiles: ["t3"]
+    image: node:22-alpine
+    network_mode: "service:vcr"
+    working_dir: /t3
+    command: ["node", "bin/ap-t3.mjs"]
+    depends_on:
+      dispatcher:
+        condition: service_healthy
+    environment:
+      AP_DISPATCHER_URL: "http://127.0.0.1:3000"
+      AP_OPERATOR_TOKEN: "${OPERATOR_TOKEN}"
+    volumes:
+      - "${AP_T3_SRC:-/dev/null}:/t3:ro"
+
+volumes:
+  ap-sockets:

@@ -1,0 +1,25 @@
+models:
+  - id: claude-sonnet-4-0
+    route: anthropic-direct
+    harnesses: [claude, pi]
+  - id: claude-sonnet-4-5
+    route: anthropic-direct
+    harnesses: [claude, pi]
+  - id: claude-sonnet-4-5
+    route: baseten-zdr
+    harnesses: [claude, pi]
+  - id: claude-day0-preview
+    route: anthropic-direct
+    harnesses: [claude, pi]
+  - id: gpt-5.2
+    route: openai-direct
+    harnesses: [pi, codex]
+  - id: gpt-5.4
+    route: openai-direct
+    harnesses: [pi, codex]
+  - id: gpt-5.4
+    route: baseten-zdr
+    harnesses: [pi, codex]
+  - id: gpt-day0-preview
+    route: openai-direct
+    harnesses: [pi, codex]
