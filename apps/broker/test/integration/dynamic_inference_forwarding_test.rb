@@ -510,7 +510,7 @@ class DynamicInferenceForwardingTest < PlacementsTest
 
       # Session resume works cleanly in dynamic mode (nil inference_digest)
       ModelRoute.delete_all
-      travel 61.seconds
+      lease.update!(status: "suspended")
       resumed = launch_harness(
         project: "acme/app",
         compartment: "acme",

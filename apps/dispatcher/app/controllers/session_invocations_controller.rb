@@ -190,7 +190,7 @@ class SessionInvocationsController < OperatorController
   end
 
   def wake_if_suspended!(resume_launch)
-    if %w[starting running].include?(@placement.status) && (resume_launch || InvocationBridge.enabled?(configuration))
+    if %w[starting running].include?(@placement.status) && resume_launch
       begin
         live = broker.show_harness(@placement.harness_id)
         @placement.record_result!(live) if live["status"] && live["status"] != @placement.status

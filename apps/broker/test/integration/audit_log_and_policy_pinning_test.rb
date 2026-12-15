@@ -418,8 +418,8 @@ class AuditLogAndPolicyPinningTest < PlacementsTest
     ), headers: headers
     assert_error 403, "sandbox_grant_escalation"
 
-    # 7. Resuming session A's harness lease after expiry still uses pinned rev1 (even though catalog is at rev2)
-    travel 31.seconds
+    # 7. Resuming session A's harness lease after suspension still uses pinned rev1 (even though catalog is at rev2)
+    HarnessLease.find_by!(harness_id: first_harness_id).update!(status: "suspended")
     launch_harness!(session_id: session_a, policy_revision: @rev2, resume_from: first_harness_id)
     assert_error 403, "launch_not_authorized"
 
