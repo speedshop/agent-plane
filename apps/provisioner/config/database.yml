@@ -2,6 +2,8 @@
   adapter: sqlite3
   database: <%= File.join(ENV.fetch("PROVISIONER_DATA_DIR", "storage"), "#{Rails.env}.sqlite3").to_json %>
   max_connections: <%= ENV.fetch("RAILS_MAX_THREADS", 5) %>
-  timeout: 5000
+  timeout: 30000
   pragmas:
+    journal_mode: wal
     synchronous: full
+    foreign_keys: true
