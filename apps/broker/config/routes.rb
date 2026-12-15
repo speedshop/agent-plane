@@ -93,6 +93,9 @@ Rails.application.routes.draw do
   post "/v1/sandboxes/:id/cancel", to: "sandboxes#cancel", constraints: {id: /[a-f0-9]{32}/}, format: false
   get "/v1/sandboxes/:id", to: "sandboxes#show", constraints: {id: /[a-f0-9]{32}/}, format: false
   post "/mcp/catalog", to: "catalog_mcp#handle", format: false
+  get "/proposals/:proposal_id", to: "operator_ui#show_proposal",
+    constraints: {proposal_id: /[a-zA-Z0-9._-]{1,128}/}, format: false
+  get "/connections/github/add", to: "operator_ui#add_github_connection", format: false
   get "/approvals/:request_id", to: "approvals#show",
     constraints: {request_id: /[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}/}, format: false
   post "/approvals/:request_id/decide", to: "approvals#decide",

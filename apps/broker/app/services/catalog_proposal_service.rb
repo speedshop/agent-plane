@@ -26,7 +26,12 @@ class CatalogProposalService
   class NotFound < Error; end
   class Conflict < Error; end
 
-  PROJECT_ALLOWED_KEYS = %w[setup resume].freeze
+  PROJECT_ALLOWED_KEYS = %w[setup resume git_author].freeze
+  NEW_PROJECT_ALLOWED_KEYS = %w[
+    name title compartment inference_policy repositories
+    default_template snapshot_template git_author setup resume pinned
+  ].freeze
+  PROJECT_NAME_FORMAT = /\A[a-zA-Z0-9][a-zA-Z0-9._\/-]{0,127}\z/
   TEMPLATE_FORBIDDEN_KEYS = %w[name].freeze
   SANDBOX_ALLOWED_KEYS = %w[network cpu memory max_concurrent features].freeze
   TEMPLATE_NAME_FORMAT = /\A[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}\z/
@@ -68,7 +73,7 @@ class CatalogProposalService
     validate_string!(reason, field: "reason", max_bytes: MAX_REASON_BYTES)
 
     unless CatalogProposal::TARGET_KINDS.include?(target_kind)
-      raise InvalidProposal, "target_kind must be 'project' or 'template'"
+      raise InvalidProposal, "target_kind must be 'project', 'template', or 'new_project'"
     end
     unless changes.is_a?(Hash) && !changes.empty?
       raise InvalidProposal, "changes must be a non-empty mapping"
@@ -79,8 +84,14 @@ class CatalogProposalService
     unless tpl.allowed_for?(project: project, compartment: compartment)
       raise Forbidden, "Template #{template} is not allowed for project #{project} in compartment #{compartment}"
     end
-    unless tpl.propose_catalog_change_granted?
-      raise Forbidden, "Template #{template} does not grant propose_catalog_change"
+    if target_kind == "new_project"
+      unless tpl.propose_new_project_granted?
+        raise Forbidden, "Template #{template} does not grant propose_new_project"
+      end
+    else
+      unless tpl.propose_catalog_change_granted?
+        raise Forbidden, "Template #{template} does not grant propose_catalog_change"
+      end
     end
 
     target_path = validate_scoped_changes!(
@@ -146,7 +157,8 @@ class CatalogProposalService
       sha
     end
 
-    rebuild_queued = (proposal.target_kind == "project" && changes.key?("setup"))
+    rebuild_queued = %w[project new_project].include?(proposal.target_kind) &&
+      changes.key?("setup") && !changes["setup"].to_s.strip.empty?
     proposal.update!(
       status: "applied",
       commit_sha: commit_sha,
@@ -201,6 +213,62 @@ class CatalogProposalService
       changes.each do |key, value|
         unless value.is_a?(String) && value.valid_encoding? && !value.include?("\0") && value.bytesize <= MAX_SCRIPT_BYTES
           raise InvalidProposal, "Project #{key} must be a valid UTF-8 string (<= #{MAX_SCRIPT_BYTES} bytes, no NUL)"
+        end
+        if key == "git_author"
+          begin
+            TemplateCatalog.parse_git_identity(value)
+          rescue TemplateCatalog::InvalidCatalog => e
+            raise InvalidProposal, e.message
+          end
+        end
+      end
+
+      "projects.yml"
+    when "new_project"
+      extra = changes.keys - NEW_PROJECT_ALLOWED_KEYS
+      unless extra.empty?
+        raise InvalidProposal, "New project proposals may only include #{NEW_PROJECT_ALLOWED_KEYS.join(", ")} (got: #{extra.join(", ")})"
+      end
+
+      if JSON.generate(changes).bytesize > MAX_CHANGES_BYTES
+        raise InvalidProposal, "New project changes exceed maximum size (#{MAX_CHANGES_BYTES} bytes)"
+      end
+      validate_json_values!(changes)
+
+      new_name = changes["name"]
+      unless new_name.is_a?(String) && PROJECT_NAME_FORMAT.match?(new_name) && !new_name.include?("..")
+        raise InvalidProposal, "New project name must be a valid project slug or owner/repo"
+      end
+      if catalog.projects.key?(new_name)
+        raise InvalidProposal, "Project #{new_name} is already declared in projects.yml"
+      end
+
+      target_compartment = changes["compartment"].presence || compartment
+      validate_string!(target_compartment, field: "compartment", max_bytes: 256)
+
+      target_tpl_name = changes["default_template"]
+      if target_tpl_name.present?
+        target_tpl = catalog.templates[target_tpl_name]
+        raise InvalidProposal, "Unknown default_template: #{target_tpl_name}" unless target_tpl
+        unless target_tpl.allowed_for?(project: new_name, compartment: target_compartment)
+          raise Forbidden, "Template #{target_tpl_name} is not allowed for project #{new_name} in compartment #{target_compartment}"
+        end
+      end
+
+      if changes.key?("git_author") && !changes["git_author"].nil?
+        begin
+          TemplateCatalog.parse_git_identity(changes["git_author"])
+        rescue TemplateCatalog::InvalidCatalog => e
+          raise InvalidProposal, e.message
+        end
+      end
+
+      %w[setup resume].each do |script_key|
+        next unless changes.key?(script_key) && !changes[script_key].nil?
+
+        val = changes[script_key]
+        unless val.is_a?(String) && val.valid_encoding? && !val.include?("\0") && val.bytesize <= MAX_SCRIPT_BYTES
+          raise InvalidProposal, "New project #{script_key} must be a valid UTF-8 string (<= #{MAX_SCRIPT_BYTES} bytes, no NUL)"
         end
       end
 
@@ -310,6 +378,14 @@ class CatalogProposalService
         changes.each do |key, value|
           entry[key] = value
         end
+      when "new_project"
+        parsed["projects"] = [] unless parsed["projects"].is_a?(Array)
+        new_name = changes["name"]
+        if parsed["projects"].any? { |item| item.is_a?(Hash) && item["name"] == new_name }
+          raise InvalidProposal, "Project #{new_name} is already declared in projects.yml"
+        end
+        new_entry = deep_dup(changes).compact
+        parsed["projects"] << new_entry
       when "template"
         unless parsed["name"] == template
           raise Forbidden, "Template file #{target_path} does not match template #{template}"

@@ -17,7 +17,8 @@ class BrokerSettings
     :egress_token, :route_env, :model_discovery_cache
   attr_reader :broker_id, :project, :compartment, :repository, :catalog_path,
     :max_lease_seconds, :dispatcher_token, :operator_token,
-    :provisioner_token, :provisioner_uri, :runtime_id, :operator_key, :lease_key, :nomad_dispatch
+    :provisioner_token, :provisioner_uri, :runtime_id, :operator_key, :lease_key, :nomad_dispatch,
+    :public_url, :github_app_install_url
 
   def initialize(env)
     @models = %w[pi claude].filter_map do |harness|
@@ -33,6 +34,8 @@ class BrokerSettings
       @host_key = [key].pack("H*").freeze
     end
     @broker_id = required(env, "BROKER_ID")
+    @public_url = env["BROKER_PUBLIC_URL"].to_s.strip.sub(%r{/\z}, "").presence
+    @github_app_install_url = env["BROKER_GITHUB_APP_INSTALL_URL"].to_s.strip.presence
     @project = required(env, "BROKER_PROJECT")
     @compartment = required(env, "BROKER_COMPARTMENT")
     if [@project, @compartment].any? { |value| value.bytesize > 256 || !value.valid_encoding? || value.blank? }

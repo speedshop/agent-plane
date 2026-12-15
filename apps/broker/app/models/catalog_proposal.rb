@@ -2,7 +2,7 @@ require "json"
 
 class CatalogProposal < ActiveRecord::Base
   STATUSES = %w[pending applied rejected].freeze
-  TARGET_KINDS = %w[project template].freeze
+  TARGET_KINDS = %w[project template new_project].freeze
   PROPOSAL_ID_FORMAT = /\A[a-zA-Z0-9._-]{1,128}\z/
 
   scope :with_status, ->(status) { where(status: status) }
@@ -39,8 +39,20 @@ class CatalogProposal < ActiveRecord::Base
     status == "rejected"
   end
 
+  def approval_url
+    base = begin
+      BrokerSettings.current&.public_url
+    rescue StandardError
+      nil
+    end
+    base ||= ENV["BROKER_PUBLIC_URL"].to_s.strip.sub(%r{/\z}, "").presence
+    return nil unless base
+
+    "#{base}/proposals/#{proposal_id}"
+  end
+
   def to_api_hash
-    {
+    hash = {
       "proposal_id" => proposal_id,
       "session_id" => session_id,
       "compartment" => compartment,
@@ -57,6 +69,9 @@ class CatalogProposal < ActiveRecord::Base
       "decided_at" => decided_at&.utc&.iso8601,
       "created_at" => created_at&.utc&.iso8601
     }
+    url = approval_url
+    hash["approval_url"] = url if url
+    hash
   end
 
   def as_json(_options = nil)

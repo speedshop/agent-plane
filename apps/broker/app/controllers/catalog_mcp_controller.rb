@@ -4,7 +4,9 @@ class CatalogMcpController < ActionController::API
   MAX_BODY_BYTES = 262_144
   TOOL_NAME = "propose_catalog_change".freeze
   READ_TOOL_NAME = "get_catalog_config".freeze
-  ALLOWED_TOOLS = [READ_TOOL_NAME, TOOL_NAME].freeze
+  NEW_PROJECT_TOOL_NAME = "propose_new_project".freeze
+  COVERAGE_TOOL_NAME = "check_connection_coverage".freeze
+  ALLOWED_TOOLS = [READ_TOOL_NAME, TOOL_NAME, NEW_PROJECT_TOOL_NAME, COVERAGE_TOOL_NAME].freeze
 
   before_action :authenticate_catalog_token
 
@@ -34,7 +36,7 @@ class CatalogMcpController < ActionController::API
     when "notifications/initialized"
       head :no_content
     when "tools/list"
-      render json: jsonrpc_result(id, {"tools" => tool_definitions})
+      render json: jsonrpc_result(id, {"tools" => visible_tool_definitions})
     when "tools/call"
       tool_name = params["name"]
       arguments = params["arguments"] || {}
@@ -50,8 +52,13 @@ class CatalogMcpController < ActionController::API
         return render_tool_error(id, "forbidden", "Tool #{tool_name} is not granted")
       end
 
-      if tool_name == READ_TOOL_NAME
+      case tool_name
+      when READ_TOOL_NAME
         return handle_get_catalog_config(id)
+      when COVERAGE_TOOL_NAME
+        return handle_check_connection_coverage(id, arguments)
+      when NEW_PROJECT_TOOL_NAME
+        return handle_propose_new_project(id, arguments)
       end
 
       unless arguments.is_a?(Hash)
@@ -133,13 +140,35 @@ class CatalogMcpController < ActionController::API
     render json: {error: "unauthorized"}, status: :unauthorized
   end
 
+  def current_template
+    @settings&.catalog&.templates&.fetch(@grant["template"], nil)
+  end
+
+  def tool_permitted?(tool_name)
+    if @mcp_token
+      return !@mcp_token.tool_forbidden?(tool_name) && @mcp_token.tool_allowed?(tool_name)
+    end
+
+    tpl = current_template
+    return false unless tpl
+
+    tpl.catalog_mcp_tools.include?(tool_name)
+  end
+
   def build_instructions
     project = @grant["project"]
     template = @grant["template"]
-    [
+    parts = [
       "You have the catalog MCP tools (`get_catalog_config` and `propose_catalog_change`) scoped strictly to your own project (`#{project}`) and template (`#{template}`).",
       "If your sandbox fails to start (for example, a failing setup script or missing dependency) or lacks tools, network access, env grants, or compute bounds needed for the user's request, call `get_catalog_config` to inspect your current `projects.yml` entry and `templates/#{template}.yml`, then proactively call `propose_catalog_change` with a concrete fix for operator approval instead of stopping to ask the user to paste the config."
-    ].join(" ")
+    ]
+    if tool_permitted?(COVERAGE_TOOL_NAME)
+      parts << "You also have `check_connection_coverage` to verify whether a GitHub App or token connection in a compartment covers a specific `owner/repo` and permission set (returning a Broker connect link when uncovered, with zero secret exposure)."
+    end
+    if tool_permitted?(NEW_PROJECT_TOOL_NAME)
+      parts << "You also have `propose_new_project` to propose adding a new declared project to `projects.yml` for operator approval. When onboarding a repository, verify GitHub coverage with `check_connection_coverage`, inspect existing templates and compartments via `get_catalog_config`, test any `setup` script in a sandbox when possible, and include the returned `approval_url` in your reply."
+    end
+    parts.join(" ")
   end
 
   def handle_get_catalog_config(id)
@@ -152,7 +181,7 @@ class CatalogMcpController < ActionController::API
     template = @grant["template"]
     compartment = @grant["compartment"]
     tpl = catalog.templates[template]
-    unless tpl && tpl.allowed_for?(project: project, compartment: compartment) && tpl.propose_catalog_change_granted?
+    unless tpl && tpl.allowed_for?(project: project, compartment: compartment) && !tpl.catalog_mcp_tools.empty?
       return render_tool_error(id, "forbidden", "Template #{template} does not grant catalog access for project #{project}")
     end
 
@@ -183,6 +212,17 @@ class CatalogMcpController < ActionController::API
       "template_path" => "templates/#{template}.yml",
       "template_yaml" => template_yaml
     }
+
+    if tool_permitted?(NEW_PROJECT_TOOL_NAME)
+      result["declared_projects"] = catalog.projects.keys.sort
+      result["available_templates"] = catalog.templates.keys.sort
+      result["compartments"] = (
+        catalog.projects.values.map(&:compartment) +
+        catalog.project_rules.map(&:compartment) +
+        [compartment]
+      ).compact.uniq.sort
+    end
+
     render json: jsonrpc_result(id, {
       "content" => [{"type" => "text", "text" => JSON.generate(result)}],
       "structuredContent" => result,
@@ -190,7 +230,80 @@ class CatalogMcpController < ActionController::API
     })
   end
 
-  def tool_definitions
+  def handle_check_connection_coverage(id, arguments)
+    unless arguments.is_a?(Hash)
+      return render_tool_error(id, "invalid_arguments", "arguments must be an object")
+    end
+
+    catalog = @settings&.catalog
+    project = @grant["project"]
+    template = @grant["template"]
+    compartment = @grant["compartment"]
+    tpl = catalog&.templates&.fetch(template, nil)
+    unless tpl && tpl.allowed_for?(project: project, compartment: compartment) && tpl.check_connection_coverage_granted?
+      return render_tool_error(id, "forbidden", "Template #{template} does not grant check_connection_coverage")
+    end
+
+    target_compartment = arguments["compartment"].presence || compartment
+    if !tpl.propose_new_project_granted? && target_compartment != compartment
+      return render_tool_error(id, "forbidden", "Connection coverage check is scoped to compartment #{compartment}")
+    end
+
+    result = ConnectionCoverageService.check(
+      compartment: target_compartment,
+      service: arguments["service"].presence || "github",
+      repository: arguments["repository"],
+      permissions: arguments["permissions"],
+      settings: @settings
+    )
+    render json: jsonrpc_result(id, {
+      "content" => [{"type" => "text", "text" => JSON.generate(result)}],
+      "structuredContent" => result,
+      "isError" => false
+    })
+  rescue ConnectionCoverageService::InvalidRequest => e
+    render_tool_error(id, "invalid_arguments", e.message)
+  end
+
+  def handle_propose_new_project(id, arguments)
+    unless arguments.is_a?(Hash)
+      return render_tool_error(id, "invalid_arguments", "arguments must be an object")
+    end
+
+    project_spec = arguments["project"]
+    unless project_spec.is_a?(Hash) && !project_spec.empty?
+      return render_tool_error(id, "invalid_arguments", "project must be a non-empty object")
+    end
+
+    proposal = CatalogProposalService.propose!(
+      session_id: @grant["session_id"],
+      compartment: @grant["compartment"],
+      project: @grant["project"],
+      template: @grant["template"],
+      target_kind: "new_project",
+      changes: project_spec,
+      reason: arguments["reason"],
+      settings: @settings
+    )
+    result = proposal.to_api_hash
+    render json: jsonrpc_result(id, {
+      "content" => [{"type" => "text", "text" => JSON.generate(result)}],
+      "structuredContent" => result,
+      "isError" => false
+    })
+  rescue CatalogProposalService::Forbidden => e
+    render_tool_error(id, "forbidden", e.message)
+  rescue CatalogProposalService::PolicyViolation => e
+    render_tool_error(id, "policy_violation", e.message)
+  rescue CatalogProposalService::InvalidProposal, ActiveRecord::RecordInvalid => e
+    render_tool_error(id, "invalid_proposal", e.message)
+  end
+
+  def visible_tool_definitions
+    all_tool_definitions.select { |defn| tool_permitted?(defn.fetch("name")) }
+  end
+
+  def all_tool_definitions
     [
       {
         "name" => READ_TOOL_NAME,
@@ -202,7 +315,7 @@ class CatalogMcpController < ActionController::API
       },
       {
         "name" => TOOL_NAME,
-        "description" => "Submit a structured catalog change proposal scoped strictly to the session's own template (any field in templates/<template>.yml except name) or project setup/resume in projects.yml for operator approval.",
+        "description" => "Submit a structured catalog change proposal scoped strictly to the session's own template (any field in templates/<template>.yml except name) or project setup/resume/git_author in projects.yml for operator approval.",
         "inputSchema" => {
           "type" => "object",
           "required" => %w[target_kind changes reason],
@@ -210,13 +323,60 @@ class CatalogMcpController < ActionController::API
             "target_kind" => {
               "type" => "string",
               "enum" => %w[project template],
-              "description" => "'template' to patch templates/<template>.yml, or 'project' to update setup/resume in projects.yml."
+              "description" => "'template' to patch templates/<template>.yml, or 'project' to update setup/resume/git_author in projects.yml."
             },
             "changes" => {
               "type" => "object",
-              "description" => "For 'template': top-level YAML fields to merge into templates/<template>.yml (e.g. description, skills, harnesses, git_co_author, grants) or shorthand 'sandbox' for grants.sandbox.granted. Null values delete keys. For 'project': 'setup' and/or 'resume' scripts."
+              "description" => "For 'template': top-level YAML fields to merge into templates/<template>.yml (e.g. description, skills, harnesses, git_co_author, grants) or shorthand 'sandbox' for grants.sandbox.granted. Null values delete keys. For 'project': 'setup', 'resume', and/or 'git_author'."
             },
             "reason" => {"type" => "string", "description" => "Short human-readable explanation of why this change is needed."}
+          }
+        }
+      },
+      {
+        "name" => NEW_PROJECT_TOOL_NAME,
+        "description" => "Propose declaring a new project in projects.yml for operator approval. Returns the proposal diff and approval_url when configured.",
+        "inputSchema" => {
+          "type" => "object",
+          "required" => %w[project reason],
+          "properties" => {
+            "project" => {
+              "type" => "object",
+              "required" => %w[name compartment default_template],
+              "properties" => {
+                "name" => {"type" => "string", "description" => "Project slug or owner/repo (e.g. puma/puma)."},
+                "title" => {"type" => "string", "description" => "Human-friendly display title (e.g. Puma)."},
+                "compartment" => {"type" => "string", "description" => "Target compartment name (e.g. personal, speedshop)."},
+                "inference_policy" => {"type" => "string", "description" => "Inference policy (e.g. unrestricted, usa-no-train)."},
+                "repositories" => {
+                  "type" => "array",
+                  "description" => "List of repository objects ({url, path}) to check out in the sandbox."
+                },
+                "default_template" => {"type" => "string", "description" => "Existing template name to use by default."},
+                "git_author" => {"type" => "string", "description" => "Git author identity (e.g. 'Jane Doe <jane@example.com>')."},
+                "setup" => {"type" => "string", "description" => "Verified shell script to install dependencies and compile the repo for snapshots."},
+                "resume" => {"type" => "string", "description" => "Optional shell script run on sandbox resume."},
+                "pinned" => {"type" => "boolean", "description" => "Whether to pin this project in GUI clients such as T3 Code."}
+              }
+            },
+            "reason" => {"type" => "string", "description" => "Short human-readable explanation of why this project is being added."}
+          }
+        }
+      },
+      {
+        "name" => COVERAGE_TOOL_NAME,
+        "description" => "Check whether an active GitHub connection in a compartment covers a specific owner/repo and permission set, without exposing secrets or enumerating other repositories.",
+        "inputSchema" => {
+          "type" => "object",
+          "required" => %w[repository],
+          "properties" => {
+            "repository" => {"type" => "string", "description" => "GitHub repository in owner/repo format (e.g. puma/puma)."},
+            "compartment" => {"type" => "string", "description" => "Compartment to check (defaults to the session's compartment)."},
+            "service" => {"type" => "string", "enum" => %w[github], "description" => "Upstream service (defaults to github)."},
+            "permissions" => {
+              "type" => "object",
+              "description" => "Required permissions map (defaults to {contents: 'write', pull_requests: 'write'})."
+            }
           }
         }
       }

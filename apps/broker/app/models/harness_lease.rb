@@ -94,14 +94,15 @@ class HarnessLease < ActiveRecord::Base
     ttl = McpToken::MAX_TTL_SECONDS
     issued = {}
 
-    if propose_catalog_change_granted?(grants)
+    catalog_tools = catalog_mcp_tools(grants)
+    if !catalog_tools.empty?
       resolved_template = pinned_policy&.template_name || template&.name || self[:template]
       if resolved_template.is_a?(String) && !resolved_template.strip.empty?
         _record, raw_token = McpToken.issue!(
           session_id: session_id,
           compartment: compartment,
           toolkit: McpToken::CATALOG_TOOLKIT,
-          allowed_tools: ["get_catalog_config", "propose_catalog_change"],
+          allowed_tools: catalog_tools,
           metadata: {
             "compartment" => compartment,
             "project" => project,
@@ -150,6 +151,19 @@ class HarnessLease < ActiveRecord::Base
     end
 
     issued
+  end
+
+  def catalog_mcp_tools(grants)
+    tools = []
+    tools << "propose_catalog_change" if propose_catalog_change_granted?(grants)
+    catalog_granted = grants.dig("catalog", "granted")
+    if catalog_granted.is_a?(Array)
+      tools << "propose_new_project" if catalog_granted.include?("propose_new_project")
+      tools << "check_connection_coverage" if catalog_granted.include?("check_connection_coverage")
+    end
+    return [] if tools.empty?
+
+    ["get_catalog_config"] + tools
   end
 
   def propose_catalog_change_granted?(grants)
