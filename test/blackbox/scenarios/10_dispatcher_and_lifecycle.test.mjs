@@ -1128,11 +1128,22 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
           `expected session ${sessionId} to be idle-suspended past threshold: ${sweepLate.text}`
         );
 
-        // Next invocation automatically wakes the idle-suspended harness.
-        const wakeByInv = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/invocations`, {
+        // Next invocation with a signed resume_launch wakes the idle-suspended harness.
+        assert.ok(
+          (sweepLate.json.suspended_harnesses || []).includes(wakeSessionId),
+          `expected wakeSessionId ${wakeSessionId} to be idle-suspended past threshold: ${sweepLate.text}`
+        );
+        const wakeByInvLaunch = signHostedResumeLaunch(target, {
+          sessionId: wakeSessionId,
+          resumeFrom: wakeOnAttach.json.harness_id,
+          template: "scratch",
+          harness: "pi",
+          model_id: "gpt-5.4",
+        });
+        const wakeByInv = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${wakeSessionId}/invocations`, {
           method: "POST",
           headers: opHeaders,
-          body: { prompt: "Wake from idle suspend" },
+          body: { prompt: "Wake from idle suspend", resume_launch: wakeByInvLaunch },
         });
         assert.equal(wakeByInv.status, 201, `wake via invocation failed: ${wakeByInv.text}`);
         assert.ok(wakeByInv.json.invocation_id);
