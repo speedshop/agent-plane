@@ -127,8 +127,14 @@ module CapabilitiesSteps
         "It is still a secret: whoever holds it can do whatever its grants allow until it is closed.",
         "An identity lasts as long as its holder; the tokens it presents are short-lived and renewed."
       ],
-      status: :someday,
-      note: "Needs short-lived renewable identity tokens across harnesses and sandboxes."
+      status: :implemented,
+      files: [
+        "apps/broker/app/models/identity_token.rb",
+        "apps/broker/app/services/identity_token_service.rb",
+        "apps/broker/app/controllers/tokens_controller.rb",
+        "apps/broker/test/integration/identity_tokens_and_gateway_exchange_test.rb"
+      ],
+      note: "IdentityTokenService issues short-lived (<=60s) renewable identity tokens; an identity proves caller identity only and permits nothing without explicit grants."
     ),
     Rule.new(
       id: "CAP-NO-DEFAULT-CREDENTIALS",
@@ -150,8 +156,15 @@ module CapabilitiesSteps
         "When a gateway acts for a session, it exchanges the session's token for a broker token naming both the session and the gateway, and the broker requires both to be allowed.",
         "A gateway can act only for sessions currently calling it, and only until their tokens expire."
       ],
-      status: :someday,
-      note: "Needs audience-bound service tokens and gateway-to-broker dual-principal token exchange."
+      status: :implemented,
+      files: [
+        "apps/broker/app/models/service_identity.rb",
+        "apps/broker/app/models/identity_token.rb",
+        "apps/broker/app/services/identity_token_service.rb",
+        "apps/broker/app/controllers/tokens_controller.rb",
+        "apps/broker/test/integration/identity_tokens_and_gateway_exchange_test.rb"
+      ],
+      note: "ServiceIdentity and POST /v1/tokens/exchange enforce strict audience binding and dual-principal gateway token exchange capped at the session token's expiry."
     ),
     Rule.new(
       id: "CAP-BROKER-HOLDS-CREDENTIALS",
@@ -181,8 +194,14 @@ module CapabilitiesSteps
       sentences: [
         "Closing an identity ends its access within one minute."
       ],
-      status: :someday,
-      note: "Needs unified 1-minute identity revocation guarantee across all services."
+      status: :implemented,
+      files: [
+        "apps/broker/app/services/identity_token_service.rb",
+        "apps/broker/app/services/session_identity_revocation.rb",
+        "apps/broker/app/controllers/tokens_controller.rb",
+        "apps/broker/test/integration/identity_tokens_and_gateway_exchange_test.rb"
+      ],
+      note: "Closing an identity immediately revokes all active tokens, leases, and secrets at the broker and guarantees <=60s max propagation via hard 60s token TTL cap."
     ),
     Rule.new(
       id: "CAP-IMMUTABLE-AUDIT-LOG",

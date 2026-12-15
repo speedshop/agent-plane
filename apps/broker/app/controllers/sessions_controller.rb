@@ -226,8 +226,11 @@ class SessionsController < ActionController::API
       outcome: "allowed",
       details: {
         compartment: @settings.compartment,
+        max_propagation_seconds: result[:max_propagation_seconds],
+        revoked_identity_tokens: result[:revoked_identity_tokens],
         revoked_mcp_tokens: result[:revoked_mcp_tokens],
         revoked_stand_ins: result[:revoked_stand_ins],
+        revoked_dynamic_secrets: result[:revoked_dynamic_secrets],
         cancelled_sandbox_ids: result[:cancelled_sandbox_ids],
         stopped_harness_ids: result[:stopped_harness_ids]
       }
@@ -237,8 +240,11 @@ class SessionsController < ActionController::API
       session_id: session_id,
       compartment: @settings.compartment,
       status: "revoked",
+      max_propagation_seconds: result[:max_propagation_seconds],
+      revoked_identity_tokens: result[:revoked_identity_tokens],
       revoked_mcp_tokens: result[:revoked_mcp_tokens],
       revoked_stand_ins: result[:revoked_stand_ins],
+      revoked_dynamic_secrets: result[:revoked_dynamic_secrets],
       cancelled_sandbox_ids: result[:cancelled_sandbox_ids],
       stopped_harness_ids: result[:stopped_harness_ids]
     }

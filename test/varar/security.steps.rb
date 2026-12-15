@@ -46,8 +46,14 @@ module SecuritySteps
       sentences: [
         "A closed identity is refused within one minute."
       ],
-      status: :someday,
-      note: "Lease expiry and manual suspend exist; needs unified 1-minute identity revocation sweep."
+      status: :implemented,
+      files: [
+        "apps/broker/app/services/identity_token_service.rb",
+        "apps/broker/app/services/session_identity_revocation.rb",
+        "apps/broker/app/controllers/tokens_controller.rb",
+        "apps/broker/test/integration/identity_tokens_and_gateway_exchange_test.rb"
+      ],
+      note: "Closed identities are immediately refused at the broker (tokens, renewal, exchange, leases) with <=60s max token TTL guaranteeing <=1 minute propagation."
     ),
     Rule.new(
       id: "SEC-P05-SCOPED-GRANTS",
@@ -152,8 +158,13 @@ module SecuritySteps
       sentences: [
         "If a compromised gateway forwards the call anyway, the access broker refuses it, because no grant covers it."
       ],
-      status: :someday,
-      note: "Needs MCP gateway authorization enforcement in apps/broker."
+      status: :implemented,
+      files: [
+        "apps/broker/app/services/mcp_gateway_authorization_service.rb",
+        "apps/broker/app/controllers/mcp_controller.rb",
+        "apps/broker/test/integration/identity_tokens_and_gateway_exchange_test.rb"
+      ],
+      note: "McpGatewayAuthorizationService enforces dual-principal exchanged tokens and pinned session grants on POST /v1/mcp/authorize, refusing ungranted or spoofed calls with 403 and logging refusals in AuditEntry."
     ),
     Rule.new(
       id: "SEC-P16-RATE-LIMIT-AND-EXPIRY",

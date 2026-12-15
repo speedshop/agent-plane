@@ -47,6 +47,15 @@ Rails.application.routes.draw do
     post "mcp/tokens", to: "mcp#create_token"
     post "mcp/tokens/:session_id/revoke", to: "mcp#revoke_session", constraints: {session_id: /[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}/}
     post "mcp/authorize", to: "mcp#authorize"
+    post "tokens", to: "tokens#create"
+    post "tokens/verify", to: "tokens#verify"
+    post "tokens/renew", to: "tokens#renew"
+    post "tokens/exchange", to: "tokens#exchange"
+    post "identities/:identity_type/:identity_id/close", to: "tokens#close_identity",
+      constraints: {identity_type: /session|sandbox|gateway|service/, identity_id: /[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}/}
+    post "services", to: "tokens#create_service"
+    post "services/:service_id/revoke", to: "tokens#revoke_service",
+      constraints: {service_id: /[a-z0-9][a-z0-9._-]{0,127}/}
     get "audit", to: "audit#index"
     get "audit/verify", to: "audit#verify"
     match "audit", to: "audit#method_not_allowed", via: %i[post put patch delete]

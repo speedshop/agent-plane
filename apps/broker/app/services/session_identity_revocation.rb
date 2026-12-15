@@ -17,6 +17,7 @@ class SessionIdentityRevocation
     return empty_result(session_id) if session_id.blank?
 
     now = Time.current
+    revoked_identity_tokens = revoke_identity_tokens!(session_id, compartment: compartment, now: now)
     revoked_mcp_tokens = revoke_mcp_tokens!(session_id, compartment: compartment, now: now)
     revoked_stand_ins = revoke_stand_ins!(session_id, compartment: compartment)
     revoked_dynamic_secrets = revoke_dynamic_secrets!(session_id, compartment: compartment)
@@ -34,7 +35,8 @@ class SessionIdentityRevocation
     end
 
     Rails.logger.info(
-      "session_identity revoked session_id=#{session_id} mcp_tokens=#{revoked_mcp_tokens} " \
+      "session_identity revoked session_id=#{session_id} identity_tokens=#{revoked_identity_tokens} " \
+      "mcp_tokens=#{revoked_mcp_tokens} " \
       "stand_ins=#{revoked_stand_ins} dynamic_secrets=#{revoked_dynamic_secrets} " \
       "cancelled_sandboxes=#{cancelled_sandbox_ids.size} " \
       "stopped_harnesses=#{stopped_harness_ids.size}"
@@ -42,6 +44,8 @@ class SessionIdentityRevocation
 
     {
       session_id: session_id,
+      max_propagation_seconds: IdentityToken::MAX_TTL_SECONDS,
+      revoked_identity_tokens: revoked_identity_tokens,
       revoked_mcp_tokens: revoked_mcp_tokens,
       revoked_stand_ins: revoked_stand_ins,
       revoked_dynamic_secrets: revoked_dynamic_secrets,
@@ -51,6 +55,15 @@ class SessionIdentityRevocation
   end
 
   private
+
+  def revoke_identity_tokens!(session_id, compartment:, now:)
+    return 0 unless ActiveRecord::Base.connection.data_source_exists?("identity_tokens")
+
+    scope = IdentityToken.where(revoked_at: nil)
+      .where("session_id = :sid OR (identity_type = 'session' AND identity_id = :sid)", sid: session_id)
+    scope = scope.where(compartment: compartment) if compartment.present?
+    scope.update_all(revoked_at: now, updated_at: now)
+  end
 
   def revoke_mcp_tokens!(session_id, compartment:, now:)
     return 0 unless ActiveRecord::Base.connection.data_source_exists?("mcp_tokens")
@@ -108,6 +121,8 @@ class SessionIdentityRevocation
   def empty_result(session_id)
     {
       session_id: session_id,
+      max_propagation_seconds: IdentityToken::MAX_TTL_SECONDS,
+      revoked_identity_tokens: 0,
       revoked_mcp_tokens: 0,
       revoked_stand_ins: 0,
       revoked_dynamic_secrets: 0,

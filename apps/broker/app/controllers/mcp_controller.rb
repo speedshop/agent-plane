@@ -1,7 +1,7 @@
 class McpController < ActionController::API
   MAX_BODY_BYTES = 32_768
   CREATE_KEYS = %w[session_id compartment toolkit connection_name upstream_url allowed_tools forbidden_tools ttl_seconds sandbox_grant metadata].freeze
-  AUTHORIZE_KEYS = %w[mcp_token toolkit method tool_name].freeze
+  AUTHORIZE_KEYS = %w[mcp_token toolkit server method tool_name tool session_id].freeze
 
   before_action :set_no_store
   before_action :authenticate_dispatcher, only: %i[create_token revoke_session]
@@ -118,6 +118,11 @@ class McpController < ActionController::API
     return unless payload
 
     return refuse("invalid_request", 400) unless (payload.keys - AUTHORIZE_KEYS).empty?
+
+    if @exchanged_token
+      return authorize_with_exchanged_token(payload)
+    end
+
     %w[mcp_token toolkit].each do |field|
       return refuse("invalid_request", 400) unless payload[field].is_a?(String) && !payload[field].empty?
     end
@@ -252,8 +257,48 @@ class McpController < ActionController::API
     refuse("unauthorized", 401)
   end
 
+  def authorize_with_exchanged_token(payload)
+    %w[server toolkit tool tool_name method session_id mcp_token].each do |field|
+      if payload.key?(field) && !payload[field].nil? && !payload[field].is_a?(String)
+        return refuse("invalid_request", 400)
+      end
+    end
+
+    result = McpGatewayAuthorizationService.authorize!(
+      exchanged_token: @exchanged_token,
+      server: payload["server"] || payload["toolkit"],
+      tool: payload["tool"] || payload["tool_name"],
+      method: payload["method"],
+      claimed_session_id: payload["session_id"],
+      mcp_token_raw: payload["mcp_token"],
+      settings: @settings
+    )
+    render json: result
+  rescue McpGatewayAuthorizationService::Refusal => e
+    body = {error: e.code}
+    body[:detail] = e.detail if e.detail
+    render json: body, status: e.http_status
+  end
+
   def authenticate_gateway_or_dispatcher
     candidate = bearer_token
+    if candidate&.start_with?(IdentityToken::TOKEN_PREFIX)
+      begin
+        token = IdentityTokenService.verify!(candidate, expected_audience: "broker")
+        @audit_session_id = token.session_id
+        unless token.dual_principal?
+          return refuse("gateway_exchange_required", 403)
+        end
+        @exchanged_token = token
+        return
+      rescue IdentityTokenService::Error => e
+        response.headers["WWW-Authenticate"] = "Bearer" if e.http_status == 401
+        return refuse(e.code, e.http_status)
+      end
+    elsif candidate&.start_with?(ServiceIdentity::TOKEN_PREFIX)
+      return refuse("gateway_exchange_required", 403)
+    end
+
     authorized = candidate && (
       (@settings.gateway_token && ActiveSupport::SecurityUtils.secure_compare(@settings.gateway_token, candidate)) ||
       ActiveSupport::SecurityUtils.secure_compare(@settings.dispatcher_token, candidate)
