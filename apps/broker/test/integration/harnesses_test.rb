@@ -702,7 +702,7 @@ class HarnessesTest < PlacementsTest
     assert_equal ["lab-runtime", lease.harness_id, @session_id, "pi", "rpc", "local/model", 1, 1536],
       grant.values_at("aud", "sub", "session_id", "harness", "interface", "model_id", "cpus", "memory_mib")
     secrets = decrypt(grant)
-    assert_equal %w[generation model_token pane_token], secrets.keys.sort
+    assert_equal %w[generation model_token pane_token repository], secrets.keys.sort
     assert_equal 1, secrets.fetch("generation")
     assert_raises(OpenSSL::Cipher::CipherError) { decrypt(grant.merge("sub" => SecureRandom.hex(16))) }
     provider_status("running")
@@ -758,7 +758,7 @@ class HarnessesTest < PlacementsTest
     grant = CompactJws.verify(@provider.requests.pop(true).body.fetch("lease"), @runtime_key, type: "ap-harness+jwt")
     secrets = decrypt(grant)
     assert_equal BrokerSettings.current.workspace_token(@session_id, id), secrets.fetch("workspace_token")
-    assert_equal 5, secrets.except("generation").values.uniq.size
+    assert_equal 5, secrets.except("generation", "repository").values.uniq.size
     refute_includes response.body, secrets.fetch("tool_token")
     assert_equal 1, SandboxLease.count
   end
