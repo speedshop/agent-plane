@@ -9,6 +9,11 @@ COPY Gemfile Gemfile.lock ./
 RUN bundle install && rm -rf /usr/local/bundle/ruby/*/cache
 
 FROM base
+RUN apt-get update -qq && apt-get install -y --no-install-recommends libjemalloc2 \
+    && rm -rf /var/lib/apt/lists/* \
+    && ln -sf "$(dpkg -L libjemalloc2 | grep '/libjemalloc\.so\.2$' | head -n1)" /usr/local/lib/libjemalloc.so.2 \
+    && test -e /usr/local/lib/libjemalloc.so.2
+ENV LD_PRELOAD=/usr/local/lib/libjemalloc.so.2
 RUN groupadd --system --gid 1000 broker && useradd --system --uid 1000 --gid 1000 broker && install -d -o broker -g broker /var/lib/broker /app/tmp
 COPY --from=build /usr/local/bundle /usr/local/bundle
 COPY . .

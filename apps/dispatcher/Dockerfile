@@ -9,7 +9,11 @@ RUN bundle install && rm -rf /usr/local/bundle/cache
 FROM ${RUBY_IMAGE}
 WORKDIR /app
 ENV RAILS_ENV=production BUNDLE_FROZEN=true BUNDLE_WITHOUT=test DISPATCHER_DATA_DIR=/app/storage DISPATCHER_ADAPTER_BIN=/app/lib/adapter/bin/ap-adapter.mjs
-RUN apt-get update && apt-get install --no-install-recommends -y nodejs && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install --no-install-recommends -y nodejs libjemalloc2 \
+    && rm -rf /var/lib/apt/lists/* \
+    && ln -sf "$(dpkg -L libjemalloc2 | grep '/libjemalloc\.so\.2$' | head -n1)" /usr/local/lib/libjemalloc.so.2 \
+    && test -e /usr/local/lib/libjemalloc.so.2
+ENV LD_PRELOAD=/usr/local/lib/libjemalloc.so.2
 COPY --from=build /usr/local/bundle /usr/local/bundle
 COPY . .
 RUN groupadd --system --gid 10001 dispatcher && useradd --system --uid 10001 --gid dispatcher dispatcher && install -d -m 0700 -o dispatcher -g dispatcher /app/storage
