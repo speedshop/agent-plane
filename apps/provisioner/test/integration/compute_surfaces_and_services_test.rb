@@ -22,7 +22,6 @@ class ComputeSurfacesAndServicesTest < ActionDispatch::IntegrationTest
     Rails.application.config.x.provisioner = configure("/tmp/unused-compute-surfaces.sock")
     ManagedSandbox.delete_all
     SandboxArtifact.delete_all
-    Rails.application.config.x.provisioner = @prev_provisioner_config
     ComputeSurfaceRegistry.reset!
   end
 
