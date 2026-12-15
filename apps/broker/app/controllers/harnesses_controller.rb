@@ -87,7 +87,7 @@ class HarnessesController < PlacementsController
     raise ProvisionerClient::Unconfirmed if lease.status == "reserved"
     Rails.logger.info("hosted harness operation_id=#{lease.operation_id} session_id=#{lease.session_id} status=#{lease.status}")
     result = {harness_id: lease.harness_id, status: lease.status}
-    if lease.status == "running" && lease.expires_at > Time.now.to_i
+    if lease.status == "running"
       result[:pane_token] = lease.token(settings, "pane")
     end
     render json: result

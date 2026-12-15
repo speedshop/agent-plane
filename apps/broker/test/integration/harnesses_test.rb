@@ -87,7 +87,10 @@ class HarnessesTest < PlacementsTest
     demand(first, original.fetch("demand_key"))
     id = response.parsed_body.fetch("sandbox_id")
     @provider.requests.pop(true)
-    travel 31.seconds
+    provider_status("suspended")
+    stop(first)
+    assert_response :ok
+    @provider.requests.pop(true)
     demand(first, original.fetch("demand_key"))
     assert_error 403, "launch_not_authorized"
     place(hosted("resume_from" => first.harness_id))
@@ -333,7 +336,10 @@ class HarnessesTest < PlacementsTest
     demand(original, key)
     assert_error 502, "provisioner_unconfirmed"
     prior = @provider.requests.pop(true)
-    travel 31.seconds
+    provider_status("suspended")
+    stop(original)
+    assert_response :ok
+    @provider.requests.pop(true)
     provider_status("running")
     place(hosted("resume_from" => original.harness_id, "workspace_seconds" => 90))
     assert_response :ok
@@ -397,7 +403,10 @@ class HarnessesTest < PlacementsTest
     travel 16.seconds
     invoke(ticket)
     assert_error 403, "inference_not_authorized"
-    travel 301.seconds
+    provider_status("suspended")
+    stop(lease)
+    assert_response :ok
+    @provider.requests.pop(true)
     provider_status("running")
     place(hosted("resume_from" => lease.harness_id))
     assert_response :ok
@@ -723,11 +732,7 @@ class HarnessesTest < PlacementsTest
     @provider.requests.pop(true)
     @env["BROKER_MAX_MEMORY_MIB"] = "4096"
     configure
-    place(hosted("resume_from" => lease.harness_id))
-    assert_error 409, "operation_conflict"
-    assert_equal 1, HarnessLease.count
-    assert @provider.requests.empty?
-    travel 301.seconds
+    # A suspended harness can be resumed immediately without waiting for its initial lease window
     provider_status("running")
     place(hosted("resume_from" => lease.harness_id, "interface" => "tui"))
     assert_response :ok
@@ -787,7 +792,11 @@ class HarnessesTest < PlacementsTest
     assert_equal Digest::SHA256.hexdigest(credential), wake.dig("workspace", "token_sha256")
     refute_equal original.fetch("workspace_token"), credential
     refute_includes JSON.generate(wake), credential
-    travel 61.seconds
+    first_lease = HarnessLease.find_by!(harness_id: first.fetch("sub"))
+    provider_status("suspended")
+    stop(first_lease)
+    assert_response :ok
+    @provider.requests.pop(true)
     provider_status("running")
     place(hosted("sandbox_id" => wake.fetch("sub"), "resume_from" => first.fetch("sub")))
     assert_response :ok
@@ -897,9 +906,12 @@ class HarnessesTest < PlacementsTest
     stop(lease, "exp" => Time.now.to_i + 70)
     assert_error 403, "launch_not_authorized"
     travel 301.seconds
+    provider_status("running")
     get "/v1/harnesses/#{lease.harness_id}", headers: headers
     assert_response :ok
-    assert_equal({"status" => "expired", "harness_id" => lease.harness_id}, response.parsed_body)
+    assert_equal "running", response.parsed_body["status"]
+    assert_equal lease.harness_id, response.parsed_body["harness_id"]
+    assert response.parsed_body["pane_token"].present?
   end
 
   test "multiple concurrent harness and sandbox leases exceeding aggregate bounds are all allowed" do

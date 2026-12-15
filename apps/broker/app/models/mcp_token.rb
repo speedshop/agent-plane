@@ -17,7 +17,7 @@ class McpToken < ActiveRecord::Base
   MAX_METADATA_JSON_BYTES = 16_384
   DEFAULT_TTL_SECONDS = 3600
   MIN_TTL_SECONDS = 1
-  MAX_TTL_SECONDS = 86_400
+  MAX_TTL_SECONDS = 30 * 86_400
 
   scope :active, ->(at: Time.current) { where(revoked_at: nil).where("expires_at > ?", at) }
   scope :for_session, ->(session_id) { where(session_id: session_id) }

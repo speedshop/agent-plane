@@ -53,7 +53,7 @@ class SandboxLaunch
       compartment: launch.compartment,
       repository: launch.repository,
       status: HarnessLease::ACTIVE
-    ).where("sandbox_id IS NOT NULL OR workspace_seconds IS NOT NULL").where("expires_at > ?", now).sole
+    ).where("sandbox_id IS NOT NULL OR workspace_seconds IS NOT NULL").sole
   rescue ActiveRecord::RecordNotFound
     nil
   end

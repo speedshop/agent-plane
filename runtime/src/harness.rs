@@ -31,7 +31,7 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 use tempfile::{NamedTempFile, TempDir};
 use tokio::{
@@ -392,12 +392,7 @@ pub async fn supervise(
     let identity = grant
         .open()
         .map_err(|_| anyhow::anyhow!("invalid harness identity"))?;
-    let deadline = UNIX_EPOCH + Duration::from_secs(grant.exp);
-    tokio::select! {
-        biased;
-        _ = machine::expiry(deadline) => bail!("harness lease expired"),
-        result = run(job,config,&grant,identity,deadline) => result,
-    }
+    run(job, config, &grant, identity).await
 }
 
 async fn wait_for_suspend(job: &Path) -> Result<()> {
@@ -426,7 +421,6 @@ async fn run(
     config: &Config,
     grant: &Grant,
     identity: Bootstrap,
-    deadline: SystemTime,
 ) -> Result<Completion> {
     let root = env::current_dir()?;
     let bundle = root.join("harnesses");
@@ -533,8 +527,6 @@ async fn run(
         (Process::Container(container), pane)
     } else {
         let mut vm = machine::command(job, &config.smolvm);
-        let seconds = deadline.duration_since(SystemTime::now())?.as_secs();
-        ensure!(seconds > 0, "lease too short");
         vm.args(["machine", "run", "--image"])
             .arg(image)
             .args([
@@ -548,8 +540,6 @@ async fn run(
                 "2",
                 "--user",
                 "0",
-                "--timeout",
-                &format!("{seconds}s"),
                 "-i",
             ])
             .args([
@@ -611,9 +601,7 @@ async fn run(
             return Ok(Completion::suspended());
         }
         ensure!(
-            (config.docker.is_some() || engine::vm_live(job)?)
-                && !ending(job)?
-                && SystemTime::now() < deadline,
+            (config.docker.is_some() || engine::vm_live(job)?) && !ending(job)?,
             "guest stopped"
         );
         durable(&File::create_new(job.join("ready"))?)?;

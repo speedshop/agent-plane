@@ -23,7 +23,7 @@ class InferenceCall < ActiveRecord::Base
 
   def self.active!(settings, harness_id, route, model_id, now)
     lease = HarnessLease.authorized(settings).find_by(harness_id: harness_id, status: "running")
-    unless lease && lease.expires_at > now && ROUTES[lease.harness] == route &&
+    unless lease && ROUTES[lease.harness] == route &&
         lease.model_id == model_id && lease.request_limit.present?
       raise Forbidden
     end

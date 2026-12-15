@@ -128,10 +128,10 @@ class InferenceStream
       end
       now = Time.now.to_i
       if checked_at != now
-        @expires_at = active_lease!.expires_at
+        active_lease!
         checked_at = now
       end
-      raise Revoked if @outcome == "revoked" || now >= @expires_at
+      raise Revoked if @outcome == "revoked"
       yield event
       event = @events.pop(timeout: KEEPALIVE_INTERVAL)
     end
@@ -211,10 +211,8 @@ class InferenceStream
   def guard
     raise Interrupted if @events.closed?
     raise Interrupted if monotonic_now - @last_activity >= IDLE_TIMEOUT
-    @expires_at = active_lease!.expires_at
-    remaining = @expires_at - Time.now.to_f
-    raise Revoked unless remaining.positive?
-    [remaining, 2].min
+    active_lease!
+    2
   end
 
   def monotonic_now
@@ -423,7 +421,8 @@ class InferenceStream
       stream.each do |chunk|
         @last_activity = monotonic_now
         @parser.feed(chunk) do |event|
-          raise Revoked if Time.now.to_i >= @expires_at
+          active_lease!
+          raise Revoked if @outcome == "revoked"
           raise Interrupted if @provider.disclosed_in?(event)
           @events_emitted = true
           raise Interrupted unless @events.push(event, timeout: 2)

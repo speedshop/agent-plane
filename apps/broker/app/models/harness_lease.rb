@@ -23,7 +23,7 @@ class HarnessLease < ActiveRecord::Base
   end
 
   def self.expire_due!(now = Time.now.to_i)
-    where(status: ACTIVE).where("expires_at <= ?", now)
+    where(status: "reserved").where("expires_at <= ?", now)
       .update_all(status: "expired", signed_lease: nil, updated_at: Time.now)
   end
 
@@ -91,7 +91,7 @@ class HarnessLease < ActiveRecord::Base
     end
     return {} unless grants.is_a?(Hash) && !grants.empty?
 
-    ttl = [[expires_at - Time.now.to_i, 1].max, settings.max_lease_seconds].min
+    ttl = McpToken::MAX_TTL_SECONDS
     issued = {}
 
     if propose_catalog_change_granted?(grants)
@@ -108,7 +108,7 @@ class HarnessLease < ActiveRecord::Base
             "template" => resolved_template
           },
           ttl_seconds: ttl,
-          max_ttl_seconds: settings.max_lease_seconds,
+          max_ttl_seconds: McpToken::MAX_TTL_SECONDS,
           settings: settings
         )
         issued[McpToken::CATALOG_TOOLKIT] = raw_token
@@ -143,7 +143,7 @@ class HarnessLease < ActiveRecord::Base
           allowed_tools: allowed_tools,
           forbidden_tools: forbidden_tools,
           ttl_seconds: ttl,
-          max_ttl_seconds: settings.max_lease_seconds
+          max_ttl_seconds: McpToken::MAX_TTL_SECONDS
         )
         issued[toolkit] = raw_token
       end

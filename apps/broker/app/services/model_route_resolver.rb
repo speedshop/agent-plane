@@ -154,7 +154,7 @@ class ModelRouteResolver
   end
 
   def resolve_from_lease!(harness_id:, session_id:, harness:, model_id:, inference_policy:, compartment:)
-    scope = HarnessLease.authorized(@settings).where(status: "running").where("expires_at > ?", Time.now.to_i)
+    scope = HarnessLease.authorized(@settings).where(status: "running")
     if !harness_id.nil?
       unless harness_id.is_a?(String) && LaunchAuthorization::OPERATION_ID.match?(harness_id)
         raise InvalidRequest, "invalid harness_id"

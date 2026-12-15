@@ -61,7 +61,7 @@ class HarnessLaunch
     end
     return lease if lease.status == "suspended"
 
-    count = HarnessLease.where(id: lease.id, status: %w[starting running stopping]).where("expires_at > ?", now)
+    count = HarnessLease.where(id: lease.id, status: %w[starting running stopping])
       .update_all(status: "stopping", updated_at: Time.now)
     raise SandboxLaunch::OperationConflict unless count == 1
 
@@ -198,7 +198,7 @@ class HarnessLaunch
       unless previous.inference_digest == route&.digest && (!inference_enabled || previous.request_limit.present? && previous.request_limit <= @settings.request_limit)
         raise LaunchAuthorization::Invalid
       end
-      unless previous.harness_id == claims["resume_from"] && previous.expires_at <= now &&
+      unless previous.harness_id == claims["resume_from"] &&
           %w[suspended exited expired].include?(previous.status)
         raise SandboxLaunch::OperationConflict
       end

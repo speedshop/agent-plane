@@ -52,7 +52,14 @@ class SessionInvocationsController < OperatorController
         broker_id: configuration.broker_id
       )
       previous_harness_id = @placement.harness_id
-      @placement = @placement.resume_from_archive!(@placement.slice(*HostedPlacement::SCOPE_FIELDS))
+      if body["resume_launch"]
+        launch = HostedLaunch.new(body["resume_launch"], configuration)
+        replacement = HostedPlacement.reserve!(launch, bindings.merge(launch.scope_bindings))
+        replacement.record_result!(broker.launch_harness(body["resume_launch"]))
+        @placement = replacement
+      else
+        @placement = @placement.resume_from_archive!(@placement.slice(*HostedPlacement::SCOPE_FIELDS))
+      end
     else
       resumed_from_archive = false
       durable_transcript = nil
@@ -183,6 +190,15 @@ class SessionInvocationsController < OperatorController
   end
 
   def wake_if_suspended!(resume_launch)
+    if %w[starting running].include?(@placement.status) && (resume_launch || InvocationBridge.enabled?(configuration))
+      begin
+        live = broker.show_harness(@placement.harness_id)
+        @placement.record_result!(live) if live["status"] && live["status"] != @placement.status
+      rescue BrokerClient::Unconfirmed, HostedPlacement::Conflict
+        nil
+      end
+    end
+
     if HostedPlacement::TERMINAL_STATUSES.include?(@placement.status)
       previous_harness_id = @placement.harness_id
       if resume_launch
@@ -194,7 +210,7 @@ class SessionInvocationsController < OperatorController
         @placement = @placement.resume_for_invocation!(@placement.slice(*HostedPlacement::SCOPE_FIELDS))
       end
       previous_harness_id
-    elsif @placement.status == "stopping" || resume_launch
+    elsif @placement.status == "stopping"
       raise HostedPlacement::Conflict
     end
   end
