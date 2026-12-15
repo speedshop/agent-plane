@@ -290,6 +290,8 @@ class CatalogProposalsTest < PlacementsTest
       headers: mcp_headers
     assert_response :ok
     assert_equal "agent-plane-catalog", response.parsed_body.dig("result", "serverInfo", "name")
+    assert_includes response.parsed_body.dig("result", "instructions").to_s, "get_catalog_config"
+    assert_includes response.parsed_body.dig("result", "instructions").to_s, "propose_catalog_change"
 
     # tools/list
     post "/mcp/catalog",
@@ -297,7 +299,23 @@ class CatalogProposalsTest < PlacementsTest
       headers: mcp_headers
     assert_response :ok
     tool_names = response.parsed_body.dig("result", "tools").map { |t| t.fetch("name") }
-    assert_equal ["propose_catalog_change"], tool_names
+    assert_equal %w[get_catalog_config propose_catalog_change], tool_names
+
+    # tools/call get_catalog_config
+    post "/mcp/catalog",
+      params: JSON.generate(
+        jsonrpc: "2.0",
+        id: 21,
+        method: "tools/call",
+        params: {name: "get_catalog_config", arguments: {}}
+      ),
+      headers: mcp_headers
+    assert_response :ok
+    read_content = response.parsed_body.dig("result", "structuredContent")
+    assert_equal "acme/web-app", read_content["project"]
+    assert_equal "catalog-list", read_content["template"]
+    assert_equal "acme/web-app", read_content.dig("project_config", "name")
+    assert_includes read_content["template_yaml"], "propose_catalog_change"
 
     # tools/call propose_catalog_change
     post "/mcp/catalog",
@@ -434,7 +452,7 @@ class CatalogProposalsTest < PlacementsTest
       params: JSON.generate(jsonrpc: "2.0", id: 1, method: "tools/list"),
       headers: {"Authorization" => "Bearer #{catalog_token}", "Content-Type" => "application/json"}
     assert_response :ok
-    assert_equal ["propose_catalog_change"], response.parsed_body.dig("result", "tools").map { |t| t["name"] }
+    assert_equal %w[get_catalog_config propose_catalog_change], response.parsed_body.dig("result", "tools").map { |t| t["name"] }
 
     locked_lease = HarnessLease.new(
       session_id: "sess-auto-mcp-2",

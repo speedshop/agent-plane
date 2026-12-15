@@ -3,6 +3,8 @@ require "json"
 class CatalogMcpController < ActionController::API
   MAX_BODY_BYTES = 262_144
   TOOL_NAME = "propose_catalog_change".freeze
+  READ_TOOL_NAME = "get_catalog_config".freeze
+  ALLOWED_TOOLS = [READ_TOOL_NAME, TOOL_NAME].freeze
 
   before_action :authenticate_catalog_token
 
@@ -26,7 +28,8 @@ class CatalogMcpController < ActionController::API
       render json: jsonrpc_result(id, {
         "protocolVersion" => "2024-11-05",
         "capabilities" => {"tools" => {}},
-        "serverInfo" => {"name" => "agent-plane-catalog", "version" => "1.0.0"}
+        "serverInfo" => {"name" => "agent-plane-catalog", "version" => "1.0.0"},
+        "instructions" => build_instructions
       })
     when "notifications/initialized"
       head :no_content
@@ -39,12 +42,16 @@ class CatalogMcpController < ActionController::API
         return render json: jsonrpc_error(id, -32602, "Missing tool name")
       end
 
-      unless tool_name == TOOL_NAME
+      unless ALLOWED_TOOLS.include?(tool_name)
         return render_tool_error(id, "unknown_tool", "Unknown tool: #{tool_name}")
       end
 
       if @mcp_token && (@mcp_token.tool_forbidden?(tool_name) || !@mcp_token.tool_allowed?(tool_name))
         return render_tool_error(id, "forbidden", "Tool #{tool_name} is not granted")
+      end
+
+      if tool_name == READ_TOOL_NAME
+        return handle_get_catalog_config(id)
       end
 
       unless arguments.is_a?(Hash)
@@ -126,8 +133,73 @@ class CatalogMcpController < ActionController::API
     render json: {error: "unauthorized"}, status: :unauthorized
   end
 
+  def build_instructions
+    project = @grant["project"]
+    template = @grant["template"]
+    [
+      "You have the catalog MCP tools (`get_catalog_config` and `propose_catalog_change`) scoped strictly to your own project (`#{project}`) and template (`#{template}`).",
+      "If your sandbox fails to start (for example, a failing setup script or missing dependency) or lacks tools, network access, env grants, or compute bounds needed for the user's request, call `get_catalog_config` to inspect your current `projects.yml` entry and `templates/#{template}.yml`, then proactively call `propose_catalog_change` with a concrete fix for operator approval instead of stopping to ask the user to paste the config."
+    ].join(" ")
+  end
+
+  def handle_get_catalog_config(id)
+    catalog = @settings&.catalog
+    unless @settings&.catalog_path && catalog
+      return render_tool_error(id, "invalid_request", "Catalog path is not configured")
+    end
+
+    project = @grant["project"]
+    template = @grant["template"]
+    compartment = @grant["compartment"]
+    tpl = catalog.templates[template]
+    unless tpl && tpl.allowed_for?(project: project, compartment: compartment) && tpl.propose_catalog_change_granted?
+      return render_tool_error(id, "forbidden", "Template #{template} does not grant catalog access for project #{project}")
+    end
+
+    root = File.expand_path(@settings.catalog_path)
+    project_config = nil
+    projects_path = File.join(root, "projects.yml")
+    if File.file?(projects_path)
+      parsed = YAML.safe_load(File.read(projects_path), permitted_classes: [], permitted_symbols: [], aliases: false)
+      if parsed.is_a?(Hash) && parsed["projects"].is_a?(Array)
+        entry = parsed["projects"].find { |item| item.is_a?(Hash) && item["name"] == project && item["compartment"] == compartment }
+        project_config = entry if entry
+      end
+    end
+
+    template_yaml = nil
+    if template.is_a?(String) && CatalogProposalService::TEMPLATE_NAME_FORMAT.match?(template)
+      tpl_path = File.expand_path(File.join(root, "templates", "#{template}.yml"))
+      if tpl_path.start_with?("#{root}/") && File.file?(tpl_path)
+        template_yaml = File.read(tpl_path)
+      end
+    end
+
+    result = {
+      "project" => project,
+      "template" => template,
+      "compartment" => compartment,
+      "project_config" => project_config,
+      "template_path" => "templates/#{template}.yml",
+      "template_yaml" => template_yaml
+    }
+    render json: jsonrpc_result(id, {
+      "content" => [{"type" => "text", "text" => JSON.generate(result)}],
+      "structuredContent" => result,
+      "isError" => false
+    })
+  end
+
   def tool_definitions
     [
+      {
+        "name" => READ_TOOL_NAME,
+        "description" => "Read the current catalog configuration for this session's own project (its projects.yml entry including setup/resume) and its own template file (templates/<template>.yml). Call this before propose_catalog_change so you can inspect the exact current setup script and template YAML.",
+        "inputSchema" => {
+          "type" => "object",
+          "properties" => {}
+        }
+      },
       {
         "name" => TOOL_NAME,
         "description" => "Submit a structured catalog change proposal scoped strictly to the session's own template (any field in templates/<template>.yml except name) or project setup/resume in projects.yml for operator approval.",

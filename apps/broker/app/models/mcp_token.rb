@@ -89,7 +89,7 @@ class McpToken < ActiveRecord::Base
       if toolkit == SANDBOX_TOOLKIT
         ["*"]
       elsif toolkit == CATALOG_TOOLKIT
-        ["propose_catalog_change"]
+        ["get_catalog_config", "propose_catalog_change"]
       end
     else
       allowed_tools

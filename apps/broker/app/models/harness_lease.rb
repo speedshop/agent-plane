@@ -101,7 +101,7 @@ class HarnessLease < ActiveRecord::Base
           session_id: session_id,
           compartment: compartment,
           toolkit: McpToken::CATALOG_TOOLKIT,
-          allowed_tools: ["propose_catalog_change"],
+          allowed_tools: ["get_catalog_config", "propose_catalog_change"],
           metadata: {
             "compartment" => compartment,
             "project" => project,
