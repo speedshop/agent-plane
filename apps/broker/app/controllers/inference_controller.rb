@@ -1,5 +1,5 @@
 class InferenceController < ActionController::API
-  RESOLVE_KEYS = %w[harness model_id inference_policy compartment exclude_routes harness_id session_id].freeze
+  RESOLVE_KEYS = %w[harness model_id inference_policy compartment exclude_routes harness_id session_id template allowed_routes].freeze
 
   before_action :authenticate_gateway, except: :resolve
   before_action :authenticate_gateway_or_dispatcher, only: :resolve
@@ -70,7 +70,9 @@ class InferenceController < ActionController::API
       compartment: data["compartment"],
       exclude_routes: data["exclude_routes"],
       harness_id: data["harness_id"],
-      session_id: data["session_id"]
+      session_id: data["session_id"],
+      template: data["template"],
+      allowed_routes: data["allowed_routes"]
     )
     AuditLog.record!(
       event_type: "decision",
@@ -82,7 +84,7 @@ class InferenceController < ActionController::API
       details: {
         harness: data["harness"],
         model_id: data["model_id"],
-        route: resolved["route"],
+        route: resolved["route_name"],
         compartment: data["compartment"]
       }
     )
@@ -146,6 +148,10 @@ class InferenceController < ActionController::API
     return refuse("inference_busy", 503) unless upstream
     @harness = upstream.harness_id
     unless upstream.open(data)
+      if upstream.rate_limited?
+        response.headers["Retry-After"] = upstream.retry_after.to_s if upstream.retry_after.present?
+        return refuse("upstream_rate_limited", 429)
+      end
       return refuse("inference_unavailable", 502)
     end
 

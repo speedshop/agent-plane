@@ -88,6 +88,12 @@ class TemplateCatalog
       allowed_routes.include?(route_name)
     end
 
+    def route_rank(route_name)
+      return nil if allowed_routes.empty?
+
+      allowed_routes.index(route_name)
+    end
+
     def sandbox_network_policy
       grants.dig("sandbox", "granted", "network") || SandboxNetworkPolicy.default
     end
@@ -316,7 +322,7 @@ class TemplateCatalog
         next if (effective_harnesses(entry, route) & tpl.harnesses).empty?
       end
 
-      priority = route_priority(route)
+      priority = tpl.route_rank(route_name) || route_priority(route)
       existing = candidates_by_id[model_id]
       if existing.nil? || priority < existing[:priority]
         candidates_by_id[model_id] = {
@@ -417,7 +423,7 @@ class TemplateCatalog
           next unless route && route_accepts?(route, policy: policy, harness: harness)
         end
 
-        {entry: entry, route_name: route_name, priority: route_priority(route)}
+        {entry: entry, route_name: route_name, priority: tpl.route_rank(route_name) || route_priority(route)}
       end
 
       if accepted.empty?
@@ -621,7 +627,7 @@ class TemplateCatalog
       raise InvalidBinding, "Model #{effective_model} is not allowed for harness #{harness} under policy #{effective_policy}" if accepted.empty?
 
       if thinking_level
-        best = accepted.min_by { |entry| route_priority(routes_map[entry["route"]]) }
+        best = accepted.min_by { |entry| tpl.route_rank(entry["route"]) || route_priority(routes_map[entry["route"]]) }
         supported = model_thinking_levels(best)
         unless thinking_level.is_a?(String) && supported.include?(thinking_level)
           raise InvalidBinding, "Thinking level #{thinking_level} is not supported for model #{effective_model}"

@@ -72,6 +72,12 @@ class TemplateCatalog
 
       allowed_routes.include?(route_name)
     end
+
+    def route_rank(route_name)
+      return nil if allowed_routes.empty?
+
+      allowed_routes.index(route_name)
+    end
   end
 
   ResolvedProject = Data.define(
@@ -80,7 +86,7 @@ class TemplateCatalog
     :git_author, :source, :template, :policy_revision
   )
 
-  attr_reader :path, :revision, :resolved_revision, :projects, :project_rules, :templates, :routes, :models
+  attr_reader :path, :revision, :resolved_revision, :projects, :project_rules, :templates, :routes, :models, :rules, :raw_templates
 
   def self.load(path, revision:)
     new(path, revision: revision)
@@ -132,7 +138,10 @@ class TemplateCatalog
     @resolved_revision = @git ? resolve_git_commit!(@revision) : @revision
     @routes = load_optional_routes
     @models = load_optional_models
+    @rules = load_optional_rules
+    @raw_templates = {}
     @templates = load_templates
+    @raw_templates.freeze
     @projects, @project_rules = load_projects
     validate!
     freeze
@@ -241,31 +250,85 @@ class TemplateCatalog
     )
   end
 
-  def discover_models(resolved:, harness: nil, active_routes: nil, discovered_models: nil)
+  def preview_models(template_name:, resolved: nil, harness: nil, active_routes: nil, discovered_models: nil, models_dev: nil, explain: false)
+    if resolved.nil?
+      tpl = @templates[template_name]
+      raise TemplateNotAllowed, "Unknown template: #{template_name}" unless tpl
+
+      resolved = ResolvedProject.new(
+        name: nil,
+        title: nil,
+        compartment: tpl.allowed_compartments.first,
+        inference_policy: tpl.inference_policy,
+        default_template: tpl.name,
+        snapshot_template: nil,
+        repositories: [].freeze,
+        setup_script: nil,
+        resume_script: nil,
+        git_author: nil,
+        source: "template",
+        template: tpl,
+        policy_revision: @resolved_revision
+      )
+    end
+
+    discover_models(
+      resolved: resolved,
+      harness: harness,
+      active_routes: active_routes,
+      discovered_models: discovered_models,
+      models_dev: models_dev,
+      explain: explain
+    )
+  end
+
+  def discover_models(resolved:, harness: nil, active_routes: nil, discovered_models: nil, models_dev: nil, explain: false)
     tpl = resolved.template
     policy = effective_policy_for(resolved)
     routes_map = build_active_routes_map(active_routes)
     models_list = effective_models(discovered_models)
 
     candidates_by_id = {}
+    excluded_candidates = {}
+
     models_list.each_with_index do |entry, index|
       model_id = entry["id"]
-      next unless tpl.allows_model?(model_id)
-      next if harness && !tpl.allows_harness?(harness)
-      next if harness && entry["harnesses"].is_a?(Array) && !entry["harnesses"].empty? && !entry["harnesses"].include?(harness)
-
       route_name = entry["route"]
-      next unless tpl.allows_route?(route_name)
+
+      unless tpl.allows_model?(model_id)
+        excluded_candidates[model_id] ||= {"id" => model_id, "route" => route_name, "reason" => "not_in_model_set"} if explain
+        next
+      end
+      if harness && !tpl.allows_harness?(harness)
+        excluded_candidates[model_id] ||= {"id" => model_id, "route" => route_name, "reason" => "harness_not_in_template"} if explain
+        next
+      end
+      if harness && entry["harnesses"].is_a?(Array) && !entry["harnesses"].empty? && !entry["harnesses"].include?(harness)
+        excluded_candidates[model_id] ||= {"id" => model_id, "route" => route_name, "reason" => "harness_not_allowed_for_model"} if explain
+        next
+      end
+
+      unless tpl.allows_route?(route_name)
+        excluded_candidates[model_id] ||= {"id" => model_id, "route" => route_name, "reason" => "route_not_in_template"} if explain
+        next
+      end
+
       route = routes_map[route_name]
       if !routes_map.empty? || !active_routes.nil?
-        next unless route && route_accepts?(route, policy: policy, harness: harness)
+        unless route && route_accepts?(route, policy: policy, harness: harness)
+          excluded_candidates[model_id] ||= {"id" => model_id, "route" => route_name, "reason" => "route_rejected_harness_or_policy"} if explain
+          next
+        end
       end
 
       if harness.nil? && !tpl.harnesses.empty?
-        next if (effective_harnesses(entry, route) & tpl.harnesses).empty?
+        if (effective_harnesses(entry, route) & tpl.harnesses).empty?
+          excluded_candidates[model_id] ||= {"id" => model_id, "route" => route_name, "reason" => "harness_not_in_template"} if explain
+          next
+        end
       end
 
-      priority = route_priority(route)
+      priority = tpl.route_rank(route_name) || route_priority(route)
       existing = candidates_by_id[model_id]
       if existing.nil? || priority < existing[:priority]
         candidates_by_id[model_id] = {
@@ -278,22 +341,49 @@ class TemplateCatalog
       end
     end
 
+    # Remove from excluded_candidates any model_id that found at least one valid route
+    candidates_by_id.each_key { |id| excluded_candidates.delete(id) } if explain
+
     available_models = candidates_by_id.values
       .sort_by { |item| [item[:priority], item[:index]] }
       .map do |item|
         entry = item[:entry]
         route = item[:route]
-        {
+        provider = route&.dig("provider") || route&.dig("inference_provider")
+        enriched_meta = models_dev ? models_dev.lookup(provider: provider, model_id: entry["id"]) : nil
+
+        explicit_thinking = entry.is_a?(Hash) && entry["thinking_levels"].is_a?(Array) && !entry["thinking_levels"].empty?
+        thinking_levels = if explicit_thinking
+          model_thinking_levels(entry)
+        elsif enriched_meta && enriched_meta["reasoning_options"].is_a?(Array) && !enriched_meta["reasoning_options"].empty?
+          enriched_meta["reasoning_options"]
+        else
+          model_thinking_levels(entry)
+        end
+
+        model_hash = {
           "id" => entry["id"],
           "route" => item[:route_name],
-          "provider" => route&.dig("provider") || route&.dig("inference_provider"),
+          "provider" => provider,
           "billing" => route&.dig("billing"),
           "priority" => item[:priority],
           "harnesses" => (tpl.harnesses.empty? ? effective_harnesses(entry, route) : (effective_harnesses(entry, route) & tpl.harnesses)),
-          "thinking_levels" => model_thinking_levels(entry),
+          "thinking_levels" => thinking_levels,
           "tags" => Array(entry["tags"])
         }
+        model_hash.merge!(enriched_meta) if enriched_meta.is_a?(Hash)
+        model_hash
       end
+
+    excluded = explain ? excluded_candidates.values : []
+    available_models, rule_excluded = apply_starlark_model_filters(
+      models: available_models,
+      tpl: tpl,
+      resolved: resolved,
+      routes_map: routes_map,
+      explain: explain
+    )
+    excluded.concat(rule_excluded) if explain
 
     default_entry = available_models.find { |m| m["id"] == tpl.default_model } || available_models.first
     default_model = default_entry&.fetch("id")
@@ -301,19 +391,22 @@ class TemplateCatalog
       resolve_default_thinking_level(tpl, default_entry["thinking_levels"])
     end
 
-    {
+    response = {
       "project" => resolved.name,
       "compartment" => resolved.compartment,
       "template" => tpl.name,
       "harness" => harness,
       "inference_policy" => policy,
       "policy_revision" => resolved.policy_revision,
+      "ordered_routes" => tpl.allowed_routes,
       "default" => {
         "model" => default_model,
         "thinking_level" => default_thinking
       },
       "models" => available_models
     }
+    response["excluded"] = excluded if explain
+    response
   end
 
   def validate_model_selection(resolved:, harness:, model_id: nil, thinking_level: nil, active_routes: nil, discovered_models: nil)
@@ -366,7 +459,7 @@ class TemplateCatalog
           next unless route && route_accepts?(route, policy: policy, harness: harness)
         end
 
-        {entry: entry, route_name: route_name, priority: route_priority(route)}
+        {entry: entry, route_name: route_name, priority: tpl.route_rank(route_name) || route_priority(route)}
       end
 
       if accepted.empty?
@@ -543,7 +636,7 @@ class TemplateCatalog
       raise InvalidBinding, "Model #{effective_model} is not allowed for harness #{harness} under policy #{effective_policy}" if accepted.empty?
 
       if thinking_level
-        best = accepted.min_by { |entry| route_priority(routes_map[entry["route"]]) }
+        best = accepted.min_by { |entry| tpl.route_rank(entry["route"]) || route_priority(routes_map[entry["route"]]) }
         supported = model_thinking_levels(best)
         unless thinking_level.is_a?(String) && supported.include?(thinking_level)
           raise InvalidBinding, "Thinking level #{thinking_level} is not supported for model #{effective_model}"
@@ -775,6 +868,74 @@ class TemplateCatalog
     list.freeze
   end
 
+  def load_optional_rules
+    files = list_rule_files
+    return [].freeze if files.empty?
+
+    files.map do |relpath|
+      source = read_confined_catalog_file(relpath)
+      name = File.basename(relpath, ".star")
+      {"name" => name.freeze, "source" => source.freeze}.freeze
+    end.freeze
+  end
+
+  def list_rule_files
+    if @git
+      out, _err, status = Open3.capture3("git", "-C", @path, "ls-tree", "--name-only", @resolved_revision, "rules/")
+      return [] unless status.success?
+
+      out.lines.map(&:strip).select { |entry| entry.end_with?(".star") }.sort
+    else
+      dir = File.join(@path, "rules")
+      return [] unless File.directory?(dir)
+
+      Dir.children(dir).select { |entry| entry.end_with?(".star") && File.file?(File.join(dir, entry)) }
+        .map { |entry| "rules/#{entry}" }.sort
+    end
+  end
+
+  def apply_starlark_model_filters(models:, tpl:, resolved:, routes_map:, explain:)
+    return [models, []] if @rules.empty? || models.empty?
+
+    context = (@raw_templates[tpl.name] || {"name" => tpl.name}).dup
+    context["compartment"] ||= resolved.compartment if resolved.compartment
+    context["project"] ||= resolved.name if resolved.name
+    context["inference_policy"] ||= effective_policy_for(resolved)
+
+    current = models
+    rule_excluded = []
+
+    @rules.each do |rule|
+      result = StarlarkPolicyEvaluator.filter_models(
+        rules: [rule],
+        models: current,
+        context: context,
+        routes: routes_map
+      )
+      unless result["ok"] == true && result["models"].is_a?(Array)
+        Rails.logger.warn("Starlark filter_models rule=#{rule["name"]} failed: #{result["error"]}") if defined?(Rails) && Rails.respond_to?(:logger) && Rails.logger
+        next
+      end
+
+      filtered = result["models"]
+      if explain
+        kept_ids = filtered.each_with_object({}) { |m, h| h[m["id"]] = true if m.is_a?(Hash) && m["id"] }
+        current.each do |m|
+          next if kept_ids[m["id"]]
+          rule_excluded << {
+            "id" => m["id"],
+            "route" => m["route"],
+            "reason" => "filtered_by_rule:#{rule["name"]}",
+            "rule" => rule["name"]
+          }
+        end
+      end
+      current = filtered
+    end
+
+    [current, rule_excluded]
+  end
+
   def load_templates
     files = list_template_files
     raise InvalidCatalog, "Catalog must define at least one template" if files.empty?
@@ -787,6 +948,7 @@ class TemplateCatalog
       tpl = build_template(data, source: relpath)
       raise InvalidCatalog, "Duplicate template name: #{tpl.name}" if result.key?(tpl.name)
 
+      @raw_templates[tpl.name] = data
       result[tpl.name] = tpl
     end
     result.freeze

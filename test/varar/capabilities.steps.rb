@@ -746,8 +746,18 @@ module CapabilitiesSteps
         "Route preference belongs to the template: a template lists its permitted `grants.inference.routes` in explicit order, and the first route in that list serving the requested model (and permitting the harness) wins.",
         "On transient rate limits or exhaustion (`429`), the plane retries that route with exponential backoff and jitter (honoring `Retry-After`)."
       ],
-      status: :todo,
-      note: "Needs ordered template grants.inference.routes resolution and exponential backoff+jitter retry on 429."
+      status: :implemented,
+      files: [
+        "apps/broker/app/services/model_route_resolver.rb",
+        "apps/broker/app/services/rate_limit_retry.rb",
+        "apps/broker/app/services/inference_stream.rb",
+        "apps/broker/app/services/template_catalog.rb",
+        "apps/broker/app/models/inference_call.rb",
+        "apps/broker/app/controllers/inference_controller.rb",
+        "apps/broker/test/integration/ordered_routes_and_rate_limit_retry_test.rb",
+        "apps/dispatcher/app/services/template_catalog.rb"
+      ],
+      note: "ModelRouteResolver and TemplateCatalog select the first route in the template's ordered grants.inference.routes serving the model and permitting the harness; InferenceStream uses RateLimitRetry for Sidekiq-style exponential backoff + jitter on 429 (honoring numeric/HTTP-date Retry-After) without silent cross-route spillover."
     ),
     Rule.new(
       id: "CAP-DYNAMIC-MODEL-DISCOVERY",
@@ -757,14 +767,21 @@ module CapabilitiesSteps
         "The dispatcher discovers live model IDs dynamically from the model gateway (combined with configured first-party route metadata for `claude` and `agy`), optionally enriches them with cached `models.dev` metadata (reasoning effort levels, context limits, modalities, release dates, pricing) without hiding newly released models absent from `models.dev`, and applies the template's Starlark `filter_models` rules.",
         "`ap models preview <template>` live-resolves a template against the gateway and shows the exact models and winning routes available right now."
       ],
-      status: :todo,
+      status: :implemented,
       files: [
-        "apps/dispatcher/app/controllers/models_controller.rb",
+        "apps/dispatcher/app/services/models_dev_catalog.rb",
+        "apps/dispatcher/app/services/starlark_policy_evaluator.rb",
         "apps/dispatcher/app/services/template_catalog.rb",
+        "apps/dispatcher/app/controllers/models_controller.rb",
+        "apps/dispatcher/config/routes.rb",
+        "apps/dispatcher/test/integration/models_dev_and_starlark_preview_test.rb",
+        "ap/src/models.rs",
+        "ap/src/main.rs",
+        "ap/tests/models_preview_cli.rs",
         "test/e2e/story_a_t3_e2e_test.rb"
       ],
       tags: [:every_harness],
-      note: "Dynamic /v1/models discovery exists; needs models.dev metadata integration, Starlark filter_models evaluation, and ap models preview CLI."
+      note: "Dispatcher discovers live models from broker/gateway, optionally enriches them via cached ModelsDevCatalog (never hiding day-0 models absent from models.dev), applies hermetic Starlark filter_models rules, exposes GET /v1/models/preview with explain=true, and ap models preview <template> renders the live table and exclusions."
     )
   ])
 end

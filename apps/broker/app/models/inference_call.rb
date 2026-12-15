@@ -176,7 +176,9 @@ class InferenceCall < ActiveRecord::Base
         model_id: model_id,
         inference_policy: policy,
         compartment: lease.compartment,
-        exclude_routes: excluded
+        exclude_routes: excluded,
+        template: lease.template,
+        allowed_routes: resolved_binding.template.allowed_routes
       )
       if resolved_route["upstream_url"].present? && resolved_route["auth_header"].present?
         return InferenceRoute::Dynamic.new(route: route, resolved: resolved_route, model_id: model_id)

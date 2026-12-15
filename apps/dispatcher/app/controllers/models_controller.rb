@@ -3,6 +3,7 @@ require "json"
 class ModelsController < OperatorController
   MAX_VALIDATE_BYTES = 16 * 1024
   QUERY_KEYS = %w[project repository visibility template harness].freeze
+  PREVIEW_KEYS = %w[project repository visibility template harness explain].freeze
   VALIDATE_KEYS = %w[project repository visibility template harness model model_id thinking_level].freeze
 
   def index
@@ -24,7 +25,51 @@ class ModelsController < OperatorController
       resolved: resolved,
       harness: query["harness"],
       active_routes: discovery&.fetch("routes", nil),
-      discovered_models: discovery&.fetch("models", nil)
+      discovered_models: discovery&.fetch("models", nil),
+      models_dev: ModelsDevCatalog.default
+    )
+  rescue TemplateCatalog::InvalidRepository
+    render_error("invalid_repository", 422)
+  rescue TemplateCatalog::UnmatchedRepository
+    render_error("repository_not_allowed", 403)
+  rescue TemplateCatalog::UnknownProject
+    render_error("project_not_allowed", 403)
+  rescue TemplateCatalog::TemplateNotAllowed
+    render_error("template_not_allowed", 403)
+  end
+
+  def preview
+    catalog = configuration.catalog
+    return render_error("catalog_not_configured", 503) unless catalog
+
+    query = parse_query_params(allowed_keys: PREVIEW_KEYS)
+    return render_error("invalid_request", 400) unless query
+
+    template_name = query["template"]
+    return render_error("invalid_request", 400) if template_name.nil? || template_name.empty?
+
+    explain = %w[true 1 yes].include?(query["explain"].to_s.downcase)
+
+    resolved = if query["project"] || query["repository"]
+      catalog.resolve_project(
+        repository: query["repository"],
+        project: query["project"],
+        visibility: query["visibility"],
+        template: template_name
+      )
+    end
+
+    compartment = resolved ? resolved.compartment : catalog.templates[template_name]&.allowed_compartments&.first
+    discovery = fetch_broker_discovery(compartment)
+
+    render json: catalog.preview_models(
+      template_name: template_name,
+      resolved: resolved,
+      harness: query["harness"],
+      active_routes: discovery&.fetch("routes", nil),
+      discovered_models: discovery&.fetch("models", nil),
+      models_dev: ModelsDevCatalog.default,
+      explain: explain
     )
   rescue TemplateCatalog::InvalidRepository
     render_error("invalid_repository", 422)
@@ -86,12 +131,12 @@ class ModelsController < OperatorController
     nil
   end
 
-  def parse_query_params
+  def parse_query_params(allowed_keys: QUERY_KEYS)
     return {} if request.query_string.empty?
 
     parsed = Rack::Utils.parse_nested_query(request.query_string)
     return nil unless parsed.is_a?(Hash)
-    return nil unless (parsed.keys - QUERY_KEYS).empty?
+    return nil unless (parsed.keys - allowed_keys).empty?
     return nil unless parsed.values.all? { |value| value.is_a?(String) }
 
     parsed.each_with_object({}) do |(key, value), out|

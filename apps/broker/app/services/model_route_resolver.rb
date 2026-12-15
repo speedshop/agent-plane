@@ -36,11 +36,12 @@ class ModelRouteResolver
     @env = env || settings.route_env || {}
   end
 
-  def resolve!(harness: nil, model_id: nil, inference_policy: nil, compartment: nil, exclude_routes: nil, harness_id: nil, session_id: nil)
+  def resolve!(harness: nil, model_id: nil, inference_policy: nil, compartment: nil, exclude_routes: nil, harness_id: nil, session_id: nil, template: nil, allowed_routes: nil)
     excluded = normalize_exclude_routes(exclude_routes)
+    ordered_routes = normalize_allowed_routes(allowed_routes)
 
     if !harness_id.nil? || !session_id.nil?
-      harness, model_id, inference_policy, compartment = resolve_from_lease!(
+      harness, model_id, inference_policy, compartment, lease_routes = resolve_from_lease!(
         harness_id: harness_id,
         session_id: session_id,
         harness: harness,
@@ -48,8 +49,14 @@ class ModelRouteResolver
         inference_policy: inference_policy,
         compartment: compartment
       )
+      ordered_routes = lease_routes if ordered_routes.empty? && !lease_routes.empty?
     else
       compartment = normalize_compartment(compartment)
+    end
+
+    if !template.nil? && !template.empty?
+      template_routes = resolve_template_routes!(template)
+      ordered_routes = template_routes if ordered_routes.empty?
     end
 
     validate_inputs!(harness: harness, model_id: model_id, inference_policy: inference_policy)
@@ -62,11 +69,19 @@ class ModelRouteResolver
       evaluate_candidate(candidate, harness: harness, policy: policy)
     end
 
+    if !ordered_routes.empty?
+      eligible = eligible.select { |item| ordered_routes.include?(item[:name]) }
+    end
+
     if eligible.empty?
       raise RouteNotAllowed, "no eligible route for harness=#{harness} model=#{model_id} policy=#{policy}"
     end
 
-    ordered = eligible.sort_by { |item| [item[:priority], item[:name]] }
+    ordered = if !ordered_routes.empty?
+      eligible.sort_by { |item| ordered_routes.index(item[:name]) }
+    else
+      eligible.sort_by { |item| [item[:priority], item[:name]] }
+    end
     remaining = ordered.reject { |item| excluded.include?(item[:name]) }
 
     if remaining.empty?
@@ -101,6 +116,27 @@ class ModelRouteResolver
     end
 
     raw.uniq
+  end
+
+  def normalize_allowed_routes(raw)
+    return [] if raw.nil?
+    unless raw.is_a?(Array) && raw.all? { |item| item.is_a?(String) && !item.empty? && item.length <= ModelRoute::MAX_NAME_LENGTH }
+      raise InvalidRequest, "allowed_routes must be an array of route names"
+    end
+
+    raw.uniq
+  end
+
+  def resolve_template_routes!(template_name)
+    unless template_name.is_a?(String) && !template_name.strip.empty?
+      raise InvalidRequest, "invalid template"
+    end
+    return [] unless @settings.catalog
+
+    tpl = @settings.catalog.templates[template_name]
+    raise RouteNotAllowed, "unknown template #{template_name}" unless tpl
+
+    tpl.allowed_routes
   end
 
   def normalize_compartment(compartment)
@@ -146,6 +182,7 @@ class ModelRouteResolver
     end
 
     resolved_policy = inference_policy
+    lease_routes = []
     if @settings.catalog
       begin
         resolved = @settings.catalog.verify_binding!(
@@ -159,12 +196,13 @@ class ModelRouteResolver
           raise RouteNotAllowed, "inference_policy mismatch with lease policy"
         end
         resolved_policy = catalog_policy
+        lease_routes = resolved.template.allowed_routes
       rescue TemplateCatalog::InvalidBinding
         raise RouteNotAllowed, "lease catalog binding invalid"
       end
     end
 
-    [lease.harness, lease.model_id, resolved_policy, lease.compartment]
+    [lease.harness, lease.model_id, resolved_policy, lease.compartment, lease_routes]
   end
 
   def validate_inputs!(harness:, model_id:, inference_policy:)
@@ -227,7 +265,7 @@ class ModelRouteResolver
         next unless route
 
         seen[route_name] = true
-        {name: route_name, route: route, upstream_model: non_empty(entry["upstream_model"])}
+        {name: route_name, route: route, upstream_model: non_empty(route["upstream_model"])}
       end
     else
       merged_routes.map { |name, route| {name: name, route: route} }

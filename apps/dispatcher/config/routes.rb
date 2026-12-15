@@ -57,6 +57,7 @@ Rails.application.routes.draw do
     post "snapshots", to: "project_snapshots#create"
 
     get "models", to: "models#index"
+    get "models/preview", to: "models#preview"
     post "models/validate", to: "models#validate"
 
     resources :sandboxes, only: %i[create show index], constraints: {id: /[0-9a-f]{32}/} do

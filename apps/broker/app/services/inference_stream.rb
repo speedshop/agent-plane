@@ -4,6 +4,15 @@ class InferenceStream
   class Interrupted < StandardError; end
   class Revoked < Interrupted; end
 
+  class RateLimited < StandardError
+    attr_reader :retry_after
+
+    def initialize(retry_after: nil)
+      super("upstream rate limited (429)")
+      @retry_after = retry_after
+    end
+  end
+
   module LeaseTimer
     attr_writer :guard
 
@@ -64,9 +73,14 @@ class InferenceStream
     @events = SizedQueue.new(4)
     @parser = InferenceEvents.new(call.route, wire_protocol: @provider.wire_protocol, model: @provider.model)
     @outcome = "interrupted"
+    @rate_limited = false
+    @retry_after = nil
+    @events_emitted = false
   end
 
   def harness_id = @call.harness_id
+  def rate_limited? = @rate_limited
+  def retry_after = @retry_after
 
   def open(data)
     if @call.route == "responses"
@@ -378,39 +392,74 @@ class InferenceStream
   end
 
   def receive(data)
-    headers = {"Accept" => "text/event-stream", "Accept-Encoding" => "identity", "Connection" => "close"}
-    headers.merge!(@provider.headers)
-    session = Transport.new(headers: headers, connection_class: Connection, http1_class: BoundedHttp1, debug: Logger.new(nil),
-      ssl: {alpn_protocols: ["http/1.1"]},
-      timeout: {connect_timeout: CONNECT_TIMEOUT, write_timeout: 30, read_timeout: Float::INFINITY, total_request_timeout: Float::INFINITY},
-      max_response_body_size: MAX_RESPONSE, decompress_response_body: false)
-    session.guard = method(:guard)
-    stream = session.post(@provider.url, json: data, stream: true)
-    stream.request.on(:response_started) do |response|
-      next if response.is_a?(HTTPX::ErrorResponse)
-      @last_activity = monotonic_now
-      ct = response.headers["content-type"].to_s.split(";").first.to_s.strip
-      valid_ct = ct == "text/event-stream" ||
-        ((@provider.codex_responses_upstream? || @provider.wire_protocol == :codex_responses) && ct.empty?)
-      unless response.status == 200 && valid_ct
-        Rails.logger.warn("inference upstream_rejected session_id=#{@call.session_id} request=#{@call.id} status=#{response.status} content_type=#{ct.inspect}")
-        raise Interrupted
+    retry_policy = RateLimitRetry.new(env: @settings.route_env || ENV)
+    attempt = 0
+
+    begin
+      headers = {"Accept" => "text/event-stream", "Accept-Encoding" => "identity", "Connection" => "close"}
+      headers.merge!(@provider.headers)
+      session = Transport.new(headers: headers, connection_class: Connection, http1_class: BoundedHttp1, debug: Logger.new(nil),
+        ssl: {alpn_protocols: ["http/1.1"]},
+        timeout: {connect_timeout: CONNECT_TIMEOUT, write_timeout: 30, read_timeout: Float::INFINITY, total_request_timeout: Float::INFINITY},
+        max_response_body_size: MAX_RESPONSE, decompress_response_body: false)
+      session.guard = method(:guard)
+      stream = session.post(@provider.url, json: data, stream: true)
+      stream.request.on(:response_started) do |response|
+        next if response.is_a?(HTTPX::ErrorResponse)
+        @last_activity = monotonic_now
+        if response.status == 429 && !@events_emitted
+          retry_after_header = response.headers["retry-after"]
+          Rails.logger.warn("inference upstream_rate_limited session_id=#{@call.session_id} request=#{@call.id} attempt=#{attempt} retry_after=#{retry_after_header.inspect}")
+          raise RateLimited.new(retry_after: retry_after_header)
+        end
+        ct = response.headers["content-type"].to_s.split(";").first.to_s.strip
+        valid_ct = ct == "text/event-stream" ||
+          ((@provider.codex_responses_upstream? || @provider.wire_protocol == :codex_responses) && ct.empty?)
+        unless response.status == 200 && valid_ct
+          Rails.logger.warn("inference upstream_rejected session_id=#{@call.session_id} request=#{@call.id} status=#{response.status} content_type=#{ct.inspect}")
+          raise Interrupted
+        end
       end
-    end
-    stream.each do |chunk|
-      @last_activity = monotonic_now
-      @parser.feed(chunk) do |event|
-        raise Revoked if Time.now.to_i >= @expires_at
-        raise Interrupted if @provider.disclosed_in?(event)
-        raise Interrupted unless @events.push(event, timeout: 2)
+      stream.each do |chunk|
+        @last_activity = monotonic_now
+        @parser.feed(chunk) do |event|
+          raise Revoked if Time.now.to_i >= @expires_at
+          raise Interrupted if @provider.disclosed_in?(event)
+          @events_emitted = true
+          raise Interrupted unless @events.push(event, timeout: 2)
+        end
       end
+      raise Interrupted unless @parser.complete?
+    rescue RateLimited => err
+      if !@events_emitted && retry_policy.retryable?(attempt)
+        delay = retry_policy.compute_delay(attempt: attempt, retry_after: err.retry_after)
+        Rails.logger.info("inference retry_429 session_id=#{@call.session_id} request=#{@call.id} attempt=#{attempt + 1}/#{retry_policy.max_retries} delay_s=#{delay.round(4)}")
+        sleep_with_guard(delay)
+        @last_activity = monotonic_now
+        attempt += 1
+        retry
+      end
+      @rate_limited = true
+      @retry_after = err.retry_after
+      @outcome = "rate_limited" unless @events.closed?
     end
-    raise Interrupted unless @parser.complete?
   rescue Revoked
     @outcome = "revoked"
   rescue HTTPX::Error, SocketError, SystemCallError, IOError, OpenSSL::SSL::SSLError, Interrupted, JSON::ParserError
     @outcome = "upstream_error" unless @events.closed?
   ensure
     @events.close
+  end
+
+  def sleep_with_guard(delay)
+    return if delay <= 0.0
+
+    deadline = monotonic_now + delay
+    loop do
+      guard
+      remaining = deadline - monotonic_now
+      break if remaining <= 0.0
+      sleep([remaining, 0.2].min)
+    end
   end
 end
