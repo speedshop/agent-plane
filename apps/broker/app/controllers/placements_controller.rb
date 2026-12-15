@@ -13,6 +13,15 @@ class PlacementsController < ActionController::API
     refuse("catalog_revision_superseded", 409)
   end
 
+  rescue_from TemplateCatalog::PolicyViolation do |error|
+    refuse(
+      "policy_violation",
+      422,
+      detail: error.message,
+      extra: {rule: error.rule, template: error.template, field: error.field}.compact
+    )
+  end
+
   rescue_from SandboxLaunch::CapacityExhausted do
     refuse("capacity_exhausted", 409)
   end
@@ -52,7 +61,7 @@ class PlacementsController < ActionController::API
     candidate && ActiveSupport::SecurityUtils.secure_compare(settings.dispatcher_token, candidate)
   end
 
-  def refuse(error, status)
+  def refuse(error, status, detail: nil, extra: {})
     Rails.logger.info("placement request refused error=#{error}")
     AuditLog.record!(
       event_type: "refusal",
@@ -61,8 +70,10 @@ class PlacementsController < ActionController::API
       capability: controller_name,
       action: action_name,
       outcome: "refused",
-      details: {error: error, status: status}
+      details: {error: error, detail: detail, status: status}.merge(extra).compact
     )
-    render json: {error: error}, status: status
+    body = {error: error}.merge(extra)
+    body[:detail] = detail if detail
+    render json: body, status: status
   end
 end

@@ -89,6 +89,8 @@ class CatalogProposalsController < ActionController::API
     render json: proposal.to_api_hash, status: :created
   rescue CatalogProposalService::Forbidden => e
     refuse("forbidden", 403, detail: e.message)
+  rescue CatalogProposalService::PolicyViolation => e
+    refuse("policy_violation", 422, detail: e.message, extra: {rule: e.rule, template: e.template, field: e.field}.compact)
   rescue CatalogProposalService::InvalidProposal => e
     refuse("invalid_proposal", 422, detail: e.message)
   rescue ActiveRecord::RecordInvalid => e
@@ -124,6 +126,8 @@ class CatalogProposalsController < ActionController::API
     refuse("conflict", 409, detail: e.message)
   rescue CatalogProposalService::Forbidden => e
     refuse("forbidden", 403, detail: e.message)
+  rescue CatalogProposalService::PolicyViolation => e
+    refuse("policy_violation", 422, detail: e.message, extra: {rule: e.rule, template: e.template, field: e.field}.compact)
   rescue CatalogProposalService::InvalidProposal, TemplateCatalog::Error => e
     refuse("invalid_proposal", 422, detail: e.message)
   end
@@ -223,7 +227,7 @@ class CatalogProposalsController < ActionController::API
     nil
   end
 
-  def refuse(error, status, detail: nil)
+  def refuse(error, status, detail: nil, extra: {})
     AuditLog.record!(
       event_type: "refusal",
       session_id: @session_grant&.fetch("session_id", nil),
@@ -231,9 +235,9 @@ class CatalogProposalsController < ActionController::API
       capability: "catalog_proposal",
       action: action_name,
       outcome: "refused",
-      details: {error: error, detail: detail, status: status}.compact
+      details: {error: error, detail: detail, status: status}.merge(extra).compact
     )
-    body = {error: error}
+    body = {error: error}.merge(extra)
     body[:detail] = detail if detail
     render json: body, status: status
   end

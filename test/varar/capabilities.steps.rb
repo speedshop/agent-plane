@@ -693,8 +693,21 @@ module CapabilitiesSteps
         "Operators enforce static template guardrails and runtime model filters using hermetic, zero-I/O **Starlark** rules executed in a sandboxed evaluator.",
         "Static template rules (`check_template`) run on catalog load, CI, `ap catalog check`, `propose_catalog_change` dry-runs, and session launch, failing closed with the violating rule and field."
       ],
-      status: :todo,
-      note: "Needs YAML $include/extends loader, sandboxed Starlark evaluator, check_template enforcement, and ap catalog check CLI."
+      status: :implemented,
+      files: [
+        "ap/src/starlark_policy.rs",
+        "ap/src/catalog.rs",
+        "ap/tests/catalog_check_cli.rs",
+        "apps/broker/app/services/starlark_policy_evaluator.rb",
+        "apps/broker/app/services/template_catalog.rb",
+        "apps/broker/app/services/catalog_proposal_service.rb",
+        "apps/broker/app/controllers/catalog_proposals_controller.rb",
+        "apps/broker/app/controllers/catalog_mcp_controller.rb",
+        "apps/broker/app/controllers/placements_controller.rb",
+        "apps/broker/test/integration/starlark_rules_and_includes_test.rb",
+        "apps/dispatcher/app/services/template_catalog.rb"
+      ],
+      note: "Single-schema YAML $include/extends composition with strict path confinement and cycle detection across Broker, Dispatcher, and ap; hermetic zero-I/O Starlark evaluator (check_template and filter_models) enforced on catalog load, ap catalog check [--json], propose_catalog_change dry-runs (422 policy_violation), and session launch."
     ),
     Rule.new(
       id: "CAP-MODEL-ROUTE-PRIORITY-AND-POLICY",

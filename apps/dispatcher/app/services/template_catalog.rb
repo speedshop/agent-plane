@@ -1,4 +1,5 @@
 require "open3"
+require "pathname"
 require "yaml"
 
 class TemplateCatalog
@@ -17,6 +18,7 @@ class TemplateCatalog
   class UnknownRevision < Error; end
   class SupersededRevision < Error; end
   class InvalidCatalog < Error; end
+  class IncludeCycleError < InvalidCatalog; end
   class InvalidRepository < Error; end
   class UnmatchedRepository < Error; end
   class UnknownProject < Error; end
@@ -124,6 +126,7 @@ class TemplateCatalog
     raise UnknownRevision, "Catalog revision is invalid" unless valid_revision_string?(revision)
 
     @path = File.expand_path(path).freeze
+    @canonical_root = File.realpath(@path).freeze
     @revision = revision.dup.freeze
     @git = git_repository?(@path)
     @resolved_revision = @git ? resolve_git_commit!(@revision) : @revision
@@ -778,13 +781,180 @@ class TemplateCatalog
 
     result = {}
     files.each do |relpath|
-      data = parse_yaml(read_catalog_file(relpath), source: relpath)
+      data = load_composed_yaml(relpath, allow_extends: true)
+      raise InvalidCatalog, "#{relpath} must parse as a YAML mapping" unless data.is_a?(Hash)
+
       tpl = build_template(data, source: relpath)
       raise InvalidCatalog, "Duplicate template name: #{tpl.name}" if result.key?(tpl.name)
 
       result[tpl.name] = tpl
     end
     result.freeze
+  end
+
+  def load_composed_yaml(relpath, stack: [], allow_extends: false)
+    canonical_rel = normalize_catalog_relpath(relpath)
+    if stack.include?(canonical_rel)
+      raise IncludeCycleError, "Include cycle detected: #{(stack + [canonical_rel]).join(" -> ")}"
+    end
+
+    content = read_confined_catalog_file(canonical_rel)
+    parsed = parse_yaml_any(content, source: canonical_rel)
+    resolve_yaml_composition(parsed, current_relpath: canonical_rel, stack: stack + [canonical_rel], allow_extends: allow_extends)
+  end
+
+  def parse_yaml_any(content, source:)
+    YAML.safe_load(content, permitted_classes: [], permitted_symbols: [], aliases: false)
+  rescue Psych::Exception => error
+    raise InvalidCatalog, "Invalid YAML in #{source}: #{error.message}"
+  end
+
+  def resolve_yaml_composition(value, current_relpath:, stack:, allow_extends:)
+    case value
+    when Hash
+      map = value.dup
+      base_map = nil
+
+      if allow_extends && map.key?("extends")
+        ext_paths = extract_composition_paths(map.delete("extends"), directive: "extends", source: current_relpath)
+        acc = {}
+        ext_paths.each do |ref|
+          target_rel = resolve_relative_catalog_path(current_relpath, ref)
+          parent = load_composed_yaml(target_rel, stack: stack, allow_extends: true)
+          raise InvalidCatalog, "extends target #{ref.inspect} in #{current_relpath} must be a YAML mapping" unless parent.is_a?(Hash)
+          acc = deep_merge_hashes(acc, parent)
+        end
+        base_map = acc
+      end
+
+      if map.key?("$include")
+        inc_paths = extract_composition_paths(map.delete("$include"), directive: "$include", source: current_relpath)
+        has_siblings = !map.empty? || !base_map.nil?
+        if inc_paths.length == 1 && !has_siblings
+          target_rel = resolve_relative_catalog_path(current_relpath, inc_paths.first)
+          return load_composed_yaml(target_rel, stack: stack, allow_extends: false)
+        end
+
+        inc_acc = {}
+        inc_paths.each do |ref|
+          target_rel = resolve_relative_catalog_path(current_relpath, ref)
+          included = load_composed_yaml(target_rel, stack: stack, allow_extends: false)
+          unless included.is_a?(Hash)
+            raise InvalidCatalog, "$include target #{ref.inspect} in #{current_relpath} must be a YAML mapping when merged with sibling keys"
+          end
+          inc_acc = deep_merge_hashes(inc_acc, included)
+        end
+        base_map = base_map ? deep_merge_hashes(base_map, inc_acc) : inc_acc
+      end
+
+      resolved_map = {}
+      map.each do |k, v|
+        resolved_map[k] = resolve_yaml_composition(v, current_relpath: current_relpath, stack: stack, allow_extends: false)
+      end
+
+      base_map ? deep_merge_hashes(base_map, resolved_map) : resolved_map
+    when Array
+      value.map { |item| resolve_yaml_composition(item, current_relpath: current_relpath, stack: stack, allow_extends: false) }
+    else
+      value
+    end
+  end
+
+  def extract_composition_paths(raw, directive:, source:)
+    if raw.is_a?(String) && !raw.strip.empty?
+      [raw.strip]
+    elsif raw.is_a?(Array) && !raw.empty? && raw.all? { |item| item.is_a?(String) && !item.strip.empty? }
+      raw.map(&:strip)
+    else
+      raise InvalidCatalog, "#{directive} in #{source} must be a relative path string or non-empty array of paths"
+    end
+  end
+
+  def resolve_relative_catalog_path(current_relpath, raw_ref)
+    if raw_ref.include?("\0") || raw_ref.start_with?("/", "\\")
+      raise InvalidCatalog, "Include/extends path must be relative inside catalog root: #{raw_ref.inspect}"
+    end
+
+    current_dir = File.dirname(current_relpath)
+    candidate = current_dir == "." ? raw_ref : File.join(current_dir, raw_ref)
+    cleaned = clean_confined_relpath!(candidate, raw_ref: raw_ref)
+
+    return cleaned if catalog_file_exists?(cleaned)
+
+    if !raw_ref.start_with?(".")
+      from_root = clean_confined_relpath!(raw_ref, raw_ref: raw_ref)
+      return from_root if catalog_file_exists?(from_root)
+    end
+
+    raise InvalidCatalog, "Included catalog file not found: #{raw_ref.inspect}"
+  end
+
+  def normalize_catalog_relpath(relpath)
+    clean_confined_relpath!(relpath, raw_ref: relpath)
+  end
+
+  def clean_confined_relpath!(relpath, raw_ref:)
+    if relpath.include?("\0") || relpath.start_with?("/", "\\")
+      raise InvalidCatalog, "Catalog path escapes catalog root: #{raw_ref.inspect}"
+    end
+
+    cleaned = Pathname.new(relpath).cleanpath.to_s
+    if cleaned == "." || cleaned == ".." || cleaned.start_with?("../", "/")
+      raise InvalidCatalog, "Catalog path escapes catalog root: #{raw_ref.inspect}"
+    end
+    cleaned
+  end
+
+  def catalog_file_exists?(relpath)
+    if @git
+      out, _err, status = Open3.capture3("git", "-C", @path, "ls-tree", @resolved_revision, "--", relpath)
+      return false unless status.success? && !out.strip.empty?
+      mode = out.strip.split(/\s+/, 2).first
+      raise InvalidCatalog, "Symlink not permitted in catalog include/extends: #{relpath}" if mode == "120000"
+      true
+    else
+      full = File.join(@path, relpath)
+      return false unless File.exist?(full) || File.symlink?(full)
+      real = File.realpath(full)
+      unless real.start_with?("#{@canonical_root}/")
+        raise InvalidCatalog, "Catalog path escapes catalog root: #{relpath}"
+      end
+      File.file?(real)
+    end
+  rescue Errno::ENOENT
+    false
+  end
+
+  def read_confined_catalog_file(relpath)
+    if @git
+      out, _err, status = Open3.capture3("git", "-C", @path, "ls-tree", @resolved_revision, "--", relpath)
+      raise InvalidCatalog, "Missing required catalog file: #{relpath}" unless status.success? && !out.strip.empty?
+      mode = out.strip.split(/\s+/, 2).first
+      raise InvalidCatalog, "Symlink not permitted in catalog: #{relpath}" if mode == "120000"
+      read_catalog_file(relpath, required: true)
+    else
+      full = File.join(@path, relpath)
+      real = File.realpath(full)
+      unless real.start_with?("#{@canonical_root}/")
+        raise InvalidCatalog, "Catalog path escapes catalog root: #{relpath}"
+      end
+      raise InvalidCatalog, "Missing required catalog file: #{relpath}" unless File.file?(real)
+      File.read(real)
+    end
+  rescue Errno::ENOENT
+    raise InvalidCatalog, "Missing required catalog file: #{relpath}"
+  end
+
+  def deep_merge_hashes(base, overlay)
+    result = base.dup
+    overlay.each do |k, v|
+      result[k] = if result[k].is_a?(Hash) && v.is_a?(Hash)
+        deep_merge_hashes(result[k], v)
+      else
+        v
+      end
+    end
+    result
   end
 
   def build_template(data, source:)
@@ -797,6 +967,9 @@ class TemplateCatalog
     inference = data["inference"]
     if !inference.nil? && !inference.is_a?(Hash)
       raise InvalidCatalog, "Template #{name} inference must be a mapping"
+    end
+    if inference.nil? && data["grants"].is_a?(Hash) && data["grants"]["inference"].is_a?(Hash)
+      inference = data["grants"]["inference"]
     end
     inference ||= {}
 

@@ -10,6 +10,18 @@ class CatalogProposalService
   class Error < StandardError; end
   class Forbidden < Error; end
   class InvalidProposal < Error; end
+
+  class PolicyViolation < InvalidProposal
+    attr_reader :rule, :template, :field
+
+    def initialize(message, rule:, template:, field: nil)
+      super(message)
+      @rule = rule
+      @template = template
+      @field = field
+    end
+  end
+
   class NotFound < Error; end
   class Conflict < Error; end
 
@@ -301,6 +313,8 @@ class CatalogProposalService
 
       begin
         TemplateCatalog.load(tmp_dir, revision: "dry-run")
+      rescue TemplateCatalog::PolicyViolation => e
+        raise PolicyViolation.new(e.message, rule: e.rule, template: e.template, field: e.field)
       rescue TemplateCatalog::Error => e
         raise InvalidProposal, "Resulting catalog is invalid: #{e.message}"
       end

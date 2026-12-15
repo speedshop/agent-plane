@@ -77,6 +77,8 @@ class CatalogMcpController < ActionController::API
         })
       rescue CatalogProposalService::Forbidden => e
         render_tool_error(id, "forbidden", e.message)
+      rescue CatalogProposalService::PolicyViolation => e
+        render_tool_error(id, "policy_violation", e.message)
       rescue CatalogProposalService::InvalidProposal, ActiveRecord::RecordInvalid => e
         render_tool_error(id, "invalid_proposal", e.message)
       end

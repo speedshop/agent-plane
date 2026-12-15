@@ -1,4 +1,6 @@
+use crate::starlark_policy::{self, PolicyViolation, RuleSource};
 use anyhow::{Context, Result, bail, ensure};
+use serde_json::Value as JsonValue;
 use serde_yaml_ng::{Mapping, Value as YamlValue};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -20,6 +22,7 @@ const FORBIDDEN_CEILING_ACTIONS: &[&str] = &[
 
 pub enum CatalogCommand {
     Validate { dir: PathBuf },
+    Check { dir: PathBuf, json: bool },
 }
 
 impl CatalogCommand {
@@ -31,29 +34,168 @@ impl CatalogCommand {
             [sub, dir] if sub == "validate" && !dir.starts_with('-') => Ok(Self::Validate {
                 dir: PathBuf::from(dir),
             }),
-            _ => bail!("Usage: ap catalog validate [DIR]"),
+            [sub, rest @ ..] if sub == "check" => parse_check_args(rest),
+            _ => bail!(
+                "Usage: ap catalog validate [DIR]\n       ap catalog check [--catalog PATH] [--json]"
+            ),
         }
     }
+}
+
+fn parse_check_args(args: &[String]) -> Result<CatalogCommand> {
+    let mut dir: Option<PathBuf> = None;
+    let mut json = false;
+    let mut idx = 0;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--json" => {
+                json = true;
+                idx += 1;
+            }
+            "--catalog" => {
+                let Some(path) = args.get(idx + 1) else {
+                    bail!("--catalog requires a directory path");
+                };
+                dir = Some(PathBuf::from(path));
+                idx += 2;
+            }
+            arg if !arg.starts_with('-') && dir.is_none() => {
+                dir = Some(PathBuf::from(arg));
+                idx += 1;
+            }
+            other => {
+                bail!("unexpected argument to ap catalog check: {other}");
+            }
+        }
+    }
+    Ok(CatalogCommand::Check {
+        dir: dir.unwrap_or_else(|| PathBuf::from(".")),
+        json,
+    })
 }
 
 pub fn run(command: CatalogCommand) -> Result<ExitCode> {
     match command {
         CatalogCommand::Validate { dir } => run_validate(&dir),
+        CatalogCommand::Check { dir, json } => run_check(&dir, json),
     }
 }
 
+struct CatalogCheckReport {
+    validated_files: Vec<&'static str>,
+    templates_checked: usize,
+    rules_loaded: usize,
+    errors: Vec<String>,
+    violations: Vec<PolicyViolation>,
+}
+
 fn run_validate(dir: &Path) -> Result<ExitCode> {
+    let report = inspect_catalog(dir)?;
+
+    if report.errors.is_empty() && report.violations.is_empty() {
+        let summary = if report.validated_files.is_empty() {
+            format!("Validated {} templates.\n", report.templates_checked)
+        } else {
+            format!(
+                "Validated {}, and {} templates.\n",
+                report.validated_files.join(", "),
+                report.templates_checked
+            )
+        };
+        let mut stdout = io::stdout().lock();
+        stdout.write_all(summary.as_bytes())?;
+        Ok(ExitCode::SUCCESS)
+    } else {
+        let mut stderr = io::stderr().lock();
+        for err in &report.errors {
+            writeln!(stderr, "ERROR: {err}")?;
+        }
+        for v in &report.violations {
+            writeln!(
+                stderr,
+                "FAIL template {:?} violated rule {:?}: {}",
+                v.template, v.rule, v.message
+            )?;
+        }
+        writeln!(
+            stderr,
+            "Catalog validation failed with {} error(s).",
+            report.errors.len() + report.violations.len()
+        )?;
+        Ok(ExitCode::FAILURE)
+    }
+}
+
+fn run_check(dir: &Path, json: bool) -> Result<ExitCode> {
+    let report = inspect_catalog(dir)?;
+    let ok = report.errors.is_empty() && report.violations.is_empty();
+
+    if json {
+        let payload = serde_json::json!({
+            "ok": ok,
+            "templates_checked": report.templates_checked,
+            "rules_loaded": report.rules_loaded,
+            "violations": report.violations,
+            "errors": report.errors,
+        });
+        let mut stdout = io::stdout().lock();
+        serde_json::to_writer_pretty(&mut stdout, &payload)?;
+        stdout.write_all(b"\n")?;
+        return Ok(if ok {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        });
+    }
+
+    if ok {
+        let mut stdout = io::stdout().lock();
+        writeln!(
+            stdout,
+            "OK: checked {} template(s) against {} rule(s).",
+            report.templates_checked, report.rules_loaded
+        )?;
+        Ok(ExitCode::SUCCESS)
+    } else {
+        let mut stderr = io::stderr().lock();
+        for err in &report.errors {
+            writeln!(stderr, "ERROR: {err}")?;
+        }
+        for v in &report.violations {
+            if let Some(field) = &v.field {
+                writeln!(
+                    stderr,
+                    "FAIL template {:?} violated rule {:?} (field {}): {}",
+                    v.template, v.rule, field, v.message
+                )?;
+            } else {
+                writeln!(
+                    stderr,
+                    "FAIL template {:?} violated rule {:?}: {}",
+                    v.template, v.rule, v.message
+                )?;
+            }
+        }
+        Ok(ExitCode::FAILURE)
+    }
+}
+
+fn inspect_catalog(dir: &Path) -> Result<CatalogCheckReport> {
     ensure!(
         dir.is_dir(),
         "catalog directory does not exist: {}",
         dir.display()
     );
+    let canonical_root = dir
+        .canonicalize()
+        .with_context(|| format!("canonicalizing catalog directory {}", dir.display()))?;
 
     let mut errors: Vec<String> = Vec::new();
-    let mut validated_files: Vec<&str> = Vec::new();
+    let mut validated_files: Vec<&'static str> = Vec::new();
 
     // 1. Optional routes.yml
     let mut routes: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut routes_json = JsonValue::Object(serde_json::Map::new());
     let routes_path = dir.join("routes.yml");
     if routes_path.is_file() {
         match load_yaml_checked(&routes_path, "routes.yml") {
@@ -79,6 +221,9 @@ fn run_validate(dir: &Path) -> Result<ExitCode> {
                             }
                         }
                         routes.insert(name.to_owned(), policies);
+                    }
+                    if let Ok(val) = serde_json::to_value(&doc) {
+                        routes_json = val;
                     }
                     validated_files.push("routes.yml");
                 }
@@ -127,7 +272,7 @@ fn run_validate(dir: &Path) -> Result<ExitCode> {
         }
     }
 
-    // 3. Templates in templates/*.{yml,yaml}
+    // 3. Templates in templates/*.{yml,yaml} (with $include and extends resolution)
     let templates_dir = dir.join("templates");
     let mut template_files: Vec<PathBuf> = Vec::new();
     if templates_dir.is_dir() {
@@ -152,16 +297,20 @@ fn run_validate(dir: &Path) -> Result<ExitCode> {
     }
 
     let mut template_names: BTreeSet<String> = BTreeSet::new();
+    let mut resolved_templates: Vec<JsonValue> = Vec::new();
     for path in &template_files {
         let rel = path
             .strip_prefix(dir)
             .unwrap_or(path)
             .display()
             .to_string();
-        match load_yaml_checked(path, &rel) {
+        match load_template_composed(&canonical_root, path, &rel) {
             Ok(doc) => match doc.as_mapping() {
                 Some(map) => {
                     validate_template(map, &rel, &routes, &mut template_names, &mut errors);
+                    if let Ok(val) = serde_json::to_value(&doc) {
+                        resolved_templates.push(val);
+                    }
                 }
                 None => errors.push(format!("{rel} must be a YAML mapping")),
             },
@@ -238,31 +387,295 @@ fn run_validate(dir: &Path) -> Result<ExitCode> {
         }
     }
 
-    if errors.is_empty() {
-        let summary = if validated_files.is_empty() {
-            format!("Validated {} templates.\n", template_files.len())
-        } else {
-            format!(
-                "Validated {}, and {} templates.\n",
-                validated_files.join(", "),
-                template_files.len()
-            )
-        };
-        let mut stdout = io::stdout().lock();
-        stdout.write_all(summary.as_bytes())?;
-        Ok(ExitCode::SUCCESS)
-    } else {
-        let mut stderr = io::stderr().lock();
-        for err in &errors {
-            writeln!(stderr, "ERROR: {err}")?;
+    // 5. Optional Starlark rules in rules/*.star
+    let rules = load_starlark_rules(&canonical_root, dir, &mut errors)?;
+    let mut violations = Vec::new();
+    if !rules.is_empty() {
+        for tpl_json in &resolved_templates {
+            violations.extend(starlark_policy::check_template_rules(
+                &rules,
+                tpl_json,
+                &routes_json,
+            ));
         }
-        writeln!(
-            stderr,
-            "Catalog validation failed with {} error(s).",
-            errors.len()
-        )?;
-        Ok(ExitCode::FAILURE)
     }
+
+    Ok(CatalogCheckReport {
+        validated_files,
+        templates_checked: template_files.len(),
+        rules_loaded: rules.len(),
+        errors,
+        violations,
+    })
+}
+
+fn load_starlark_rules(
+    canonical_root: &Path,
+    dir: &Path,
+    errors: &mut Vec<String>,
+) -> Result<Vec<RuleSource>> {
+    let rules_dir = dir.join("rules");
+    if !rules_dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(&rules_dir)
+        .with_context(|| format!("reading {}", rules_dir.display()))?
+    {
+        let path = entry?.path();
+        if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("star") {
+            paths.push(path);
+        }
+    }
+    paths.sort();
+
+    let mut rules = Vec::new();
+    for path in paths {
+        let canonical = match path.canonicalize() {
+            Ok(p) => p,
+            Err(err) => {
+                errors.push(format!("rules file {}: {err}", path.display()));
+                continue;
+            }
+        };
+        if !canonical.starts_with(canonical_root) {
+            errors.push(format!(
+                "rule file escapes catalog root: {}",
+                path.display()
+            ));
+            continue;
+        }
+        let name = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("rule")
+            .to_owned();
+        let source = fs::read_to_string(&canonical)
+            .with_context(|| format!("reading rule {}", path.display()))?;
+        rules.push(RuleSource { name, source });
+    }
+    Ok(rules)
+}
+
+fn load_template_composed(
+    canonical_root: &Path,
+    path: &Path,
+    rel: &str,
+) -> Result<YamlValue> {
+    let canonical = confine_path(canonical_root, path)?;
+    let mut stack = vec![canonical.clone()];
+    let raw = load_yaml_checked(&canonical, rel)?;
+    resolve_yaml_composition(canonical_root, &canonical, raw, &mut stack, true)
+}
+
+fn confine_path(canonical_root: &Path, target: &Path) -> Result<PathBuf> {
+    let canonical = target
+        .canonicalize()
+        .with_context(|| format!("resolving catalog file {}", target.display()))?;
+    ensure!(
+        canonical.starts_with(canonical_root),
+        "Catalog include/extends path escapes catalog root: {}",
+        target.display()
+    );
+    ensure!(
+        canonical.is_file(),
+        "Catalog include/extends target is not a file: {}",
+        target.display()
+    );
+    Ok(canonical)
+}
+
+fn resolve_include_target(
+    canonical_root: &Path,
+    current_file: &Path,
+    raw_ref: &str,
+) -> Result<PathBuf> {
+    let trimmed = raw_ref.trim();
+    ensure!(
+        !trimmed.is_empty() && !trimmed.contains('\0'),
+        "Invalid include/extends path: {raw_ref:?}"
+    );
+    ensure!(
+        !trimmed.starts_with('/') && !trimmed.starts_with('\\'),
+        "Include/extends path must be relative: {raw_ref:?}"
+    );
+    let base_dir = current_file.parent().unwrap_or(canonical_root);
+    let candidate = base_dir.join(trimmed);
+    if candidate.exists() {
+        return confine_path(canonical_root, &candidate);
+    }
+    if !trimmed.starts_with('.') {
+        let from_root = canonical_root.join(trimmed);
+        if from_root.exists() {
+            return confine_path(canonical_root, &from_root);
+        }
+    }
+    // Check if it was a path-escape attempt even when non-existent
+    let mut normalized = base_dir.to_path_buf();
+    for comp in Path::new(trimmed).components() {
+        match comp {
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            std::path::Component::CurDir => {}
+            std::path::Component::Normal(p) => normalized.push(p),
+            _ => bail!("Include/extends path escapes catalog root: {raw_ref:?}"),
+        }
+    }
+    if !normalized.starts_with(canonical_root) {
+        bail!("Include/extends path escapes catalog root: {raw_ref:?}");
+    }
+    bail!("Included catalog file not found: {raw_ref:?}");
+}
+
+fn resolve_yaml_composition(
+    canonical_root: &Path,
+    current_file: &Path,
+    value: YamlValue,
+    stack: &mut Vec<PathBuf>,
+    allow_extends: bool,
+) -> Result<YamlValue> {
+    match value {
+        YamlValue::Mapping(mut map) => {
+            // 1. Handle top-level `extends` (deep-merge child over parent)
+            let extends_key = YamlValue::String("extends".to_owned());
+            let mut base_map: Option<Mapping> = None;
+            if allow_extends && let Some(ext_val) = map.remove(&extends_key) {
+                let paths = extract_path_list(&ext_val, "extends")?;
+                let mut acc = Mapping::new();
+                for p in paths {
+                    let target = resolve_include_target(canonical_root, current_file, &p)?;
+                    if stack.contains(&target) {
+                        bail!("Include cycle detected: {} -> {}", current_file.display(), p);
+                    }
+                    stack.push(target.clone());
+                    let rel = target
+                        .strip_prefix(canonical_root)
+                        .unwrap_or(&target)
+                        .display()
+                        .to_string();
+                    let loaded = load_yaml_checked(&target, &rel)?;
+                    let resolved =
+                        resolve_yaml_composition(canonical_root, &target, loaded, stack, true)?;
+                    stack.pop();
+                    let Some(parent_map) = resolved.as_mapping() else {
+                        bail!("extends target {p:?} must be a YAML mapping");
+                    };
+                    acc = deep_merge_mappings(acc, parent_map.clone());
+                }
+                base_map = Some(acc);
+            }
+
+            // 2. Handle `$include`
+            let include_key = YamlValue::String("$include".to_owned());
+            if let Some(inc_val) = map.remove(&include_key) {
+                let paths = extract_path_list(&inc_val, "$include")?;
+                let has_siblings = !map.is_empty() || base_map.is_some();
+                if paths.len() == 1 && !has_siblings {
+                    let p = &paths[0];
+                    let target = resolve_include_target(canonical_root, current_file, p)?;
+                    if stack.contains(&target) {
+                        bail!("Include cycle detected: {} -> {}", current_file.display(), p);
+                    }
+                    stack.push(target.clone());
+                    let rel = target
+                        .strip_prefix(canonical_root)
+                        .unwrap_or(&target)
+                        .display()
+                        .to_string();
+                    let loaded = load_yaml_checked(&target, &rel)?;
+                    let resolved =
+                        resolve_yaml_composition(canonical_root, &target, loaded, stack, false)?;
+                    stack.pop();
+                    return Ok(resolved);
+                }
+
+                let mut inc_acc = Mapping::new();
+                for p in paths {
+                    let target = resolve_include_target(canonical_root, current_file, &p)?;
+                    if stack.contains(&target) {
+                        bail!("Include cycle detected: {} -> {}", current_file.display(), p);
+                    }
+                    stack.push(target.clone());
+                    let rel = target
+                        .strip_prefix(canonical_root)
+                        .unwrap_or(&target)
+                        .display()
+                        .to_string();
+                    let loaded = load_yaml_checked(&target, &rel)?;
+                    let resolved =
+                        resolve_yaml_composition(canonical_root, &target, loaded, stack, false)?;
+                    stack.pop();
+                    let Some(inc_map) = resolved.as_mapping() else {
+                        bail!("$include target {p:?} must be a YAML mapping when merged with sibling keys");
+                    };
+                    inc_acc = deep_merge_mappings(inc_acc, inc_map.clone());
+                }
+                base_map = Some(match base_map {
+                    Some(existing) => deep_merge_mappings(existing, inc_acc),
+                    None => inc_acc,
+                });
+            }
+
+            // 3. Recursively resolve remaining keys
+            let mut resolved_map = Mapping::new();
+            for (k, v) in map {
+                let rv = resolve_yaml_composition(canonical_root, current_file, v, stack, false)?;
+                resolved_map.insert(k, rv);
+            }
+
+            let final_map = match base_map {
+                Some(base) => deep_merge_mappings(base, resolved_map),
+                None => resolved_map,
+            };
+            Ok(YamlValue::Mapping(final_map))
+        }
+        YamlValue::Sequence(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(resolve_yaml_composition(
+                    canonical_root,
+                    current_file,
+                    item,
+                    stack,
+                    false,
+                )?);
+            }
+            Ok(YamlValue::Sequence(out))
+        }
+        other => Ok(other),
+    }
+}
+
+fn extract_path_list(val: &YamlValue, directive: &str) -> Result<Vec<String>> {
+    match val {
+        YamlValue::String(s) => Ok(vec![s.clone()]),
+        YamlValue::Sequence(seq) if !seq.is_empty() => {
+            let mut out = Vec::with_capacity(seq.len());
+            for item in seq {
+                let Some(s) = item.as_str() else {
+                    bail!("{directive} list entries must be strings");
+                };
+                out.push(s.to_owned());
+            }
+            Ok(out)
+        }
+        _ => bail!("{directive} must be a relative path string or non-empty list of paths"),
+    }
+}
+
+fn deep_merge_mappings(mut base: Mapping, overlay: Mapping) -> Mapping {
+    for (k, v) in overlay {
+        match (base.get(&k).cloned(), v) {
+            (Some(YamlValue::Mapping(b_sub)), YamlValue::Mapping(o_sub)) => {
+                base.insert(k, YamlValue::Mapping(deep_merge_mappings(b_sub, o_sub)));
+            }
+            (_, val) => {
+                base.insert(k, val);
+            }
+        }
+    }
+    base
 }
 
 fn validate_template(
@@ -319,9 +732,10 @@ fn validate_template(
         errors.push(format!("{rel} has unsupported harness {h:?}"));
     }
 
-    // Inference block (canonical) or legacy top-level fields
-    let inference = yaml_mapping(map, "inference");
-    if map.contains_key(YamlValue::String("inference".to_owned())) && inference.is_none() {
+    // Inference block (canonical `grants.inference` or top-level `inference`) or legacy top-level fields
+    let grants_inference = yaml_mapping(map, "grants").and_then(|g| yaml_mapping(g, "inference"));
+    let inference = yaml_mapping(map, "inference").or(grants_inference);
+    if map.contains_key(YamlValue::String("inference".to_owned())) && yaml_mapping(map, "inference").is_none() {
         errors.push(format!("{rel} inference must be a mapping"));
     }
 
