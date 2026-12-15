@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { createSandboxClient, sandboxToolFields, shellOutput } from './sandbox.mjs';
 
@@ -16,41 +17,90 @@ export function hostedExtension(config, token, CustomEditor, { mcpClient, mcpToo
   const callSandbox = config.sandbox ? createSandboxClient(token) : undefined;
   return pi => {
     const fetch = globalThis.fetch;
-    const isAnthropic = typeof config.modelId === 'string' && config.modelId.startsWith('claude-');
-    const baseUrl = isAnthropic ? config.modelUrl.replace(/\/v1\/?$/, '') : config.modelUrl;
-    const allowedPrefix = isAnthropic ? `${baseUrl}/v1/messages` : `${config.modelUrl}/chat/completions`;
+    const isAnthropicModel = id => typeof id === 'string' && id.startsWith('claude-');
+    const openaiBaseUrl = config.modelUrl.replace(/\/+$/, '');
+    const anthropicBaseUrl = openaiBaseUrl.replace(/\/v1$/, '');
+    const anthropicUrl = `${anthropicBaseUrl}/v1/messages`;
+    const openaiUrl = `${openaiBaseUrl}/chat/completions`;
+    const allowedUrls = new Set([anthropicUrl, openaiUrl]);
+    const isAnthropic = isAnthropicModel(config.modelId);
+    const baseUrl = isAnthropic ? anthropicBaseUrl : openaiBaseUrl;
     globalThis.fetch = (input, init) => {
-      const url = input instanceof Request ? input.url : String(input);
-      if (url !== allowedPrefix && !url.startsWith(`${allowedPrefix}?`)) {
+      const rawUrl = input instanceof Request ? input.url : String(input);
+      const cleanUrl = rawUrl.split('?')[0];
+      if (!allowedUrls.has(cleanUrl)) {
         return Promise.reject(new Error('Network request outside the configured model endpoint refused'));
       }
       const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
       headers.delete('authorization');
       headers.delete('x-api-key');
       let body = init?.body;
-      if (!isAnthropic && typeof body === 'string' && config.sessionId) {
+      if (typeof body === 'string') {
         try {
           const parsed = JSON.parse(body);
-          if (parsed && typeof parsed === 'object' && !parsed.prompt_cache_key) {
+          let mutated = false;
+          if (
+            parsed && typeof parsed === 'object' &&
+            (parsed.model === '__dynamic_openai__' || parsed.model === '__dynamic_anthropic__')
+          ) {
+            const activeModelPath = process.env.PI_CODING_AGENT_DIR
+              ? `${process.env.PI_CODING_AGENT_DIR}/active-model`
+              : null;
+            if (activeModelPath && existsSync(activeModelPath)) {
+              const activeModel = readFileSync(activeModelPath, 'utf8').trim();
+              if (activeModel) {
+                parsed.model = activeModel;
+                mutated = true;
+              }
+            }
+          }
+          if (cleanUrl === openaiUrl && parsed && typeof parsed === 'object' && config.sessionId && !parsed.prompt_cache_key) {
             parsed.prompt_cache_key = config.sessionId;
+            mutated = true;
+          }
+          if (mutated) {
             body = JSON.stringify(parsed);
           }
         } catch {
           // Leave body unchanged if not JSON.
         }
       }
-      return fetch(input, { ...init, headers, body, redirect: 'error' });
+      const target = input instanceof Request
+        ? new Request(cleanUrl, {
+            method: init?.method ?? input.method,
+            headers,
+            body: body ?? (input.method !== 'GET' && input.method !== 'HEAD' ? input.body : undefined),
+            signal: init?.signal ?? input.signal,
+            redirect: 'error',
+          })
+        : cleanUrl;
+      return fetch(target, input instanceof Request ? undefined : { ...init, headers, body, redirect: 'error' });
     };
+    const modelDescriptor = id => ({
+      id, name: id, input: ['text', 'image'], reasoning: true,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 1000000, maxTokens: 65536,
+    });
     pi.registerProvider('agent-plane', {
       name: 'Agent Plane',
       baseUrl,
       api: isAnthropic ? 'anthropic-messages' : 'openai-completions',
       apiKey: 'unused-local-bridge-placeholder',
-      models: [{
-        id: config.modelId, name: config.modelId, input: ['text', 'image'], reasoning: true,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-        contextWindow: 1000000, maxTokens: 65536,
-      }],
+      models: [modelDescriptor(config.modelId)],
+    });
+    pi.registerProvider('agent-plane-openai', {
+      name: 'Agent Plane OpenAI',
+      baseUrl: openaiBaseUrl,
+      api: 'openai-completions',
+      apiKey: 'unused-local-bridge-placeholder',
+      models: [modelDescriptor('__dynamic_openai__')],
+    });
+    pi.registerProvider('agent-plane-anthropic', {
+      name: 'Agent Plane Anthropic',
+      baseUrl: anthropicBaseUrl,
+      api: 'anthropic-messages',
+      apiKey: 'unused-local-bridge-placeholder',
+      models: [modelDescriptor('__dynamic_anthropic__')],
     });
 
     pi.on('session_before_switch', () => ({ cancel: true }));

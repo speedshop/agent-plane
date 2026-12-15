@@ -1,9 +1,10 @@
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
 const modes = new Set(['tui', 'rpc']);
-const blockedRpcCommands = new Set(['export_html', 'switch_session', 'new_session', 'fork', 'clone', 'set_model']);
+const blockedRpcCommands = new Set(['export_html', 'switch_session', 'new_session', 'fork', 'clone']);
+const MODEL_ID_RE = /^[\x21-\x7e]{1,256}$/;
 const [mode = 'tui', ...extra] = process.argv.slice(2);
 const notifyEditor = mode === 'tui' && extra.length === 1 && extra[0] === '--notify-editor';
 if (!modes.has(mode) || (extra.length && !notifyEditor) ||
@@ -52,7 +53,89 @@ if (mode === 'rpc') {
   const writeRpc = line => {
     if (!process.stdout.write(`${line}\n`)) output.pause();
   };
-  output.on('line', writeRpc);
+  let inFlight = false;
+  let cancelling = false;
+  let activeInvocationId = null;
+  const pendingCommands = [];
+
+  const sendToChild = rawLine => {
+    if (!child.stdin.write(`${rawLine}\n`)) input?.pause();
+  };
+
+  const forwardCommand = command => {
+    const copy = { ...command };
+    delete copy.ap_invocation_id;
+    if (copy.type === 'set_model') {
+      const targetModel = typeof copy.modelId === 'string'
+        ? copy.modelId
+        : (typeof copy.model === 'string' ? copy.model : '');
+      if (!MODEL_ID_RE.test(targetModel)) {
+        writeRpc(JSON.stringify({
+          type: 'response', id: copy.id, command: 'set_model', success: false,
+          error: 'Invalid modelId for set_model',
+        }));
+        return;
+      }
+      writeFileSync(`${runtime}/active-model`, targetModel, 'utf8');
+      const isAnthropic = targetModel.startsWith('claude-');
+      sendToChild(JSON.stringify({
+        ...(copy.id !== undefined ? { id: copy.id } : {}),
+        type: 'set_model',
+        provider: isAnthropic ? 'agent-plane-anthropic' : 'agent-plane-openai',
+        modelId: isAnthropic ? '__dynamic_anthropic__' : '__dynamic_openai__',
+      }));
+      return;
+    }
+    sendToChild(JSON.stringify(copy));
+  };
+
+  const flushPending = () => {
+    while (!inFlight && pendingCommands.length > 0) {
+      const next = pendingCommands.shift();
+      if (next.command?.type === 'prompt') {
+        inFlight = true;
+        cancelling = false;
+        activeInvocationId = typeof next.command.ap_invocation_id === 'string'
+          ? next.command.ap_invocation_id
+          : null;
+        forwardCommand(next.command);
+        break;
+      }
+      if (next.command) {
+        forwardCommand(next.command);
+      } else {
+        sendToChild(next.raw);
+      }
+    }
+  };
+
+  output.on('line', line => {
+    let ev;
+    try {
+      ev = JSON.parse(line);
+    } catch {
+      ev = undefined;
+    }
+    if (cancelling) {
+      if (ev?.type === 'agent_end') {
+        inFlight = false;
+        cancelling = false;
+        activeInvocationId = null;
+        flushPending();
+      }
+      return;
+    }
+    if (activeInvocationId && ev && typeof ev === 'object') {
+      writeRpc(JSON.stringify({ ...ev, ap_invocation_id: activeInvocationId }));
+    } else {
+      writeRpc(line);
+    }
+    if (ev?.type === 'agent_end') {
+      inFlight = false;
+      activeInvocationId = null;
+      flushPending();
+    }
+  });
   process.stdout.on('drain', () => output.resume());
   input = createInterface({ input: process.stdin, crlfDelay: Infinity });
   input.on('line', line => {
@@ -69,7 +152,37 @@ if (mode === 'rpc') {
       }));
       return;
     }
-    if (!child.stdin.write(`${line}\n`)) input.pause();
+    if (command?.type === 'ap_cancel' || command?.type === 'cancel' || command?.type === 'abort') {
+      if (inFlight) {
+        if (!cancelling) {
+          cancelling = true;
+          sendToChild(JSON.stringify({ type: 'abort' }));
+        }
+      }
+      return;
+    }
+    if (command?.type === 'prompt') {
+      if (inFlight) {
+        pendingCommands.push({ command, raw: line });
+        if (!cancelling) {
+          cancelling = true;
+          sendToChild(JSON.stringify({ type: 'abort' }));
+        }
+        return;
+      }
+      pendingCommands.push({ command, raw: line });
+      flushPending();
+      return;
+    }
+    if (inFlight || pendingCommands.length > 0) {
+      pendingCommands.push({ command, raw: line });
+      return;
+    }
+    if (command) {
+      forwardCommand(command);
+    } else {
+      sendToChild(line);
+    }
   });
   input.on('close', () => child.stdin.end());
   child.stdin.on('drain', () => input.resume());

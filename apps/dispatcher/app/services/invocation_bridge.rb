@@ -169,6 +169,7 @@ class InvocationBridge
         "AP_SESSION_ID" => placement.session_id.to_s,
         "AP_INVOCATION_ID" => invocation.invocation_id.to_s,
         "AP_MODEL" => invocation.model.to_s,
+        "AP_SESSION_MODEL" => placement.model_id.to_s,
         "AP_THINKING_LEVEL" => invocation.thinking_level.to_s,
         "AP_REPOSITORY" => placement.repository.to_s
       }

@@ -101,3 +101,51 @@ test('agy harness launches cleanly in rpc mode with AGENTS.md, skills, thinking_
     }
   });
 });
+
+test('agy harness in rpc mode catches child failures, emits structured error + invocation_complete, and stays alive without 410 crash (BUG-007)', async () => {
+  await withMockNetwork(async ({ networkContainer, modelUrl }) => {
+    const dirs = prepareConfigAndData({
+      session: {
+        session_id: crypto.randomUUID(),
+        sandbox: false,
+        model_id: 'gemini-4-neon',
+        model_url: modelUrl,
+      },
+    });
+
+    const proc = startHarnessSession({
+      image,
+      networkContainer,
+      mode: 'rpc',
+      configDir: dirs.configDir,
+      dataDir: dirs.dataDir,
+    });
+
+    try {
+      // Turn 1: agy has no Google OAuth credentials in the isolated container and will exit non-zero.
+      // The launcher must catch this, emit structured error + invocation_complete, and stay alive.
+      proc.sendLine({ type: 'user', message: { role: 'user', content: 'Say hello' } });
+      const turn1 = await proc.waitFor(
+        events => events.some(e => e.type === 'invocation_complete' || e.type === 'turn.failed'),
+        { timeoutMs: 20_000, label: 'agy structured error + completion on child failure' },
+      );
+
+      assert.ok(
+        turn1.events.some(e => e.type === 'error' && /auth|exited/i.test(String(e.message || ''))),
+        `expected descriptive error event, got: ${JSON.stringify(turn1.events)}`,
+      );
+      assert.ok(
+        turn1.events.some(e => e.type === 'invocation_complete'),
+        `expected invocation_complete event, got: ${JSON.stringify(turn1.events)}`,
+      );
+
+      // Process must still be alive (not crashed with HTTP 410) until stdin closes cleanly.
+      proc.endInput();
+      const exitInfo = await proc.waitForExit(10_000);
+      assert.equal(exitInfo.code, 0, `expected clean exit 0 after stdin EOF, got ${JSON.stringify(exitInfo)}`);
+    } finally {
+      await proc.close();
+      dirs.cleanup();
+    }
+  });
+});

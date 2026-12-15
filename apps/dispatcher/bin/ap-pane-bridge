@@ -37,8 +37,36 @@ const RETRYABLE_ERROR_PATTERNS = [
 let activeRequest = null;
 let activeSleepTimer = null;
 let aborted = false;
+let activePaneContext = null;
+
+function sendBestEffortCancel(signal) {
+  const exitCode = signal === 'SIGINT' ? 130 : 143;
+  if (!activePaneContext) {
+    process.exit(exitCode);
+    return;
+  }
+  const ctx = activePaneContext;
+  activePaneContext = null;
+  const timer = setTimeout(() => process.exit(exitCode), 350);
+  timer.unref?.();
+  exchangePane({
+    harnessId: ctx.harnessId,
+    token: ctx.token,
+    paneSocket: ctx.paneSocket,
+    paneUrl: ctx.paneUrl,
+    offset: ctx.offset,
+    inputChunk: Buffer.from(`${JSON.stringify({ type: 'ap_cancel' })}\n`, 'utf8'),
+    eof: false,
+  })
+    .catch(() => {})
+    .finally(() => {
+      clearTimeout(timer);
+      process.exit(exitCode);
+    });
+}
 
 function handleSignal(signal) {
+  if (aborted) return;
   aborted = true;
   if (activeSleepTimer) {
     clearTimeout(activeSleepTimer);
@@ -47,7 +75,7 @@ function handleSignal(signal) {
   if (activeRequest) {
     activeRequest.destroy(new Error(`Terminated by ${signal}`));
   }
-  process.exit(signal === 'SIGINT' ? 130 : 143);
+  sendBestEffortCancel(signal);
 }
 
 process.on('SIGTERM', () => handleSignal('SIGTERM'));
@@ -71,26 +99,91 @@ function normalizePiThinkingLevel(level) {
   return PI_THINKING_LEVELS.has(trimmed) ? trimmed : '';
 }
 
-function formatPrompt(harness, iface, prompt, thinkingLevel = '') {
+function extractImageAttachments(attachments) {
+  if (!Array.isArray(attachments) || attachments.length === 0) return [];
+  const images = [];
+  for (const att of attachments) {
+    if (!att || typeof att !== 'object') continue;
+    const mimeType = String(att.mime_type || att.mimeType || att.media_type || att.content_type || '').trim();
+    const isImage = mimeType.startsWith('image/') || att.type === 'image';
+    if (!isImage) continue;
+    let data = typeof att.data === 'string'
+      ? att.data
+      : (typeof att.base64 === 'string'
+        ? att.base64
+        : (typeof att.content === 'string' ? att.content : null));
+    let resolvedMime = mimeType || 'image/png';
+    if (!data && typeof att.url === 'string' && att.url.startsWith('data:')) {
+      const m = /^data:([^;]+);base64,(.+)$/i.exec(att.url);
+      if (m) {
+        resolvedMime = m[1];
+        data = m[2];
+      }
+    }
+    if (data) {
+      images.push({ data, mimeType: resolvedMime });
+    }
+  }
+  return images;
+}
+
+function formatPrompt(harness, iface, prompt, thinkingLevel = '', { attachments = [], model = '' } = {}) {
+  const images = extractImageAttachments(attachments);
+  const trimmedModel = typeof model === 'string' ? model.trim() : '';
   switch (harness) {
     case 'pi': {
+      const lines = [];
+      if (trimmedModel) {
+        lines.push(JSON.stringify({ type: 'set_model', provider: 'agent-plane', modelId: trimmedModel }));
+      }
       const piLevel = normalizePiThinkingLevel(thinkingLevel);
-      const prefix = piLevel ? `${JSON.stringify({ type: 'set_thinking_level', level: piLevel })}\n` : '';
+      if (piLevel) {
+        lines.push(JSON.stringify({ type: 'set_thinking_level', level: piLevel }));
+      }
+      const promptCmd = { type: 'prompt', message: prompt };
+      if (images.length > 0) {
+        promptCmd.images = images.map(img => ({
+          type: 'image',
+          data: img.data,
+          mimeType: img.mimeType,
+        }));
+      }
+      lines.push(JSON.stringify(promptCmd));
       return {
-        input: `${prefix}${JSON.stringify({ type: 'prompt', message: prompt })}\n`,
+        input: `${lines.join('\n')}\n`,
         eof: false,
       };
     }
-    case 'claude':
+    case 'claude': {
+      const lines = [];
+      if (trimmedModel) {
+        lines.push(JSON.stringify({
+          type: 'control_request',
+          request_id: `ap-model-${Date.now()}`,
+          request: { subtype: 'set_model', model: trimmedModel },
+        }));
+      }
+      const content = images.length > 0
+        ? [
+            ...(prompt ? [{ type: 'text', text: prompt }] : []),
+            ...images.map(img => ({
+              type: 'image',
+              source: { type: 'base64', media_type: img.mimeType, data: img.data },
+            })),
+          ]
+        : prompt;
+      lines.push(JSON.stringify({ type: 'user', message: { role: 'user', content } }));
       return {
-        input: `${JSON.stringify({ type: 'user', message: { role: 'user', content: prompt } })}\n`,
+        input: `${lines.join('\n')}\n`,
         eof: false,
       };
+    }
     case 'codex': {
       const trimmedLevel = typeof thinkingLevel === 'string' ? thinkingLevel.trim() : '';
-      const msg = trimmedLevel
-        ? { type: 'prompt', message: prompt, thinking_level: trimmedLevel }
-        : { type: 'prompt', message: prompt };
+      const msg = { type: 'prompt', message: prompt };
+      if (trimmedLevel) msg.thinking_level = trimmedLevel;
+      if (trimmedModel) msg.model = trimmedModel;
+      if (images.length > 0) msg.images = images;
       return {
         input: `${JSON.stringify(msg)}\n`,
         eof: false,
@@ -98,8 +191,13 @@ function formatPrompt(harness, iface, prompt, thinkingLevel = '') {
     }
     case 'agy':
       if (iface === 'rpc') {
+        const lines = [];
+        if (trimmedModel) {
+          lines.push(JSON.stringify({ type: 'set_model', model: trimmedModel }));
+        }
+        lines.push(JSON.stringify({ type: 'user', message: { role: 'user', content: prompt } }));
         return {
-          input: `${JSON.stringify({ type: 'user', message: { role: 'user', content: prompt } })}\n`,
+          input: `${lines.join('\n')}\n`,
           eof: false,
         };
       }
@@ -118,6 +216,9 @@ function formatPrompt(harness, iface, prompt, thinkingLevel = '') {
 function isTurnComplete(harness, event) {
   if (!event || typeof event !== 'object' || Array.isArray(event)) {
     return false;
+  }
+  if (harness === 'agy' && event.event === 'result') {
+    return true;
   }
   const type = event.type;
   if (typeof type !== 'string') {
@@ -328,6 +429,10 @@ async function main() {
   }
   const payload = JSON.parse(rawStdin);
   const prompt = typeof payload.prompt === 'string' ? payload.prompt : '';
+  const attachments = Array.isArray(payload.attachments) ? payload.attachments : [];
+  const requestedModel = typeof payload.model === 'string' ? payload.model.trim() : '';
+  const sessionModel = (process.env.AP_SESSION_MODEL || '').trim();
+  const switchedModel = requestedModel && sessionModel && requestedModel !== sessionModel ? requestedModel : '';
   const thinkingLevel = (typeof payload.thinking_level === 'string' ? payload.thinking_level : process.env.AP_THINKING_LEVEL || '').trim();
   const harness = (process.env.AP_HARNESS || payload.harness || '').trim();
   const iface = (process.env.AP_INTERFACE || '').trim();
@@ -347,7 +452,10 @@ async function main() {
     throw new Error('AP_PANE_SOCKET or AP_PANE_URL is required');
   }
 
-  const { input, eof: sendEof } = formatPrompt(harness, iface, prompt, thinkingLevel);
+  const { input, eof: sendEof } = formatPrompt(harness, iface, prompt, thinkingLevel, {
+    attachments,
+    model: switchedModel,
+  });
   const inputBytes = Buffer.from(input, 'utf8');
   const chunks = [];
   for (let i = 0; i < inputBytes.length; i += MAX_INPUT_CHUNK_BYTES) {
@@ -362,6 +470,7 @@ async function main() {
   let offset = null;
   let closed = false;
   let done = false;
+  activePaneContext = { harnessId, token, paneSocket, paneUrl, offset: null };
 
   async function processData(base64Data) {
     if (!base64Data) return;
@@ -428,6 +537,7 @@ async function main() {
       eof: isLast ? sendEof : false,
     });
     offset = frame.offset;
+    if (activePaneContext) activePaneContext.offset = offset;
     closed = frame.closed;
     await processData(frame.data);
   }
@@ -443,9 +553,11 @@ async function main() {
       eof: false,
     });
     offset = frame.offset;
+    if (activePaneContext) activePaneContext.offset = offset;
     closed = frame.closed;
     await processData(frame.data);
   }
+  activePaneContext = null;
 
   const trailing = decoder.end();
   if (trailing) {
