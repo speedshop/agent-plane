@@ -13,5 +13,9 @@ Rails.application.routes.draw do
     resources :harnesses, only: %i[create show], constraints: {id: /[0-9a-f]{32}/}
     post "previews", to: "previews#create"
     post "sessions/:session_id/revoke", to: "sessions#revoke", constraints: {session_id: /[^\/]+/}
+    post "managed_sandboxes/reap_idle", to: "managed_sandboxes#reap_idle"
+    post "managed_sandboxes/:sandbox_id/suspend", to: "managed_sandboxes#suspend", constraints: {sandbox_id: /[^\/]+/}
+    post "managed_sandboxes/:sandbox_id/wake", to: "managed_sandboxes#wake", constraints: {sandbox_id: /[^\/]+/}
+    post "managed_sandboxes/:sandbox_id/archive", to: "managed_sandboxes#archive", constraints: {sandbox_id: /[^\/]+/}
   end
 end

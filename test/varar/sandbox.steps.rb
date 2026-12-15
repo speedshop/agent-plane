@@ -212,8 +212,15 @@ module SandboxSteps
         "A sandbox may be suspended (stopped with its workspace disk preserved on the compute surface and no live identity) and woken on demand; its workspace is deleted when the sandbox is archived or ends.",
         "Unpushed workspace changes are lost with it unless pushed through its git grant or captured as declared artifacts, and the transcript or the command output reported to the dispatcher says what happened in it."
       ],
-      status: :someday,
-      note: "Needs sandbox suspend/wake with preserved disk and archive/end disk reclamation."
+      status: :implemented,
+      files: [
+        "apps/provisioner/app/models/managed_sandbox.rb",
+        "apps/provisioner/app/services/sandbox_lifecycle_service.rb",
+        "apps/provisioner/app/services/sandbox_mcp_service.rb",
+        "apps/provisioner/app/controllers/managed_sandboxes_controller.rb",
+        "apps/provisioner/test/integration/sandbox_suspend_wake_test.rb"
+      ],
+      note: "Interactive sandboxes support suspend (preserved workspace disk, no live identity), transparent wake on next tool call, idle reaping, and archive workspace reclamation."
     ),
     Rule.new(
       id: "SANDBOX-COMMIT-IDENTITY",

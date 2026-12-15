@@ -69,8 +69,16 @@ module ProvisionerSteps
         "Suspend and wake are available where the sandbox runtime supports them: suspending a sandbox stops the sandbox to free CPU and memory while keeping its disk on the compute surface with no live identity on disk (without stopping an attached hosted harness); waking opens a fresh sandbox identity, starts the sandbox from its saved disk, starts any declared services, runs the project's resume script, and reopens the sandbox endpoint.",
         "A hosted harness stops on its own idle threshold once no client is attached, closing its session identity and keeping its conversation state until woken or archived."
       ],
-      status: :someday,
-      note: "Needs independent sandbox/harness suspend, wake with fresh identity, and idle-threshold stop."
+      status: :implemented,
+      files: [
+        "apps/provisioner/app/models/managed_sandbox.rb",
+        "apps/provisioner/app/services/sandbox_lifecycle_service.rb",
+        "apps/provisioner/app/services/sandbox_mcp_service.rb",
+        "apps/provisioner/app/controllers/managed_sandboxes_controller.rb",
+        "apps/provisioner/db/migrate/20261215020000_add_suspend_wake_to_managed_sandboxes.rb",
+        "apps/provisioner/test/integration/sandbox_suspend_wake_test.rb"
+      ],
+      note: "SandboxLifecycleService implements suspend (stopping processes, clearing live identity, preserving workspace disk), transparent/explicit wake with fresh endpoint and resume hook, archive disk deletion, and idle reaping."
     ),
     Rule.new(
       id: "PROV-ARCHIVE-AND-CLEANUP",
@@ -196,8 +204,13 @@ module ProvisionerSteps
       sentences: [
         "Per-template CPU and memory requests are honored across enrolled cluster hosts rather than pinned to a single fixed profile, and the access broker reserves and releases the exact requested resources."
       ],
-      status: :someday,
-      note: "Needs per-template CPU/memory requests honored dynamically across enrolled hosts."
+      status: :implemented,
+      files: [
+        "runtime/src/nomad_resources.rs",
+        "runtime/src/nomad.rs",
+        "runtime/tests/nomad_dynamic_resources_test.rs"
+      ],
+      note: "Dynamic Nomad dispatch metadata computes cpu_mhz, memory_mb, cpus, and memory_mib from verified Broker leases while preserving existing dispatch keys."
     ),
     Rule.new(
       id: "PROV-NOMAD-INDEPENDENT-ALLOCATIONS",

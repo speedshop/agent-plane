@@ -271,7 +271,7 @@ class SandboxMcpService
 
   def self.revoke_session!(session_id)
     cancelled_ids = []
-    ManagedSandbox.where(session_id: session_id, status: ManagedSandbox::ACTIVE_STATUSES).find_each do |sandbox|
+    ManagedSandbox.where(session_id: session_id, status: ManagedSandbox::ACTIVE_STATUSES + [ManagedSandbox::SUSPENDED]).find_each do |sandbox|
       cancel_sandbox_record!(sandbox)
       cancelled_ids << sandbox.sandbox_id
     end
@@ -281,8 +281,8 @@ class SandboxMcpService
 
   def self.cancel_sandbox_record!(sandbox)
     cancel_process(sandbox.sandbox_id)
-    if sandbox.active?
-      sandbox.update!(status: "cancelled", finished_at: Time.current)
+    if sandbox.active? || sandbox.suspended?
+      sandbox.update!(status: "cancelled", finished_at: Time.current, endpoint_url: nil)
     end
     if sandbox.workspace_dir.present? && Dir.exist?(sandbox.workspace_dir)
       FileUtils.rm_rf(sandbox.workspace_dir)
@@ -349,7 +349,7 @@ class SandboxMcpService
     has_active_default = ManagedSandbox.where(
       session_id: @session_id,
       is_default: true,
-      status: ManagedSandbox::ACTIVE_STATUSES
+      status: ManagedSandbox::ACTIVE_STATUSES + [ManagedSandbox::SUSPENDED]
     ).exists?
 
     sandbox_id = if mode == "interactive" && !has_active_default &&
@@ -386,7 +386,8 @@ class SandboxMcpService
         workspace_dir: workspace_dir,
         endpoint_url: "sandbox://#{sandbox_id}",
         is_default: !has_active_default,
-        started_at: Time.current
+        started_at: Time.current,
+        last_activity_at: Time.current
       )
       return sandbox.to_api_hash
     end
@@ -807,14 +808,25 @@ class SandboxMcpService
       ManagedSandbox.where(
         session_id: @session_id,
         is_default: true,
-        status: "running"
+        status: ["running", ManagedSandbox::SUSPENDED]
       ).order(created_at: :desc).first ||
         raise(ToolError.new("not_found", "No running default interactive sandbox for session"))
+    end
+
+    if sandbox.suspended?
+      begin
+        sandbox = SandboxLifecycleService.wake!(sandbox)
+      rescue SandboxLifecycleService::WorkspaceMissing => e
+        raise ToolError.new("workspace_missing", e.message)
+      rescue SandboxLifecycleService::InvalidState => e
+        raise ToolError.new("invalid_state", e.message)
+      end
     end
 
     raise ToolError.new("invalid_state", "Sandbox #{sandbox.sandbox_id} is not running (status: #{sandbox.status})") unless sandbox.status == "running"
     raise ToolError.new("workspace_missing", "Workspace directory is unavailable") unless sandbox.workspace_dir.present? && Dir.exist?(sandbox.workspace_dir)
 
+    sandbox.touch_activity!
     sandbox
   end
 

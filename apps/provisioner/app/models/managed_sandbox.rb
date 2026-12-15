@@ -1,21 +1,37 @@
 require "json"
 
 class ManagedSandbox < ActiveRecord::Base
+  SUSPENDED = "suspended"
+  ARCHIVED = "archived"
+
   ACTIVE_STATUSES = %w[queued starting running].freeze
-  TERMINAL_STATUSES = %w[finished failed cancelled].freeze
+  TERMINAL_STATUSES = %w[finished failed cancelled archived].freeze
+  VALID_STATUSES = (ACTIVE_STATUSES + [SUSPENDED] + TERMINAL_STATUSES).uniq.freeze
   MODES = %w[interactive oneshot].freeze
 
   validates :sandbox_id, presence: true, uniqueness: true
   validates :session_id, presence: true
   validates :mode, inclusion: {in: MODES}
-  validates :status, inclusion: {in: ACTIVE_STATUSES + TERMINAL_STATUSES}
+  validates :status, inclusion: {in: VALID_STATUSES}
 
   def active?
     ACTIVE_STATUSES.include?(status)
   end
 
+  def suspended?
+    status == SUSPENDED
+  end
+
+  def archived?
+    status == ARCHIVED
+  end
+
   def terminal?
     TERMINAL_STATUSES.include?(status)
+  end
+
+  def touch_activity!(at = Time.current)
+    update!(last_activity_at: at)
   end
 
   def features
@@ -56,6 +72,10 @@ class ManagedSandbox < ActiveRecord::Base
       "endpoint_url" => endpoint_url,
       "started_at" => started_at&.iso8601,
       "finished_at" => finished_at&.iso8601,
+      "last_activity_at" => last_activity_at&.iso8601,
+      "suspended_at" => suspended_at&.iso8601,
+      "archived_at" => archived_at&.iso8601,
+      "idle_timeout_seconds" => idle_timeout_seconds,
       "created_at" => created_at&.iso8601,
       "updated_at" => updated_at&.iso8601
     }
