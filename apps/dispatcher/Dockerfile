@@ -1,9 +1,10 @@
+ARG RUBY_IMAGE=ruby:4.0.10-slim-bookworm
+
 FROM rust:1.89-slim-bookworm AS catalog-build
 WORKDIR /src/crates/ap-catalog
 COPY crates/ap-catalog .
 RUN cargo build --release
 
-ARG RUBY_IMAGE=ruby:4.0.10-slim-bookworm
 FROM ${RUBY_IMAGE} AS build
 WORKDIR /app
 ENV BUNDLE_FROZEN=true BUNDLE_WITHOUT=test

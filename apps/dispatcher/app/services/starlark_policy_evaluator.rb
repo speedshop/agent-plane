@@ -1,3 +1,5 @@
+require_relative "ap_catalog_client"
+
 class StarlarkPolicyEvaluator
   def self.check_template(rules:, template:, routes: {})
     resp = ApCatalogClient.call(

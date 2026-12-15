@@ -1,3 +1,5 @@
+require_relative "ap_catalog_client"
+
 class TemplateCatalog
   ALLOWED_SCOPES = %w[reusable project-pinned compartment-pinned].freeze
   ALLOWED_VISIBILITIES = %w[public private].freeze
