@@ -7,7 +7,8 @@ class McpToken < ActiveRecord::Base
   TOKEN_PREFIX = "ap_mcp_".freeze
   SANDBOX_TOOLKIT = "sandbox".freeze
   CATALOG_TOOLKIT = "catalog".freeze
-  PLANE_TOOLKITS = [SANDBOX_TOOLKIT, CATALOG_TOOLKIT].freeze
+  DISPATCHER_TOOLKIT = "dispatcher".freeze
+  PLANE_TOOLKITS = [SANDBOX_TOOLKIT, CATALOG_TOOLKIT, DISPATCHER_TOOLKIT].freeze
   TOKEN_DIGEST_FORMAT = /\A[0-9a-f]{64}\z/
   SESSION_ID_FORMAT = /\A[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}\z/
   TOOLKIT_FORMAT = /\A[a-z0-9]+(?:[._-][a-z0-9]+)*\z/
@@ -64,6 +65,23 @@ class McpToken < ActiveRecord::Base
     ENV["BROKER_CATALOG_MCP_URL"].presence || "http://127.0.0.1:4000/mcp/catalog"
   end
 
+  def self.default_dispatcher_upstream_url(settings = nil)
+    env_url = ENV["BROKER_DISPATCHER_MCP_URL"].presence
+    return env_url if env_url
+
+    uri = settings&.dispatcher_uri
+    uri ||= begin
+      BrokerSettings.current.dispatcher_uri
+    rescue StandardError
+      nil
+    end
+    if uri
+      return "http://127.0.0.1/mcp/dispatcher" if uri.scheme == "unix"
+      return uri.merge("/mcp/dispatcher").to_s
+    end
+    "http://127.0.0.1:4002/mcp/dispatcher"
+  end
+
   def self.issue!(session_id:, compartment:, toolkit:, connection_name: nil, upstream_url: nil, allowed_tools: nil, forbidden_tools: nil, sandbox_grant: nil, metadata: nil, ttl_seconds: nil, max_ttl_seconds: MAX_TTL_SECONDS, settings: nil)
     plane_provided = PLANE_TOOLKITS.include?(toolkit)
     unless plane_provided
@@ -81,6 +99,8 @@ class McpToken < ActiveRecord::Base
       upstream_url.presence || default_sandbox_upstream_url(settings)
     elsif toolkit == CATALOG_TOOLKIT
       upstream_url.presence || default_catalog_upstream_url(settings)
+    elsif toolkit == DISPATCHER_TOOLKIT
+      upstream_url.presence || default_dispatcher_upstream_url(settings)
     else
       upstream_url
     end

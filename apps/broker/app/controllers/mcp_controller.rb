@@ -171,6 +171,7 @@ class McpController < ActionController::API
       }
       cap_payload["network"] = grant["network"] if grant["network"].is_a?(Hash) || grant["network"].is_a?(String)
       cap_payload["requestable"] = grant["requestable"] if grant["requestable"].is_a?(Hash)
+      cap_payload["allowed_tools"] = mcp_token.allowed_tools if mcp_token.toolkit == McpToken::DISPATCHER_TOOLKIT
       cap_token = SandboxCapabilityToken.mint(cap_payload)
 
       Rails.logger.info(

@@ -132,6 +132,13 @@ class BrokerClient
     exchange(:post, @uri.merge("/v1/catalog/proposals/#{proposal_id}/reject"), max_nesting: 16)
   end
 
+  def authorize_mcp(mcp_token:, toolkit:, method: nil, tool_name: nil)
+    body = {"mcp_token" => mcp_token, "toolkit" => toolkit}
+    body["method"] = method if method.present?
+    body["tool_name"] = tool_name if tool_name.present?
+    exchange(:post, @uri.merge("/v1/mcp/authorize"), body: JSON.generate(body), max_nesting: 16)
+  end
+
   def demand_workspace(harness_id, proof)
     status, body = submit_launch("#{@harness_uri}/#{harness_id}/workspace", proof)
     raise RequestRejected.new("unknown_harness", 404) if status == 404 && body["error"] == "unknown_harness"

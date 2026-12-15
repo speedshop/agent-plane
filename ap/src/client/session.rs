@@ -255,13 +255,21 @@ pub enum SessionCommand<'a> {
         interface: &'a str,
         defer: bool,
     },
-    List,
+    List {
+        json: bool,
+    },
     Inspect {
         id: &'a str,
         json: bool,
     },
     Transcript {
         id: &'a str,
+        json: bool,
+    },
+    Prompt {
+        id: &'a str,
+        prompt: Option<&'a str>,
+        stdin: bool,
         json: bool,
     },
     End {
@@ -280,7 +288,16 @@ pub enum SessionCommand<'a> {
 impl<'a> SessionCommand<'a> {
     pub fn parse(args: &'a [String]) -> Option<Self> {
         match args {
-            [verb] if verb == "sessions" => Some(Self::List),
+            [verb] if verb == "sessions" => Some(Self::List { json: false }),
+            [verb, flag] if verb == "sessions" && flag == "--json" => Some(Self::List { json: true }),
+            [verb, id, rest @ ..] if verb == "prompt" && valid_id(id) => {
+                parse_prompt_flags(id, rest)
+            }
+            [verb, sub, id, rest @ ..]
+                if verb == "sessions" && sub == "prompt" && valid_id(id) =>
+            {
+                parse_prompt_flags(id, rest)
+            }
             [verb, id] if matches!(verb.as_str(), "inspect" | "session") && valid_id(id) => {
                 Some(Self::Inspect { id, json: false })
             }
@@ -710,8 +727,49 @@ fn visit_sessions(
     }
 }
 
-fn list(dispatcher: &Dispatcher) -> Result<()> {
+fn parse_prompt_flags<'a>(id: &'a str, rest: &'a [String]) -> Option<SessionCommand<'a>> {
+    let mut prompt: Option<&'a str> = None;
+    let mut stdin = false;
+    let mut json = false;
+    for arg in rest {
+        match arg.as_str() {
+            "--stdin" if !stdin => stdin = true,
+            "--json" if !json => json = true,
+            other if !other.starts_with("--") && prompt.is_none() => prompt = Some(other),
+            _ => return None,
+        }
+    }
+    if stdin == prompt.is_some() {
+        return None;
+    }
+    Some(SessionCommand::Prompt {
+        id,
+        prompt,
+        stdin,
+        json,
+    })
+}
+
+fn list(dispatcher: &Dispatcher, as_json: bool) -> Result<()> {
     let mut stdout = io::stdout().lock();
+    if as_json {
+        let mut sessions = Vec::new();
+        visit_sessions(dispatcher, |record| {
+            let choice = record.placement.selection;
+            sessions.push(json!({
+                "session_id": record.placement.session_id,
+                "harness_id": record.harness_id,
+                "status": record.status.name(),
+                "harness": choice.harness.name(),
+                "interface": choice.interface.name(),
+                "model_id": choice.model_id,
+                "sandbox_id": record.placement.sandbox_id,
+            }));
+            Ok(())
+        })?;
+        writeln!(stdout, "{}", serde_json::to_string_pretty(&json!({ "sessions": sessions }))?)?;
+        return Ok(());
+    }
     visit_sessions(dispatcher, |record| {
         let choice = record.placement.selection;
         writeln!(
@@ -727,6 +785,54 @@ fn list(dispatcher: &Dispatcher) -> Result<()> {
         )?;
         Ok(())
     })
+}
+
+fn prompt_session(
+    dispatcher: &Dispatcher,
+    id: &str,
+    prompt_arg: Option<&str>,
+    from_stdin: bool,
+    as_json: bool,
+) -> Result<()> {
+    const MAX_PROMPT_BYTES: u64 = 256 * 1024;
+    let text = if from_stdin {
+        let mut buf = String::new();
+        io::stdin()
+            .take(MAX_PROMPT_BYTES + 1)
+            .read_to_string(&mut buf)
+            .context("reading prompt from stdin")?;
+        ensure!(
+            buf.len() as u64 <= MAX_PROMPT_BYTES,
+            "prompt exceeds maximum size ({MAX_PROMPT_BYTES} bytes)"
+        );
+        buf
+    } else {
+        prompt_arg.unwrap_or_default().to_owned()
+    };
+    ensure!(!text.trim().is_empty(), "prompt cannot be empty");
+
+    let body = json!({ "prompt": text });
+    let receipt: serde_json::Value = read_response(dispatcher.post(
+        &format!("{SESSIONS}/{id}/invocations"),
+        body.to_string(),
+    ))
+    .map_err(|error| error.for_operation("session prompt"))?;
+
+    let mut stdout = io::stdout().lock();
+    if as_json {
+        writeln!(stdout, "{}", serde_json::to_string_pretty(&receipt)?)?;
+    } else {
+        let inv_id = receipt
+            .get("invocation_id")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("-");
+        let status = receipt
+            .get("status")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("submitted");
+        writeln!(stdout, "Invocation: {inv_id} ({status})")?;
+    }
+    Ok(())
 }
 
 fn inspect_session(dispatcher: &Dispatcher, id: &str, as_json: bool) -> Result<()> {
@@ -1280,8 +1386,17 @@ pub fn session(home: &Path, uid: u32, command: SessionCommand<'_>) -> Result<Exi
     let config = home.config()?;
     let mut picker = None;
     let (id, selection, expected) = match command {
-        SessionCommand::List => {
-            list(&Dispatcher::open(&home, &config)?)?;
+        SessionCommand::List { json } => {
+            list(&Dispatcher::open(&home, &config)?, json)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        SessionCommand::Prompt {
+            id,
+            prompt,
+            stdin,
+            json,
+        } => {
+            prompt_session(&Dispatcher::open(&home, &config)?, id, prompt, stdin, json)?;
             return Ok(ExitCode::SUCCESS);
         }
         SessionCommand::Inspect { id, json } => {

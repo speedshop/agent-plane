@@ -146,6 +146,13 @@ class TemplateCatalog
 
       ["get_catalog_config"] + tools
     end
+
+    def dispatcher_mcp_tools
+      granted = grants.dig("dispatcher", "granted")
+      return [] unless granted.is_a?(Array)
+
+      granted.select { |item| item.is_a?(String) && !item.strip.empty? }.map(&:strip).uniq
+    end
   end
 
   ResolvedProject = Data.define(
@@ -1293,6 +1300,17 @@ class TemplateCatalog
         granted_list = catalog_grants["granted"]
         unless granted_list.is_a?(Array) && granted_list.all? { |item| item.is_a?(String) && !item.strip.empty? }
           raise InvalidCatalog, "Template #{template_name} grants.catalog.granted must be an array of non-empty strings"
+        end
+      end
+    end
+
+    dispatcher_grants = grants["dispatcher"]
+    if !dispatcher_grants.nil?
+      raise InvalidCatalog, "Template #{template_name} grants.dispatcher must be a mapping" unless dispatcher_grants.is_a?(Hash)
+      if dispatcher_grants.key?("granted") && !dispatcher_grants["granted"].nil?
+        granted_list = dispatcher_grants["granted"]
+        unless granted_list.is_a?(Array) && granted_list.all? { |item| item.is_a?(String) && !item.strip.empty? }
+          raise InvalidCatalog, "Template #{template_name} grants.dispatcher.granted must be an array of non-empty strings"
         end
       end
     end

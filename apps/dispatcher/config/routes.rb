@@ -1,5 +1,6 @@
 Rails.application.routes.draw do
   get "/health", to: "health#show", format: false
+  post "/mcp/dispatcher", to: "dispatcher_mcp#handle", format: false
 
   scope "/v1", format: false do
     post "admin/catalog/reload", to: "admin_catalog#reload"
