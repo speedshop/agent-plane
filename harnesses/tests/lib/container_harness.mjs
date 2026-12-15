@@ -129,7 +129,34 @@ export function prepareConfigAndData({ session, agentsMd = null, skills = null }
     root,
     configDir,
     dataDir,
-    cleanup: () => fs.rmSync(root, { recursive: true, force: true }),
+    cleanup: () => {
+      try {
+        fs.rmSync(root, { recursive: true, force: true });
+      } catch {
+        // Container uid (e.g. node=1000) may create 0700 subdirs under dataDir
+        // that a different host uid (e.g. GitHub Actions runner=1001) cannot traverse.
+        try {
+          execFileSync(
+            'docker',
+            [
+              'run',
+              '--rm',
+              '--network=none',
+              '-v',
+              `${root}:/cleanup:rw`,
+              MOCK_BASE_IMAGE,
+              'sh',
+              '-c',
+              'rm -rf /cleanup/data/* /cleanup/data/.[!.]* /cleanup/data/..?* 2>/dev/null || true',
+            ],
+            { stdio: 'ignore' },
+          );
+          fs.rmSync(root, { recursive: true, force: true });
+        } catch {
+          // Best-effort temp dir cleanup.
+        }
+      }
+    },
   };
 }
 
