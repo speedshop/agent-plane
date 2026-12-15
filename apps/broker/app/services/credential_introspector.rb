@@ -136,7 +136,7 @@ class CredentialIntrospector
       begin
         result[:expires_at] = Time.iso8601(data["expires_at"])
       rescue ArgumentError
-        # ignore unparseable timestamp
+        # ignore unparsable timestamp
       end
     elsif data["exp"].is_a?(Numeric)
       result[:expires_at] = Time.at(data["exp"]).utc
