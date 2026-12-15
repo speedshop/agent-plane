@@ -74,6 +74,13 @@ class TemplateCatalog
     def sandbox_network_policy
       grants.dig("sandbox", "granted", "network") || SandboxNetworkPolicy.default
     end
+
+    def propose_catalog_change_granted?
+      return true if grants["propose_catalog_change"] == true
+
+      catalog_granted = grants.dig("catalog", "granted")
+      catalog_granted.is_a?(Array) && catalog_granted.include?("propose_catalog_change")
+    end
   end
 
   ResolvedProject = Data.define(
@@ -933,6 +940,24 @@ class TemplateCatalog
       raise InvalidCatalog, "Template #{template_name} grants.mcp must be a mapping" unless mcp_grants.is_a?(Hash)
       mcp_grants.each do |toolkit, entry|
         raise InvalidCatalog, "Template #{template_name} grants.mcp.#{toolkit} must be a mapping" unless entry.is_a?(Hash)
+      end
+    end
+
+    if grants.key?("propose_catalog_change")
+      value = grants["propose_catalog_change"]
+      unless value == true || value == false
+        raise InvalidCatalog, "Template #{template_name} grants.propose_catalog_change must be a boolean"
+      end
+    end
+
+    catalog_grants = grants["catalog"]
+    if !catalog_grants.nil?
+      raise InvalidCatalog, "Template #{template_name} grants.catalog must be a mapping" unless catalog_grants.is_a?(Hash)
+      if catalog_grants.key?("granted") && !catalog_grants["granted"].nil?
+        granted_list = catalog_grants["granted"]
+        unless granted_list.is_a?(Array) && granted_list.all? { |item| item.is_a?(String) && !item.strip.empty? }
+          raise InvalidCatalog, "Template #{template_name} grants.catalog.granted must be an array of non-empty strings"
+        end
       end
     end
 

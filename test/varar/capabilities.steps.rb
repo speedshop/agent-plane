@@ -377,8 +377,19 @@ module CapabilitiesSteps
         "A proposal never self-applies or widens a live grant; it surfaces to the operator for approval (in GUI clients or `ap proposals`).",
         "On operator approval, the plane commits the change to the catalog Git repository, atomically reloads the access broker and dispatcher, queues a fresh project snapshot build when `setup` changed, and lets the session start a new sandbox under the updated revision."
       ],
-      status: :todo,
-      note: "Needs grantable propose_catalog_change capability, operator approval queue, Git catalog commit + reload, and snapshot rebuild trigger."
+      status: :implemented,
+      files: [
+        "apps/broker/app/services/template_catalog.rb",
+        "apps/broker/app/models/catalog_proposal.rb",
+        "apps/broker/app/services/catalog_proposal_service.rb",
+        "apps/broker/app/controllers/catalog_proposals_controller.rb",
+        "apps/broker/app/controllers/catalog_mcp_controller.rb",
+        "apps/broker/app/models/mcp_token.rb",
+        "apps/broker/test/integration/catalog_proposals_test.rb",
+        "ap/src/proposals.rs",
+        "ap/tests/proposals_cli.rs"
+      ],
+      note: "Grantable propose_catalog_change capability with strict project/template scoping, /mcp/catalog JSON-RPC tool, operator approval queue in Broker and ap proposals CLI, Git catalog commit + atomic reload, and snapshot rebuild queuing on setup changes."
     ),
     Rule.new(
       id: "CAP-SIGNED-COMPUTE-LEASES",

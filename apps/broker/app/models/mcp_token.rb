@@ -6,6 +6,8 @@ require "uri"
 class McpToken < ActiveRecord::Base
   TOKEN_PREFIX = "ap_mcp_".freeze
   SANDBOX_TOOLKIT = "sandbox".freeze
+  CATALOG_TOOLKIT = "catalog".freeze
+  PLANE_TOOLKITS = [SANDBOX_TOOLKIT, CATALOG_TOOLKIT].freeze
   TOKEN_DIGEST_FORMAT = /\A[0-9a-f]{64}\z/
   SESSION_ID_FORMAT = /\A[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}\z/
   TOOLKIT_FORMAT = /\A[a-z0-9]+(?:[._-][a-z0-9]+)*\z/
@@ -58,9 +60,13 @@ class McpToken < ActiveRecord::Base
     "http://127.0.0.1:4001/mcp/sandbox"
   end
 
+  def self.default_catalog_upstream_url(_settings = nil)
+    ENV["BROKER_CATALOG_MCP_URL"].presence || "http://127.0.0.1:4000/mcp/catalog"
+  end
+
   def self.issue!(session_id:, compartment:, toolkit:, connection_name: nil, upstream_url: nil, allowed_tools: nil, forbidden_tools: nil, sandbox_grant: nil, metadata: nil, ttl_seconds: nil, max_ttl_seconds: MAX_TTL_SECONDS, settings: nil)
-    plane_sandbox = (toolkit == SANDBOX_TOOLKIT)
-    unless plane_sandbox
+    plane_provided = PLANE_TOOLKITS.include?(toolkit)
+    unless plane_provided
       Connection.resolve!(name: connection_name, compartment: compartment)
     end
 
@@ -71,9 +77,23 @@ class McpToken < ActiveRecord::Base
       raise ActiveRecord::RecordInvalid, record
     end
 
-    resolved_upstream = plane_sandbox ? (upstream_url.presence || default_sandbox_upstream_url(settings)) : upstream_url
-    resolved_connection = plane_sandbox ? connection_name.presence : connection_name
-    effective_allowed = (plane_sandbox && allowed_tools.nil?) ? ["*"] : allowed_tools
+    resolved_upstream = if toolkit == SANDBOX_TOOLKIT
+      upstream_url.presence || default_sandbox_upstream_url(settings)
+    elsif toolkit == CATALOG_TOOLKIT
+      upstream_url.presence || default_catalog_upstream_url(settings)
+    else
+      upstream_url
+    end
+    resolved_connection = plane_provided ? connection_name.presence : connection_name
+    effective_allowed = if allowed_tools.nil?
+      if toolkit == SANDBOX_TOOLKIT
+        ["*"]
+      elsif toolkit == CATALOG_TOOLKIT
+        ["propose_catalog_change"]
+      end
+    else
+      allowed_tools
+    end
 
     grant_hash = sandbox_grant.nil? ? metadata : sandbox_grant
     serialized_metadata = nil
@@ -135,7 +155,7 @@ class McpToken < ActiveRecord::Base
   private_class_method :normalize_tool_list
 
   def plane_provided?
-    toolkit == SANDBOX_TOOLKIT
+    PLANE_TOOLKITS.include?(toolkit)
   end
 
   def metadata

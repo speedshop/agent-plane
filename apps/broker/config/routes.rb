@@ -3,6 +3,12 @@ Rails.application.routes.draw do
 
   scope "/v1", format: false do
     post "admin/catalog/reload", to: "admin_catalog#reload"
+    get "catalog/proposals", to: "catalog_proposals#index"
+    post "catalog/proposals", to: "catalog_proposals#create"
+    post "catalog/proposals/:proposal_id/approve", to: "catalog_proposals#approve",
+      constraints: {proposal_id: /[a-zA-Z0-9._-]{1,128}/}
+    post "catalog/proposals/:proposal_id/reject", to: "catalog_proposals#reject",
+      constraints: {proposal_id: /[a-zA-Z0-9._-]{1,128}/}
     resources :previews, only: :create, constraints: {id: /[a-f0-9]{32}/} do
       post :revoke, on: :member
       post :pulse, on: :collection, controller: :preview_pulses
@@ -40,4 +46,5 @@ Rails.application.routes.draw do
     constraints: {id: /[a-f0-9]{32}/, operation: /suspend|archive/}, format: false
   post "/v1/sandboxes/:id/cancel", to: "sandboxes#cancel", constraints: {id: /[a-f0-9]{32}/}, format: false
   get "/v1/sandboxes/:id", to: "sandboxes#show", constraints: {id: /[a-f0-9]{32}/}, format: false
+  post "/mcp/catalog", to: "catalog_mcp#handle", format: false
 end

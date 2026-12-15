@@ -1,0 +1,416 @@
+require "fileutils"
+require "json"
+require "open3"
+require "securerandom"
+require "tempfile"
+require "tmpdir"
+require "yaml"
+
+class CatalogProposalService
+  class Error < StandardError; end
+  class Forbidden < Error; end
+  class InvalidProposal < Error; end
+  class NotFound < Error; end
+  class Conflict < Error; end
+
+  PROJECT_ALLOWED_KEYS = %w[setup resume].freeze
+  TEMPLATE_ALLOWED_KEYS = %w[sandbox].freeze
+  SANDBOX_ALLOWED_KEYS = %w[network cpu memory max_concurrent features].freeze
+  TEMPLATE_NAME_FORMAT = /\A[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}\z/
+  MEMORY_FORMAT = /\A[1-9]\d*(?:MiB|GiB|MB|GB|M|G)?\z/
+  MAX_SCRIPT_BYTES = 65_536
+  MAX_REASON_BYTES = 4_096
+
+  def self.propose!(session_id:, compartment:, project:, template:, target_kind:, changes:, reason:, settings:)
+    new(settings).propose!(
+      session_id: session_id,
+      compartment: compartment,
+      project: project,
+      template: template,
+      target_kind: target_kind,
+      changes: changes,
+      reason: reason
+    )
+  end
+
+  def self.approve!(proposal_id:, settings:)
+    new(settings).approve!(proposal_id: proposal_id)
+  end
+
+  def self.reject!(proposal_id:, settings:)
+    new(settings).reject!(proposal_id: proposal_id)
+  end
+
+  def initialize(settings)
+    @settings = settings
+  end
+
+  def propose!(session_id:, compartment:, project:, template:, target_kind:, changes:, reason:)
+    catalog = require_catalog!
+    validate_string!(session_id, field: "session_id", max_bytes: 128)
+    validate_string!(compartment, field: "compartment", max_bytes: 256)
+    validate_string!(project, field: "project", max_bytes: 256)
+    validate_string!(template, field: "template", max_bytes: 128)
+    validate_string!(reason, field: "reason", max_bytes: MAX_REASON_BYTES)
+
+    unless CatalogProposal::TARGET_KINDS.include?(target_kind)
+      raise InvalidProposal, "target_kind must be 'project' or 'template'"
+    end
+    unless changes.is_a?(Hash) && !changes.empty?
+      raise InvalidProposal, "changes must be a non-empty mapping"
+    end
+
+    tpl = catalog.templates[template]
+    raise Forbidden, "Unknown template: #{template}" unless tpl
+    unless tpl.allowed_for?(project: project, compartment: compartment)
+      raise Forbidden, "Template #{template} is not allowed for project #{project} in compartment #{compartment}"
+    end
+    unless tpl.propose_catalog_change_granted?
+      raise Forbidden, "Template #{template} does not grant propose_catalog_change"
+    end
+
+    target_path = validate_scoped_changes!(
+      catalog: catalog,
+      compartment: compartment,
+      project: project,
+      template: template,
+      target_kind: target_kind,
+      changes: changes
+    )
+
+    before_content, after_content = dry_run_apply_and_validate!(
+      target_kind: target_kind,
+      target_path: target_path,
+      project: project,
+      template: template,
+      changes: changes
+    )
+
+    diff_preview = build_unified_diff(target_path, before_content, after_content)
+
+    CatalogProposal.create!(
+      proposal_id: "prop_#{SecureRandom.hex(12)}",
+      session_id: session_id,
+      compartment: compartment,
+      project: project,
+      template: template,
+      target_kind: target_kind,
+      target_path: target_path,
+      changes_json: JSON.generate(changes),
+      diff_preview: diff_preview,
+      reason: reason.strip,
+      status: "pending",
+      snapshot_rebuild_queued: false
+    )
+  end
+
+  def approve!(proposal_id:)
+    require_catalog!
+    proposal = CatalogProposal.find_by(proposal_id: proposal_id)
+    raise NotFound, "Unknown proposal: #{proposal_id}" unless proposal
+    raise Conflict, "Proposal #{proposal_id} is already #{proposal.status}" unless proposal.pending?
+
+    changes = proposal.changes
+    _before, after_content = dry_run_apply_and_validate!(
+      target_kind: proposal.target_kind,
+      target_path: proposal.target_path,
+      project: proposal.project,
+      template: proposal.template,
+      changes: changes
+    )
+
+    target_full_path = safe_catalog_file_path!(proposal.target_path)
+    atomic_write(target_full_path, after_content)
+
+    commit_sha = commit_catalog_change_if_git!(proposal)
+    @settings.reload_catalog!
+
+    rebuild_queued = (proposal.target_kind == "project" && changes.key?("setup"))
+    proposal.update!(
+      status: "applied",
+      commit_sha: commit_sha,
+      snapshot_rebuild_queued: rebuild_queued,
+      decided_at: Time.current
+    )
+    proposal
+  end
+
+  def reject!(proposal_id:)
+    proposal = CatalogProposal.find_by(proposal_id: proposal_id)
+    raise NotFound, "Unknown proposal: #{proposal_id}" unless proposal
+    raise Conflict, "Proposal #{proposal_id} is already #{proposal.status}" unless proposal.pending?
+
+    proposal.update!(
+      status: "rejected",
+      decided_at: Time.current
+    )
+    proposal
+  end
+
+  private
+
+  def require_catalog!
+    catalog = @settings&.catalog
+    unless @settings&.catalog_path && catalog
+      raise InvalidProposal, "Catalog path is not configured"
+    end
+    catalog
+  end
+
+  def validate_string!(value, field:, max_bytes:)
+    unless value.is_a?(String) && value.valid_encoding? && !value.include?("\0") && !value.strip.empty? && value.bytesize <= max_bytes
+      raise InvalidProposal, "#{field} must be a valid non-empty UTF-8 string (<= #{max_bytes} bytes)"
+    end
+  end
+
+  def validate_scoped_changes!(catalog:, compartment:, project:, template:, target_kind:, changes:)
+    case target_kind
+    when "project"
+      extra = changes.keys - PROJECT_ALLOWED_KEYS
+      unless extra.empty?
+        raise InvalidProposal, "Project proposals may only modify #{PROJECT_ALLOWED_KEYS.join(", ")} (got: #{extra.join(", ")})"
+      end
+
+      declared = catalog.projects[project]
+      raise Forbidden, "Project #{project} is not a declared project in projects.yml" unless declared
+      unless declared.compartment == compartment
+        raise Forbidden, "Project #{project} does not belong to compartment #{compartment}"
+      end
+
+      changes.each do |key, value|
+        unless value.is_a?(String) && value.valid_encoding? && !value.include?("\0") && value.bytesize <= MAX_SCRIPT_BYTES
+          raise InvalidProposal, "Project #{key} must be a valid UTF-8 string (<= #{MAX_SCRIPT_BYTES} bytes, no NUL)"
+        end
+      end
+
+      "projects.yml"
+    when "template"
+      unless TEMPLATE_NAME_FORMAT.match?(template)
+        raise InvalidProposal, "Invalid template name: #{template}"
+      end
+
+      extra = changes.keys - TEMPLATE_ALLOWED_KEYS
+      unless extra.empty? && changes.key?("sandbox")
+        raise InvalidProposal, "Template proposals may only modify sandbox grants"
+      end
+
+      sandbox_changes = changes["sandbox"]
+      unless sandbox_changes.is_a?(Hash) && !sandbox_changes.empty?
+        raise InvalidProposal, "Template sandbox changes must be a non-empty mapping"
+      end
+
+      extra_sandbox = sandbox_changes.keys - SANDBOX_ALLOWED_KEYS
+      unless extra_sandbox.empty?
+        raise InvalidProposal, "Template sandbox proposals may only modify #{SANDBOX_ALLOWED_KEYS.join(", ")} (got: #{extra_sandbox.join(", ")})"
+      end
+
+      validate_sandbox_values!(sandbox_changes)
+
+      target_path = "templates/#{template}.yml"
+      full_path = safe_catalog_file_path!(target_path)
+      unless File.file?(full_path)
+        raise InvalidProposal, "Template file not found: #{target_path}"
+      end
+
+      target_path
+    else
+      raise InvalidProposal, "Unsupported target_kind: #{target_kind}"
+    end
+  end
+
+  def validate_sandbox_values!(sandbox_changes)
+    if sandbox_changes.key?("cpu")
+      cpu = sandbox_changes["cpu"]
+      unless cpu.is_a?(Integer) && cpu >= 1
+        raise InvalidProposal, "sandbox.cpu must be a positive integer"
+      end
+    end
+
+    if sandbox_changes.key?("max_concurrent")
+      mc = sandbox_changes["max_concurrent"]
+      unless mc.is_a?(Integer) && mc >= 1
+        raise InvalidProposal, "sandbox.max_concurrent must be a positive integer"
+      end
+    end
+
+    if sandbox_changes.key?("memory")
+      mem = sandbox_changes["memory"]
+      valid_mem = (mem.is_a?(Integer) && mem >= 1) ||
+        (mem.is_a?(String) && mem.valid_encoding? && MEMORY_FORMAT.match?(mem))
+      unless valid_mem
+        raise InvalidProposal, "sandbox.memory must be a positive integer or size string (e.g. 4GiB, 512MiB)"
+      end
+    end
+
+    if sandbox_changes.key?("features")
+      features = sandbox_changes["features"]
+      valid_features = features.is_a?(Array) && features.all? { |item| item.is_a?(String) && item.valid_encoding? && !item.include?("\0") && !item.strip.empty? }
+      unless valid_features
+        raise InvalidProposal, "sandbox.features must be an array of non-empty strings"
+      end
+    end
+
+    if sandbox_changes.key?("network")
+      begin
+        SandboxNetworkPolicy.parse(sandbox_changes["network"])
+      rescue ArgumentError => e
+        raise InvalidProposal, "sandbox.network is invalid: #{e.message}"
+      end
+    end
+  end
+
+  def dry_run_apply_and_validate!(target_kind:, target_path:, project:, template:, changes:)
+    source_dir = File.expand_path(@settings.catalog_path)
+    Dir.mktmpdir("ap-catalog-proposal-") do |tmp_dir|
+      copy_catalog_without_git(source_dir, tmp_dir)
+
+      tmp_target = File.join(tmp_dir, target_path)
+      raise InvalidProposal, "Target file not found in catalog: #{target_path}" unless File.file?(tmp_target)
+
+      before_content = File.read(tmp_target)
+      parsed = YAML.safe_load(before_content, permitted_classes: [], permitted_symbols: [], aliases: false)
+      raise InvalidProposal, "#{target_path} must be a YAML mapping" unless parsed.is_a?(Hash)
+
+      case target_kind
+      when "project"
+        projects = parsed["projects"]
+        raise InvalidProposal, "projects.yml missing projects list" unless projects.is_a?(Array)
+
+        entry = projects.find { |item| item.is_a?(Hash) && item["name"] == project }
+        raise Forbidden, "Project #{project} not found in projects.yml" unless entry
+
+        changes.each do |key, value|
+          entry[key] = value
+        end
+      when "template"
+        unless parsed["name"] == template
+          raise Forbidden, "Template file #{target_path} does not match template #{template}"
+        end
+
+        parsed["grants"] = {} unless parsed["grants"].is_a?(Hash)
+        parsed["grants"]["sandbox"] = {} unless parsed["grants"]["sandbox"].is_a?(Hash)
+        parsed["grants"]["sandbox"]["granted"] = {} unless parsed["grants"]["sandbox"]["granted"].is_a?(Hash)
+
+        changes.fetch("sandbox").each do |key, value|
+          parsed["grants"]["sandbox"]["granted"][key] = deep_dup(value)
+        end
+      end
+
+      after_content = YAML.dump(parsed)
+      File.write(tmp_target, after_content)
+
+      begin
+        TemplateCatalog.load(tmp_dir, revision: "dry-run")
+      rescue TemplateCatalog::Error => e
+        raise InvalidProposal, "Resulting catalog is invalid: #{e.message}"
+      end
+
+      [before_content, after_content]
+    end
+  rescue Psych::Exception => e
+    raise InvalidProposal, "Invalid YAML in #{target_path}: #{e.message}"
+  end
+
+  def copy_catalog_without_git(source_dir, dest_dir)
+    Dir.children(source_dir).each do |entry|
+      next if entry == ".git"
+
+      FileUtils.cp_r(File.join(source_dir, entry), File.join(dest_dir, entry))
+    end
+  end
+
+  def safe_catalog_file_path!(target_path)
+    root = File.expand_path(@settings.catalog_path)
+    full = File.expand_path(File.join(root, target_path))
+    unless full.start_with?("#{root}/")
+      raise InvalidProposal, "Invalid target path: #{target_path}"
+    end
+    full
+  end
+
+  def atomic_write(path, content)
+    dir = File.dirname(path)
+    tmp = Tempfile.new([".catalog-proposal-", ".tmp"], dir)
+    begin
+      tmp.write(content)
+      tmp.flush
+      tmp.fsync
+      tmp.close
+      File.rename(tmp.path, path)
+    ensure
+      tmp.close unless tmp.closed?
+      File.delete(tmp.path) if File.exist?(tmp.path)
+    end
+  end
+
+  def commit_catalog_change_if_git!(proposal)
+    catalog_dir = File.expand_path(@settings.catalog_path)
+    return nil unless File.exist?(File.join(catalog_dir, ".git"))
+
+    run_git!(catalog_dir, "add", "--", proposal.target_path)
+
+    _out, _err, diff_status = Open3.capture3("git", "-C", catalog_dir, "diff", "--cached", "--quiet")
+    if diff_status.exitstatus == 1
+      summary = proposal.reason.lines.first.to_s.strip
+      summary = summary[0, 100] if summary.length > 100
+      message = "Catalog proposal #{proposal.proposal_id}: #{summary}"
+
+      git_args = []
+      name_out, _err, name_status = Open3.capture3("git", "-C", catalog_dir, "config", "user.name")
+      email_out, _err, email_status = Open3.capture3("git", "-C", catalog_dir, "config", "user.email")
+      if !name_status.success? || name_out.strip.empty?
+        git_args.push("-c", "user.name=agent-plane")
+      end
+      if !email_status.success? || email_out.strip.empty?
+        git_args.push("-c", "user.email=agent-plane@localhost")
+      end
+
+      run_git!(catalog_dir, *git_args, "commit", "-m", message)
+    end
+
+    run_git!(catalog_dir, "rev-parse", "HEAD").strip
+  end
+
+  def run_git!(dir, *args)
+    out, err, status = Open3.capture3("git", "-C", dir, *args)
+    raise Error, "git #{args.first} failed: #{err.strip}" unless status.success?
+    out
+  end
+
+  def build_unified_diff(target_path, before_content, after_content)
+    return "--- a/#{target_path}\n+++ b/#{target_path}\n(no changes)\n" if before_content == after_content
+
+    Tempfile.create(["before-", ".yml"]) do |before_file|
+      Tempfile.create(["after-", ".yml"]) do |after_file|
+        before_file.write(before_content)
+        before_file.flush
+        after_file.write(after_content)
+        after_file.flush
+
+        out, _err, status = Open3.capture3(
+          "diff", "-u",
+          "--label", "a/#{target_path}",
+          "--label", "b/#{target_path}",
+          before_file.path,
+          after_file.path
+        )
+        return out if [0, 1].include?(status.exitstatus) && !out.empty?
+      end
+    end
+
+    "--- a/#{target_path}\n+++ b/#{target_path}\n#{after_content}"
+  rescue Errno::ENOENT
+    "--- a/#{target_path}\n+++ b/#{target_path}\n#{after_content}"
+  end
+
+  def deep_dup(obj)
+    case obj
+    when Hash
+      obj.transform_values { |v| deep_dup(v) }
+    when Array
+      obj.map { |v| deep_dup(v) }
+    else
+      obj
+    end
+  end
+end

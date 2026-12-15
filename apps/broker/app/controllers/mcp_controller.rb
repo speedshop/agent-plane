@@ -20,7 +20,7 @@ class McpController < ActionController::API
     %w[session_id toolkit].each do |field|
       return refuse("invalid_request", 400) unless payload[field].is_a?(String)
     end
-    if payload["toolkit"] == McpToken::SANDBOX_TOOLKIT
+    if McpToken::PLANE_TOOLKITS.include?(payload["toolkit"])
       %w[connection_name upstream_url].each do |field|
         if payload.key?(field) && !payload[field].nil? && !payload[field].is_a?(String)
           return refuse("invalid_request", 400)
@@ -127,6 +127,7 @@ class McpController < ActionController::API
         "session_id" => mcp_token.session_id,
         "compartment" => grant["compartment"].presence || mcp_token.compartment,
         "project" => grant["project"].presence || @settings.project,
+        "template" => grant["template"].presence,
         "repository" => grant["repository"].presence || @settings.repository,
         "default_sandbox_id" => grant["default_sandbox_id"],
         "max_cpus" => grant["max_cpus"] || @settings.max_cpus,
