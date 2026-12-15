@@ -107,4 +107,20 @@ class HostedLaunch
       raise OperatorJws::Invalid
     end
   end
+
+  def self.start_with_rollback!(launch:, launch_token:, bindings:, registry:, broker:)
+    placement = HostedPlacement.reserve!(launch, bindings, registry: registry)
+    begin
+      placement.record_result!(broker.launch_harness(launch_token))
+    rescue BrokerClient::Unconfirmed, BrokerClient::RequestRejected, HostedPlacement::Conflict => error
+      if placement.sandbox_id.present?
+        SessionLifecycleService.rollback_startup!(
+          placement: placement,
+          broker: broker,
+          reason: "harness_startup_failed:#{error.class.name.demodulize.underscore}"
+        )
+      end
+      raise
+    end
+  end
 end

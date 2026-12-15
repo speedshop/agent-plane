@@ -29,6 +29,13 @@ class SessionInvocationsController < OperatorController
     body = parse_invocation_body
     return render_error("invalid_request", 400) unless body
 
+    if @placement.ended?
+      return render json: {
+        error: "session_ended",
+        reason: "Session has ended and cannot accept new invocations"
+      }, status: :conflict
+    end
+
     if @placement.archived?
       policy = resolve_archived_reinvocation_policy
       unless policy == "resume"
@@ -51,6 +58,14 @@ class SessionInvocationsController < OperatorController
       durable_transcript = nil
       previous_harness_id = wake_if_suspended!(body["resume_launch"])
     end
+
+    sandbox_woken = false
+    if @placement.sandbox_suspended?
+      SessionLifecycleService.wake_sandbox!(placement: @placement, reason: "invocation")
+      sandbox_woken = true
+    end
+
+    @placement.touch_activity!(harness: true, sandbox: @placement.sandbox_id.present?)
 
     invocation = SessionInvocation.submit!(
       placement: @placement,
@@ -107,6 +122,13 @@ class SessionInvocationsController < OperatorController
         "transcript_entries" => durable_transcript.size
       )
     end
+    if sandbox_woken
+      response_payload = response_payload.merge(
+        "sandbox_woken" => true,
+        "sandbox_id" => @placement.sandbox_id,
+        "sandbox_endpoint_id" => @placement.sandbox_endpoint_id
+      )
+    end
     render json: response_payload, status: :created
   end
 
@@ -119,6 +141,13 @@ class SessionInvocationsController < OperatorController
     InvocationBridge.cancel!(invocation.invocation_id)
 
     unless was_cancelled
+      SessionTranscript.append!(
+        placement: @placement,
+        role: "event",
+        content: "Invocation #{invocation.invocation_id} cancelled",
+        invocation_id: invocation.invocation_id,
+        harness: @placement.harness
+      )
       SessionEvent.append!(
         placement: @placement,
         event_type: "state_change",

@@ -141,6 +141,22 @@ class BrokerClient
     nil
   end
 
+  def revoke_session(session_id)
+    uri = @uri.merge("/v1/sessions/#{CGI.escape(session_id.to_s)}/revoke")
+    status, body = exchange(:post, uri, max_nesting: 6, timeout: {connect_timeout: 2, total_request_timeout: 10})
+    raise Unconfirmed unless status == 200 && body.is_a?(Hash) && body["status"] == "revoked"
+
+    body
+  end
+
+  def revoke_sandbox_identity(sandbox_id)
+    uri = @uri.merge("/v1/stand_ins/#{CGI.escape(sandbox_id.to_s)}/revoke")
+    status, body = exchange(:post, uri, max_nesting: 6, timeout: {connect_timeout: 2, total_request_timeout: 10})
+    raise Unconfirmed unless status == 200 && body.is_a?(Hash)
+
+    body
+  end
+
   private
 
   def harness_result(http_status, body, expected_id: nil, allowed_statuses: HARNESS_STATUSES)

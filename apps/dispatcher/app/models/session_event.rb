@@ -57,8 +57,49 @@ class SessionEvent < ActiveRecord::Base
       session_id: placement.session_id,
       invocation_id: event.invocation_id
     )
-    invocation&.apply_event!(event.event_type, payload)
+    return unless invocation
+
+    previous_status = invocation.status
+    invocation.apply_event!(event.event_type, payload)
+
+    if SessionInvocation::ACTIVE_STATUSES.include?(previous_status) &&
+        SessionInvocation::TERMINAL_STATUSES.include?(invocation.status)
+      persist_completion_transcript!(placement, invocation, payload)
+    end
   end
+
+  def self.persist_completion_transcript!(placement, invocation, payload)
+    already_saved = SessionTranscript.where(
+      session_id: placement.session_id,
+      owner: placement.owner,
+      broker_id: placement.broker_id,
+      invocation_id: invocation.invocation_id,
+      role: %w[assistant event]
+    ).exists?
+    return if already_saved
+
+    text = payload["content"] || payload["text"] || payload["output"]
+    if text.is_a?(String) && !text.empty?
+      SessionTranscript.append!(
+        placement: placement,
+        role: "assistant",
+        content: text,
+        invocation_id: invocation.invocation_id,
+        harness: placement.harness
+      )
+    else
+      reason = payload["reason"] || payload["message"]
+      summary = reason.present? ? "Invocation #{invocation.invocation_id} #{invocation.status}: #{reason}" : "Invocation #{invocation.invocation_id} #{invocation.status}"
+      SessionTranscript.append!(
+        placement: placement,
+        role: "event",
+        content: summary,
+        invocation_id: invocation.invocation_id,
+        harness: placement.harness
+      )
+    end
+  end
+  private_class_method :persist_completion_transcript!
 
   def payload
     JSON.parse(payload_json)

@@ -192,6 +192,10 @@ class SandboxLifecycleService
     File.join(durable_transcripts_dir, "#{sandbox.session_id}-#{sandbox.sandbox_id}.json")
   end
 
+  def self.preserve_hosted_transcript_for_session!(sandbox, reason: "session_ended", now: Time.current, transcript_callback: nil)
+    preserve_hosted_transcript!(sandbox, reason: reason, now: now, transcript_callback: transcript_callback)
+  end
+
   def self.preserve_hosted_transcript!(sandbox, reason:, now:, transcript_callback:)
     source_path = resolve_transcript_source_path(sandbox)
     raw_content = (source_path && File.file?(source_path)) ? File.read(source_path) : nil

@@ -91,6 +91,52 @@ class HostedPlacement < ActiveRecord::Base
     status == ARCHIVED
   end
 
+  def ended?
+    ended_at.present? || harness_state == "ended"
+  end
+
+  def sandbox_suspended?
+    sandbox_state == "suspended"
+  end
+
+  def harness_suspended?
+    status == "suspended" || harness_state == "suspended"
+  end
+
+  def touch_activity!(sandbox: false, harness: false, now: Time.current)
+    attrs = {}
+    attrs[:last_sandbox_activity_at] = now if sandbox
+    attrs[:last_harness_activity_at] = now if harness
+    update!(attrs) unless attrs.empty?
+    self
+  end
+
+  def attach_client!(now: Time.current)
+    with_lock do
+      raise Conflict unless latest_confirmed == self
+      raise Conflict if archived? || ended?
+
+      update!(
+        attached_clients_count: attached_clients_count.to_i + 1,
+        last_harness_activity_at: now
+      )
+      self
+    end
+  end
+
+  def detach_client!(now: Time.current)
+    with_lock do
+      raise Conflict unless latest_confirmed == self
+
+      next_count = [attached_clients_count.to_i - 1, 0].max
+      update!(
+        attached_clients_count: next_count,
+        last_harness_activity_at: now
+      )
+      self
+    end
+  end
+
   def metadata(usage_record: :lookup, state_record: :lookup)
     usage = if usage_record == :lookup
       SessionUsage.find_by(owner: owner, broker_id: broker_id, session_id: session_id)
@@ -137,6 +183,12 @@ class HostedPlacement < ActiveRecord::Base
     result["sandbox_endpoint_id"] = sandbox_endpoint_id unless sandbox_endpoint_id.nil?
     result["archived_at"] = archived_at.iso8601 unless archived_at.nil?
     result["archive_reason"] = archive_reason unless archive_reason.nil?
+    result["sandbox_state"] = sandbox_state unless sandbox_state.nil?
+    result["harness_state"] = harness_state unless harness_state.nil?
+    result["attached_clients_count"] = attached_clients_count if attached_clients_count.to_i > 0
+    result["ended_at"] = ended_at.iso8601 unless ended_at.nil?
+    result["end_reason"] = end_reason unless end_reason.nil?
+    result["ended_by"] = ended_by unless ended_by.nil?
     result
   end
 
@@ -199,12 +251,13 @@ class HostedPlacement < ActiveRecord::Base
     end
   end
 
-  def resume_for_invocation!(bindings)
+  def resume_for_invocation!(bindings, attached_clients: nil)
     with_lock do
       raise Conflict unless latest_confirmed == self
-      raise Conflict if status == "stopping"
+      raise Conflict if status == "stopping" || ended? || archived?
       return self unless TERMINAL_STATUSES.include?(status)
 
+      now = Time.current
       self.class.create!(
         bindings.merge(
           registry_attributes,
@@ -214,10 +267,17 @@ class HostedPlacement < ActiveRecord::Base
           "model_id" => model_id,
           "sandbox_id" => sandbox_id,
           "sandbox_endpoint_id" => sandbox_endpoint_id,
+          "sandbox_state" => sandbox_state,
+          "sandbox_suspended_at" => sandbox_suspended_at,
+          "sandbox_identity_closed_at" => sandbox_identity_closed_at,
+          "last_sandbox_activity_at" => last_sandbox_activity_at,
+          "harness_state" => "running",
+          "last_harness_activity_at" => now,
+          "attached_clients_count" => attached_clients.nil? ? attached_clients_count.to_i : attached_clients.to_i,
           "workspace_seconds" => workspace_seconds,
           "resume_from" => harness_id,
           "operation_id" => SecureRandom.hex(16),
-          "launch_digest" => "resume:#{launch_digest}",
+          "launch_digest" => "resume:#{launch_digest}:#{SecureRandom.hex(8)}",
           "harness_id" => SecureRandom.hex(16),
           "status" => "running"
         )
@@ -225,14 +285,17 @@ class HostedPlacement < ActiveRecord::Base
     end
   end
 
-  def handoff!(target_harness:, model_id: nil)
+  def handoff!(target_harness:, model_id: nil, identity_closed_at: nil)
     with_lock do
       raise Conflict unless latest_confirmed == self
-      raise Conflict if status == "stopping"
+      raise Conflict if status == "stopping" || ended? || archived?
 
+      now = Time.current
       previous_harness = harness
       previous_harness_id = harness_id
-      update!(status: "exited") unless TERMINAL_STATUSES.include?(status)
+      close_attrs = {identity_closed_at: identity_closed_at || now, harness_state: "exited"}
+      close_attrs[:status] = "exited" unless TERMINAL_STATUSES.include?(status)
+      update!(close_attrs)
 
       self.class.create!(
         slice(*SCOPE_FIELDS).merge(
@@ -244,6 +307,13 @@ class HostedPlacement < ActiveRecord::Base
           "model_id" => model_id || self.model_id,
           "sandbox_id" => sandbox_id,
           "sandbox_endpoint_id" => sandbox_endpoint_id,
+          "sandbox_state" => sandbox_state,
+          "sandbox_suspended_at" => sandbox_suspended_at,
+          "sandbox_identity_closed_at" => sandbox_identity_closed_at,
+          "last_sandbox_activity_at" => last_sandbox_activity_at,
+          "harness_state" => "running",
+          "last_harness_activity_at" => now,
+          "attached_clients_count" => attached_clients_count.to_i,
           "workspace_seconds" => workspace_seconds,
           "resume_from" => previous_harness_id,
           "operation_id" => SecureRandom.hex(16),

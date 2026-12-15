@@ -449,6 +449,14 @@ class InvocationBridge
           payload: {"message" => reason, "exit_status" => exit_status}.compact
         )
 
+        SessionTranscript.append!(
+          placement: placement,
+          role: "event",
+          content: "Invocation #{invocation.invocation_id} failed: #{reason}",
+          invocation_id: invocation.invocation_id,
+          harness: placement.harness
+        )
+
         if last_recorded_state != "failed"
           SessionEvent.append!(
             placement: placement,

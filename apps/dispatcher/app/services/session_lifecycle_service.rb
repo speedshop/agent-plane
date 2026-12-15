@@ -1,0 +1,723 @@
+# frozen_string_literal: true
+
+require "httpx"
+require "json"
+require "securerandom"
+require "uri"
+
+class SessionLifecycleService
+  class Error < StandardError; end
+  class CrossSessionDiskError < Error; end
+  class ClientAttachedError < Error; end
+  class ActiveInvocationError < Error; end
+
+  ALLOWED_ENDED_BY = %w[client session].freeze
+
+  class << self
+    def rollback_startup!(placement:, broker:, reason: "startup_failed")
+      now = Time.current
+      sandbox_id = placement.sandbox_id
+
+      close_session_identity_best_effort!(broker, placement.session_id)
+
+      if sandbox_id.present?
+        close_sandbox_identity_best_effort!(broker, sandbox_id)
+        notify_provisioner_post!("/v1/managed_sandboxes/#{sandbox_id}/archive", {"reason" => reason})
+        SandboxOperation.where(
+          broker_id: placement.broker_id,
+          session_id: placement.session_id,
+          sandbox_id: sandbox_id
+        ).update_all(status: "archived", updated_at: now)
+      end
+
+      notify_provisioner_post!("/v1/sessions/#{placement.session_id}/revoke", {"reason" => reason})
+
+      update_attrs = {
+        identity_closed_at: now,
+        harness_state: "failed",
+        updated_at: now
+      }
+      if sandbox_id.present?
+        update_attrs[:sandbox_identity_closed_at] = now
+        update_attrs[:sandbox_state] = "released"
+      end
+      placement.update_columns(update_attrs) if placement.persisted?
+
+      {
+        "session_id" => placement.session_id,
+        "rolled_back" => true,
+        "released_sandbox_id" => sandbox_id,
+        "reason" => reason
+      }
+    end
+
+    def recover_sandbox!(
+      placement:,
+      broker:,
+      reason: "sandbox_lost",
+      interrupted_command: nil,
+      needs_workspace: true,
+      preserved_disk_session_id: nil,
+      snapshot_id: nil,
+      require_broker_confirmation: false
+    )
+      raise HostedPlacement::Conflict, "Session is ended or archived" if placement.ended? || placement.archived?
+
+      if preserved_disk_session_id.present? && preserved_disk_session_id.to_s != placement.session_id
+        raise CrossSessionDiskError, "Preserved disk belongs to a different session"
+      end
+
+      now = Time.current
+      old_sandbox_id = placement.sandbox_id
+      old_endpoint_id = placement.sandbox_endpoint_id
+
+      closure_confirmed = false
+      if old_sandbox_id.present?
+        closure_confirmed = close_sandbox_identity!(
+          broker,
+          old_sandbox_id,
+          require_confirmation: require_broker_confirmation
+        )
+      end
+
+      failed_invocation_ids = fail_active_invocations!(placement, reason: reason, now: now)
+
+      SessionEvent.append!(
+        placement: placement,
+        event_type: "error",
+        payload: {
+          "code" => "sandbox_lost",
+          "reason" => reason,
+          "previous_sandbox_id" => old_sandbox_id,
+          "interrupted_command" => interrupted_command,
+          "failed_invocation_ids" => failed_invocation_ids,
+          "retried" => false,
+          "notify_caller" => true
+        }.compact
+      )
+
+      summary = if interrupted_command.present?
+        "Sandbox #{old_sandbox_id} lost (#{reason}); interrupted command failed without retry: #{interrupted_command}"
+      else
+        "Sandbox #{old_sandbox_id} lost (#{reason}); active commands marked failed without retry"
+      end
+      SessionTranscript.append!(
+        placement: placement,
+        role: "event",
+        content: summary,
+        harness: placement.harness
+      )
+
+      if old_sandbox_id.present?
+        SandboxOperation.where(
+          broker_id: placement.broker_id,
+          session_id: placement.session_id,
+          sandbox_id: old_sandbox_id
+        ).update_all(status: "exited", updated_at: now)
+      end
+
+      if needs_workspace
+        recovery_source = if preserved_disk_session_id.present?
+          "preserved_disk"
+        else
+          "newest_snapshot"
+        end
+        effective_snapshot = (recovery_source == "newest_snapshot") ? (snapshot_id.presence || "project-newest-snapshot") : nil
+
+        new_sandbox_id = SecureRandom.hex(16)
+        new_endpoint_id = "sbx-ep-#{SecureRandom.hex(8)}"
+
+        SandboxOperation.create!(
+          owner: placement.owner,
+          broker_id: placement.broker_id,
+          operation_id: SecureRandom.hex(16),
+          launch_digest: "recover:#{old_sandbox_id || "none"}:#{SecureRandom.hex(8)}",
+          project: placement.project,
+          compartment: placement.compartment,
+          policy_revision: placement.policy_revision,
+          repository: placement.repository,
+          repositories_json: placement.repositories_json,
+          sandbox_runtime: placement.sandbox_runtime,
+          compute_surface: placement.compute_surface,
+          started_by_type: "session",
+          started_by_id: placement.session_id,
+          session_id: placement.session_id,
+          resume_from: old_sandbox_id,
+          sandbox_id: new_sandbox_id,
+          status: "running"
+        )
+
+        placement.update!(
+          sandbox_id: new_sandbox_id,
+          sandbox_endpoint_id: new_endpoint_id,
+          sandbox_state: "running",
+          sandbox_suspended_at: nil,
+          sandbox_identity_closed_at: nil,
+          last_sandbox_activity_at: now
+        )
+
+        SessionEvent.append!(
+          placement: placement,
+          event_type: "state_change",
+          payload: {
+            "state" => "sandbox_recovered",
+            "previous_sandbox_id" => old_sandbox_id,
+            "previous_sandbox_endpoint_id" => old_endpoint_id,
+            "sandbox_id" => new_sandbox_id,
+            "sandbox_endpoint_id" => new_endpoint_id,
+            "harness_id" => placement.harness_id,
+            "harness_kept_running" => true,
+            "recovery_source" => recovery_source,
+            "snapshot_id" => effective_snapshot
+          }.compact
+        )
+
+        {
+          "session_id" => placement.session_id,
+          "harness_id" => placement.harness_id,
+          "harness_status" => placement.status,
+          "harness_kept_running" => true,
+          "previous_sandbox_id" => old_sandbox_id,
+          "sandbox_id" => new_sandbox_id,
+          "sandbox_endpoint_id" => new_endpoint_id,
+          "sandbox_state" => "running",
+          "closure_confirmed" => closure_confirmed,
+          "recovery_source" => recovery_source,
+          "snapshot_id" => effective_snapshot,
+          "interrupted_command" => interrupted_command,
+          "failed_invocation_ids" => failed_invocation_ids,
+          "retried" => false,
+          "caller_notified" => true
+        }
+      else
+        placement.update!(
+          sandbox_id: nil,
+          sandbox_endpoint_id: nil,
+          sandbox_state: "released",
+          sandbox_identity_closed_at: now
+        )
+
+        {
+          "session_id" => placement.session_id,
+          "harness_id" => placement.harness_id,
+          "harness_status" => placement.status,
+          "harness_kept_running" => true,
+          "previous_sandbox_id" => old_sandbox_id,
+          "sandbox_id" => nil,
+          "sandbox_endpoint_id" => nil,
+          "sandbox_state" => "released",
+          "closure_confirmed" => closure_confirmed,
+          "interrupted_command" => interrupted_command,
+          "failed_invocation_ids" => failed_invocation_ids,
+          "retried" => false,
+          "caller_notified" => true
+        }
+      end
+    end
+
+    def recover_or_handoff_harness!(
+      placement:,
+      broker:,
+      target_harness:,
+      model_id: nil,
+      mode: :handoff,
+      reason: nil,
+      require_broker_confirmation: false
+    )
+      raise HostedPlacement::Conflict, "Session is ended or archived" if placement.ended? || placement.archived?
+
+      now = Time.current
+      previous_harness = placement.harness
+      previous_harness_id = placement.harness_id
+
+      closure_confirmed = close_session_identity!(
+        broker,
+        placement.session_id,
+        require_confirmation: require_broker_confirmation
+      )
+
+      replaced = placement.handoff!(
+        target_harness: target_harness,
+        model_id: model_id,
+        identity_closed_at: now
+      )
+
+      transcript_message = if mode == :recover
+        "Recovered hosted harness #{previous_harness} -> #{target_harness} (#{reason || "harness_lost"})"
+      else
+        "Handed off session from #{previous_harness} to #{target_harness}"
+      end
+
+      SessionTranscript.append!(
+        placement: replaced,
+        role: "system",
+        content: transcript_message,
+        harness: target_harness
+      )
+
+      event_state = (mode == :recover) ? "harness_recovered" : "handed_off"
+      SessionEvent.append!(
+        placement: replaced,
+        event_type: "state_change",
+        payload: {
+          "state" => event_state,
+          "from_harness" => previous_harness,
+          "to_harness" => target_harness,
+          "previous_harness_id" => previous_harness_id,
+          "harness_id" => replaced.harness_id,
+          "sandbox_endpoint_id" => replaced.sandbox_endpoint_id,
+          "closure_confirmed" => closure_confirmed,
+          "reason" => reason
+        }.compact
+      )
+
+      transcript_count = SessionTranscript.where(
+        session_id: replaced.session_id,
+        owner: replaced.owner,
+        broker_id: replaced.broker_id
+      ).count
+
+      {
+        "placement" => replaced,
+        "response" => {
+          "session_id" => replaced.session_id,
+          "harness" => replaced.harness,
+          "previous_harness" => previous_harness,
+          "previous_harness_id" => previous_harness_id,
+          "harness_id" => replaced.harness_id,
+          "model_id" => replaced.model_id,
+          "sandbox_id" => replaced.sandbox_id,
+          "sandbox_endpoint_id" => replaced.sandbox_endpoint_id,
+          "closure_confirmed" => closure_confirmed,
+          "transcript_entries" => transcript_count
+        }
+      }
+    end
+
+    def suspend_sandbox!(placement:, broker:, reason: "idle_threshold", now: Time.current, require_broker_confirmation: false)
+      raise HostedPlacement::Conflict, "No sandbox attached to session" if placement.sandbox_id.blank?
+      raise HostedPlacement::Conflict, "Session is ended or archived" if placement.ended? || placement.archived?
+      return placement if placement.sandbox_suspended?
+
+      if active_invocations?(placement)
+        raise ActiveInvocationError, "Cannot suspend sandbox while an invocation is active"
+      end
+
+      close_sandbox_identity!(
+        broker,
+        placement.sandbox_id,
+        require_confirmation: require_broker_confirmation
+      )
+      notify_provisioner_post!("/v1/managed_sandboxes/#{placement.sandbox_id}/suspend", {"reason" => reason})
+
+      placement.update!(
+        sandbox_state: "suspended",
+        sandbox_suspended_at: now,
+        sandbox_identity_closed_at: now,
+        sandbox_endpoint_id: nil
+      )
+
+      SandboxOperation.where(
+        broker_id: placement.broker_id,
+        session_id: placement.session_id,
+        sandbox_id: placement.sandbox_id
+      ).update_all(status: "suspended", updated_at: now)
+
+      SessionEvent.append!(
+        placement: placement,
+        event_type: "state_change",
+        payload: {
+          "state" => "sandbox_suspended",
+          "reason" => reason,
+          "sandbox_id" => placement.sandbox_id,
+          "harness_status" => placement.status,
+          "attached_clients_count" => placement.attached_clients_count
+        }
+      )
+
+      placement
+    end
+
+    def wake_sandbox!(placement:, reason: "activity", now: Time.current)
+      raise HostedPlacement::Conflict, "No sandbox attached to session" if placement.sandbox_id.blank?
+      raise HostedPlacement::Conflict, "Session is ended or archived" if placement.ended? || placement.archived?
+      return placement unless placement.sandbox_suspended?
+
+      prov_reply = notify_provisioner_post!("/v1/managed_sandboxes/#{placement.sandbox_id}/wake", {"reason" => reason})
+      fresh_endpoint = (prov_reply.is_a?(Hash) && prov_reply["endpoint_url"].present?) ? prov_reply["endpoint_url"] : "sbx-ep-#{SecureRandom.hex(8)}"
+
+      placement.update!(
+        sandbox_state: "running",
+        sandbox_suspended_at: nil,
+        sandbox_identity_closed_at: nil,
+        sandbox_endpoint_id: fresh_endpoint,
+        last_sandbox_activity_at: now
+      )
+
+      SandboxOperation.where(
+        broker_id: placement.broker_id,
+        session_id: placement.session_id,
+        sandbox_id: placement.sandbox_id
+      ).update_all(status: "running", updated_at: now)
+
+      SessionEvent.append!(
+        placement: placement,
+        event_type: "state_change",
+        payload: {
+          "state" => "sandbox_woken",
+          "reason" => reason,
+          "sandbox_id" => placement.sandbox_id,
+          "sandbox_endpoint_id" => fresh_endpoint,
+          "resume_script_triggered" => true
+        }
+      )
+
+      placement
+    end
+
+    def suspend_harness!(placement:, broker:, reason: "idle_threshold", now: Time.current, require_broker_confirmation: false)
+      raise HostedPlacement::Conflict, "Session is ended or archived" if placement.ended? || placement.archived?
+      return placement if placement.harness_suspended?
+
+      if placement.attached_clients_count.to_i > 0
+        raise ClientAttachedError, "Cannot suspend hosted harness while a client pane is attached"
+      end
+      if active_invocations?(placement)
+        raise ActiveInvocationError, "Cannot suspend hosted harness while an invocation is active"
+      end
+
+      close_session_identity!(
+        broker,
+        placement.session_id,
+        require_confirmation: require_broker_confirmation
+      )
+
+      placement.update!(
+        status: "suspended",
+        harness_state: "suspended",
+        harness_suspended_at: now,
+        identity_closed_at: now
+      )
+
+      SessionEvent.append!(
+        placement: placement,
+        event_type: "state_change",
+        payload: {
+          "state" => "harness_suspended",
+          "reason" => reason,
+          "harness_id" => placement.harness_id,
+          "conversation_state_preserved" => true
+        }
+      )
+
+      placement
+    end
+
+    def wake_harness!(placement:, trigger: "attach", attach: false, now: Time.current)
+      raise HostedPlacement::Conflict, "Session is ended or archived" if placement.ended? || placement.archived?
+
+      if placement.harness_suspended?
+        previous_harness_id = placement.harness_id
+        transcript_count = SessionTranscript.where(
+          session_id: placement.session_id,
+          owner: placement.owner,
+          broker_id: placement.broker_id
+        ).count
+
+        resumed = placement.resume_for_invocation!(
+          placement.slice(*HostedPlacement::SCOPE_FIELDS),
+          attached_clients: attach ? placement.attached_clients_count.to_i + 1 : placement.attached_clients_count.to_i
+        )
+
+        SessionEvent.append!(
+          placement: resumed,
+          event_type: "state_change",
+          payload: {
+            "state" => "harness_woken",
+            "trigger" => trigger,
+            "resumed_from" => previous_harness_id,
+            "harness_id" => resumed.harness_id,
+            "transcript_entries" => transcript_count,
+            "attached_clients_count" => resumed.attached_clients_count
+          }
+        )
+
+        {
+          "placement" => resumed,
+          "woken" => true,
+          "resumed_from" => previous_harness_id,
+          "transcript_entries" => transcript_count
+        }
+      else
+        placement.attach_client!(now: now) if attach
+        {
+          "placement" => placement,
+          "woken" => false,
+          "resumed_from" => nil,
+          "transcript_entries" => SessionTranscript.where(
+            session_id: placement.session_id,
+            owner: placement.owner,
+            broker_id: placement.broker_id
+          ).count
+        }
+      end
+    end
+
+    def sweep_idle!(scope:, broker:, configuration:, now: Time.current, require_broker_confirmation: false)
+      suspended_sandboxes = []
+      suspended_harnesses = []
+
+      latest_ids = scope.group(:session_id).pluck(Arel.sql("MAX(id)"))
+      scope.where(id: latest_ids).find_each do |placement|
+        next if placement.ended? || placement.archived?
+        next if active_invocations?(placement)
+
+        thresholds = resolve_thresholds(placement, configuration)
+
+        # Independent sandbox idle-suspend (hands): suspends even when a client pane is attached
+        if placement.sandbox_id.present? && !placement.sandbox_suspended? && placement.sandbox_state != "released"
+          last_sbx = placement.last_sandbox_activity_at || placement.updated_at || placement.created_at
+          if last_sbx && last_sbx <= now - thresholds[:sandbox_idle_suspend_seconds].seconds
+            suspend_sandbox!(
+              placement: placement,
+              broker: broker,
+              reason: "sandbox_idle_threshold_exceeded",
+              now: now,
+              require_broker_confirmation: require_broker_confirmation
+            )
+            suspended_sandboxes << placement.session_id
+          end
+        end
+
+        # Independent hosted harness idle-suspend (head): stays running while a client pane is attached
+        if placement.status == "running" && placement.attached_clients_count.to_i == 0
+          last_hrn = placement.last_harness_activity_at || placement.updated_at || placement.created_at
+          if last_hrn && last_hrn <= now - thresholds[:harness_idle_suspend_seconds].seconds
+            suspend_harness!(
+              placement: placement,
+              broker: broker,
+              reason: "harness_idle_threshold_exceeded",
+              now: now,
+              require_broker_confirmation: require_broker_confirmation
+            )
+            suspended_harnesses << placement.session_id
+          end
+        end
+      end
+
+      {
+        "suspended_sandboxes" => suspended_sandboxes,
+        "suspended_harnesses" => suspended_harnesses
+      }
+    end
+
+    def end_session!(
+      placement:,
+      broker:,
+      ended_by: "client",
+      reason: "session_ended",
+      transcript_entries: nil,
+      require_broker_confirmation: false
+    )
+      actor = ALLOWED_ENDED_BY.include?(ended_by.to_s) ? ended_by.to_s : "client"
+      now = Time.current
+
+      if transcript_entries.is_a?(Array)
+        transcript_entries.each do |entry|
+          next unless entry.is_a?(Hash) && entry["content"].present?
+
+          role = SessionTranscript::ROLES.include?(entry["role"]) ? entry["role"] : "event"
+          SessionTranscript.append!(
+            placement: placement,
+            role: role,
+            content: entry["content"],
+            harness: entry["harness"] || placement.harness
+          )
+        end
+      end
+
+      return build_end_response(placement, closure_confirmed: true, closed_sandbox_ids: []) if placement.ended?
+
+      # Cancel any active invocations
+      SessionInvocation.where(
+        owner: placement.owner,
+        broker_id: placement.broker_id,
+        session_id: placement.session_id,
+        status: SessionInvocation::ACTIVE_STATUSES
+      ).find_each do |inv|
+        inv.cancel!
+        InvocationBridge.cancel!(inv.invocation_id)
+      rescue SessionInvocation::Conflict
+        nil
+      end
+
+      sandbox_ids = ([placement.sandbox_id] + SandboxOperation.where(
+        broker_id: placement.broker_id,
+        session_id: placement.session_id
+      ).pluck(:sandbox_id)).compact.uniq
+
+      # Close session identity and all sandbox identities
+      closure_confirmed = close_session_identity!(
+        broker,
+        placement.session_id,
+        require_confirmation: require_broker_confirmation
+      )
+
+      # Notify provisioner to preserve durable transcript and release/delete sandboxes & hosted harness
+      sandbox_ids.each do |sid|
+        notify_provisioner_post!("/v1/managed_sandboxes/#{sid}/archive", {"reason" => "session_ended"})
+      end
+      notify_provisioner_post!("/v1/sessions/#{placement.session_id}/revoke", {"reason" => reason, "ended_by" => actor})
+
+      SandboxOperation.where(
+        broker_id: placement.broker_id,
+        session_id: placement.session_id
+      ).update_all(status: "archived", updated_at: now)
+
+      placement.update!(
+        status: "exited",
+        harness_state: "ended",
+        sandbox_state: "released",
+        sandbox_id: nil,
+        sandbox_endpoint_id: nil,
+        attached_clients_count: 0,
+        ended_at: now,
+        ended_by: actor,
+        end_reason: reason.to_s,
+        identity_closed_at: now,
+        sandbox_identity_closed_at: now
+      )
+
+      SessionEvent.append!(
+        placement: placement,
+        event_type: "state_change",
+        payload: {
+          "state" => "ended",
+          "ended_by" => actor,
+          "reason" => reason.to_s,
+          "harness_id" => placement.harness_id,
+          "closed_sandbox_ids" => sandbox_ids
+        }
+      )
+
+      build_end_response(placement, closure_confirmed: closure_confirmed, closed_sandbox_ids: sandbox_ids)
+    end
+
+    private
+
+    def build_end_response(placement, closure_confirmed:, closed_sandbox_ids:)
+      transcript_count = SessionTranscript.where(
+        session_id: placement.session_id,
+        owner: placement.owner,
+        broker_id: placement.broker_id
+      ).count
+
+      placement.metadata.merge(
+        "ended" => true,
+        "ended_by" => placement.ended_by,
+        "end_reason" => placement.end_reason,
+        "closure_confirmed" => closure_confirmed,
+        "closed_sandbox_ids" => closed_sandbox_ids,
+        "transcript_preserved" => true,
+        "transcript_entries" => transcript_count
+      )
+    end
+
+    def active_invocations?(placement)
+      SessionInvocation.where(
+        owner: placement.owner,
+        broker_id: placement.broker_id,
+        session_id: placement.session_id,
+        status: SessionInvocation::ACTIVE_STATUSES
+      ).exists?
+    end
+
+    def fail_active_invocations!(placement, reason:, now:)
+      ids = []
+      SessionInvocation.where(
+        owner: placement.owner,
+        broker_id: placement.broker_id,
+        session_id: placement.session_id,
+        status: SessionInvocation::ACTIVE_STATUSES
+      ).find_each do |inv|
+        inv.update!(status: "failed", completed_at: now)
+        InvocationBridge.cancel!(inv.invocation_id)
+        ids << inv.invocation_id
+      end
+      ids
+    end
+
+    def resolve_thresholds(placement, configuration)
+      template = if configuration&.catalog
+        begin
+          resolved = configuration.catalog.verify_binding!(
+            project: placement.project,
+            compartment: placement.compartment,
+            repository: placement.repository,
+            template: placement.template_name
+          )
+          resolved.template
+        rescue TemplateCatalog::Error
+          nil
+        end
+      end
+
+      LifecycleThresholds.resolve(template: template)
+    end
+
+    def close_session_identity!(broker, session_id, require_confirmation:)
+      return false unless broker
+
+      broker.revoke_session(session_id)
+      true
+    rescue BrokerClient::Unconfirmed, BrokerClient::RequestRejected
+      raise if require_confirmation
+
+      false
+    end
+
+    def close_sandbox_identity!(broker, sandbox_id, require_confirmation:)
+      return false unless broker
+
+      broker.revoke_sandbox_identity(sandbox_id)
+      true
+    rescue BrokerClient::Unconfirmed, BrokerClient::RequestRejected
+      raise if require_confirmation
+
+      false
+    end
+
+    def close_session_identity_best_effort!(broker, session_id)
+      close_session_identity!(broker, session_id, require_confirmation: false)
+    end
+
+    def close_sandbox_identity_best_effort!(broker, sandbox_id)
+      close_sandbox_identity!(broker, sandbox_id, require_confirmation: false)
+    end
+
+    def notify_provisioner_post!(path, payload)
+      base_url = ENV["DISPATCHER_PROVISIONER_URL"]
+      token = ENV["DISPATCHER_PROVISIONER_TOKEN"]
+      return nil if base_url.blank? || token.blank?
+
+      uri = URI.parse("#{base_url.chomp("/")}#{path}")
+      session = HTTPX.with(
+        timeout: {connect_timeout: 2, total_request_timeout: 5},
+        headers: {
+          "Authorization" => "Bearer #{token}",
+          "Content-Type" => "application/json",
+          "Accept" => "application/json"
+        }
+      )
+      response = session.post(uri, json: payload)
+      if response.respond_to?(:status) && response.status == 200
+        JSON.parse(response.body.to_s)
+      end
+    rescue StandardError => e
+      Rails.logger.warn("Provisioner request #{path} failed: #{e.class}: #{e.message}")
+      nil
+    ensure
+      session&.close
+    end
+  end
+end

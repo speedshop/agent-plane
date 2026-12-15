@@ -1,13 +1,23 @@
 class SessionsController < OperatorController
   PAGE_SIZE = 100
   INDEX_QUERY_KEYS = %w[after compartment project].freeze
-  HANDOFF_BODY_KEYS = %w[target_harness model thinking_level].freeze
+  HANDOFF_BODY_KEYS = %w[target_harness model thinking_level confirm_broker_closure].freeze
+  RECOVER_BODY_KEYS = %w[target_harness model thinking_level reason confirm_broker_closure].freeze
+  SANDBOX_RECOVER_BODY_KEYS = %w[reason interrupted_command needs_workspace preserved_disk_session_id snapshot_id confirm_broker_closure].freeze
+  SANDBOX_SUSPEND_BODY_KEYS = %w[reason confirm_broker_closure].freeze
+  HARNESS_SUSPEND_BODY_KEYS = %w[reason confirm_broker_closure].freeze
+  END_BODY_KEYS = %w[ended_by reason transcript_entries confirm_broker_closure].freeze
+  SWEEP_BODY_KEYS = %w[now confirm_broker_closure].freeze
   FORK_BODY_KEYS = %w[harness model thinking_level].freeze
   ARCHIVE_BODY_KEYS = %w[reason transcript_entries].freeze
   MAX_CONTROL_BODY_BYTES = 16_384
 
   before_action :load_launch_token, only: %i[create suspend]
-  before_action :load_placement, only: %i[show suspend archive pane handoff fork]
+  before_action :load_placement, only: %i[
+    show suspend archive pane handoff fork destroy end_session
+    recover sandbox_recover sandbox_suspend sandbox_wake sandbox_activity
+    harness_suspend attach_client detach_client
+  ]
 
   rescue_from BrokerClient::Unconfirmed do
     Rails.logger.warn("Broker did not confirm hosted session request")
@@ -16,6 +26,18 @@ class SessionsController < OperatorController
 
   rescue_from HostedPlacement::Conflict do
     render_error("operation_conflict", 409)
+  end
+
+  rescue_from SessionLifecycleService::CrossSessionDiskError do |error|
+    render json: {error: "cross_session_disk_forbidden", reason: error.message}, status: :forbidden
+  end
+
+  rescue_from SessionLifecycleService::ClientAttachedError do |error|
+    render json: {error: "client_attached", reason: error.message}, status: :conflict
+  end
+
+  rescue_from SessionLifecycleService::ActiveInvocationError do |error|
+    render json: {error: "active_invocation", reason: error.message}, status: :conflict
   end
 
   rescue_from TemplateCatalog::InvalidModelSelection do |error|
@@ -34,12 +56,17 @@ class SessionsController < OperatorController
       "started_by_id" => @owner,
       "started_by_client" => request_client_name
     }
-    placement = HostedPlacement.reserve!(launch, bindings.merge(scope_bindings), registry: registry)
-    render json: placement.record_result!(broker.launch_harness(@launch_token))
+    render json: HostedLaunch.start_with_rollback!(
+      launch: launch,
+      launch_token: @launch_token,
+      bindings: bindings.merge(scope_bindings),
+      registry: registry,
+      broker: broker
+    )
   end
 
   def show
-    return render json: @placement.metadata if @placement.archived?
+    return render json: @placement.metadata if @placement.archived? || @placement.ended?
 
     render json: @placement.record_result!(broker.show_harness(@placement.harness_id))
   end
@@ -171,41 +198,176 @@ class SessionsController < OperatorController
       thinking_level: body["thinking_level"]
     )
 
-    previous_harness = @placement.harness
-    handed_off = @placement.handoff!(target_harness: target_harness, model_id: resolved_model_id)
-
-    SessionTranscript.append!(
-      placement: handed_off,
-      role: "system",
-      content: "Handed off session from #{previous_harness} to #{target_harness}",
-      harness: target_harness
+    result = SessionLifecycleService.recover_or_handoff_harness!(
+      placement: @placement,
+      broker: body["confirm_broker_closure"] ? broker : nil,
+      target_harness: target_harness,
+      model_id: resolved_model_id,
+      mode: :handoff,
+      require_broker_confirmation: body["confirm_broker_closure"] == true
     )
 
-    SessionEvent.append!(
-      placement: handed_off,
-      event_type: "state_change",
-      payload: {
-        "state" => "handed_off",
-        "from_harness" => previous_harness,
-        "to_harness" => target_harness,
-        "harness_id" => handed_off.harness_id
-      }
+    render json: result.fetch("response")
+  end
+
+  def recover
+    return render_error("invalid_request", 400) unless request.query_string.empty?
+
+    body = parse_control_body(RECOVER_BODY_KEYS, allow_empty: true)
+    return render_error("invalid_request", 400) unless body
+
+    target_harness = body["target_harness"] || @placement.harness
+    unless target_harness.is_a?(String) && TemplateCatalog::SUPPORTED_HARNESSES.include?(target_harness)
+      return render json: {error: "invalid_harness", reason: "Unsupported target harness: #{target_harness.inspect}"}, status: 422
+    end
+
+    resolved_model_id = validate_target_policy!(
+      target_harness: target_harness,
+      requested_model: body["model"],
+      thinking_level: body["thinking_level"]
     )
 
-    transcript_count = SessionTranscript.where(
-      session_id: handed_off.session_id,
-      owner: @owner,
-      broker_id: configuration.broker_id
-    ).count
+    require_confirmation = body.key?("confirm_broker_closure") ? (body["confirm_broker_closure"] == true) : true
+    result = SessionLifecycleService.recover_or_handoff_harness!(
+      placement: @placement,
+      broker: broker,
+      target_harness: target_harness,
+      model_id: resolved_model_id,
+      mode: :recover,
+      reason: body["reason"].presence || "harness_lost",
+      require_broker_confirmation: require_confirmation
+    )
 
-    render json: {
-      session_id: handed_off.session_id,
-      harness: handed_off.harness,
-      previous_harness: previous_harness,
-      harness_id: handed_off.harness_id,
-      sandbox_endpoint_id: handed_off.sandbox_endpoint_id,
-      transcript_entries: transcript_count
-    }
+    render json: result.fetch("response")
+  end
+
+  def sandbox_recover
+    return render_error("invalid_request", 400) unless request.query_string.empty?
+
+    body = parse_control_body(SANDBOX_RECOVER_BODY_KEYS, allow_empty: true)
+    return render_error("invalid_request", 400) unless body
+
+    needs_workspace = body.key?("needs_workspace") ? (body["needs_workspace"] == true) : true
+    require_confirmation = body.key?("confirm_broker_closure") ? (body["confirm_broker_closure"] == true) : true
+
+    result = SessionLifecycleService.recover_sandbox!(
+      placement: @placement,
+      broker: broker,
+      reason: body["reason"].presence || "sandbox_lost",
+      interrupted_command: body["interrupted_command"],
+      needs_workspace: needs_workspace,
+      preserved_disk_session_id: body["preserved_disk_session_id"],
+      snapshot_id: body["snapshot_id"],
+      require_broker_confirmation: require_confirmation
+    )
+
+    render json: result
+  end
+
+  def sandbox_suspend
+    return render_error("invalid_request", 400) unless request.query_string.empty?
+
+    body = parse_control_body(SANDBOX_SUSPEND_BODY_KEYS, allow_empty: true)
+    return render_error("invalid_request", 400) unless body
+
+    require_confirmation = body.key?("confirm_broker_closure") ? (body["confirm_broker_closure"] == true) : true
+    placement = SessionLifecycleService.suspend_sandbox!(
+      placement: @placement,
+      broker: broker,
+      reason: body["reason"].presence || "idle_threshold",
+      require_broker_confirmation: require_confirmation
+    )
+
+    render json: placement.metadata
+  end
+
+  def sandbox_wake
+    return render_error("invalid_request", 400) unless request.query_string.empty?
+
+    placement = SessionLifecycleService.wake_sandbox!(placement: @placement, reason: "tool_call")
+    render json: placement.metadata
+  end
+
+  def sandbox_activity
+    return render_error("invalid_request", 400) unless request.query_string.empty?
+
+    woken = false
+    if @placement.sandbox_suspended?
+      SessionLifecycleService.wake_sandbox!(placement: @placement, reason: "tool_call")
+      woken = true
+    else
+      @placement.touch_activity!(sandbox: true)
+    end
+    render json: @placement.metadata.merge("sandbox_woken" => woken)
+  end
+
+  def harness_suspend
+    return render_error("invalid_request", 400) unless request.query_string.empty?
+
+    body = parse_control_body(HARNESS_SUSPEND_BODY_KEYS, allow_empty: true)
+    return render_error("invalid_request", 400) unless body
+
+    require_confirmation = body.key?("confirm_broker_closure") ? (body["confirm_broker_closure"] == true) : true
+    placement = SessionLifecycleService.suspend_harness!(
+      placement: @placement,
+      broker: broker,
+      reason: body["reason"].presence || "idle_threshold",
+      require_broker_confirmation: require_confirmation
+    )
+
+    render json: placement.metadata
+  end
+
+  def attach_client
+    return render_error("invalid_request", 400) unless request.query_string.empty?
+
+    result = SessionLifecycleService.wake_harness!(
+      placement: @placement,
+      trigger: "attach",
+      attach: true
+    )
+
+    render json: result.fetch("placement").metadata.merge(
+      "harness_woken" => result.fetch("woken"),
+      "resumed_from" => result.fetch("resumed_from"),
+      "transcript_entries" => result.fetch("transcript_entries")
+    )
+  end
+
+  def detach_client
+    return render_error("invalid_request", 400) unless request.query_string.empty?
+
+    @placement.detach_client!
+    render json: @placement.metadata.merge("attached_clients_count" => @placement.attached_clients_count)
+  end
+
+  def sweep_lifecycle
+    return render_error("invalid_request", 400) unless request.query_string.empty?
+
+    body = parse_control_body(SWEEP_BODY_KEYS, allow_empty: true)
+    return render_error("invalid_request", 400) unless body
+
+    now = body["now"].present? ? Time.iso8601(body["now"].to_s) : Time.current
+    require_confirmation = body.key?("confirm_broker_closure") ? (body["confirm_broker_closure"] == true) : false
+
+    result = SessionLifecycleService.sweep_idle!(
+      scope: placements,
+      broker: broker,
+      configuration: configuration,
+      now: now,
+      require_broker_confirmation: require_confirmation
+    )
+    render json: result
+  rescue ArgumentError
+    render_error("invalid_request", 400)
+  end
+
+  def destroy
+    perform_end_session!(default_ended_by: "client")
+  end
+
+  def end_session
+    perform_end_session!(default_ended_by: "client")
   end
 
   def fork
@@ -250,6 +412,30 @@ class SessionsController < OperatorController
   end
 
   private
+
+  def perform_end_session!(default_ended_by:)
+    return render_error("invalid_request", 400) unless request.query_string.empty?
+
+    body = parse_control_body(END_BODY_KEYS, allow_empty: true)
+    return render_error("invalid_request", 400) unless body
+
+    ended_by = body["ended_by"].presence || default_ended_by
+    unless SessionLifecycleService::ALLOWED_ENDED_BY.include?(ended_by.to_s)
+      return render_error("invalid_request", 400)
+    end
+
+    require_confirmation = body.key?("confirm_broker_closure") ? (body["confirm_broker_closure"] == true) : true
+    result = SessionLifecycleService.end_session!(
+      placement: @placement,
+      broker: broker,
+      ended_by: ended_by,
+      reason: body["reason"].presence || "session_ended",
+      transcript_entries: body["transcript_entries"],
+      require_broker_confirmation: require_confirmation
+    )
+
+    render json: result, status: :ok
+  end
 
   def parse_control_body(allowed_keys, allow_empty: false)
     bytes = request.body.read(MAX_CONTROL_BODY_BYTES + 1)

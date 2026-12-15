@@ -299,11 +299,22 @@ class SandboxMcpService
   def self.cancel_sandbox_record!(sandbox)
     cancel_process(sandbox.sandbox_id)
     SandboxServiceManager.stop_services!(sandbox.sandbox_id)
+    now = Time.current
+    preserved_at = SandboxLifecycleService.preserve_hosted_transcript_for_session!(sandbox, reason: "session_ended", now: now)
     if sandbox.active? || sandbox.suspended?
-      sandbox.update!(status: "cancelled", finished_at: Time.current, endpoint_url: nil)
+      sandbox.update!(
+        status: "cancelled",
+        finished_at: now,
+        endpoint_url: nil,
+        pinned_snapshot_id: nil,
+        transcript_preserved_at: preserved_at || sandbox.transcript_preserved_at
+      )
     end
     if sandbox.workspace_dir.present? && Dir.exist?(sandbox.workspace_dir)
       FileUtils.rm_rf(sandbox.workspace_dir)
+    end
+    if sandbox.harness_state_dir.present? && Dir.exist?(sandbox.harness_state_dir)
+      FileUtils.rm_rf(sandbox.harness_state_dir)
     end
   end
 

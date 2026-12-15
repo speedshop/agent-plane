@@ -13,12 +13,23 @@ Rails.application.routes.draw do
       post :revoke, on: :member
     end
 
-    resources :sessions, only: %i[create show index], constraints: {id: /[0-9a-f]{32}/} do
+    post "sessions/lifecycle/sweep", to: "sessions#sweep_lifecycle"
+
+    resources :sessions, only: %i[create show index destroy], constraints: {id: /[0-9a-f]{32}/} do
       post :suspend, on: :member
       post :archive, on: :member
       post :pane, on: :member
       post :handoff, on: :member
       post :fork, on: :member
+      post :recover, on: :member
+      post :end, on: :member, action: :end_session
+      post "sandbox/recover", on: :member, action: :sandbox_recover
+      post "sandbox/suspend", on: :member, action: :sandbox_suspend
+      post "sandbox/wake", on: :member, action: :sandbox_wake
+      post "sandbox/activity", on: :member, action: :sandbox_activity
+      post "harness/suspend", on: :member, action: :harness_suspend
+      post "clients/attach", on: :member, action: :attach_client
+      post "clients/detach", on: :member, action: :detach_client
       resource :transcript, only: %i[show create], controller: "session_transcripts"
       resource :state, only: %i[show create], controller: "session_states"
       resource :usage, only: %i[show create], controller: "session_usages"
