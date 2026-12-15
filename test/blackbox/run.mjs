@@ -81,7 +81,8 @@ async function main() {
   if (fs.existsSync(oathsLog)) fs.unlinkSync(oathsLog);
 
   const scenarios = listScenarioFiles();
-  const concurrency = String(process.env.AP_E2E_CONCURRENCY || 8);
+  const kvmEnabled = process.env.AP_E2E_KVM === "1";
+  const concurrency = String(process.env.AP_E2E_CONCURRENCY || (kvmEnabled ? 4 : 8));
 
   if (targetMode === "live") {
     console.log(`[blackbox] running ${scenarios.length} scenarios in LIVE mode against ${process.env.AP_DISPATCHER_URL}`);
@@ -102,7 +103,6 @@ async function main() {
   ensureApBinary();
 
   const supervisor = (process.env.AP_E2E_SUPERVISOR || (dockerAvailable() ? "docker" : "local")).toLowerCase();
-  const kvmEnabled = process.env.AP_E2E_KVM === "1";
   let cleanup = async () => {};
   let kvmRuntime = null;
   let composeArgs = null;
