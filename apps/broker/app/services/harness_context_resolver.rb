@@ -107,18 +107,17 @@ class HarnessContextResolver
 
       @mutex.synchronize do
         last = @git_refreshed_at[digest]
-        return target if last && (now - last) < GIT_REFRESH_TTL_SECONDS && File.directory?(target)
+        return (File.directory?(target) ? target : nil) if last && (now - last) < GIT_REFRESH_TTL_SECONDS
 
+        @git_refreshed_at[digest] = now
         FileUtils.mkdir_p(skills_cache_dir)
+        env = {"GIT_TERMINAL_PROMPT" => "0"}
         if File.directory?(File.join(target, ".git"))
-          _out, _err, status = Open3.capture3("git", "-C", target, "pull", "--ff-only", "--quiet")
-          @git_refreshed_at[digest] = now if status.success?
+          _out, _err, _status = Open3.capture3(env, "git", "-C", target, "pull", "--ff-only", "--quiet")
         else
           FileUtils.rm_rf(target)
-          _out, _err, status = Open3.capture3("git", "clone", "--depth", "1", "--quiet", source_url, target)
+          _out, _err, status = Open3.capture3(env, "git", "clone", "--depth", "1", "--quiet", source_url, target)
           return nil unless status.success?
-
-          @git_refreshed_at[digest] = now
         end
         target
       end
@@ -166,7 +165,7 @@ class HarnessContextResolver
           req["Accept"] = "application/vnd.github+json"
           req["User-Agent"] = "agent-plane-broker"
           req["Authorization"] = auth_header if auth_header
-          res = Net::HTTP.start(uri.host, uri.port, use_ssl: true, open_timeout: 3, read_timeout: 5) { |h| h.request(req) }
+          res = Net::HTTP.start(uri.host, uri.port, use_ssl: true, open_timeout: 1, read_timeout: 2) { |h| h.request(req) }
           next unless res.code.to_i == 200
 
           payload = JSON.parse(res.body)
@@ -189,6 +188,7 @@ class HarnessContextResolver
       text
     rescue => e
       Rails.logger.warn("repo AGENTS.md fetch failed repo=#{repository} error=#{e.class}: #{e.message}")
+      @mutex.synchronize { @repo_agents_cache[cache_key] = {at: now, text: nil} }
       nil
     end
 
