@@ -116,17 +116,7 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) (ResolvedRou
 		return resolved, err
 	}
 
-	resolveCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-
-	httpReq, err := http.NewRequestWithContext(resolveCtx, http.MethodPost, r.brokerURL+"/v1/inference/resolve", bytes.NewReader(payload))
-	if err != nil {
-		return resolved, err
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Authorization", "Bearer "+r.token)
-
-	resp, err := r.client.Do(httpReq)
+	resp, err := PostBrokerWithRetry(ctx, r.client, r.brokerURL+"/v1/inference/resolve", payload, r.token, nil, -1, 5*time.Second)
 	if err != nil {
 		return resolved, err
 	}

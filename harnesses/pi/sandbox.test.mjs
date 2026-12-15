@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { createSandboxClient } from './sandbox.mjs';
 
-async function fixture(t, handler, timeoutMs) {
+async function fixture(t, handler, timeoutMs, extraOptions = {}) {
   const directory = await mkdtemp('/tmp/pi-sandbox-test-');
   const socketPath = join(directory, 'sandbox.sock');
   const calls = [];
@@ -23,7 +23,7 @@ async function fixture(t, handler, timeoutMs) {
     await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     await rm(directory, { recursive: true, force: true });
   });
-  return { call: createSandboxClient('synthetic-test-token', { socketPath, timeoutMs }), calls };
+  return { call: createSandboxClient('synthetic-test-token', { socketPath, timeoutMs, ...extraOptions }), calls };
 }
 
 const result = { stdout: 'remote-stdout', stderr: 'remote-stderr', exit_code: 7 };
@@ -56,19 +56,42 @@ test('sandbox rejects unknown tools, extra parameters, wrong types and oversized
   assert.equal(calls.length, 0);
 });
 
-test('sandbox rejects redirects, transport status failures and malformed result bodies without retrying', async t => {
+test('sandbox rejects redirects, non-retryable status failures and malformed result bodies without retrying', async t => {
   const { call, calls } = await fixture(t, (res, index) => {
     if (index === 1) res.writeHead(307, { Location: '/redirect-target' }).end();
-    else if (index === 2) res.writeHead(503).end();
-    else if (index === 3) res.end('{');
+    else if (index === 2) res.writeHead(500).end();
+    else if (index === 3) res.writeHead(403).end();
+    else if (index === 4) res.end('{');
     else res.end(JSON.stringify({ ...result, exit_code: '7' }));
   });
   const args = { path: 'remote' };
   await assert.rejects(call('read', args), /HTTP 307/);
-  await assert.rejects(call('read', args), /HTTP 503/);
+  await assert.rejects(call('read', args), /HTTP 500/);
+  await assert.rejects(call('read', args), /HTTP 403/);
   await assert.rejects(call('read', args), /Invalid sandbox response/);
   await assert.rejects(call('read', args), /Invalid sandbox response/);
-  assert.deepEqual(calls.map(r => r.url), Array(4).fill('/v1/tools'));
+  assert.deepEqual(calls.map(r => r.url), Array(5).fill('/v1/tools'));
+});
+
+test('sandbox retries transient 503 responses and succeeds transparently', async t => {
+  const { call, calls } = await fixture(t, (res, index) => {
+    if (index <= 2) {
+      res.writeHead(503).end('restarting');
+    } else {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(result));
+    }
+  }, 5_000, { retryWindowMs: 5_000 });
+  assert.deepEqual(await call('read', { path: 'remote' }), result);
+  assert.equal(calls.length, 3);
+});
+
+test('sandbox stops retrying when retryWindowMs is exhausted', async t => {
+  const { call, calls } = await fixture(t, res => {
+    res.writeHead(503).end('unavailable');
+  }, 5_000, { retryWindowMs: 300 });
+  await assert.rejects(call('read', { path: 'remote' }), /HTTP 503/);
+  assert.ok(calls.length >= 2, `expected at least 2 attempts, got ${calls.length}`);
 });
 
 test('sandbox caps streamed response bytes', async t => {
@@ -227,4 +250,39 @@ test('sandbox unified MCP mode supports env configuration and plain MCP text/err
   });
   assert.equal(calls[0].headers.authorization, 'Bearer ap_mcp_env_token_999');
   assert.equal(calls[0].body.params.arguments.sandbox_id, 'sbx-env-7');
+});
+
+test('sandbox unified MCP mode retries transient 502, 503, and dropped connections before succeeding', async t => {
+  const { call, calls } = await mcpFixture(t, (res, req, idx) => {
+    if (idx === 1) {
+      res.writeHead(503).end('service unavailable');
+      return;
+    }
+    if (idx === 2) {
+      res.writeHead(502).end('bad gateway');
+      return;
+    }
+    if (idx === 3) {
+      res.socket.destroy();
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      jsonrpc: '2.0',
+      id: req.body.id,
+      result: {
+        content: [{
+          type: 'text',
+          text: JSON.stringify({ stdout: 'recovered', stderr: '', exit_code: 0 }),
+        }],
+      },
+    }));
+  }, { timeoutMs: 10_000, retryWindowMs: 5_000 });
+
+  assert.deepEqual(await call('bash', { command: 'echo ok' }), {
+    stdout: 'recovered',
+    stderr: '',
+    exit_code: 0,
+  });
+  assert.equal(calls.length, 4);
 });

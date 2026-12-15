@@ -7,12 +7,43 @@ const { StringDecoder } = require('node:string_decoder');
 
 const MAX_INPUT_CHUNK_BYTES = 32 * 1024;
 const REQUEST_TIMEOUT_MS = 10_000;
+const DEFAULT_RETRY_WINDOW_MS = 30_000;
+const RETRY_BASE_DELAY_MS = 250;
+const RETRY_MAX_DELAY_MS = 2_000;
+
+const RETRYABLE_HTTP_STATUSES = new Set([429, 502, 503, 504]);
+const RETRYABLE_ERROR_CODES = new Set([
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'EPIPE',
+  'EAI_AGAIN',
+  'ENOTFOUND',
+  'UND_ERR_SOCKET',
+  'ECONNABORTED',
+]);
+const RETRYABLE_ERROR_PATTERNS = [
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'EPIPE',
+  'EAI_AGAIN',
+  'ENOTFOUND',
+  'UND_ERR_SOCKET',
+  'socket hang up',
+  'Pane exchange request timed out',
+];
 
 let activeRequest = null;
+let activeSleepTimer = null;
 let aborted = false;
 
 function handleSignal(signal) {
   aborted = true;
+  if (activeSleepTimer) {
+    clearTimeout(activeSleepTimer);
+    activeSleepTimer = null;
+  }
   if (activeRequest) {
     activeRequest.destroy(new Error(`Terminated by ${signal}`));
   }
@@ -134,21 +165,37 @@ function exchangePane({ harnessId, token, paneSocket, paneUrl, offset, inputChun
       };
     }
 
+    let settled = false;
+    const finishResolve = value => {
+      if (settled) return;
+      settled = true;
+      activeRequest = null;
+      resolve(value);
+    };
+    const finishReject = error => {
+      if (settled) return;
+      settled = true;
+      activeRequest = null;
+      reject(error);
+    };
+
     const req = transport.request(options, res => {
       const chunks = [];
+      res.on('error', error => finishReject(error));
       res.on('data', chunk => chunks.push(chunk));
       res.on('end', () => {
-        activeRequest = null;
         const raw = Buffer.concat(chunks).toString('utf8');
         if (res.statusCode !== 200) {
-          reject(new Error(`Pane exchange failed with HTTP ${res.statusCode}${raw ? `: ${raw.slice(0, 200)}` : ''}`));
+          const err = new Error(`Pane exchange failed with HTTP ${res.statusCode}${raw ? `: ${raw.slice(0, 200)}` : ''}`);
+          err.statusCode = res.statusCode;
+          finishReject(err);
           return;
         }
         let frame;
         try {
           frame = JSON.parse(raw);
         } catch (error) {
-          reject(new Error(`Invalid JSON from pane endpoint: ${error.message}`));
+          finishReject(new Error(`Invalid JSON from pane endpoint: ${error.message}`));
           return;
         }
         if (
@@ -158,10 +205,15 @@ function exchangePane({ harnessId, token, paneSocket, paneUrl, offset, inputChun
           typeof frame.data !== 'string' ||
           typeof frame.closed !== 'boolean'
         ) {
-          reject(new Error('Invalid pane frame structure'));
+          finishReject(new Error('Invalid pane frame structure'));
           return;
         }
-        resolve(frame);
+        finishResolve(frame);
+      });
+      res.on('close', () => {
+        if (!res.complete) {
+          finishReject(new Error('socket hang up'));
+        }
       });
     });
 
@@ -170,11 +222,77 @@ function exchangePane({ harnessId, token, paneSocket, paneUrl, offset, inputChun
       req.destroy(new Error('Pane exchange request timed out'));
     });
     req.on('error', error => {
-      activeRequest = null;
-      reject(error);
+      finishReject(error);
     });
     req.end(body);
   });
+}
+
+function resolveRetryWindowMs() {
+  const raw = process.env.AP_PANE_RETRY_WINDOW_MS;
+  if (raw !== undefined && raw.trim() !== '') {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      return parsed;
+    }
+  }
+  return DEFAULT_RETRY_WINDOW_MS;
+}
+
+function isRetryablePaneError(error) {
+  if (aborted || !error) {
+    return false;
+  }
+  if (typeof error.statusCode === 'number') {
+    return RETRYABLE_HTTP_STATUSES.has(error.statusCode);
+  }
+  const code = error.code || error.cause?.code;
+  if (typeof code === 'string' && RETRYABLE_ERROR_CODES.has(code)) {
+    return true;
+  }
+  const message = typeof error.message === 'string' ? error.message : '';
+  return RETRYABLE_ERROR_PATTERNS.some(pattern => message.includes(pattern));
+}
+
+function sleep(ms) {
+  if (ms <= 0 || aborted) {
+    return Promise.resolve();
+  }
+  return new Promise(resolve => {
+    activeSleepTimer = setTimeout(() => {
+      activeSleepTimer = null;
+      resolve();
+    }, ms);
+  });
+}
+
+async function exchangePaneWithRetry(params) {
+  const retryWindowMs = resolveRetryWindowMs();
+  const deadline = Date.now() + retryWindowMs;
+  let delayMs = RETRY_BASE_DELAY_MS;
+
+  while (true) {
+    if (aborted) {
+      throw new Error('Pane exchange aborted');
+    }
+    try {
+      return await exchangePane(params);
+    } catch (error) {
+      if (aborted || !isRetryablePaneError(error)) {
+        throw error;
+      }
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
+        throw error;
+      }
+      const waitMs = Math.min(delayMs, remainingMs);
+      await sleep(waitMs);
+      if (aborted) {
+        throw error;
+      }
+      delayMs = Math.min(Math.round(delayMs * 2), RETRY_MAX_DELAY_MS);
+    }
+  }
 }
 
 async function writeStdout(text) {
@@ -260,7 +378,7 @@ async function main() {
     // sending the next prompt so wrapped ring-buffer fragments or prior
     // turn-completion events cannot corrupt or short-circuit this turn.
     for (let step = 0; step < 64 && !closed && !aborted; step += 1) {
-      const frame = await exchangePane({
+      const frame = await exchangePaneWithRetry({
         harnessId,
         token,
         paneSocket,
@@ -281,7 +399,7 @@ async function main() {
   for (let i = 0; i < chunks.length; i += 1) {
     if (aborted) return;
     const isLast = i === chunks.length - 1;
-    const frame = await exchangePane({
+    const frame = await exchangePaneWithRetry({
       harnessId,
       token,
       paneSocket,
@@ -296,7 +414,7 @@ async function main() {
   }
 
   while (!done && !closed && !aborted) {
-    const frame = await exchangePane({
+    const frame = await exchangePaneWithRetry({
       harnessId,
       token,
       paneSocket,

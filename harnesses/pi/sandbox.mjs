@@ -10,6 +10,74 @@ export const sandboxToolFields = {
 
 const maxRequestBytes = 1024 * 1024;
 const maxResponseBytes = 128 * 1024;
+const defaultRetryWindowMs = 30_000;
+const retryBaseDelayMs = 250;
+const retryMaxDelayMs = 2_000;
+const retryableHttpStatuses = new Set([502, 503, 504]);
+const retryableErrorCodes = new Set([
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'EPIPE',
+  'ECONNABORTED',
+]);
+const retryableErrorPatterns = [
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'EPIPE',
+  'socket hang up',
+  'Sandbox connection failed',
+];
+
+function resolveRetryWindowMs(optionValue) {
+  if (typeof optionValue === 'number' && Number.isFinite(optionValue) && optionValue >= 0) {
+    return optionValue;
+  }
+  const envRaw = process.env.AP_SANDBOX_RETRY_WINDOW_MS;
+  if (envRaw !== undefined && envRaw.trim() !== '') {
+    const parsed = Number(envRaw);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      return parsed;
+    }
+  }
+  return defaultRetryWindowMs;
+}
+
+function isRetryableSandboxError(error) {
+  if (!error) return false;
+  if (typeof error.statusCode === 'number') {
+    return retryableHttpStatuses.has(error.statusCode);
+  }
+  if (error.retryable === true) {
+    return true;
+  }
+  const code = error.code || error.cause?.code;
+  if (typeof code === 'string' && retryableErrorCodes.has(code)) {
+    return true;
+  }
+  const message = typeof error.message === 'string' ? error.message : '';
+  return retryableErrorPatterns.some(pattern => message.includes(pattern));
+}
+
+function sleepWithSignal(ms, signal) {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error('aborted'));
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error('aborted'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
 
 function isValidOutput(result) {
   return Boolean(
@@ -97,6 +165,7 @@ export function createSandboxClient(token, options = {}) {
   const {
     socketPath,
     timeoutMs = 60_000,
+    retryWindowMs,
     mcpUrl,
     mcpToken,
     defaultSandboxId,
@@ -129,115 +198,171 @@ export function createSandboxClient(token, options = {}) {
     const deadline = AbortSignal.timeout(timeoutMs);
     const requestSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
 
-    return new Promise((resolve, reject) => {
-      const transportError = () => reject(new Error(deadline.aborted ? 'Sandbox request timed out' :
-        signal?.aborted ? 'Sandbox request cancelled' : 'Sandbox connection failed'));
-
-      let req;
-      if (useMcp) {
-        let parsedUrl;
-        try {
-          parsedUrl = new URL(resolvedMcpUrl);
-        } catch {
-          reject(new Error('Invalid sandbox MCP URL'));
-          return;
-        }
-        if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
-          reject(new Error('Invalid sandbox MCP URL'));
-          return;
-        }
-        const requestFn = parsedUrl.protocol === 'https:' ? httpsRequest : httpRequest;
-        const headers = {
-          'Content-Type': 'application/json',
-          Accept: 'application/json, text/event-stream',
-          'Content-Length': size,
-        };
-        if (resolvedMcpToken) {
-          headers.Authorization = `Bearer ${resolvedMcpToken}`;
-        }
-        req = requestFn(parsedUrl, {
-          method: 'POST',
-          agent: false,
-          maxHeaderSize: 8192,
-          headers,
-          signal: requestSignal,
-        }, handleResponse);
-      } else {
-        req = httpRequest({
-          socketPath: resolvedSocketPath,
-          path: '/v1/tools',
-          method: 'POST',
-          agent: false,
-          maxHeaderSize: 8192,
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Content-Type': 'application/json',
-            'Content-Length': size,
-          },
-          signal: requestSignal,
-        }, handleResponse);
+    let parsedMcpUrl = null;
+    if (useMcp) {
+      try {
+        parsedMcpUrl = new URL(resolvedMcpUrl);
+      } catch {
+        throw new Error('Invalid sandbox MCP URL');
       }
+      if (parsedMcpUrl.protocol !== 'http:' && parsedMcpUrl.protocol !== 'https:') {
+        throw new Error('Invalid sandbox MCP URL');
+      }
+    }
 
-      function handleResponse(res) {
-        res.on('error', transportError);
-        if (res.statusCode !== 200) {
-          reject(new Error(`Sandbox returned HTTP ${res.statusCode}`));
-          res.destroy();
-          return;
-        }
-        const chunks = [];
-        let bytes = 0;
-        res.on('data', chunk => {
-          bytes += chunk.length;
-          if (bytes > maxResponseBytes) {
-            reject(new Error('Sandbox response exceeds byte limit'));
-            res.destroy();
+    function sendOnce() {
+      return new Promise((resolve, reject) => {
+        let settled = false;
+        const finishResolve = value => {
+          if (settled) return;
+          settled = true;
+          resolve(value);
+        };
+        const finishReject = err => {
+          if (settled) return;
+          settled = true;
+          reject(err);
+        };
+        const transportError = err => {
+          if (deadline.aborted) {
+            finishReject(new Error('Sandbox request timed out'));
+          } else if (signal?.aborted) {
+            finishReject(new Error('Sandbox request cancelled'));
           } else {
-            chunks.push(chunk);
+            const wrapped = new Error('Sandbox connection failed', { cause: err });
+            wrapped.retryable = true;
+            if (err?.code) wrapped.code = err.code;
+            finishReject(wrapped);
           }
-        });
-        res.on('end', () => {
-          let text;
-          try {
-            text = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks));
-          } catch {
-            reject(new Error('Invalid sandbox response'));
+        };
+
+        let req;
+        if (useMcp) {
+          const requestFn = parsedMcpUrl.protocol === 'https:' ? httpsRequest : httpRequest;
+          const headers = {
+            'Content-Type': 'application/json',
+            Accept: 'application/json, text/event-stream',
+            'Content-Length': size,
+          };
+          if (resolvedMcpToken) {
+            headers.Authorization = `Bearer ${resolvedMcpToken}`;
+          }
+          req = requestFn(parsedMcpUrl, {
+            method: 'POST',
+            agent: false,
+            maxHeaderSize: 8192,
+            headers,
+            signal: requestSignal,
+          }, handleResponse);
+        } else {
+          req = httpRequest({
+            socketPath: resolvedSocketPath,
+            path: '/v1/tools',
+            method: 'POST',
+            agent: false,
+            maxHeaderSize: 8192,
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json',
+              'Content-Length': size,
+            },
+            signal: requestSignal,
+          }, handleResponse);
+        }
+
+        function handleResponse(res) {
+          res.on('error', transportError);
+          if (res.statusCode !== 200) {
+            const err = new Error(`Sandbox returned HTTP ${res.statusCode}`);
+            err.statusCode = res.statusCode;
+            finishReject(err);
+            res.destroy();
             return;
           }
-          if (useMcp) {
-            let rpc;
+          const chunks = [];
+          let bytes = 0;
+          res.on('data', chunk => {
+            bytes += chunk.length;
+            if (bytes > maxResponseBytes) {
+              finishReject(new Error('Sandbox response exceeds byte limit'));
+              res.destroy();
+            } else {
+              chunks.push(chunk);
+            }
+          });
+          res.on('end', () => {
+            let text;
             try {
-              const contentType = String(res.headers['content-type'] || '').toLowerCase();
-              rpc = contentType.includes('text/event-stream') ? parseSseJson(text) : JSON.parse(text);
+              text = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks));
             } catch {
-              reject(new Error('Invalid sandbox response'));
+              finishReject(new Error('Invalid sandbox response'));
               return;
             }
-            try {
-              resolve(extractMcpToolOutput(rpc));
-            } catch (err) {
-              reject(err);
+            if (useMcp) {
+              let rpc;
+              try {
+                const contentType = String(res.headers['content-type'] || '').toLowerCase();
+                rpc = contentType.includes('text/event-stream') ? parseSseJson(text) : JSON.parse(text);
+              } catch {
+                finishReject(new Error('Invalid sandbox response'));
+                return;
+              }
+              try {
+                finishResolve(extractMcpToolOutput(rpc));
+              } catch (err) {
+                finishReject(err);
+              }
+              return;
             }
-            return;
-          }
-          let result;
-          try {
-            result = JSON.parse(text);
-          } catch {
-            reject(new Error('Invalid sandbox response'));
-            return;
-          }
-          if (!isValidOutput(result)) {
-            reject(new Error('Invalid sandbox response'));
-            return;
-          }
-          resolve(result);
-        });
-      }
+            let result;
+            try {
+              result = JSON.parse(text);
+            } catch {
+              finishReject(new Error('Invalid sandbox response'));
+              return;
+            }
+            if (!isValidOutput(result)) {
+              finishReject(new Error('Invalid sandbox response'));
+              return;
+            }
+            finishResolve(result);
+          });
+          res.on('close', () => {
+            if (!res.complete) {
+              transportError(new Error('socket hang up'));
+            }
+          });
+        }
 
-      req.on('error', transportError);
-      req.end(body);
-    });
+        req.on('error', transportError);
+        req.end(body);
+      });
+    }
+
+    const effectiveRetryWindowMs = Math.min(resolveRetryWindowMs(retryWindowMs), timeoutMs);
+    const retryDeadline = Date.now() + effectiveRetryWindowMs;
+    let delayMs = retryBaseDelayMs;
+
+    while (true) {
+      try {
+        return await sendOnce();
+      } catch (err) {
+        if (deadline.aborted || signal?.aborted || !isRetryableSandboxError(err)) {
+          throw err;
+        }
+        const remainingMs = retryDeadline - Date.now();
+        if (remainingMs <= 0) {
+          throw err;
+        }
+        const waitMs = Math.min(delayMs, remainingMs);
+        try {
+          await sleepWithSignal(waitMs, requestSignal);
+        } catch {
+          throw new Error(deadline.aborted ? 'Sandbox request timed out' : 'Sandbox request cancelled');
+        }
+        delayMs = Math.min(Math.round(delayMs * 2), retryMaxDelayMs);
+      }
+    }
   };
 }
 

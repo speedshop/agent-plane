@@ -393,6 +393,76 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
     InvocationBridge.pane_ready_timeout_seconds = nil
   end
 
+  test "ap-pane-bridge retries transient 502, 503, and dropped connections mid-turn without losing output or offset" do
+    with_broker do
+      with_pane_server(unix: false) do |pane_url, pane_requests, pane_replies|
+        broker_url = Rails.application.config.x.dispatcher.broker_uri.to_s.sub(%r{/v1/sandboxes\z}, "")
+        configure(
+          broker_url,
+          "DISPATCHER_PANE_URL" => pane_url,
+          "DISPATCHER_HARNESS_BRIDGE_CMD" => PANE_BRIDGE_BIN
+        )
+
+        session_id = "8" * 32
+        harness_id = "9" * 32
+        create_running_session(
+          session_id: session_id,
+          harness_id: harness_id,
+          operation_id: "0" * 32,
+          harness: "pi",
+          interface: "rpc",
+          model_id: "openai/gpt-5.4"
+        )
+
+        reply 200, {"harness_id" => harness_id, "status" => "running", "pane_token" => PANE_TOKEN}
+
+        chunk1 = "#{JSON.generate(type: "agent_start")}\n#{JSON.generate(type: "message_update", assistantMessageEvent: {type: "text_delta", delta: "Before restart, "})}\n"
+        chunk2 = "#{JSON.generate(type: "message_update", assistantMessageEvent: {type: "text_delta", delta: "after restart!"})}\n"
+        chunk3 = "#{JSON.generate(type: "agent_end", usage: {input_tokens: 12, output_tokens: 6})}\n"
+
+        # Initial write ack, then chunk 1, then simulated provisioner rolling restart (502, 503, abrupt socket close),
+        # then chunk 2 and completion frame.
+        pane_replies << [200, {"offset" => 0, "data" => "", "closed" => false}]
+        pane_replies << [200, {"offset" => chunk1.bytesize, "data" => Base64.urlsafe_encode64(chunk1, padding: false), "closed" => false}]
+        pane_replies << [502, {"error" => "bad_gateway"}]
+        pane_replies << [503, {"error" => "service_unavailable"}]
+        pane_replies << [:drop, nil]
+        pane_replies << [200, {"offset" => chunk1.bytesize + chunk2.bytesize, "data" => Base64.urlsafe_encode64(chunk2, padding: false), "closed" => false}]
+        pane_replies << [200, {"offset" => chunk1.bytesize + chunk2.bytesize + chunk3.bytesize, "data" => Base64.urlsafe_encode64(chunk3, padding: false), "closed" => false}]
+
+        post "/v1/sessions/#{session_id}/invocations",
+          params: {prompt: "Ride through provisioner restart", model: "openai/gpt-5.4"},
+          headers: AUTH,
+          as: :json
+        assert_response :created
+
+        wait_until(timeout: 20.0, context: -> { "pane_requests=#{pane_requests.size} events=#{SessionEvent.where(session_id: session_id).pluck(:event_type).inspect}" }) do
+          get "/v1/sessions/#{session_id}/state", headers: AUTH
+          response.parsed_body.dig("current", "state") == "finished"
+        end
+        InvocationBridge.wait_all(timeout: 5.0)
+
+        requests = []
+        requests << pane_requests.pop(true) until pane_requests.empty?
+        # 1 initial write + 1 chunk1 + 3 failed attempts (502, 503, drop) + 1 retry chunk2 + 1 chunk3 = 7
+        assert_equal 7, requests.size
+
+        # All 3 failed attempts and the successful retry must preserve the exact byte offset after chunk1.
+        retried_offsets = requests[2..5].map { |req| JSON.parse(req[:body])["offset"] }
+        assert_equal [chunk1.bytesize] * 4, retried_offsets
+
+        # Final poll advances to chunk1 + chunk2.
+        assert_equal chunk1.bytesize + chunk2.bytesize, JSON.parse(requests[6][:body])["offset"]
+
+        get "/v1/sessions/#{session_id}/transcript", headers: AUTH
+        assert_response :ok
+        entries = response.parsed_body["entries"]
+        assert_equal %w[user_prompt assistant_message], entries.map { |e| e["kind"] }
+        assert_equal "Before restart, after restart!", entries[1].dig("payload", "text")
+      end
+    end
+  end
+
   private
 
   def create_running_session(session_id:, harness_id:, operation_id:, harness:, interface:, model_id:, status: "running")
@@ -438,6 +508,8 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
             body = client.read(headers.fetch("content-length", 0).to_i)
             requests << {method: method, path: req_path, headers: headers, body: body}
             status, payload = replies.pop
+            next if status == :drop
+
             encoded = payload.is_a?(String) ? payload : JSON.generate(payload)
             client.write("HTTP/1.1 #{status} Test\r\nContent-Type: application/json\r\nContent-Length: #{encoded.bytesize}\r\nConnection: close\r\n\r\n#{encoded}")
           ensure

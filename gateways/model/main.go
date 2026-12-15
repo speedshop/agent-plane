@@ -250,9 +250,7 @@ func (g *gateway) authorize(ctx context.Context, id, route, model, signed string
 	if err != nil {
 		return grant, 400
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	reply, err := post(ctx, g.upstream, brokerInferenceBaseURL()+"exchange", data, g.token, nil)
+	reply, err := routing.PostBrokerWithRetry(ctx, g.upstream, brokerInferenceBaseURL()+"exchange", data, g.token, nil, -1, 5*time.Second)
 	if err != nil {
 		return grant, 502
 	}
@@ -305,7 +303,7 @@ func (g *gateway) ingress(p protocol) http.HandlerFunc {
 				return
 			}
 			log.Printf("session=%s request=%d limit=%d", grant.Session, grant.Number, grant.Limit)
-			response, err := post(r.Context(), g.upstream, brokerInferenceBaseURL()+p.route, data, g.token, map[string]string{"X-Agent-Plane-Ticket": grant.Ticket})
+			response, err := routing.PostBrokerWithRetry(r.Context(), g.upstream, brokerInferenceBaseURL()+p.route, data, g.token, map[string]string{"X-Agent-Plane-Ticket": grant.Ticket}, -1, 0)
 			stream(w, response, err, p, func() bool { return true })
 			return
 		}
@@ -362,7 +360,7 @@ func (g *gateway) egress(p protocol) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		response, err := post(r.Context(), g.upstream, brokerInferenceBaseURL()+p.route, data, g.token, map[string]string{"X-Agent-Plane-Ticket": ticket})
+		response, err := routing.PostBrokerWithRetry(r.Context(), g.upstream, brokerInferenceBaseURL()+p.route, data, g.token, map[string]string{"X-Agent-Plane-Ticket": ticket}, -1, 0)
 		stream(w, response, err, p, func() bool {
 			call.completed.Store(true)
 			return true
