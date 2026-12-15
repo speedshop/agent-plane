@@ -75,8 +75,8 @@ const mcpServers = {};
 const allowedMcp = [];
 if (hasSandboxToken) {
   mcpServers.sandbox = {
-    command: '/usr/local/bin/node',
-    args: ['/app/sandbox-mcp.mjs'],
+    command: '/boot-ap/ap-harness-guest',
+    args: ['sandbox-mcp'],
   };
   allowedMcp.push('mcp(sandbox/*)');
 }

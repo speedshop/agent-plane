@@ -20,9 +20,24 @@ import time
 
 ROOT = Path("/opt/agent-plane")
 sys.path.insert(0, str(ROOT))
-from launch import prepare_state, read_session_token
+from launch import GUEST_BIN, prepare_state, read_session_token
 from restrictions import confine
-from sandbox_mcp import MAX_MESSAGE, MAX_OUTPUT, SANDBOX_SOCKET, call_tool
+
+MAX_MESSAGE = 128 * 1024
+MAX_OUTPUT = 16 * 1024
+SANDBOX_SOCKET = Path("/run/agent-plane/sandbox.sock")
+
+
+def call_tool(_token, params):
+    payload = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}) + "\n"
+    proc = subprocess.run(
+        [str(GUEST_BIN), "sandbox-mcp"],
+        input=payload.encode(),
+        capture_output=True,
+        check=True,
+    )
+    reply = json.loads(proc.stdout.decode().strip().splitlines()[-1])
+    return reply["result"]
 
 LAUNCH = [sys.executable, "-I", "-B", ROOT / "launch.py"]
 SESSION = "26cc0000-1000-4000-8000-000000000002"

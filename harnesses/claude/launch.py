@@ -8,17 +8,19 @@ import re
 import secrets
 import signal
 import stat
+import subprocess
 import sys
 from urllib.parse import urlsplit
 from uuid import UUID
 
 sys.path.insert(0, "/opt/agent-plane")
 from restrictions import LIBC, PR_SET_PDEATHSIG, checked, confine, require_loopback
-from sandbox_mcp import FIELDS, bridge
 
 
 ROOT = Path("/opt/agent-plane")
 CLAUDE = ROOT / "vendor/claude"
+GUEST_BIN = Path(os.environ.get("AP_HARNESS_GUEST", "/boot-ap/ap-harness-guest"))
+FIELDS = ("bash", "read", "write", "edit")
 WORK = ROOT / "work"
 DATA = Path("/data")
 CONFIG = Path("/config")
@@ -80,23 +82,32 @@ def read_session_token():
 
 
 def start_bridge():
-    token = read_session_token()
+    read_session_token()
     path = "/" + secrets.token_urlsafe(24)
-    server = bridge(token, path)
-    port = server.server_port
     parent = os.getpid()
-    if os.fork() == 0:
-        try:
-            checked(LIBC.prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0))
-            if os.getppid() != parent:
-                os._exit(1)
-            with open(os.devnull, "r+b", buffering=0) as null:
-                for fd in (0, 1, 2):
-                    os.dup2(null.fileno(), fd)
-            server.serve_forever()
-        finally:
+
+    def set_pdeathsig():
+        checked(LIBC.prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0))
+        if os.getppid() != parent:
             os._exit(1)
-    server.server_close()
+
+    proc = subprocess.Popen(
+        [str(GUEST_BIN), "sandbox-mcp", "--http", path],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        preexec_fn=set_pdeathsig,
+    )
+    line = proc.stdout.readline() if proc.stdout is not None else b""
+    if proc.stdout is not None:
+        proc.stdout.close()
+    try:
+        port = int(line.strip())
+        if not (1 <= port <= 65535):
+            raise ValueError("port out of range")
+    except ValueError as err:
+        proc.kill()
+        raise ValueError("sandbox-mcp bridge failed to report listen port") from err
     return port, f"http://127.0.0.1:{port}{path}"
 
 

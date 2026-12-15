@@ -1,4 +1,5 @@
 mod container;
+mod sandbox_mcp;
 
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -161,6 +162,9 @@ async fn expiry(deadline: Option<SystemTime>) {
 fn main() -> Result<ExitCode> {
     let args: Vec<_> = env::args().skip(1).collect();
     let args: Vec<_> = args.iter().map(String::as_str).collect();
+    if let Some(("sandbox-mcp", rest)) = args.split_first() {
+        return sandbox_mcp::run(rest);
+    }
     let (deadline, harness, interface) = match args.as_slice() {
         ["container", harness, interface, expires] => {
             let deadline = UNIX_EPOCH

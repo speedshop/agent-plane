@@ -25,7 +25,7 @@ PY
 
 FROM python:3.13-slim@sha256:98ce6fb13b3803744fbca11434f00818f1e300e4e48a4f204e07b2c928b6218e
 COPY --from=vendor /vendor/package/ /opt/agent-plane/vendor/
-COPY launch.py restrictions.py sandbox_mcp.py /opt/agent-plane/
+COPY launch.py restrictions.py /opt/agent-plane/
 RUN mkdir -m 0555 /opt/agent-plane/work /config && mkdir -m 0700 /data && chown 65532:65532 /data
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/python", "-I", "-B", "/opt/agent-plane/launch.py"]

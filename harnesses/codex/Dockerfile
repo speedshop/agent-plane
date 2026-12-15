@@ -5,7 +5,7 @@ RUN mkdir -p /app /work /config /data /opt/agent-plane/codex-npm && \
     npm cache clean --force && \
     ln -sfn /opt/agent-plane/codex-npm/node_modules/.bin/codex /usr/local/bin/codex && \
     chown node:node /data
-COPY launch.mjs sandbox-mcp.mjs /app/
+COPY launch.mjs /app/
 WORKDIR /work
 USER node:node
 ENTRYPOINT ["/usr/bin/env", "-i", "/usr/local/bin/node", "/app/launch.mjs"]

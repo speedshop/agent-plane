@@ -83,8 +83,8 @@ function buildConfigToml(modelUrl, enableSandboxMcp, mcpUrl, mcpServers) {
     lines.push(
       '',
       '[mcp_servers.sandbox]',
-      'command = "/usr/local/bin/node"',
-      'args = ["/app/sandbox-mcp.mjs"]',
+      'command = "/boot-ap/ap-harness-guest"',
+      'args = ["sandbox-mcp"]',
     );
   }
   if (mcpUrl) {

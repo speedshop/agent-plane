@@ -1,0 +1,599 @@
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::{Map, Value, json};
+use std::{
+    fs,
+    io::{self, BufRead, Write},
+    path::{Path, PathBuf},
+    process::ExitCode,
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    net::{TcpListener, TcpStream, UnixStream},
+    time::timeout,
+};
+
+const DEFAULT_SANDBOX_SOCKET: &str = "/run/agent-plane/sandbox.sock";
+const DEFAULT_TOKEN_PATH: &str = "/config/session.token";
+const MAX_TOKEN_BYTES: usize = 8192;
+const MAX_MESSAGE_BYTES: usize = 128 * 1024;
+const MAX_OUTPUT_BYTES: usize = 16 * 1024;
+const MAX_ERROR_BODY_BYTES: usize = 4096;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+
+const PROTOCOL_VERSIONS: &[&str] = &[
+    "2024-11-05",
+    "2025-03-26",
+    "2025-06-18",
+    "2025-11-25",
+];
+
+struct Config {
+    socket_path: PathBuf,
+    token: String,
+}
+
+fn tool_fields(name: &str) -> Option<&'static [&'static str]> {
+    match name {
+        "bash" => Some(&["command"]),
+        "read" => Some(&["path"]),
+        "write" => Some(&["path", "content"]),
+        "edit" => Some(&["path", "oldText", "newText"]),
+        _ => None,
+    }
+}
+
+fn tools_schema() -> Value {
+    let defs: &[(&str, &[&str])] = &[
+        ("bash", &["command"]),
+        ("read", &["path"]),
+        ("write", &["path", "content"]),
+        ("edit", &["path", "oldText", "newText"]),
+    ];
+    let tools: Vec<Value> = defs
+        .iter()
+        .map(|(name, keys)| {
+            let mut props = Map::new();
+            for key in *keys {
+                props.insert((*key).to_string(), json!({ "type": "string" }));
+            }
+            let title = format!("{}{}", &name[..1].to_ascii_uppercase(), &name[1..]);
+            json!({
+                "name": name,
+                "description": format!("{title} in the remote sandbox, never on the harness host."),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": props,
+                    "required": keys,
+                    "additionalProperties": false
+                }
+            })
+        })
+        .collect();
+    json!({ "tools": tools })
+}
+
+fn read_session_token(path: &Path) -> Result<String> {
+    let raw = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let trimmed = raw.strip_suffix('\n').unwrap_or(&raw);
+    ensure!(
+        !trimmed.is_empty()
+            && trimmed.len() <= MAX_TOKEN_BYTES
+            && trimmed.bytes().all(|b| {
+                b.is_ascii_alphanumeric()
+                    || matches!(b, b'_' | b'.' | b'~' | b'+' | b'/' | b'-' | b'=')
+            }),
+        "Invalid sandbox session token"
+    );
+    Ok(trimmed.to_string())
+}
+
+fn redact(text: &str, token: &str) -> String {
+    if token.is_empty() {
+        text.to_string()
+    } else {
+        text.replace(token, "[redacted]")
+    }
+}
+
+fn cap_output(text: &str, token: &str) -> String {
+    let redacted = redact(text, token);
+    if redacted.len() <= MAX_OUTPUT_BYTES {
+        return redacted;
+    }
+    let mut end = MAX_OUTPUT_BYTES;
+    while end > 0 && !redacted.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}\n[output truncated]", &redacted[..end])
+}
+
+fn tool_result(text: &str, is_error: bool) -> Value {
+    json!({
+        "content": [{ "type": "text", "text": text }],
+        "isError": is_error
+    })
+}
+
+fn format_error_detail(raw_bytes: &[u8], token: &str) -> String {
+    let raw = String::from_utf8_lossy(raw_bytes);
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let detail = match serde_json::from_str::<Value>(trimmed) {
+        Ok(Value::Object(map)) => {
+            let parts: Vec<&str> = ["error", "detail"]
+                .iter()
+                .filter_map(|k| map.get(*k).and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect();
+            parts.join(": ")
+        }
+        _ => trimmed.to_string(),
+    };
+    if detail.is_empty() {
+        String::new()
+    } else {
+        redact(&detail, token)
+    }
+}
+
+async fn read_http_response(
+    stream: &mut UnixStream,
+    max_body: usize,
+) -> Result<(u16, Vec<u8>)> {
+    let mut reader = BufReader::new(stream);
+    let mut status_line = String::new();
+    reader.read_line(&mut status_line).await?;
+    let status: u16 = status_line
+        .split_whitespace()
+        .nth(1)
+        .context("missing HTTP status")?
+        .parse()
+        .context("invalid HTTP status")?;
+
+    let mut content_length: Option<usize> = None;
+    let mut chunked = false;
+    let mut header_bytes = status_line.len();
+    loop {
+        let mut line = String::new();
+        let n = reader.read_line(&mut line).await?;
+        if n == 0 || line == "\r\n" || line == "\n" {
+            break;
+        }
+        header_bytes += n;
+        ensure!(header_bytes <= 8192, "Sandbox response headers exceed limit");
+        if let Some((k, v)) = line.split_once(':') {
+            let key = k.trim().to_ascii_lowercase();
+            let val = v.trim();
+            if key == "content-length" {
+                content_length = Some(val.parse().context("invalid Content-Length")?);
+            } else if key == "transfer-encoding" && val.to_ascii_lowercase().contains("chunked") {
+                chunked = true;
+            }
+        }
+    }
+
+    let limit = if status == 200 {
+        max_body
+    } else {
+        MAX_ERROR_BODY_BYTES
+    };
+    let mut body = Vec::new();
+    if chunked {
+        loop {
+            let mut size_line = String::new();
+            let n = reader.read_line(&mut size_line).await?;
+            if n == 0 {
+                break;
+            }
+            let size_hex = size_line.split(';').next().unwrap_or("").trim();
+            let chunk_len = usize::from_str_radix(size_hex, 16).context("invalid chunk size")?;
+            if chunk_len == 0 {
+                break;
+            }
+            let mut chunk = vec![0u8; chunk_len];
+            reader.read_exact(&mut chunk).await?;
+            let mut crlf = [0u8; 2];
+            let _ = reader.read_exact(&mut crlf).await;
+            if status == 200 {
+                if body.len() + chunk.len() > limit {
+                    bail!("Sandbox response exceeds the size limit");
+                }
+                body.extend_from_slice(&chunk);
+            } else if body.len() < limit {
+                let keep = (limit - body.len()).min(chunk.len());
+                body.extend_from_slice(&chunk[..keep]);
+            }
+        }
+    } else if let Some(len) = content_length {
+        if status == 200 && len > limit {
+            bail!("Sandbox response exceeds the size limit");
+        }
+        let to_read = len.min(limit);
+        body.resize(to_read, 0);
+        if to_read > 0 {
+            reader.read_exact(&mut body).await?;
+        }
+    } else {
+        let mut buf = [0u8; 4096];
+        loop {
+            let n = reader.read(&mut buf).await?;
+            if n == 0 {
+                break;
+            }
+            if status == 200 {
+                if body.len() + n > limit {
+                    bail!("Sandbox response exceeds the size limit");
+                }
+                body.extend_from_slice(&buf[..n]);
+            } else if body.len() < limit {
+                let keep = (limit - body.len()).min(n);
+                body.extend_from_slice(&buf[..keep]);
+            }
+        }
+    }
+    Ok((status, body))
+}
+
+async fn post_sandbox_tool(
+    config: &Config,
+    name: &str,
+    args: &Map<String, Value>,
+) -> Result<Value, String> {
+    let payload = json!({ "tool": name, "arguments": args });
+    let body = serde_json::to_vec(&payload).map_err(|_| "Invalid sandbox tool arguments".to_string())?;
+    if body.len() > MAX_MESSAGE_BYTES {
+        return Err("Sandbox tool arguments exceed the size limit".to_string());
+    }
+
+    let exchange = async {
+        let mut stream = UnixStream::connect(&config.socket_path)
+            .await
+            .map_err(|_| "Sandbox endpoint failed".to_string())?;
+        let head = format!(
+            "POST /v1/tools HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            config.token,
+            body.len()
+        );
+        stream
+            .write_all(head.as_bytes())
+            .await
+            .map_err(|_| "Sandbox endpoint failed".to_string())?;
+        stream
+            .write_all(&body)
+            .await
+            .map_err(|_| "Sandbox endpoint failed".to_string())?;
+        stream
+            .flush()
+            .await
+            .map_err(|_| "Sandbox endpoint failed".to_string())?;
+
+        let (status, resp_body) = read_http_response(&mut stream, MAX_MESSAGE_BYTES)
+            .await
+            .map_err(|e| {
+                let msg = e.to_string();
+                if msg.contains("size limit") {
+                    "Sandbox response exceeds the size limit".to_string()
+                } else {
+                    "Sandbox connection failed".to_string()
+                }
+            })?;
+
+        if status != 200 {
+            let detail = format_error_detail(&resp_body, &config.token);
+            let msg = if detail.is_empty() {
+                format!("Sandbox endpoint rejected the request (HTTP {status})")
+            } else {
+                format!("Sandbox endpoint rejected the request (HTTP {status}): {detail}")
+            };
+            return Err(msg);
+        }
+
+        let parsed: Value = serde_json::from_slice(&resp_body)
+            .map_err(|_| "Invalid sandbox response".to_string())?;
+        let obj = parsed
+            .as_object()
+            .ok_or_else(|| "Invalid sandbox response".to_string())?;
+        let stdout = obj
+            .get("stdout")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "Invalid sandbox response".to_string())?;
+        let stderr = obj
+            .get("stderr")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "Invalid sandbox response".to_string())?;
+        let exit_code = obj
+            .get("exit_code")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| "Invalid sandbox response".to_string())?;
+
+        Ok(json!({
+            "stdout": cap_output(stdout, &config.token),
+            "stderr": cap_output(stderr, &config.token),
+            "exit_code": exit_code
+        }))
+    };
+
+    timeout(REQUEST_TIMEOUT, exchange)
+        .await
+        .map_err(|_| "Sandbox endpoint failed".to_string())?
+}
+
+async fn call_tool(config: &Config, params: Option<&Value>) -> Value {
+    let Some(params_obj) = params.and_then(Value::as_object) else {
+        return tool_result("Invalid sandbox tool call", true);
+    };
+    let name = params_obj.get("name").and_then(Value::as_str);
+    let args = params_obj.get("arguments").and_then(Value::as_object);
+    let (Some(name), Some(args)) = (name, args) else {
+        return tool_result("Invalid sandbox tool or arguments", true);
+    };
+    let Some(fields) = tool_fields(name) else {
+        return tool_result("Invalid sandbox tool or arguments", true);
+    };
+    if args.len() != fields.len()
+        || !fields
+            .iter()
+            .all(|k| args.get(*k).and_then(Value::as_str).is_some())
+    {
+        return tool_result("Invalid sandbox tool or arguments", true);
+    }
+    if fields
+        .iter()
+        .any(|k| args[*k].as_str().unwrap_or("").contains(&config.token))
+    {
+        return tool_result("Sandbox tool arguments contain session authentication", true);
+    }
+
+    let mut clean_args = Map::new();
+    for k in fields {
+        clean_args.insert((*k).to_string(), args[*k].clone());
+    }
+
+    match post_sandbox_tool(config, name, &clean_args).await {
+        Ok(result) => {
+            let is_err = result.get("exit_code").and_then(Value::as_i64).unwrap_or(1) != 0;
+            tool_result(&result.to_string(), is_err)
+        }
+        Err(message) => tool_result(&message, true),
+    }
+}
+
+async fn handle_message(config: &Config, message: &Value) -> Option<Value> {
+    let obj = message.as_object()?;
+    if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        return None;
+    }
+    let id = obj.get("id").cloned();
+    let is_notification = matches!(id, None | Some(Value::Null));
+    let method = obj.get("method").and_then(Value::as_str).unwrap_or("");
+    let params = obj.get("params");
+
+    match method {
+        "initialize" => {
+            let requested = params
+                .and_then(|p| p.get("protocolVersion"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let version = if PROTOCOL_VERSIONS.contains(&requested) {
+                requested
+            } else {
+                "2025-11-25"
+            };
+            if is_notification {
+                return None;
+            }
+            Some(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "protocolVersion": version,
+                    "capabilities": { "tools": {} },
+                    "serverInfo": { "name": "agent-plane-sandbox", "version": "1" }
+                }
+            }))
+        }
+        "notifications/initialized" | "notifications/cancelled" => None,
+        "ping" => {
+            if is_notification {
+                None
+            } else {
+                Some(json!({ "jsonrpc": "2.0", "id": id, "result": {} }))
+            }
+        }
+        "tools/list" => {
+            if is_notification {
+                None
+            } else {
+                Some(json!({ "jsonrpc": "2.0", "id": id, "result": tools_schema() }))
+            }
+        }
+        "tools/call" => {
+            let result = call_tool(config, params).await;
+            if is_notification {
+                None
+            } else {
+                Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+            }
+        }
+        _ => {
+            if is_notification {
+                None
+            } else {
+                Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": { "code": -32601, "message": format!("Method not found: {method}") }
+                }))
+            }
+        }
+    }
+}
+
+async fn run_stdio(config: Config) -> Result<ExitCode> {
+    let stdin = io::stdin();
+    let mut stdout = io::stdout();
+    for line in stdin.lock().lines() {
+        let line = line?;
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(message) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        if let Some(reply) = handle_message(&config, &message).await {
+            writeln!(stdout, "{reply}")?;
+            stdout.flush()?;
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn write_http_response(
+    stream: &mut TcpStream,
+    status: u16,
+    reason: &str,
+    body: Option<&[u8]>,
+) -> io::Result<()> {
+    let bytes = body.unwrap_or(&[]);
+    let content_type = if body.is_some() {
+        "Content-Type: application/json\r\n"
+    } else {
+        ""
+    };
+    let head = format!(
+        "HTTP/1.1 {status} {reason}\r\n{content_type}Content-Length: {}\r\nConnection: close\r\n\r\n",
+        bytes.len()
+    );
+    stream.write_all(head.as_bytes()).await?;
+    if !bytes.is_empty() {
+        stream.write_all(bytes).await?;
+    }
+    stream.flush().await
+}
+
+async fn handle_http_client(mut stream: TcpStream, config: &Config, expected_path: &str) {
+    let mut reader = BufReader::new(&mut stream);
+    let mut req_line = String::new();
+    if reader.read_line(&mut req_line).await.unwrap_or(0) == 0 {
+        return;
+    }
+    let mut parts = req_line.split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let path = parts.next().unwrap_or("");
+
+    let mut content_length: usize = 0;
+    loop {
+        let mut line = String::new();
+        let n = reader.read_line(&mut line).await.unwrap_or(0);
+        if n == 0 || line == "\r\n" || line == "\n" {
+            break;
+        }
+        if let Some((k, v)) = line.split_once(':')
+            && k.trim().eq_ignore_ascii_case("content-length")
+            && let Ok(parsed) = v.trim().parse::<usize>()
+        {
+            content_length = parsed;
+        }
+    }
+
+    if path != expected_path {
+        let _ = write_http_response(&mut stream, 404, "Not Found", None).await;
+        return;
+    }
+    if method != "POST" {
+        let _ = write_http_response(&mut stream, 405, "Method Not Allowed", None).await;
+        return;
+    }
+    if content_length > MAX_MESSAGE_BYTES {
+        let _ = write_http_response(&mut stream, 413, "Payload Too Large", None).await;
+        return;
+    }
+
+    let mut body = vec![0u8; content_length];
+    if content_length > 0 && reader.read_exact(&mut body).await.is_err() {
+        let _ = write_http_response(&mut stream, 400, "Bad Request", None).await;
+        return;
+    }
+
+    let Ok(message) = serde_json::from_slice::<Value>(&body) else {
+        let _ = write_http_response(&mut stream, 400, "Bad Request", None).await;
+        return;
+    };
+
+    match handle_message(config, &message).await {
+        Some(reply) => {
+            let wire = serde_json::to_vec(&reply).unwrap_or_default();
+            let _ = write_http_response(&mut stream, 200, "OK", Some(&wire)).await;
+        }
+        None => {
+            let _ = write_http_response(&mut stream, 202, "Accepted", None).await;
+        }
+    }
+}
+
+async fn run_http(config: Config, path: String) -> Result<ExitCode> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    println!("{port}");
+    io::stdout().flush()?;
+
+    let config = std::sync::Arc::new(config);
+    let path = std::sync::Arc::new(path);
+    loop {
+        let (stream, _) = listener.accept().await?;
+        let cfg = config.clone();
+        let expected = path.clone();
+        tokio::spawn(async move {
+            handle_http_client(stream, &cfg, &expected).await;
+        });
+    }
+}
+
+pub fn run(args: &[&str]) -> Result<ExitCode> {
+    let mut socket_path = PathBuf::from(DEFAULT_SANDBOX_SOCKET);
+    let mut token_path = PathBuf::from(DEFAULT_TOKEN_PATH);
+    let mut http_path: Option<String> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i] {
+            "--socket" => {
+                i += 1;
+                ensure!(i < args.len(), "missing --socket value");
+                socket_path = PathBuf::from(args[i]);
+            }
+            "--token-path" => {
+                i += 1;
+                ensure!(i < args.len(), "missing --token-path value");
+                token_path = PathBuf::from(args[i]);
+            }
+            "--http" => {
+                i += 1;
+                ensure!(i < args.len(), "missing --http path");
+                ensure!(args[i].starts_with('/'), "--http path must start with /");
+                http_path = Some(args[i].to_string());
+            }
+            other => bail!("unknown sandbox-mcp argument: {other}"),
+        }
+        i += 1;
+    }
+
+    let token = read_session_token(&token_path)?;
+    let config = Config { socket_path, token };
+
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async move {
+            if let Some(path) = http_path {
+                run_http(config, path).await
+            } else {
+                run_stdio(config).await
+            }
+        })
+}
