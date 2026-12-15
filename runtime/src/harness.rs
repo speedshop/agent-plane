@@ -80,6 +80,14 @@ struct Bootstrap {
     mcp_tokens: BTreeMap<String, String>,
     #[serde(default)]
     mcp_servers: Vec<String>,
+    #[serde(default)]
+    repository: Option<String>,
+    #[serde(default)]
+    thinking_level: Option<String>,
+    #[serde(default)]
+    agents_md: Option<String>,
+    #[serde(default)]
+    skills: BTreeMap<String, String>,
 }
 
 fn valid_mcp_slug(slug: &str) -> bool {
@@ -461,9 +469,35 @@ async fn run(
         identity.tool_token.as_ref().map(|_| "/run/agent-plane/sandbox.sock"),
         has_mcp.then_some("http://127.0.0.1:18268/mcp"),
         &mcp_servers,
-    )?;
+    )?
+    .with_context(
+        Some(&grant.project),
+        identity.repository.as_deref(),
+        identity.thinking_level.as_deref(),
+    );
     let session = adapter_spec.session_config_json();
     fs::write(settings.join("session.json"), serde_json::to_vec(&session)?)?;
+    if let Some(agents_md) = identity.agents_md.as_deref().filter(|s| !s.trim().is_empty()) {
+        let agents_path = settings.join("AGENTS.md");
+        fs::write(&agents_path, agents_md)?;
+        fs::set_permissions(&agents_path, fs::Permissions::from_mode(0o444))?;
+    }
+    if !identity.skills.is_empty() {
+        let skills_root = settings.join("skills");
+        fs::create_dir(&skills_root)?;
+        for (name, content) in &identity.skills {
+            if !valid_mcp_slug(name) || name.contains("..") {
+                continue;
+            }
+            let skill_dir = skills_root.join(name);
+            fs::create_dir(&skill_dir)?;
+            let skill_file = skill_dir.join("SKILL.md");
+            fs::write(&skill_file, content)?;
+            fs::set_permissions(&skill_file, fs::Permissions::from_mode(0o444))?;
+            fs::set_permissions(&skill_dir, fs::Permissions::from_mode(0o555))?;
+        }
+        fs::set_permissions(&skills_root, fs::Permissions::from_mode(0o555))?;
+    }
     let permissions = fs::Permissions::from_mode(0o700);
     let relative = Path::new("jobs").join(&grant.sub);
     let builder = &mut tempfile::Builder::new();

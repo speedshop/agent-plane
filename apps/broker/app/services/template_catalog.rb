@@ -61,7 +61,7 @@ class TemplateCatalog
     :name, :scope, :description, :inference_policy, :harness, :harnesses,
     :default_model, :default_thinking_level, :model_set, :model_route,
     :allowed_routes, :allowed_projects, :allowed_compartments, :grants,
-    :token_budget, :spend_budget_usd_micros, :request_limit
+    :token_budget, :spend_budget_usd_micros, :request_limit, :skills
   ) do
     def allowed_for?(project:, compartment:)
       return false if !allowed_projects.empty? && !allowed_projects.include?(project)
@@ -1186,7 +1186,8 @@ class TemplateCatalog
       grants: grants.freeze,
       token_budget: token_budget,
       spend_budget_usd_micros: spend_budget_usd_micros,
-      request_limit: request_limit
+      request_limit: request_limit,
+      skills: (data["skills"].is_a?(Array) ? data["skills"].freeze : [].freeze)
     )
   end
 

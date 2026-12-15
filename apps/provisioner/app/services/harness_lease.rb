@@ -10,7 +10,7 @@ class HarnessLease < SignedLease
   SEALED = /\A[A-Za-z0-9_-]{80,2048}\z/
 
   def self.verify(compact, configuration)
-    claims = decode_grant(compact, configuration, "ap-harness+jwt")
+    claims = decode_grant(compact, configuration, "ap-harness+jwt", max_bytes: 524_288)
     raise Invalid unless claims.keys.sort == PLACEMENT && claims.values.grep(String).all?(&:valid_encoding?)
     raise Invalid unless claims.values_at("jti", "sub", "session_id").all? { |value| valid_id?(value) }
     raise Invalid unless claims["sandbox_id"].nil? || valid_id?(claims["sandbox_id"])

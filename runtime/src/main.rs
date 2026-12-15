@@ -508,7 +508,7 @@ async fn serve(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()>
             authenticate,
         ))
         .route("/v1/harnesses/{id}/pane", post(harness::pane::forward))
-        .layer(DefaultBodyLimit::max(65536))
+        .layer(DefaultBodyLimit::max(512 * 1024))
         .with_state(runtime);
     if fs::exists("runtime.sock")? {
         ensure!(

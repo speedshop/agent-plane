@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { hostedExtension } from './hosted-extension.mjs';
 import { createMcpClient } from './mcp.mjs';
 
@@ -48,6 +48,10 @@ function loadSession() {
     }
     mcpServers = session.mcp_servers;
   }
+  const validThinking = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+  const thinkingLevel = typeof session.thinking_level === 'string' && validThinking.has(session.thinking_level)
+    ? session.thinking_level
+    : 'medium';
   return {
     sessionId: session.session_id.toLowerCase(),
     sandbox: session.sandbox,
@@ -55,6 +59,9 @@ function loadSession() {
     modelUrl,
     mcpUrl,
     mcpServers,
+    project: typeof session.project === 'string' ? session.project : null,
+    repository: typeof session.repository === 'string' ? session.repository : null,
+    thinkingLevel,
   };
 }
 
@@ -86,9 +93,33 @@ try {
     retry: { enabled: false },
   }));
   const promptPath = `${process.env.PI_CODING_AGENT_DIR}/hosted-prompt`;
-  writeFileSync(promptPath, config.sandbox
-    ? 'You are a hosted assistant. Use the provided tools for work in the remote sandbox. File paths are relative to the repository root, not the local working directory.'
-    : 'You are a hosted assistant. This session has no shell or workspace tools.');
+  const promptParts = [
+    config.sandbox
+      ? 'You are a hosted Agent Plane assistant. Use the provided tools for work in the remote sandbox. File paths are relative to the repository root (/workspace/repo), not the local harness working directory.'
+      : 'You are a hosted Agent Plane assistant. This session has no shell or workspace tools.',
+  ];
+  if (config.project || config.repository) {
+    const ctx = ['<workspace_context>'];
+    if (config.project) ctx.push(`Project: ${config.project}`);
+    if (config.repository) ctx.push(`Repository: ${config.repository}`);
+    ctx.push('</workspace_context>');
+    promptParts.push(ctx.join('\n'));
+  }
+  if (existsSync('/config/AGENTS.md')) {
+    const agentsMd = readFileSync('/config/AGENTS.md', 'utf8').trim();
+    if (agentsMd) promptParts.push(agentsMd);
+  }
+  writeFileSync(promptPath, promptParts.join('\n\n'));
+  const skillArgs = [];
+  if (existsSync('/config/skills')) {
+    try {
+      if (readdirSync('/config/skills').length > 0) {
+        skillArgs.push('--skill', '/config/skills');
+      }
+    } catch {
+      // Ignore unreadable skills directory.
+    }
+  }
   const mcpClient = config.mcpUrl
     ? createMcpClient(config.mcpUrl, config.mcpServers, { fetchImpl: globalThis.fetch, timeoutMs: 30_000 })
     : undefined;
@@ -99,10 +130,10 @@ try {
   if (VERSION !== '1.10.0') throw new Error('Unexpected Pi version');
   await main([
     '--offline', '--no-approve', '--no-builtin-tools', '--no-extensions', '--no-mcp',
-    '--no-skills', '--no-prompt-templates', '--no-context-files', '--no-themes',
-    '--system-prompt', promptPath,
+    '--no-skills', ...skillArgs, '--no-prompt-templates', '--no-context-files', '--no-themes',
+    '--append-system-prompt', promptPath,
     '--session-dir', `/data/${config.sessionId}`, '--session-id', config.sessionId,
-    '--provider', 'agent-plane', '--model', config.modelId, '--thinking', 'medium',
+    '--provider', 'agent-plane', '--model', config.modelId, '--thinking', config.thinkingLevel,
     ...(mode === 'rpc' ? ['--mode', 'rpc'] : []),
   ], { extensionFactories: [hostedExtension(config, token, CustomEditor, { mcpClient, mcpTools })] });
 } catch (error) {

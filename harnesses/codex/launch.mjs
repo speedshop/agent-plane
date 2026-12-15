@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 
@@ -33,6 +33,9 @@ function readSession() {
     model_url: modelUrl,
     mcp_url: mcpUrl,
     mcp_servers: mcpServers,
+    project,
+    repository,
+    thinking_level: thinkingLevel,
   } = raw;
   if (typeof sessionId !== 'string' || !UUID_RE.test(sessionId)) {
     throw new Error('session_id must be a canonical UUID');
@@ -59,26 +62,45 @@ function readSession() {
     }
     normalizedServers = mcpServers;
   }
-  return { sessionId, sandbox, modelId, modelUrl, mcpUrl: mcpUrl ?? null, mcpServers: normalizedServers };
+  return {
+    sessionId,
+    sandbox,
+    modelId,
+    modelUrl,
+    mcpUrl: mcpUrl ?? null,
+    mcpServers: normalizedServers,
+    project: typeof project === 'string' ? project : null,
+    repository: typeof repository === 'string' ? repository : null,
+    thinkingLevel: typeof thinkingLevel === 'string' ? thinkingLevel : null,
+  };
 }
 
-function buildConfigToml(modelUrl, enableSandboxMcp, mcpUrl, mcpServers) {
+function buildConfigToml(modelUrl, enableSandboxMcp, mcpUrl, mcpServers, hasSkills) {
   const lines = [
     'approval_policy = "never"',
     'sandbox_mode = "read-only"',
     'model_provider = "agent_plane"',
+    'web_search = "disabled"',
+  ];
+  if (hasSkills) {
+    lines.push('skills_dir = "/config/skills"');
+  }
+  lines.push(
     '',
     '[features]',
     'shell_tool = false',
     'unified_exec = false',
     'daemon_auto_start = false',
+    'multi_agent = false',
+    'goals = false',
+    'skip_host_skill_discovery = true',
     '',
     '[model_providers.agent_plane]',
     'name = "Agent Plane Model Gateway"',
     `base_url = ${JSON.stringify(modelUrl)}`,
     'env_key = "OPENAI_API_KEY"',
     'wire_api = "responses"',
-  ];
+  );
   if (enableSandboxMcp) {
     lines.push(
       '',
@@ -116,19 +138,47 @@ const hasSandboxToken = session.sandbox && existsSync('/config/session.token');
 const codexStateDir = '/data/codex';
 mkdirSync(codexStateDir, { recursive: true, mode: 0o700 });
 const runtime = mkdtempSync('/tmp/hosted-codex-');
+const hasSkills = existsSync('/config/skills') && readdirSync('/config/skills').length > 0;
 writeFileSync(
   join(codexStateDir, 'config.toml'),
-  buildConfigToml(session.modelUrl, hasSandboxToken, session.mcpUrl, session.mcpServers),
+  buildConfigToml(session.modelUrl, hasSandboxToken, session.mcpUrl, session.mcpServers, hasSkills),
   { mode: 0o600 },
 );
+
+const agentsParts = [];
+if (session.sandbox) {
+  agentsParts.push(
+    'You are running a hosted Agent Plane session. Use the sandbox MCP tools (mcp__sandbox) for shell and filesystem operations. Repository files live under /workspace/repo in the remote sandbox, not in /work.',
+  );
+}
+if (session.project || session.repository) {
+  const ctx = ['<workspace_context>'];
+  if (session.project) ctx.push(`Project: ${session.project}`);
+  if (session.repository) ctx.push(`Repository: ${session.repository}`);
+  ctx.push('</workspace_context>');
+  agentsParts.push(ctx.join('\n'));
+}
+if (existsSync('/config/AGENTS.md')) {
+  const agentsMd = readFileSync('/config/AGENTS.md', 'utf8').trim();
+  if (agentsMd) agentsParts.push(agentsMd);
+}
+if (agentsParts.length > 0) {
+  writeFileSync(join(codexStateDir, 'AGENTS.md'), `${agentsParts.join('\n\n')}\n`, { mode: 0o600 });
+}
 
 const codexFlags = [
   '--dangerously-bypass-approvals-and-sandbox',
   '-c', 'features.shell_tool=false',
   '-c', 'features.unified_exec=false',
   '-c', 'features.daemon_auto_start=false',
+  '-c', 'features.multi_agent=false',
+  '-c', 'features.goals=false',
+  '-c', 'features.skip_host_skill_discovery=true',
   '-m', session.modelId,
 ];
+if (session.thinkingLevel && ['low', 'medium', 'high', 'xhigh'].includes(session.thinkingLevel)) {
+  codexFlags.push('-c', `model_reasoning_effort=${JSON.stringify(session.thinkingLevel)}`);
+}
 
 const codexEnv = {
   HOME: codexStateDir,

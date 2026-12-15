@@ -44,7 +44,7 @@ def validate_loopback_url(raw, label):
 def session():
     value = json.loads((CONFIG / "session.json").read_text())
     required = {"session_id", "sandbox", "model_id", "model_url"}
-    allowed = required | {"mcp_url", "mcp_servers"}
+    allowed = required | {"mcp_url", "mcp_servers", "project", "repository", "thinking_level"}
     if not isinstance(value, dict) or not required.issubset(value.keys()) or not set(value.keys()).issubset(allowed):
         raise ValueError("expected session_id, sandbox, model_id and model_url")
     session_id = value["session_id"]
@@ -70,7 +70,17 @@ def session():
         if raw_servers and mcp_url is None:
             raise ValueError("mcp_servers requires mcp_url")
         mcp_servers = raw_servers
-    return session_id, value["sandbox"], model, model_url, model_port, mcp_url, mcp_port, mcp_servers
+    project = value.get("project")
+    if project is not None and (not isinstance(project, str) or len(project) > 256):
+        raise ValueError("invalid project")
+    repository = value.get("repository")
+    if repository is not None and (not isinstance(repository, str) or len(repository) > 256):
+        raise ValueError("invalid repository")
+    thinking_level = value.get("thinking_level")
+    if thinking_level is not None and thinking_level not in ("low", "medium", "high", "max"):
+        thinking_level = None
+    return (session_id, value["sandbox"], model, model_url, model_port, mcp_url, mcp_port, mcp_servers,
+            project, repository, thinking_level)
 
 
 def read_session_token():
@@ -171,7 +181,8 @@ def main():
         raise ValueError("Claude must run as an unprivileged user")
     require_loopback()
     os.umask(0o077)
-    session_id, sandbox, model, model_url, model_port, mcp_url, mcp_port, mcp_servers = session()
+    (session_id, sandbox, model, model_url, model_port, mcp_url, mcp_port, mcp_servers,
+     project, repository, thinking_level) = session()
     lock = os.open(DATA, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -200,12 +211,47 @@ def main():
         else:
             mcp["mcpServers"]["agent-plane"] = {"type": "http", "url": mcp_url}
             allowed_tools.append("mcp__agent-plane__*")
-    prompt = ("You are running a hosted Agent Plane session. "
-              + ("Use only the sandbox MCP tools for shell and filesystem operations." if sandbox
-                 else "This session has no shell or filesystem tools."))
-    args = [str(CLAUDE), "--bare", "--restricted", "--tools", "", "--strict-mcp-config",
-            "--mcp-config", json.dumps(mcp), "--setting-sources", "", "--disable-slash-commands",
-            "--permission-mode", "dontAsk", "--model", model, "--system-prompt", prompt, identity, session_id]
+    prompt_parts = [
+        "You are running a hosted Agent Plane session. "
+        + ("Use only the sandbox MCP tools for shell and filesystem operations. "
+           "Repository files live under /workspace/repo in the remote sandbox, not in the harness working directory."
+           if sandbox else "This session has no shell or filesystem tools.")
+    ]
+    if project or repository:
+        ctx_lines = ["<workspace_context>"]
+        if project:
+            ctx_lines.append(f"Project: {project}")
+        if repository:
+            ctx_lines.append(f"Repository: {repository}")
+        ctx_lines.append("</workspace_context>")
+        prompt_parts.append("\n".join(ctx_lines))
+    agents_md_path = CONFIG / "AGENTS.md"
+    if agents_md_path.is_file():
+        agents_text = agents_md_path.read_text(encoding="utf-8", errors="replace").strip()
+        if agents_text:
+            prompt_parts.append(agents_text)
+    prompt = "\n\n".join(prompt_parts)
+
+    skills_dir = CONFIG / "skills"
+    has_template_skills = skills_dir.is_dir() and any(skills_dir.iterdir())
+    if has_template_skills:
+        target_skills = home / "skills"
+        target_skills.mkdir(mode=0o700, exist_ok=True)
+        for entry in sorted(skills_dir.iterdir()):
+            skill_file = entry / "SKILL.md"
+            if entry.is_dir() and skill_file.is_file():
+                dest = target_skills / entry.name
+                dest.mkdir(mode=0o700, exist_ok=True)
+                (dest / "SKILL.md").write_text(skill_file.read_text(encoding="utf-8", errors="replace"), encoding="utf-8")
+
+    args = [str(CLAUDE), "--restricted", "--tools", "", "--strict-mcp-config",
+            "--mcp-config", json.dumps(mcp), "--setting-sources", ""]
+    if not has_template_skills:
+        args.append("--disable-slash-commands")
+    args.extend(["--permission-mode", "dontAsk", "--model", model, "--append-system-prompt", prompt])
+    if thinking_level:
+        args.extend(["--effort", thinking_level])
+    args.extend([identity, session_id])
     if allowed_tools:
         args.extend(["--allowedTools", ",".join(allowed_tools)])
     if sys.argv[1] == "stream-json":

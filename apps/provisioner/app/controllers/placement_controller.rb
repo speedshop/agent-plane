@@ -51,8 +51,8 @@ class PlacementController < ActionController::API
   def load_lease
     return render_error(:unsupported_media_type, 415) unless request.media_type == "application/json"
 
-    raw = request.body.read(65_537)
-    return render_error(:invalid_request, 400) unless raw && raw.bytesize <= 65_536
+    raw = request.body.read(524_289)
+    return render_error(:invalid_request, 400) unless raw && raw.bytesize <= 524_288
 
     body = JSON.parse(raw, allow_comments: action_name != "cancel", allow_duplicate_key: false)
     return render_error(:invalid_request, 400) unless body.is_a?(Hash) && body.keys == ["lease"]

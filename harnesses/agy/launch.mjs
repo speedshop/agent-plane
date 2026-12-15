@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const MODES = new Set(['tui', 'rpc', 'stream-json']);
@@ -30,6 +30,9 @@ function readSession() {
     model_url: modelUrl,
     mcp_url: mcpUrl,
     mcp_servers: mcpServers,
+    project,
+    repository,
+    thinking_level: thinkingLevel,
   } = raw;
   if (typeof sessionId !== 'string' || !UUID_RE.test(sessionId)) {
     throw new Error('session_id must be a canonical UUID');
@@ -56,7 +59,17 @@ function readSession() {
     }
     normalizedServers = mcpServers;
   }
-  return { sessionId, sandbox, modelId, modelUrl, mcpUrl: mcpUrl ?? null, mcpServers: normalizedServers };
+  return {
+    sessionId,
+    sandbox,
+    modelId,
+    modelUrl,
+    mcpUrl: mcpUrl ?? null,
+    mcpServers: normalizedServers,
+    project: typeof project === 'string' ? project : null,
+    repository: typeof repository === 'string' ? repository : null,
+    thinkingLevel: typeof thinkingLevel === 'string' ? thinkingLevel : null,
+  };
 }
 
 process.umask(0o077);
@@ -70,6 +83,26 @@ const runtime = mkdtempSync('/tmp/hosted-agy-');
 const workDir = join(runtime, 'work');
 const agentsDir = join(workDir, '.agents');
 mkdirSync(agentsDir, { recursive: true, mode: 0o700 });
+
+const agyAgentsParts = [];
+if (session.project || session.repository) {
+  const ctx = ['<workspace_context>'];
+  if (session.project) ctx.push(`Project: ${session.project}`);
+  if (session.repository) ctx.push(`Repository: ${session.repository}`);
+  ctx.push('Repository files live under /workspace/repo in the remote sandbox.');
+  ctx.push('</workspace_context>');
+  agyAgentsParts.push(ctx.join('\n'));
+}
+if (existsSync('/config/AGENTS.md')) {
+  const agentsMd = readFileSync('/config/AGENTS.md', 'utf8').trim();
+  if (agentsMd) agyAgentsParts.push(agentsMd);
+}
+if (agyAgentsParts.length > 0) {
+  writeFileSync(join(workDir, 'AGENTS.md'), `${agyAgentsParts.join('\n\n')}\n`, { mode: 0o600 });
+}
+if (existsSync('/config/skills') && readdirSync('/config/skills').length > 0) {
+  cpSync('/config/skills', join(agentsDir, 'skills'), { recursive: true });
+}
 
 const mcpServers = {};
 const allowedMcp = [];
@@ -122,6 +155,9 @@ const agyArgs = [
   '--settings', settingsPath,
   '--model', session.modelId,
 ];
+if (session.thinkingLevel && ['none', 'low', 'medium', 'high', 'xhigh', 'max'].includes(session.thinkingLevel)) {
+  agyArgs.push('--effort', session.thinkingLevel);
+}
 if (mode === 'rpc') {
   agyArgs.push('--input-format', 'stream-json', '--output-format', 'stream-json');
 } else if (mode === 'stream-json') {

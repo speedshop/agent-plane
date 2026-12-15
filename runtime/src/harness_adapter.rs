@@ -15,6 +15,9 @@ pub struct HarnessAdapterSpec {
     pub sandbox_endpoint: Option<String>,
     pub mcp_url: Option<String>,
     pub mcp_servers: Vec<String>,
+    pub project: Option<String>,
+    pub repository: Option<String>,
+    pub thinking_level: Option<String>,
     pub runs_outside_sandbox: bool,
 }
 
@@ -94,11 +97,35 @@ pub fn build_adapter_launch_spec(
         sandbox_endpoint: sandbox_ep,
         mcp_url: resolved_mcp_url,
         mcp_servers: resolved_servers,
+        project: None,
+        repository: None,
+        thinking_level: None,
         runs_outside_sandbox: true,
     })
 }
 
 impl HarnessAdapterSpec {
+    pub fn with_context(
+        mut self,
+        project: Option<&str>,
+        repository: Option<&str>,
+        thinking_level: Option<&str>,
+    ) -> Self {
+        self.project = project
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        self.repository = repository
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        self.thinking_level = thinking_level
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        self
+    }
+
     pub fn session_config_json(&self) -> serde_json::Value {
         let mut session = serde_json::json!({
             "session_id": self.session_id,
@@ -106,10 +133,21 @@ impl HarnessAdapterSpec {
             "model_id": self.model_id,
             "model_url": self.model_url,
         });
-        if let (Some(mcp_url), Some(obj)) = (self.mcp_url.as_deref(), session.as_object_mut()) {
-            obj.insert("mcp_url".into(), serde_json::json!(mcp_url));
-            if !self.mcp_servers.is_empty() {
-                obj.insert("mcp_servers".into(), serde_json::json!(self.mcp_servers));
+        if let Some(obj) = session.as_object_mut() {
+            if let Some(mcp_url) = self.mcp_url.as_deref() {
+                obj.insert("mcp_url".into(), serde_json::json!(mcp_url));
+                if !self.mcp_servers.is_empty() {
+                    obj.insert("mcp_servers".into(), serde_json::json!(self.mcp_servers));
+                }
+            }
+            if let Some(project) = self.project.as_deref() {
+                obj.insert("project".into(), serde_json::json!(project));
+            }
+            if let Some(repository) = self.repository.as_deref() {
+                obj.insert("repository".into(), serde_json::json!(repository));
+            }
+            if let Some(thinking_level) = self.thinking_level.as_deref() {
+                obj.insert("thinking_level".into(), serde_json::json!(thinking_level));
             }
         }
         session

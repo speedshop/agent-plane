@@ -16,20 +16,35 @@ export function hostedExtension(config, token, CustomEditor, { mcpClient, mcpToo
   const callSandbox = config.sandbox ? createSandboxClient(token) : undefined;
   return pi => {
     const fetch = globalThis.fetch;
-    const endpoint = `${config.modelUrl}/chat/completions`;
+    const isAnthropic = typeof config.modelId === 'string' && config.modelId.startsWith('claude-');
+    const baseUrl = isAnthropic ? config.modelUrl.replace(/\/v1\/?$/, '') : config.modelUrl;
+    const allowedPrefix = isAnthropic ? `${baseUrl}/v1/messages` : `${config.modelUrl}/chat/completions`;
     globalThis.fetch = (input, init) => {
       const url = input instanceof Request ? input.url : String(input);
-      if (url !== endpoint) {
+      if (url !== allowedPrefix && !url.startsWith(`${allowedPrefix}?`)) {
         return Promise.reject(new Error('Network request outside the configured model endpoint refused'));
       }
       const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
       headers.delete('authorization');
-      return fetch(input, { ...init, headers, redirect: 'error' });
+      headers.delete('x-api-key');
+      let body = init?.body;
+      if (!isAnthropic && typeof body === 'string' && config.sessionId) {
+        try {
+          const parsed = JSON.parse(body);
+          if (parsed && typeof parsed === 'object' && !parsed.prompt_cache_key) {
+            parsed.prompt_cache_key = config.sessionId;
+            body = JSON.stringify(parsed);
+          }
+        } catch {
+          // Leave body unchanged if not JSON.
+        }
+      }
+      return fetch(input, { ...init, headers, body, redirect: 'error' });
     };
     pi.registerProvider('agent-plane', {
       name: 'Agent Plane',
-      baseUrl: config.modelUrl,
-      api: 'openai-completions',
+      baseUrl,
+      api: isAnthropic ? 'anthropic-messages' : 'openai-completions',
       apiKey: 'unused-local-bridge-placeholder',
       models: [{
         id: config.modelId, name: config.modelId, input: ['text', 'image'], reasoning: true,

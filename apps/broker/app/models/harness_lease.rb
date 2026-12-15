@@ -71,6 +71,17 @@ class HarnessLease < ActiveRecord::Base
       tokens[:mcp_tokens] = mcp_tokens
       tokens[:mcp_servers] = mcp_tokens.keys.sort
     end
+    tokens[:repository] = repository if repository.present?
+    thinking_level = template&.default_thinking_level
+    tokens[:thinking_level] = thinking_level if thinking_level.present?
+    context = HarnessContextResolver.resolve(
+      settings: settings,
+      template: template,
+      compartment: compartment,
+      repository: repository
+    )
+    tokens[:agents_md] = context[:agents_md] if context[:agents_md].present?
+    tokens[:skills] = context[:skills] if context[:skills].is_a?(Hash) && !context[:skills].empty?
     cipher = OpenSSL::Cipher.new("aes-256-gcm").encrypt
     cipher.key = settings.host_key
     nonce = cipher.random_iv
