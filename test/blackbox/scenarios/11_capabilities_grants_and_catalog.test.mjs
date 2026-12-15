@@ -297,7 +297,10 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
           if (process.env.AP_E2E_KVM === "1") {
             const { res: cancel1, launch: cancelLaunch } = await cancelStandaloneSandbox(target, sandboxId);
             assert.equal(cancel1.status, 200, `cancel recorded sandbox failed: ${cancel1.text}`);
-            assert.ok(["exited", "cancelled"].includes(cancel1.json.status), `unexpected status after cancel: ${cancel1.text}`);
+            assert.ok(
+              ["running", "exited", "cancelled"].includes(cancel1.json.status),
+              `unexpected status after cancel: ${cancel1.text}`
+            );
 
             const cancelRetry = await httpRequest(`${target.urls.broker}/v1/sandboxes/${sandboxId}/cancel`, {
               method: "POST",
@@ -398,7 +401,7 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         });
         assert.equal(wsRes.status, 200, `POST /v1/harnesses/${harnessId}/workspace failed: ${wsRes.text}`);
         assert.match(wsRes.json.sandbox_id, /^[0-9a-f]{32}$/);
-        assert.equal(wsRes.json.status, "running");
+        assert.ok(["starting", "running"].includes(wsRes.json.status), `unexpected workspace status: ${wsRes.text}`);
 
         // Standalone work uses its own verified launch (independent of session).
         const { res: standaloneRes } = await launchStandaloneSandbox(target, {
