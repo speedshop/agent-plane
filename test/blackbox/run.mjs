@@ -186,10 +186,11 @@ async function main() {
       console.log("[blackbox] local stack healthy! Running parallel black-box scenarios...");
     }
 
+    const isKvmScenario = (s) => path.basename(s).includes("_kvm_");
     const parallelScenarios = scenarios.filter(
-      (s) => !path.basename(s).startsWith("07_") && !path.basename(s).startsWith("08_")
+      (s) => !path.basename(s).startsWith("07_") && !isKvmScenario(s)
     );
-    const kvmScenarios = scenarios.filter((s) => path.basename(s).startsWith("08_"));
+    const kvmScenarios = scenarios.filter(isKvmScenario);
     const chaosScenarios = scenarios.filter((s) => path.basename(s).startsWith("07_"));
 
     const testRun = await runAsync(
@@ -208,7 +209,7 @@ async function main() {
       );
       const kvmRun = await runAsync(
         process.execPath,
-        ["--test", ...kvmScenarios],
+        ["--test", "--test-concurrency=1", ...kvmScenarios],
         {
           cwd: REPO_ROOT,
           env: { ...process.env, ...extraEnv },
