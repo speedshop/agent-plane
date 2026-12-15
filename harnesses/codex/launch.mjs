@@ -185,27 +185,42 @@ if (mode === 'tui') {
     });
   }
 
+  const CODEX_REASONING_EFFORTS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh']);
+
+  function normalizeReasoningEffort(raw) {
+    if (typeof raw !== 'string') return null;
+    const level = raw.trim().toLowerCase();
+    if (level === 'max') return 'xhigh';
+    return CODEX_REASONING_EFFORTS.has(level) ? level : null;
+  }
+
   function extractPrompt(rawLine) {
     const trimmed = rawLine.trim();
     if (!trimmed) return null;
     try {
       const parsed = JSON.parse(trimmed);
       if (parsed && typeof parsed === 'object') {
-        if (typeof parsed.message === 'string') return parsed.message;
-        if (parsed.message && typeof parsed.message.content === 'string') return parsed.message.content;
-        if (typeof parsed.prompt === 'string') return parsed.prompt;
+        const thinkingLevel = normalizeReasoningEffort(parsed.thinking_level ?? parsed.thinkingLevel);
+        if (typeof parsed.message === 'string') return { prompt: parsed.message, thinkingLevel };
+        if (parsed.message && typeof parsed.message.content === 'string') {
+          return { prompt: parsed.message.content, thinkingLevel };
+        }
+        if (typeof parsed.prompt === 'string') return { prompt: parsed.prompt, thinkingLevel };
       }
     } catch {
       // Plain text fallback.
     }
-    return rawLine;
+    return { prompt: rawLine, thinkingLevel: null };
   }
 
-  function runTurn(promptText) {
+  function runTurn(promptText, thinkingLevel = null) {
     return new Promise(resolve => {
+      const turnFlags = thinkingLevel
+        ? [...codexFlags, '-c', `model_reasoning_effort=${thinkingLevel}`]
+        : codexFlags;
       const execArgs =
         turnIndex === 0
-          ? ['--no-daemon', 'exec', '--skip-git-repo-check', '--json', ...codexFlags, '-']
+          ? ['--no-daemon', 'exec', '--skip-git-repo-check', '--json', ...turnFlags, '-']
           : [
               '--no-daemon',
               'exec',
@@ -213,7 +228,7 @@ if (mode === 'tui') {
               threadId || '--last',
               '--skip-git-repo-check',
               '--json',
-              ...codexFlags,
+              ...turnFlags,
               '-',
             ];
 
@@ -275,9 +290,9 @@ if (mode === 'tui') {
     const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
     for await (const line of rl) {
       if (terminating) break;
-      const promptText = extractPrompt(line);
-      if (promptText === null) continue;
-      await runTurn(promptText);
+      const turn = extractPrompt(line);
+      if (turn === null) continue;
+      await runTurn(turn.prompt, turn.thinkingLevel);
     }
     rmSync(runtime, { recursive: true, force: true });
   })().catch(error => {

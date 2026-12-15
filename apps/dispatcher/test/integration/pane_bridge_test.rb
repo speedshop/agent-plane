@@ -463,6 +463,107 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "streams thinking_delta events and forwards thinking_level to pi and codex over ap-pane-bridge" do
+    with_broker do
+      with_pane_server(unix: false) do |pane_url, pane_requests, pane_replies|
+        broker_url = Rails.application.config.x.dispatcher.broker_uri.to_s.sub(%r{/v1/sandboxes\z}, "")
+        configure(
+          broker_url,
+          "DISPATCHER_PANE_URL" => pane_url,
+          "DISPATCHER_HARNESS_BRIDGE_CMD" => PANE_BRIDGE_BIN
+        )
+
+        # 1. Pi: sends set_thinking_level before prompt and streams thinking_delta SSE events
+        pi_session = "a" * 32
+        pi_harness = "b" * 32
+        create_running_session(
+          session_id: pi_session,
+          harness_id: pi_harness,
+          operation_id: "c" * 32,
+          harness: "pi",
+          interface: "rpc",
+          model_id: "openai/gpt-5.4"
+        )
+        reply 200, {"harness_id" => pi_harness, "status" => "running", "pane_token" => PANE_TOKEN}
+        pi_chunks = [
+          "#{JSON.generate(type: "response", command: "set_thinking_level", success: true)}\n",
+          "#{JSON.generate(type: "message_update", assistantMessageEvent: {type: "thinking_delta", delta: "Working through it..."})}\n",
+          "#{JSON.generate(type: "message_update", assistantMessageEvent: {type: "text_delta", delta: "Done."})}\n",
+          "#{JSON.generate(type: "agent_end")}\n"
+        ]
+        offset = 0
+        pane_replies << [200, {"offset" => 0, "data" => "", "closed" => false}]
+        pi_chunks.each do |chunk|
+          offset += chunk.bytesize
+          pane_replies << [200, {"offset" => offset, "data" => Base64.urlsafe_encode64(chunk, padding: false), "closed" => false}]
+        end
+
+        post "/v1/sessions/#{pi_session}/invocations",
+          params: {prompt: "Think carefully", model: "openai/gpt-5.4", thinking_level: "high"},
+          headers: AUTH,
+          as: :json
+        assert_response :created
+
+        wait_until(timeout: 15.0) do
+          get "/v1/sessions/#{pi_session}/state", headers: AUTH
+          response.parsed_body.dig("current", "state") == "finished"
+        end
+        InvocationBridge.wait_all(timeout: 5.0)
+
+        pi_first = JSON.parse(pane_requests.pop(true)[:body])
+        pane_requests.pop(true) until pane_requests.empty?
+        expected_pi_input = "#{JSON.generate(type: "set_thinking_level", level: "high")}\n#{JSON.generate(type: "prompt", message: "Think carefully")}\n"
+        assert_equal expected_pi_input, Base64.urlsafe_decode64(pi_first["input"])
+
+        get "/v1/sessions/#{pi_session}/events", headers: AUTH
+        assert_response :ok
+        thinking_events = response.parsed_body["events"].select { |e| e["type"] == "thinking_delta" }
+        assert_equal ["Working through it..."], thinking_events.map { |e| e.dig("payload", "text") }
+
+        # 2. Codex: includes thinking_level in prompt payload and streams reasoning as thinking_delta
+        codex_session = "d" * 32
+        codex_harness = "e" * 32
+        create_running_session(
+          session_id: codex_session,
+          harness_id: codex_harness,
+          operation_id: "f" * 32,
+          harness: "codex",
+          interface: "rpc",
+          model_id: "openai/gpt-5.4"
+        )
+        reply 200, {"harness_id" => codex_harness, "status" => "running", "pane_token" => PANE_TOKEN}
+        codex_out = [
+          JSON.generate(type: "response.reasoning_summary_text.delta", item_id: "r1", delta: "Inspecting files"),
+          JSON.generate(type: "item.delta", item_id: "m1", delta: "All good"),
+          JSON.generate(type: "turn.completed")
+        ].join("\n") + "\n"
+        pane_replies << [200, {"offset" => codex_out.bytesize, "data" => Base64.urlsafe_encode64(codex_out, padding: false), "closed" => false}]
+
+        post "/v1/sessions/#{codex_session}/invocations",
+          params: {prompt: "Check repo", model: "openai/gpt-5.4", thinking_level: "xhigh"},
+          headers: AUTH,
+          as: :json
+        assert_response :created
+
+        wait_until(timeout: 15.0) do
+          get "/v1/sessions/#{codex_session}/state", headers: AUTH
+          response.parsed_body.dig("current", "state") == "finished"
+        end
+        InvocationBridge.wait_all(timeout: 5.0)
+
+        codex_first = JSON.parse(pane_requests.pop(true)[:body])
+        pane_requests.pop(true) until pane_requests.empty?
+        expected_codex_input = "#{JSON.generate(type: "prompt", message: "Check repo", thinking_level: "xhigh")}\n"
+        assert_equal expected_codex_input, Base64.urlsafe_decode64(codex_first["input"])
+
+        get "/v1/sessions/#{codex_session}/events", headers: AUTH
+        assert_response :ok
+        codex_thinking = response.parsed_body["events"].select { |e| e["type"] == "thinking_delta" }
+        assert_equal ["Inspecting files"], codex_thinking.map { |e| e.dig("payload", "text") }
+      end
+    end
+  end
+
   private
 
   def create_running_session(session_id:, harness_id:, operation_id:, harness:, interface:, model_id:, status: "running")

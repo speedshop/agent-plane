@@ -821,3 +821,66 @@ test('loadHarnessRegistry: validates uniform outside-sandbox adapter manifests f
   assert.equal(isSupportedHarness('unsupported-harness'), false);
   assert.equal(getHarnessAdapter('unsupported-harness'), null);
 });
+
+test('CLI: normalizes thinking/reasoning deltas and deduplicates final thinking blocks across pi, claude, codex, and agy', () => {
+  // Pi: streamed thinking_delta suppresses duplicate thinking block in message_end
+  const piEvents = runAdapterCli('pi', [
+    { type: 'turn_start' },
+    { type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', delta: 'Step 1. ' } },
+    { type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', delta: 'Step 2.' } },
+    { type: 'message_end', message: { role: 'assistant', content: [{ type: 'thinking', thinking: 'Step 1. Step 2.' }] } },
+    { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'Answer' } },
+    { type: 'agent_end' },
+  ]);
+  assert.deepEqual(
+    piEvents.filter(e => e.type === 'thinking_delta').map(e => e.text),
+    ['Step 1. ', 'Step 2.'],
+  );
+
+  // Pi fallback: unstreamed thinking block in message_end still emits thinking_delta
+  const piFallback = runAdapterCli('pi', [
+    { type: 'message_start' },
+    { type: 'message_end', message: { role: 'assistant', content: [{ type: 'thinking', thinking: 'Fallback thought' }] } },
+    { type: 'agent_end' },
+  ]);
+  assert.deepEqual(
+    piFallback.filter(e => e.type === 'thinking_delta').map(e => e.text),
+    ['Fallback thought'],
+  );
+
+  // Claude: streamed thinking_delta suppresses duplicate assistant thinking block; unstreamed assistant block falls back
+  const claudeEvents = runAdapterCli('claude', [
+    { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'Analyzing ' } } },
+    { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'code.' } } },
+    { type: 'assistant', message: { content: [{ type: 'thinking', thinking: 'Analyzing code.' }, { type: 'text', text: 'Done.' }] } },
+    { type: 'assistant', message: { content: [{ type: 'thinking', thinking: 'Second turn thought.' }] } },
+    { type: 'result', is_error: false },
+  ]);
+  assert.deepEqual(
+    claudeEvents.filter(e => e.type === 'thinking_delta').map(e => e.text),
+    ['Analyzing ', 'code.', 'Second turn thought.'],
+  );
+
+  // Codex: streamed reasoning delta suppresses duplicate item.completed reasoning; unstreamed summary falls back
+  const codexEvents = runAdapterCli('codex', [
+    { type: 'response.reasoning_summary_text.delta', item_id: 'r1', delta: 'Checking repo.' },
+    { type: 'item.completed', item: { id: 'r1', type: 'reasoning', text: 'Checking repo.' } },
+    { type: 'item.completed', item: { id: 'r2', type: 'reasoning', summary: [{ text: 'Line 1' }, { text: 'Line 2' }] } },
+    { type: 'turn.completed' },
+  ]);
+  assert.deepEqual(
+    codexEvents.filter(e => e.type === 'thinking_delta').map(e => e.text),
+    ['Checking repo.', 'Line 1\nLine 2'],
+  );
+
+  // Agy: thinking_delta and agent_thought_chunk normalize to thinking_delta
+  const agyEvents = runAdapterCli('agy', [
+    { type: 'thinking_delta', text: 'Plan A. ' },
+    { type: 'agent_thought_chunk', content: { type: 'text', text: 'Plan B.' } },
+    { type: 'invocation_complete' },
+  ]);
+  assert.deepEqual(
+    agyEvents.filter(e => e.type === 'thinking_delta').map(e => e.text),
+    ['Plan A. ', 'Plan B.'],
+  );
+});

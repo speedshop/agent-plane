@@ -3,6 +3,7 @@ require "json"
 class SessionEvent < ActiveRecord::Base
   EVENT_TYPES = %w[
     text_delta
+    thinking_delta
     tool_call
     tool_result
     thread_title

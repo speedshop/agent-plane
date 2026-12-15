@@ -198,7 +198,7 @@ def main():
     if allowed_tools:
         args.extend(["--allowedTools", ",".join(allowed_tools)])
     if sys.argv[1] == "stream-json":
-        args.extend(["--print", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json"])
+        args.extend(["--print", "--verbose", "--include-partial-messages", "--input-format", "stream-json", "--output-format", "stream-json"])
     env = {
         "ANTHROPIC_API_KEY": LOCAL_API_PLACEHOLDER,
         "ANTHROPIC_BASE_URL": model_url,

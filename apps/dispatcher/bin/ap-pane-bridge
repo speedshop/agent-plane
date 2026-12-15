@@ -61,23 +61,41 @@ async function readStdin() {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-function formatPrompt(harness, iface, prompt) {
+const PI_THINKING_LEVELS = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh']);
+
+function normalizePiThinkingLevel(level) {
+  if (typeof level !== 'string') return '';
+  const trimmed = level.trim().toLowerCase();
+  if (!trimmed) return '';
+  if (trimmed === 'max') return 'xhigh';
+  return PI_THINKING_LEVELS.has(trimmed) ? trimmed : '';
+}
+
+function formatPrompt(harness, iface, prompt, thinkingLevel = '') {
   switch (harness) {
-    case 'pi':
+    case 'pi': {
+      const piLevel = normalizePiThinkingLevel(thinkingLevel);
+      const prefix = piLevel ? `${JSON.stringify({ type: 'set_thinking_level', level: piLevel })}\n` : '';
       return {
-        input: `${JSON.stringify({ type: 'prompt', message: prompt })}\n`,
+        input: `${prefix}${JSON.stringify({ type: 'prompt', message: prompt })}\n`,
         eof: false,
       };
+    }
     case 'claude':
       return {
         input: `${JSON.stringify({ type: 'user', message: { role: 'user', content: prompt } })}\n`,
         eof: false,
       };
-    case 'codex':
+    case 'codex': {
+      const trimmedLevel = typeof thinkingLevel === 'string' ? thinkingLevel.trim() : '';
+      const msg = trimmedLevel
+        ? { type: 'prompt', message: prompt, thinking_level: trimmedLevel }
+        : { type: 'prompt', message: prompt };
       return {
-        input: `${JSON.stringify({ type: 'prompt', message: prompt })}\n`,
+        input: `${JSON.stringify(msg)}\n`,
         eof: false,
       };
+    }
     case 'agy':
       if (iface === 'rpc') {
         return {
@@ -310,6 +328,7 @@ async function main() {
   }
   const payload = JSON.parse(rawStdin);
   const prompt = typeof payload.prompt === 'string' ? payload.prompt : '';
+  const thinkingLevel = (typeof payload.thinking_level === 'string' ? payload.thinking_level : process.env.AP_THINKING_LEVEL || '').trim();
   const harness = (process.env.AP_HARNESS || payload.harness || '').trim();
   const iface = (process.env.AP_INTERFACE || '').trim();
   const harnessId = (process.env.AP_HARNESS_ID || '').trim();
@@ -328,7 +347,7 @@ async function main() {
     throw new Error('AP_PANE_SOCKET or AP_PANE_URL is required');
   }
 
-  const { input, eof: sendEof } = formatPrompt(harness, iface, prompt);
+  const { input, eof: sendEof } = formatPrompt(harness, iface, prompt, thinkingLevel);
   const inputBytes = Buffer.from(input, 'utf8');
   const chunks = [];
   for (let i = 0; i < inputBytes.length; i += MAX_INPUT_CHUNK_BYTES) {

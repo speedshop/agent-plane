@@ -9,7 +9,7 @@ class InvocationBridge
   MAX_STDERR_BYTES = 4096
   PANE_READY_TIMEOUT_SECONDS = 90.0
   PANE_READY_POLL_INTERVAL_SECONDS = 0.5
-  STREAMED_EVENT_TYPES = %w[text_delta tool_call tool_result thread_title error].freeze
+  STREAMED_EVENT_TYPES = %w[text_delta thinking_delta tool_call tool_result thread_title error].freeze
 
   @mutex = Mutex.new
   @active = {}

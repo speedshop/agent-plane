@@ -348,8 +348,11 @@ export function createAdapter(harness) {
 
   const pendingCalls = new Map();
   const streamedItemIds = new Set();
+  const streamedReasoningIds = new Set();
   const emittedPiErrors = new Set();
+  let sawPiThinkingDelta = false;
   let sawClaudeStreamDelta = false;
+  let sawClaudeThinkingDelta = false;
   let syntheticCallCounter = 0;
 
   function extractPiMessageErrors(messages) {
@@ -445,11 +448,23 @@ export function createAdapter(harness) {
         break;
 
       case 'turn_start':
-        events.push({ type: 'state_change', state: 'running' });
+      case 'message_start':
+        sawPiThinkingDelta = false;
+        if (ev.type === 'turn_start') {
+          events.push({ type: 'state_change', state: 'running' });
+        }
         break;
 
       case 'message_end': {
         const msg = ev.message && typeof ev.message === 'object' ? ev.message : ev;
+        if (!sawPiThinkingDelta && Array.isArray(msg.content)) {
+          for (const block of msg.content) {
+            if (block?.type === 'thinking' && typeof block.thinking === 'string' && block.thinking.length > 0) {
+              events.push({ type: 'thinking_delta', text: block.thinking });
+            }
+          }
+        }
+        sawPiThinkingDelta = false;
         events.push(...extractPiMessageErrors([msg]));
         break;
       }
@@ -458,6 +473,15 @@ export function createAdapter(harness) {
         const sub = ev.assistantMessageEvent ?? ev.delta ?? ev;
         if (sub?.type === 'text_delta' && typeof (sub.delta ?? sub.text) === 'string') {
           events.push({ type: 'text_delta', text: sub.delta ?? sub.text });
+        } else if (
+          (sub?.type === 'thinking_delta' || sub?.type === 'thought_delta')
+          && typeof (sub.delta ?? sub.thinking ?? sub.text) === 'string'
+        ) {
+          const text = sub.delta ?? sub.thinking ?? sub.text;
+          if (text.length > 0) {
+            sawPiThinkingDelta = true;
+            events.push({ type: 'thinking_delta', text });
+          }
         }
         break;
       }
@@ -468,6 +492,16 @@ export function createAdapter(harness) {
           events.push({ type: 'text_delta', text: ev.text ?? ev.delta });
         }
         break;
+
+      case 'thinking_delta':
+      case 'thought_delta': {
+        const text = ev.text ?? ev.thinking ?? ev.delta;
+        if (typeof text === 'string' && text.length > 0) {
+          sawPiThinkingDelta = true;
+          events.push({ type: 'thinking_delta', text });
+        }
+        break;
+      }
 
       case 'tool_execution_start':
         events.push(recordToolCall({
@@ -556,8 +590,18 @@ export function createAdapter(harness) {
         if (inner?.type === 'content_block_delta' && inner.delta?.type === 'text_delta' && typeof inner.delta.text === 'string') {
           sawClaudeStreamDelta = true;
           events.push({ type: 'text_delta', text: inner.delta.text });
+        } else if (
+          inner?.type === 'content_block_delta'
+          && inner.delta?.type === 'thinking_delta'
+          && typeof inner.delta.thinking === 'string'
+        ) {
+          if (inner.delta.thinking.length > 0) {
+            sawClaudeThinkingDelta = true;
+            events.push({ type: 'thinking_delta', text: inner.delta.thinking });
+          }
         } else if (inner?.type === 'message_stop') {
           sawClaudeStreamDelta = false;
+          sawClaudeThinkingDelta = false;
         }
         break;
       }
@@ -565,7 +609,11 @@ export function createAdapter(harness) {
       case 'assistant': {
         const blocks = Array.isArray(ev.message?.content) ? ev.message.content : [];
         for (const block of blocks) {
-          if (block?.type === 'text' && typeof block.text === 'string') {
+          if (block?.type === 'thinking' && typeof block.thinking === 'string' && block.thinking.length > 0) {
+            if (!sawClaudeThinkingDelta) {
+              events.push({ type: 'thinking_delta', text: block.thinking });
+            }
+          } else if (block?.type === 'text' && typeof block.text === 'string') {
             if (!sawClaudeStreamDelta) {
               events.push({ type: 'text_delta', text: block.text });
             }
@@ -578,6 +626,7 @@ export function createAdapter(harness) {
           }
         }
         sawClaudeStreamDelta = false;
+        sawClaudeThinkingDelta = false;
         break;
       }
 
@@ -663,6 +712,21 @@ export function createAdapter(harness) {
         break;
       }
 
+      case 'reasoning_delta':
+      case 'agent_reasoning_delta':
+      case 'item.reasoning.delta':
+      case 'response.reasoning_text.delta':
+      case 'response.reasoning_summary_text.delta': {
+        const text = ev.delta ?? ev.text ?? ev.thinking;
+        if (typeof text === 'string' && text.length > 0) {
+          if (typeof ev.item_id === 'string') {
+            streamedReasoningIds.add(ev.item_id);
+          }
+          events.push({ type: 'thinking_delta', text });
+        }
+        break;
+      }
+
       case 'item.started': {
         const item = ev.item ?? {};
         if (item.type === 'command_execution') {
@@ -706,6 +770,24 @@ export function createAdapter(harness) {
             events.push({ type: 'text_delta', text: item.text });
           }
           streamedItemIds.delete(item.id);
+        } else if (item.type === 'reasoning') {
+          if (!streamedReasoningIds.has(item.id)) {
+            let text = '';
+            if (typeof item.text === 'string' && item.text.length > 0) {
+              text = item.text;
+            } else if (typeof item.summary === 'string' && item.summary.length > 0) {
+              text = item.summary;
+            } else if (Array.isArray(item.summary)) {
+              text = item.summary
+                .map(part => (typeof part === 'string' ? part : typeof part?.text === 'string' ? part.text : ''))
+                .filter(Boolean)
+                .join('\n');
+            }
+            if (text.length > 0) {
+              events.push({ type: 'thinking_delta', text });
+            }
+          }
+          streamedReasoningIds.delete(item.id);
         } else if (item.type === 'command_execution') {
           events.push(buildToolResult({
             callId: item.id,
@@ -814,6 +896,17 @@ export function createAdapter(harness) {
         break;
       }
 
+      case 'thinking_delta':
+      case 'thought_delta':
+      case 'reasoning_delta':
+      case 'agent_thought_chunk': {
+        const text = ev.text ?? ev.delta ?? ev.thinking ?? ev.content?.text;
+        if (typeof text === 'string' && text.length > 0) {
+          events.push({ type: 'thinking_delta', text });
+        }
+        break;
+      }
+
       case 'tool_call':
       case 'tool_use':
       case 'function_call':
@@ -907,7 +1000,10 @@ export function createAdapter(harness) {
   function reset() {
     pendingCalls.clear();
     streamedItemIds.clear();
+    streamedReasoningIds.clear();
+    sawPiThinkingDelta = false;
     sawClaudeStreamDelta = false;
+    sawClaudeThinkingDelta = false;
     syntheticCallCounter = 0;
   }
 

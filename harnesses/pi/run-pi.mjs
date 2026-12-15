@@ -102,7 +102,7 @@ try {
     '--no-skills', '--no-prompt-templates', '--no-context-files', '--no-themes',
     '--system-prompt', promptPath,
     '--session-dir', `/data/${config.sessionId}`, '--session-id', config.sessionId,
-    '--provider', 'agent-plane', '--model', config.modelId, '--thinking', 'off',
+    '--provider', 'agent-plane', '--model', config.modelId, '--thinking', 'medium',
     ...(mode === 'rpc' ? ['--mode', 'rpc'] : []),
   ], { extensionFactories: [hostedExtension(config, token, CustomEditor, { mcpClient, mcpTools })] });
 } catch (error) {
