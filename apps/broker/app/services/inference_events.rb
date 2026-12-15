@@ -81,7 +81,7 @@ class InferenceEvents
       @started = true if name == "message_start"
       @done = true if name == "message_stop"
     end
-    record_usage(data["usage"] || (data["message"]["usage"] if data["message"].is_a?(Hash)))
+    record_usage(data["usage"] || data["usageMetadata"] || (data["message"]["usage"] if data["message"].is_a?(Hash)))
     prefix = name ? "event: #{name}\n" : ""
     yield "#{prefix}data: #{JSON.generate(data)}\n\n"
   end
@@ -214,10 +214,15 @@ class InferenceEvents
 
   def record_usage(usage)
     return unless usage.is_a?(Hash)
-    input = usage["prompt_tokens"] || usage["input_tokens"]
-    output = usage["completion_tokens"] || usage["output_tokens"]
+    input = usage["prompt_tokens"] || usage["input_tokens"] || usage["promptTokenCount"]
+    output = usage["completion_tokens"] || usage["output_tokens"] || usage["candidatesTokenCount"]
+    cache_read = usage["cache_read_input_tokens"] ||
+      usage["cachedContentTokenCount"] ||
+      (usage["prompt_tokens_details"]["cached_tokens"] if usage["prompt_tokens_details"].is_a?(Hash)) ||
+      (usage["input_tokens_details"]["cached_tokens"] if usage["input_tokens_details"].is_a?(Hash))
     @usage[:input_tokens] = input if valid?(input)
     @usage[:output_tokens] = output if valid?(output)
+    @usage[:cache_read_tokens] = cache_read if valid?(cache_read)
   end
 
   def valid?(value)

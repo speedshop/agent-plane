@@ -17,7 +17,12 @@ class SandboxOperation < ActiveRecord::Base
     raise BrokerClient::Unconfirmed if candidates.size > 1
 
     lineage = bindings.merge("resume_from" => result.fetch("resume_from"))
-    operation = candidates.first || create!(lineage.merge(identity, launch_digest: "workspace_demand"))
+    registry = {
+      "repositories_json" => bindings["repository"] ? JSON.generate([bindings["repository"]]) : nil,
+      "started_by_type" => "session",
+      "started_by_id" => bindings.fetch("session_id")
+    }
+    operation = candidates.first || create!(lineage.merge(registry, identity, launch_digest: "workspace_demand"))
     unless operation.slice(*lineage.keys) == lineage && !operation.snapshot_build?
       raise BrokerClient::Unconfirmed
     end
@@ -47,8 +52,29 @@ class SandboxOperation < ActiveRecord::Base
     !session_id.nil?
   end
 
+  def repositories
+    if repositories_json.present?
+      parsed = JSON.parse(repositories_json)
+      return parsed if parsed.is_a?(Array)
+    end
+    repository.present? ? [repository] : []
+  rescue JSON::ParserError
+    repository.present? ? [repository] : []
+  end
+
   def sandbox_metadata
-    result = {"sandbox_id" => sandbox_id, "status" => status}
+    result = {
+      "sandbox_id" => sandbox_id,
+      "status" => status,
+      "project" => project,
+      "compartment" => compartment,
+      "repositories" => repositories,
+      "sandbox_runtime" => sandbox_runtime.presence || "firecracker",
+      "compute_surface" => compute_surface.presence || "nomad",
+      "started_by_type" => started_by_type.presence || (workspace? ? "session" : "operator"),
+      "started_by_id" => started_by_id.presence || (workspace? ? session_id : owner),
+      "started_by_client" => started_by_client
+    }
     workspace? ? result.merge("session_id" => session_id, "resume_from" => resume_from) : result
   end
 

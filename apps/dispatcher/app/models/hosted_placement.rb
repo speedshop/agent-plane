@@ -19,7 +19,7 @@ class HostedPlacement < ActiveRecord::Base
 
   scope :confirmed, -> { where.not(harness_id: nil) }
 
-  def self.reserve!(launch, bindings)
+  def self.reserve!(launch, bindings, registry: {})
     attributes = launch.placement
     session = where(broker_id: bindings.fetch("broker_id"), session_id: attributes.fetch("session_id"))
 
@@ -46,7 +46,8 @@ class HostedPlacement < ActiveRecord::Base
       if attributes["sandbox_id"] && !SandboxOperation.confirmed.exists?(bindings.merge(attributes.slice("sandbox_id", "session_id")))
         raise OperatorJws::Invalid
       end
-      existing || create!(bindings.merge(attributes, operation_id: launch.operation_id, launch_digest: launch.digest, status: "starting"))
+      inherited = previous ? previous.registry_attributes : {}
+      existing || create!(bindings.merge(inherited, registry, attributes, operation_id: launch.operation_id, launch_digest: launch.digest, status: "starting"))
     end
   end
 
@@ -67,8 +68,61 @@ class HostedPlacement < ActiveRecord::Base
     raise BrokerClient::Unconfirmed
   end
 
-  def metadata
-    result = slice(*METADATA_FIELDS)
+  def repositories
+    if repositories_json.present?
+      parsed = JSON.parse(repositories_json)
+      return parsed if parsed.is_a?(Array)
+    end
+    repository.present? ? [repository] : []
+  rescue JSON::ParserError
+    repository.present? ? [repository] : []
+  end
+
+  def registry_attributes
+    slice("repositories_json", "harness_host", "sandbox_runtime", "compute_surface",
+      "started_by_type", "started_by_id", "started_by_client")
+  end
+
+  def metadata(usage_record: :lookup, state_record: :lookup)
+    usage = if usage_record == :lookup
+      SessionUsage.find_by(owner: owner, broker_id: broker_id, session_id: session_id)
+    else
+      usage_record
+    end
+    latest_state = if state_record == :lookup
+      SessionState.where(owner: owner, broker_id: broker_id, session_id: session_id).order(:id).last
+    else
+      state_record
+    end
+
+    host = harness_host.presence || "hosted"
+    starter_type = started_by_type.presence || (forked_from_session_id ? "session" : "operator")
+    starter_id = started_by_id.presence || (forked_from_session_id || owner)
+    usage_hash = {
+      "input_tokens" => usage ? usage.input_tokens : 0,
+      "output_tokens" => usage ? usage.output_tokens : 0,
+      "cache_read_tokens" => usage ? usage.cache_read_tokens : 0,
+      "total_tokens" => usage ? usage.total_tokens : 0,
+      "request_count" => usage ? usage.request_count : 0,
+      "cost_usd_micros" => usage ? usage.cost_usd_micros : 0,
+      "cost_usd" => usage ? usage.cost_usd : 0.0
+    }
+
+    result = slice(*METADATA_FIELDS).merge(
+      "project" => project,
+      "compartment" => compartment,
+      "repositories" => repositories,
+      "harness_host" => host,
+      "harness_surface" => host,
+      "sandbox_runtime" => sandbox_runtime.presence || "firecracker",
+      "compute_surface" => compute_surface.presence || "nomad",
+      "started_by_type" => starter_type,
+      "started_by_id" => starter_id,
+      "started_by_client" => started_by_client,
+      "usage" => usage_hash,
+      "cost_usd" => usage_hash["cost_usd"]
+    )
+    result["state"] = latest_state.state if latest_state
     result["workspace_seconds"] = workspace_seconds unless workspace_seconds.nil?
     result["forked_from_session_id"] = forked_from_session_id unless forked_from_session_id.nil?
     result["handed_off_from_harness"] = handed_off_from_harness unless handed_off_from_harness.nil?
@@ -97,6 +151,7 @@ class HostedPlacement < ActiveRecord::Base
 
       self.class.create!(
         bindings.merge(
+          registry_attributes,
           "session_id" => session_id,
           "harness" => harness,
           "interface" => interface,
@@ -125,6 +180,7 @@ class HostedPlacement < ActiveRecord::Base
 
       self.class.create!(
         slice(*SCOPE_FIELDS).merge(
+          registry_attributes,
           "session_id" => session_id,
           "harness" => target_harness,
           "handed_off_from_harness" => previous_harness,
@@ -147,9 +203,12 @@ class HostedPlacement < ActiveRecord::Base
     transaction do
       self.class.create!(
         slice(*SCOPE_FIELDS).merge(
+          registry_attributes,
           "session_id" => SecureRandom.hex(16),
           "harness" => harness || self.harness,
           "forked_from_session_id" => session_id,
+          "started_by_type" => "session",
+          "started_by_id" => session_id,
           "interface" => interface,
           "model_id" => model_id || self.model_id,
           "sandbox_id" => nil,

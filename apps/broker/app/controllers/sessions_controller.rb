@@ -2,6 +2,27 @@ class SessionsController < ActionController::API
   before_action :set_no_store
   before_action :authenticate_dispatcher
 
+  def usage
+    return refuse("invalid_request", 400) unless request.query_string.empty?
+
+    session_id = request.path_parameters.fetch(:session_id)
+    lease = HarnessLease.where(session_id: session_id).order(:id).last
+    usage_record = SessionUsage.find_by(session_id: session_id)
+    return refuse("unknown_session", 404) unless lease || usage_record
+
+    record = usage_record || SessionUsage.for_session(session_id)
+    effective_token_budget = [lease&.token_budget, @settings.token_budget].compact.min
+    effective_spend_budget = [lease&.spend_budget_usd_micros, @settings.spend_budget_usd_micros].compact.min
+    limits = {
+      "request_limit" => lease&.request_limit || @settings.request_limit,
+      "token_budget" => effective_token_budget,
+      "spend_budget_usd_micros" => effective_spend_budget,
+      "spend_budget_usd" => effective_spend_budget ? (effective_spend_budget / 1_000_000.0).round(6) : nil
+    }.compact
+
+    render json: record.as_api_json(limits: limits)
+  end
+
   def revoke
     return refuse("invalid_request", 400) unless request.query_string.empty?
 

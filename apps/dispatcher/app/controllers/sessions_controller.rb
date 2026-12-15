@@ -23,7 +23,17 @@ class SessionsController < OperatorController
 
   def create
     launch = HostedLaunch.new(@launch_token, configuration)
-    placement = HostedPlacement.reserve!(launch, bindings.merge(launch.scope_bindings))
+    scope_bindings = launch.scope_bindings
+    registry = {
+      "repositories_json" => resolved_repositories_json(project: scope_bindings["project"], repository: scope_bindings["repository"]),
+      "harness_host" => configuration.harness_host,
+      "sandbox_runtime" => configuration.sandbox_runtime,
+      "compute_surface" => configuration.compute_surface,
+      "started_by_type" => "operator",
+      "started_by_id" => @owner,
+      "started_by_client" => request_client_name
+    }
+    placement = HostedPlacement.reserve!(launch, bindings.merge(scope_bindings), registry: registry)
     render json: placement.record_result!(broker.launch_harness(@launch_token))
   end
 
@@ -76,7 +86,16 @@ class SessionsController < OperatorController
       page.pop
       next_after = page.last.first
     end
-    render json: {sessions: scope.find(page.map(&:last)).map(&:metadata), next_after: next_after}
+    records = scope.find(page.map(&:last))
+    session_ids = records.map(&:session_id)
+    usages = SessionUsage.where(owner: @owner, broker_id: configuration.broker_id, session_id: session_ids)
+      .index_by(&:session_id)
+    states = SessionState.where(owner: @owner, broker_id: configuration.broker_id, session_id: session_ids)
+      .order(:id).each_with_object({}) { |st, acc| acc[st.session_id] = st }
+    render json: {
+      sessions: records.map { |rec| rec.metadata(usage_record: usages[rec.session_id], state_record: states[rec.session_id]) },
+      next_after: next_after
+    }
   end
 
   def handoff

@@ -1,8 +1,8 @@
 class SessionUsage < ActiveRecord::Base
-  COUNTERS = %w[input_tokens output_tokens cache_read_tokens cost_usd_micros].freeze
+  COUNTERS = %w[input_tokens output_tokens cache_read_tokens cost_usd_micros request_count].freeze
 
   validates :owner, :broker_id, :session_id, presence: true
-  validates :input_tokens, :output_tokens, :cache_read_tokens, :cost_usd_micros,
+  validates :input_tokens, :output_tokens, :cache_read_tokens, :cost_usd_micros, :request_count,
     numericality: {only_integer: true, greater_than_or_equal_to: 0}
 
   def self.record_delta!(owner:, broker_id:, session_id:, deltas:)
@@ -27,7 +27,10 @@ class SessionUsage < ActiveRecord::Base
       "input_tokens" => 0,
       "output_tokens" => 0,
       "cache_read_tokens" => 0,
-      "cost_usd_micros" => 0
+      "total_tokens" => 0,
+      "request_count" => 0,
+      "cost_usd_micros" => 0,
+      "cost_usd" => 0.0
     }
   end
 
@@ -38,13 +41,24 @@ class SessionUsage < ActiveRecord::Base
   end
   private_class_method :create_empty!
 
+  def total_tokens
+    input_tokens + output_tokens
+  end
+
+  def cost_usd
+    (cost_usd_micros / 1_000_000.0).round(6)
+  end
+
   def as_api_json
     {
       "session_id" => session_id,
       "input_tokens" => input_tokens,
       "output_tokens" => output_tokens,
       "cache_read_tokens" => cache_read_tokens,
-      "cost_usd_micros" => cost_usd_micros
+      "total_tokens" => total_tokens,
+      "request_count" => request_count,
+      "cost_usd_micros" => cost_usd_micros,
+      "cost_usd" => cost_usd
     }
   end
 end

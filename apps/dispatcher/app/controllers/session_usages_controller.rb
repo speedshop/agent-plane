@@ -3,15 +3,19 @@ require "json"
 class SessionUsagesController < OperatorController
   MAX_BODY_BYTES = 4 * 1024
 
+  skip_before_action :authenticate_operator, only: :create
+  before_action :authenticate_operator_or_broker, only: :create
+
   def create
-    return render_error("unknown_session", 404) unless session_exists?
+    owner = resolve_session_owner
+    return render_error("unknown_session", 404) unless owner
     return render_error("invalid_request", 400) unless request.media_type == "application/json" && request.query_string.empty?
 
     deltas = parse_body
     return render_error("invalid_request", 400) unless deltas
 
     record = SessionUsage.record_delta!(
-      owner: @owner,
+      owner: owner,
       broker_id: configuration.broker_id,
       session_id: session_id,
       deltas: deltas
@@ -29,6 +33,34 @@ class SessionUsagesController < OperatorController
   end
 
   private
+
+  def authenticate_operator_or_broker
+    response.headers["Cache-Control"] = "no-store"
+    @owner = configuration.authenticate(request.authorization)
+    return if @owner
+
+    if configuration.authenticate_broker(request.authorization)
+      @broker_authenticated = true
+      return
+    end
+
+    response.headers["WWW-Authenticate"] = "Bearer"
+    render_error("unauthorized", 401)
+  end
+
+  def resolve_session_owner
+    if @owner
+      return @owner if session_exists?
+      return nil
+    end
+
+    if @broker_authenticated
+      placement = HostedPlacement.confirmed.where(broker_id: configuration.broker_id, session_id: session_id).order(:id).last
+      return placement&.owner
+    end
+
+    nil
+  end
 
   def session_id
     request.path_parameters.fetch(:session_id)

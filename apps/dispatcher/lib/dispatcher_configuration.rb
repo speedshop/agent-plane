@@ -9,7 +9,7 @@ class DispatcherConfiguration
   REPOSITORY = /\A[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*\/[A-Za-z0-9_.-]{1,100}\z/
 
   attr_reader :pane_socket, :pane_url, :broker_token, :broker_uri, :broker_socket, :operator_public_key, :catalog_path,
-    :harness_bridge_cmd, :adapter_bin
+    :harness_bridge_cmd, :adapter_bin, :harness_host, :sandbox_runtime, :compute_surface
 
   def initialize(env)
     @operator_token = token(env, "DISPATCHER_OPERATOR_TOKEN")
@@ -53,6 +53,9 @@ class DispatcherConfiguration
     }
     @harness_bridge_cmd = optional(env, "DISPATCHER_HARNESS_BRIDGE_CMD")
     @adapter_bin = optional(env, "DISPATCHER_ADAPTER_BIN") || default_adapter_bin
+    @harness_host = optional(env, "DISPATCHER_HARNESS_HOST") || optional(env, "DISPATCHER_HARNESS_SURFACE") || "hosted".freeze
+    @sandbox_runtime = optional(env, "DISPATCHER_SANDBOX_RUNTIME") || "firecracker".freeze
+    @compute_surface = optional(env, "DISPATCHER_COMPUTE_SURFACE") || "nomad".freeze
     freeze
   end
 
@@ -89,6 +92,11 @@ class DispatcherConfiguration
   def authenticate(authorization)
     candidate = /\ABearer (\S+)\z/i.match(authorization.to_s)&.[](1)
     OPERATOR_OWNER if candidate && ActiveSupport::SecurityUtils.secure_compare(@operator_token, candidate)
+  end
+
+  def authenticate_broker(authorization)
+    candidate = /\ABearer (\S+)\z/i.match(authorization.to_s)&.[](1)
+    !!(candidate && ActiveSupport::SecurityUtils.secure_compare(@broker_token, candidate))
   end
 
   private

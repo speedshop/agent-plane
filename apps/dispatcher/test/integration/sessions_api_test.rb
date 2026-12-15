@@ -496,7 +496,29 @@ class SessionsApiTest < ActionDispatch::IntegrationTest
   end
 
   def metadata(status, id: HARNESS_ID)
-    receipt(status, id: id).merge(hosted_claims.slice("session_id", "harness", "interface", "model_id", "sandbox_id", "resume_from"))
+    receipt(status, id: id).merge(
+      hosted_claims.slice("session_id", "harness", "interface", "model_id", "sandbox_id", "resume_from"),
+      "project" => "test-project",
+      "compartment" => "test-compartment",
+      "repositories" => ["owner/repo"],
+      "harness_host" => "hosted",
+      "harness_surface" => "hosted",
+      "sandbox_runtime" => "firecracker",
+      "compute_surface" => "nomad",
+      "started_by_type" => "operator",
+      "started_by_id" => "operator",
+      "started_by_client" => nil,
+      "usage" => {
+        "input_tokens" => 0,
+        "output_tokens" => 0,
+        "cache_read_tokens" => 0,
+        "total_tokens" => 0,
+        "request_count" => 0,
+        "cost_usd_micros" => 0,
+        "cost_usd" => 0.0
+      },
+      "cost_usd" => 0.0
+    )
   end
 
   def assert_forwarded(method, path, token = nil)

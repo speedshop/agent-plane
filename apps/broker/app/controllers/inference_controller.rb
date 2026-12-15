@@ -8,8 +8,12 @@ class InferenceController < ActionController::API
     refuse("inference_not_authorized", 403)
   end
 
-  rescue_from InferenceCall::Exhausted do
-    refuse("session_budget_exhausted", 429)
+  rescue_from InferenceCall::Exhausted do |error|
+    Rails.logger.warn("inference refused harness_id=#{@harness || "unknown"} error=session_budget_exhausted reason=#{error.reason}")
+    payload = {error: "session_budget_exhausted", reason: error.reason}
+    payload[:usage] = error.usage if error.usage
+    payload[:limits] = error.limits if error.limits
+    render json: payload, status: 429
   end
 
   rescue_from ModelRouteResolver::InvalidRequest do

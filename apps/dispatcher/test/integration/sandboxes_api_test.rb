@@ -32,7 +32,7 @@ class SandboxesApiTest < ActionDispatch::IntegrationTest
       reply 200, sandbox("running")
       get "#{PATH}/#{SANDBOX_ID}", headers: AUTH
       assert_response :ok
-      assert_equal sandbox("running"), response.parsed_body
+      assert_equal sandbox_snapshot("running"), response.parsed_body
       method, path, headers = @broker_requests.pop(true)
       assert_equal ["GET", "#{PATH}/#{SANDBOX_ID}"], [method, path]
       assert_equal "Bearer #{BROKER_TOKEN}", headers.fetch("authorization")
@@ -150,9 +150,9 @@ class SandboxesApiTest < ActionDispatch::IntegrationTest
         reply 200, output
         get "#{PATH}/#{SANDBOX_ID}", headers: AUTH
         assert_response :ok
-        assert_equal output, response.parsed_body
+        assert_equal sandbox_snapshot("exited").merge("exit_code" => 0, "stdout" => "setup output", "stderr" => ""), response.parsed_body
         get PATH, headers: AUTH
-        assert_equal({"sandboxes" => [output]}, response.parsed_body)
+        assert_equal({"sandboxes" => [sandbox_snapshot("exited").merge("exit_code" => 0, "stdout" => "setup output", "stderr" => "")]}, response.parsed_body)
         assert_equal 1, SandboxOperation.count
       end
     end
@@ -222,7 +222,8 @@ class SandboxesApiTest < ActionDispatch::IntegrationTest
 
         get WORKSPACES_PATH, headers: AUTH
         assert_response :ok
-        assert_includes response.parsed_body.fetch("workspaces"), receipt.merge("session_id" => SESSION_ID, "resume_from" => SANDBOX_ID)
+        assert_includes response.parsed_body.fetch("workspaces"),
+          receipt.merge(registry_fields(session_id: SESSION_ID), "session_id" => SESSION_ID, "resume_from" => SANDBOX_ID)
       end
     end
   end
@@ -239,7 +240,7 @@ class SandboxesApiTest < ActionDispatch::IntegrationTest
       reply 200, sandbox("exited").merge(output, "ignored" => "internal")
       get "#{PATH}/#{SANDBOX_ID}", headers: AUTH
       assert_response :ok
-      assert_equal sandbox("exited").merge(output), response.parsed_body
+      assert_equal sandbox_snapshot("exited").merge(output), response.parsed_body
 
       reply 200, sandbox("running")
       submit(token)
@@ -248,15 +249,15 @@ class SandboxesApiTest < ActionDispatch::IntegrationTest
       ActiveRecord::Base.connection_pool.disconnect!
       reset!
       get PATH, headers: AUTH
-      assert_equal({"sandboxes" => [sandbox("exited").merge(output)]}, response.parsed_body)
+      assert_equal({"sandboxes" => [sandbox_snapshot("exited").merge(output)]}, response.parsed_body)
 
       reply 200, sandbox("expired")
       get "#{PATH}/#{SANDBOX_ID}", headers: AUTH
       assert_response :ok
-      assert_equal sandbox("exited").merge(output), response.parsed_body
+      assert_equal sandbox_snapshot("exited").merge(output), response.parsed_body
       assert_equal output, SandboxOperation.sole.output
       get PATH, headers: AUTH
-      assert_equal({"sandboxes" => [sandbox("exited").merge(output)]}, response.parsed_body)
+      assert_equal({"sandboxes" => [sandbox_snapshot("exited").merge(output)]}, response.parsed_body)
     end
   end
 
@@ -266,13 +267,13 @@ class SandboxesApiTest < ActionDispatch::IntegrationTest
       submit(sign)
       reply 200, sandbox("expired")
       get "#{PATH}/#{SANDBOX_ID}", headers: AUTH
-      assert_equal sandbox("expired"), response.parsed_body
+      assert_equal sandbox_snapshot("expired"), response.parsed_body
       completion = sandbox("exited").merge("exit_code" => 7, "stdout" => "done", "stderr" => "")
       reply 200, completion
       get "#{PATH}/#{SANDBOX_ID}", headers: AUTH
-      assert_equal completion, response.parsed_body
+      assert_equal sandbox_snapshot("exited").merge("exit_code" => 7, "stdout" => "done", "stderr" => ""), response.parsed_body
       get PATH, headers: AUTH
-      assert_equal({"sandboxes" => [completion]}, response.parsed_body)
+      assert_equal({"sandboxes" => [sandbox_snapshot("exited").merge("exit_code" => 7, "stdout" => "done", "stderr" => "")]}, response.parsed_body)
     end
   end
 
@@ -321,7 +322,7 @@ class SandboxesApiTest < ActionDispatch::IntegrationTest
         reply 200, sandbox(status)
         get "#{PATH}/#{SANDBOX_ID}", headers: AUTH
         assert_response :ok
-        assert_equal sandbox(expected), response.parsed_body
+        assert_equal sandbox_snapshot(expected), response.parsed_body
       end
       assert_equal "running", SandboxOperation.sole.status
       %w[suspended archived].each do |status|
@@ -345,7 +346,7 @@ class SandboxesApiTest < ActionDispatch::IntegrationTest
       reply 200, sandbox("running").merge("session_id" => "untrusted", "resume_from" => SANDBOX_ID, "stdout" => "discard")
       get "#{PATH}/#{SANDBOX_ID}", headers: AUTH
       assert_response :ok
-      assert_equal sandbox("running").merge("session_id" => SESSION_ID, "resume_from" => nil), response.parsed_body
+      assert_equal sandbox_snapshot("running", session_id: SESSION_ID).merge("session_id" => SESSION_ID, "resume_from" => nil), response.parsed_body
       @broker_requests.pop(true)
 
       suspend = signed_lifecycle("suspend")
@@ -380,8 +381,8 @@ class SandboxesApiTest < ActionDispatch::IntegrationTest
       get PATH, headers: AUTH
       assert_response :ok
       assert_equal({"sandboxes" => [
-        sandbox("suspended").merge("session_id" => SESSION_ID, "resume_from" => nil),
-        next_sandbox.merge("session_id" => SESSION_ID, "resume_from" => SANDBOX_ID)
+        sandbox_snapshot("suspended", session_id: SESSION_ID).merge("session_id" => SESSION_ID, "resume_from" => nil),
+        next_sandbox.merge(registry_fields(session_id: SESSION_ID), "session_id" => SESSION_ID, "resume_from" => SANDBOX_ID)
       ]}, response.parsed_body)
       assert_equal Digest::SHA256.hexdigest(wake), SandboxOperation.find_by!(sandbox_id: NEXT_SANDBOX_ID).launch_digest
 
@@ -390,7 +391,7 @@ class SandboxesApiTest < ActionDispatch::IntegrationTest
       reply 200, exited.merge(output)
       get "#{PATH}/#{NEXT_SANDBOX_ID}", headers: AUTH
       assert_response :ok
-      assert_equal exited.merge(output, "session_id" => SESSION_ID, "resume_from" => SANDBOX_ID), response.parsed_body
+      assert_equal exited.merge(registry_fields(session_id: SESSION_ID), output, "session_id" => SESSION_ID, "resume_from" => SANDBOX_ID), response.parsed_body
 
       reply 200, exited.merge(output, "recover_from" => NEXT_SANDBOX_ID)
       get "#{PATH}/#{NEXT_SANDBOX_ID}", headers: AUTH
@@ -543,7 +544,7 @@ class SandboxesApiTest < ActionDispatch::IntegrationTest
       assert_forwarded("#{PATH}/#{SANDBOX_ID}/suspend", suspend)
 
       get PATH, headers: AUTH
-      assert_equal({"sandboxes" => [sandbox("archived").merge("session_id" => SESSION_ID, "resume_from" => nil)]}, response.parsed_body)
+      assert_equal({"sandboxes" => [sandbox_snapshot("archived", session_id: SESSION_ID).merge("session_id" => SESSION_ID, "resume_from" => nil)]}, response.parsed_body)
     end
   end
 
@@ -625,10 +626,11 @@ class SandboxesApiTest < ActionDispatch::IntegrationTest
       assert_nil SandboxOperation.sole.output
 
       completion = sandbox("exited").merge("exit_code" => 17, "stdout" => "out", "stderr" => "err")
+      expected_completion = sandbox_snapshot("exited").merge("exit_code" => 17, "stdout" => "out", "stderr" => "err")
       reply 200, completion
       get "#{PATH}/#{SANDBOX_ID}", headers: AUTH
       assert_response :ok
-      assert_equal completion, response.parsed_body
+      assert_equal expected_completion, response.parsed_body
       @broker_requests.pop(true)
 
       reply 200, sandbox("running")
@@ -639,7 +641,7 @@ class SandboxesApiTest < ActionDispatch::IntegrationTest
       reply 200, sandbox("running")
       get "#{PATH}/#{SANDBOX_ID}", headers: AUTH
       assert_response :ok
-      assert_equal completion, response.parsed_body
+      assert_equal expected_completion, response.parsed_body
       assert_equal 1, SandboxOperation.count
     end
   end
@@ -654,7 +656,7 @@ class SandboxesApiTest < ActionDispatch::IntegrationTest
       reply 200, sandbox("expired")
       get "#{PATH}/#{SANDBOX_ID}", headers: AUTH
       assert_response :ok
-      assert_equal sandbox("expired"), response.parsed_body
+      assert_equal sandbox_snapshot("expired"), response.parsed_body
       @broker_requests.pop(true)
 
       token = signed_lifecycle("cancel", lifecycle_claims.except("session_id"))
@@ -662,7 +664,7 @@ class SandboxesApiTest < ActionDispatch::IntegrationTest
       submit_lifecycle("cancel", token)
       assert_response :bad_gateway
       assert_equal({"error" => "broker_unconfirmed"}, response.parsed_body)
-      assert_equal sandbox("expired"), SandboxOperation.sole.snapshot
+      assert_equal sandbox_snapshot("expired"), SandboxOperation.sole.snapshot
       assert_forwarded("#{PATH}/#{SANDBOX_ID}/cancel", token)
     end
   end
@@ -683,7 +685,7 @@ class SandboxesApiTest < ActionDispatch::IntegrationTest
         submit_lifecycle("cancel", token)
         assert_response :bad_gateway
         assert_equal({"error" => "broker_unconfirmed"}, response.parsed_body)
-        assert_equal sandbox("running"), SandboxOperation.sole.snapshot
+        assert_equal sandbox_snapshot("running"), SandboxOperation.sole.snapshot
         assert_forwarded("#{PATH}/#{SANDBOX_ID}/cancel", token)
       end
     end
@@ -710,7 +712,7 @@ class SandboxesApiTest < ActionDispatch::IntegrationTest
       rows[3][:sandbox_id] = nil
       ids = SandboxOperation.insert_all!(rows, returning: [:id]).rows.flatten
       expected = rows.drop(4).map do |row|
-        row.slice(:sandbox_id, :status, :session_id, :resume_from).stringify_keys
+        row.slice(:sandbox_id, :status, :session_id, :resume_from).stringify_keys.merge(registry_fields(session_id: SESSION_ID))
       end
 
       get WORKSPACES_PATH, headers: AUTH
@@ -751,7 +753,7 @@ class SandboxesApiTest < ActionDispatch::IntegrationTest
         assert_response :ok
 
         output = {"exit_code" => 1, "stdout" => "out", "stderr" => "err"}
-        metadata = {"session_id" => jti, "resume_from" => nil}
+        metadata = registry_fields(session_id: jti).merge("session_id" => jti, "resume_from" => nil)
         ["expired", *cleanup].each do |status|
           snapshot = {"sandbox_id" => id, "status" => status}
           snapshot.merge!(output) if status == "exited"
@@ -803,6 +805,23 @@ class SandboxesApiTest < ActionDispatch::IntegrationTest
 
   def sandbox(status)
     {"sandbox_id" => SANDBOX_ID, "status" => status}
+  end
+
+  def registry_fields(session_id: nil)
+    {
+      "project" => "test-project",
+      "compartment" => "test-compartment",
+      "repositories" => ["owner/repo"],
+      "sandbox_runtime" => "firecracker",
+      "compute_surface" => "nomad",
+      "started_by_type" => session_id ? "session" : "operator",
+      "started_by_id" => session_id || "operator",
+      "started_by_client" => nil
+    }
+  end
+
+  def sandbox_snapshot(status, session_id: nil)
+    sandbox(status).merge(registry_fields(session_id: session_id))
   end
 
   def workspace_claims(resume_from: nil)

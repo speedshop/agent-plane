@@ -2,7 +2,16 @@ require "openssl"
 
 class InferenceCall < ActiveRecord::Base
   class Forbidden < StandardError; end
-  class Exhausted < StandardError; end
+  class Exhausted < StandardError
+    attr_reader :reason, :usage, :limits
+
+    def initialize(reason = "request_limit_exceeded", usage: nil, limits: nil)
+      super(reason)
+      @reason = reason
+      @usage = usage
+      @limits = limits
+    end
+  end
 
   ROUTES = {
     "pi" => "chat/completions",
@@ -15,16 +24,20 @@ class InferenceCall < ActiveRecord::Base
   def self.active!(settings, harness_id, route, model_id, now)
     lease = HarnessLease.authorized(settings).find_by(harness_id: harness_id, status: "running")
     unless lease && lease.expires_at > now && ROUTES[lease.harness] == route &&
-        lease.model_id == model_id && lease.request_limit == settings.request_limit
+        lease.model_id == model_id && lease.request_limit.present?
       raise Forbidden
     end
 
     if settings.inference.key?(route)
       raise Forbidden unless lease.inference_digest == settings.inference.fetch(route).digest
-      authorize_model_binding!(settings, lease, model_id)
+      resolved_binding = authorize_model_binding!(settings, lease, model_id)
+      expected_limit = [resolved_binding&.template&.request_limit, settings.request_limit].compact.min
+      raise Forbidden unless lease.request_limit == expected_limit
     elsif settings.catalog
       raise Forbidden unless lease.inference_digest.blank?
       resolved_binding = authorize_model_binding!(settings, lease, model_id)
+      expected_limit = [resolved_binding&.template&.request_limit, settings.request_limit].compact.min
+      raise Forbidden unless lease.request_limit == expected_limit
       resolve_dynamic_provider!(settings, lease, route, model_id, resolved_binding)
     else
       raise Forbidden
@@ -72,7 +85,7 @@ class InferenceCall < ActiveRecord::Base
       raise Forbidden unless issued.to_i.between?(now - 25, now + 2) && ActiveSupport::SecurityUtils.secure_compare(signature, expected)
       raise Forbidden if exists?(harness_id: id, nonce: nonce)
       number = where(session_id: lease.session_id).maximum(:number).to_i + 1
-      raise Exhausted if number > settings.request_limit
+      check_budgets!(settings, lease, next_request_number: number)
 
       ticket = SecureRandom.hex(32)
       now = Time.now.to_i
@@ -82,7 +95,7 @@ class InferenceCall < ActiveRecord::Base
         provider_digest: provider.digest, ticket_digest: Digest::SHA256.hexdigest(ticket),
         route: route, model_id: model, number: number, expires_at: [now + 15, issued.to_i + 30, lease.expires_at].min)
       Rails.logger.info("inference authorized session_id=#{lease.session_id} harness_id=#{id} request=#{call.id}")
-      {ticket: ticket, session_id: lease.session_id, request_number: number, request_limit: settings.request_limit}
+      {ticket: ticket, session_id: lease.session_id, request_number: number, request_limit: lease.request_limit}
     end
   rescue ActiveRecord::RecordNotUnique
     raise Forbidden
@@ -93,8 +106,10 @@ class InferenceCall < ActiveRecord::Base
     reservation do |now|
       call = find_by(ticket_digest: Digest::SHA256.hexdigest(ticket), gateway_digest: Digest::SHA256.hexdigest(settings.gateway_token),
         route: route, model_id: model, forwarded_at: nil)
-      raise Forbidden unless call && call.expires_at > now && call.number <= settings.request_limit
+      raise Forbidden unless call && call.expires_at > now
       lease = active!(settings, call.harness_id, route, model, now)
+      raise Forbidden unless call.number <= lease.request_limit
+      check_budgets!(settings, lease)
       provider = provider_for!(settings, lease, route, model)
       raise Forbidden unless call.provider_digest == provider.digest
       sent = Time.now
@@ -102,6 +117,32 @@ class InferenceCall < ActiveRecord::Base
       raise Forbidden unless where(id: call.id, forwarded_at: nil).update_all(forwarded_at: sent) == 1
       Rails.logger.info("inference forwarded session_id=#{call.session_id} request=#{call.id}")
       call
+    end
+  end
+
+  def self.check_budgets!(settings, lease, next_request_number: nil)
+    effective_request_limit = lease.request_limit || settings.request_limit
+    effective_token_budget = [lease.token_budget, settings.token_budget].compact.min
+    effective_spend_budget = [lease.spend_budget_usd_micros, settings.spend_budget_usd_micros].compact.min
+
+    usage = SessionUsage.for_session(lease.session_id)
+    limits = {
+      "request_limit" => effective_request_limit,
+      "token_budget" => effective_token_budget,
+      "spend_budget_usd_micros" => effective_spend_budget,
+      "spend_budget_usd" => effective_spend_budget ? (effective_spend_budget / 1_000_000.0).round(6) : nil
+    }.compact
+
+    if next_request_number && effective_request_limit && next_request_number > effective_request_limit
+      raise Exhausted.new("request_limit_exceeded", usage: usage.as_api_json, limits: limits)
+    end
+
+    if effective_token_budget && usage.total_tokens >= effective_token_budget
+      raise Exhausted.new("token_budget_exceeded", usage: usage.as_api_json, limits: limits)
+    end
+
+    if effective_spend_budget && usage.cost_usd_micros >= effective_spend_budget
+      raise Exhausted.new("spend_budget_exceeded", usage: usage.as_api_json, limits: limits)
     end
   end
 

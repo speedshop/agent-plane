@@ -38,6 +38,7 @@ Rails.application.routes.draw do
     post "mcp/tokens", to: "mcp#create_token"
     post "mcp/tokens/:session_id/revoke", to: "mcp#revoke_session", constraints: {session_id: /[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}/}
     post "mcp/authorize", to: "mcp#authorize"
+    get "sessions/:session_id/usage", to: "sessions#usage", constraints: {session_id: /[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}/}
     post "sessions/:session_id/revoke", to: "sessions#revoke", constraints: {session_id: /[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}/}
   end
   post "/v1/sandboxes", to: "sandboxes#create"

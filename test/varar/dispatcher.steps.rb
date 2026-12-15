@@ -14,8 +14,17 @@ module DispatcherSteps
       sentences: [
         "The session and sandbox registry: every session and sandbox, its state, harness and where it runs, project, repositories, sandbox runtime, compute surface, cost/usage, and what started it: an operator and their client, or another session."
       ],
-      status: :someday,
-      note: "Basic session/sandbox records exist in apps/dispatcher; needs project, compute surface, cost/usage, and starter metadata."
+      status: :implemented,
+      files: [
+        "apps/dispatcher/app/models/hosted_placement.rb",
+        "apps/dispatcher/app/models/sandbox_operation.rb",
+        "apps/dispatcher/app/models/session_usage.rb",
+        "apps/dispatcher/app/controllers/sessions_controller.rb",
+        "apps/dispatcher/app/controllers/sandboxes_controller.rb",
+        "apps/dispatcher/app/controllers/session_usages_controller.rb",
+        "apps/dispatcher/test/integration/session_sandbox_registry_test.rb"
+      ],
+      note: "Session and sandbox registry in apps/dispatcher records and exposes state, harness and harness_host, project, repositories, sandbox_runtime, compute_surface, cumulative usage/cost_usd (reported by Broker or operator), and starter metadata (operator/client or parent session)."
     ),
     Rule.new(
       id: "DISP-SESSION-API",

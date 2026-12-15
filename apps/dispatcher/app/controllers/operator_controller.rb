@@ -70,4 +70,24 @@ class OperatorController < ActionController::API
   def render_error(error, status)
     render json: {error: error}, status: status
   end
+
+  def request_client_name
+    raw = request.headers["X-Agent-Plane-Client"].to_s.strip
+    return nil if raw.empty?
+    return nil unless /\A[A-Za-z0-9][A-Za-z0-9._\/-]{0,63}\z/.match?(raw)
+
+    raw
+  end
+
+  def resolved_repositories_json(project:, repository:)
+    declared = configuration.catalog&.projects&.[](project)
+    repos = if declared && !declared.repositories.empty?
+      declared.repositories
+    elsif repository.present?
+      [repository]
+    else
+      []
+    end
+    JSON.generate(repos)
+  end
 end

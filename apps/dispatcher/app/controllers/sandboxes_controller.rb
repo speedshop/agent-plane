@@ -20,8 +20,18 @@ class SandboxesController < OperatorController
       end
 
       operation = operations.create_or_find_by!(operation_id: launch.operation_id) do |record|
-        record.assign_attributes(placement.merge(launch_digest: launch.digest, session_id: launch.session_id,
-          resume_from: launch.resume_from, snapshot_build: launch.snapshot_build))
+        record.assign_attributes(placement.merge(
+          launch_digest: launch.digest,
+          session_id: launch.session_id,
+          resume_from: launch.resume_from,
+          snapshot_build: launch.snapshot_build,
+          repositories_json: resolved_repositories_json(project: placement["project"], repository: placement["repository"]),
+          sandbox_runtime: configuration.sandbox_runtime,
+          compute_surface: configuration.compute_surface,
+          started_by_type: launch.session_id ? "session" : "operator",
+          started_by_id: launch.session_id || @owner,
+          started_by_client: request_client_name
+        ))
       end
     end
     return render_error("operation_conflict", 409) unless operation.launch_digest == launch.digest
@@ -72,8 +82,7 @@ class SandboxesController < OperatorController
     after = request.query_parameters.fetch("after", "0")
     return render_error("invalid_request", 400) unless after.is_a?(String) && /\A[0-9]+\z/.match?(after)
 
-    page = operations.confirmed.workspaces.where("id > ?", after.to_i).order(:id).limit(WORKSPACE_PAGE_SIZE + 1)
-      .select(:id, :sandbox_id, :status, :session_id, :resume_from).to_a
+    page = operations.confirmed.workspaces.where("id > ?", after.to_i).order(:id).limit(WORKSPACE_PAGE_SIZE + 1).to_a
     if page.size > WORKSPACE_PAGE_SIZE
       page.pop
       next_after = page.last.id

@@ -540,8 +540,19 @@ module CapabilitiesSteps
       sentences: [
         "Inference routes through the model gateway, which tracks usage and enforces per-session token and dollar spend budgets (in addition to request limits) and reports cumulative session usage and cost to the dispatcher."
       ],
-      status: :someday,
-      note: "Request-count limits exist in apps/broker; per-session token/dollar spend budgets and dispatcher reporting are todo."
+      status: :implemented,
+      files: [
+        "apps/broker/app/models/inference_call.rb",
+        "apps/broker/app/models/session_usage.rb",
+        "apps/broker/app/services/model_pricing.rb",
+        "apps/broker/app/services/inference_events.rb",
+        "apps/broker/app/services/inference_stream.rb",
+        "apps/broker/app/services/dispatcher_usage_reporter.rb",
+        "apps/broker/app/controllers/inference_controller.rb",
+        "apps/broker/app/controllers/sessions_controller.rb",
+        "apps/broker/test/integration/model_gateway_budgets_test.rb"
+      ],
+      note: "Broker tracks cumulative per-session tokens and microdollar cost via SessionUsage and ModelPricing, enforces request, token, and dollar spend budgets on exchange/consume with structured 429 responses, and reports usage to Dispatcher."
     ),
     Rule.new(
       id: "CAP-MODEL-GATEWAY-BROKERED-EGRESS",

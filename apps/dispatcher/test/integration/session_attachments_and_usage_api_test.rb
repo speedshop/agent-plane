@@ -40,7 +40,10 @@ class SessionAttachmentsAndUsageApiTest < ActionDispatch::IntegrationTest
           "input_tokens" => 0,
           "output_tokens" => 0,
           "cache_read_tokens" => 0,
-          "cost_usd_micros" => 0
+          "total_tokens" => 0,
+          "request_count" => 0,
+          "cost_usd_micros" => 0,
+          "cost_usd" => 0.0
         },
         response.parsed_body
       )
@@ -56,7 +59,10 @@ class SessionAttachmentsAndUsageApiTest < ActionDispatch::IntegrationTest
           "input_tokens" => 1200,
           "output_tokens" => 450,
           "cache_read_tokens" => 800,
-          "cost_usd_micros" => 15_250
+          "total_tokens" => 1650,
+          "request_count" => 0,
+          "cost_usd_micros" => 15_250,
+          "cost_usd" => 0.01525
         },
         response.parsed_body
       )
@@ -72,7 +78,10 @@ class SessionAttachmentsAndUsageApiTest < ActionDispatch::IntegrationTest
           "input_tokens" => 1500,
           "output_tokens" => 600,
           "cache_read_tokens" => 800,
-          "cost_usd_micros" => 20_000
+          "total_tokens" => 2100,
+          "request_count" => 0,
+          "cost_usd_micros" => 20_000,
+          "cost_usd" => 0.02
         },
         response.parsed_body
       )

@@ -139,8 +139,44 @@ class InferenceStream
     begin
       @events.close
       @worker&.value
-      @call.update!(finished_at: Time.now, outcome: @outcome, **@parser.usage)
-      Rails.logger.info("inference #{@outcome} session_id=#{@call.session_id} request=#{@call.id}")
+      usage_attrs = @parser.usage
+      input_tokens = usage_attrs[:input_tokens]
+      output_tokens = usage_attrs[:output_tokens]
+      cache_read_tokens = usage_attrs[:cache_read_tokens].to_i
+      cost_usd_micros = ModelPricing.cost_usd_micros(
+        model_id: @call.model_id,
+        input_tokens: input_tokens,
+        output_tokens: output_tokens,
+        cache_read_tokens: cache_read_tokens,
+        settings: @settings
+      )
+      @call.update!(
+        finished_at: Time.now,
+        outcome: @outcome,
+        input_tokens: input_tokens,
+        output_tokens: output_tokens,
+        cache_read_tokens: cache_read_tokens,
+        cost_usd_micros: cost_usd_micros
+      )
+      session_usage = SessionUsage.record_call!(
+        session_id: @call.session_id,
+        input_tokens: input_tokens.to_i,
+        output_tokens: output_tokens.to_i,
+        cache_read_tokens: cache_read_tokens,
+        cost_usd_micros: cost_usd_micros,
+        request_count: 1
+      )
+      DispatcherUsageReporter.report!(
+        settings: @settings,
+        session_id: @call.session_id,
+        input_tokens: input_tokens.to_i,
+        output_tokens: output_tokens.to_i,
+        cache_read_tokens: cache_read_tokens,
+        cost_usd_micros: cost_usd_micros,
+        request_count: 1,
+        session_usage: session_usage
+      )
+      Rails.logger.info("inference #{@outcome} session_id=#{@call.session_id} request=#{@call.id} cost_usd_micros=#{cost_usd_micros}")
     ensure
       SLOTS.pop
     end

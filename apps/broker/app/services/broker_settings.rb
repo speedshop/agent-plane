@@ -1,4 +1,5 @@
 require "base64"
+require "bigdecimal"
 require "openssl"
 require "uri"
 
@@ -10,7 +11,10 @@ class BrokerSettings
   LEASE_RANGE = 1..3600
   TOKEN = /\A[A-Za-z0-9._~+\/-]+={0,2}\z/
 
-  attr_reader :preview_token, :host_key, :models, :gateway_token, :inference, :request_limit, :egress_token, :route_env, :model_discovery_cache
+  attr_reader :preview_token, :host_key, :models, :gateway_token, :inference, :request_limit,
+    :token_budget, :spend_budget_usd_micros, :model_pricing,
+    :dispatcher_uri, :dispatcher_socket, :dispatcher_usage_token,
+    :egress_token, :route_env, :model_discovery_cache
   attr_reader :broker_id, :project, :compartment, :repository, :catalog_path,
     :max_cpus, :max_memory_mib, :max_lease_seconds, :dispatcher_token,
     :provisioner_token, :provisioner_uri, :runtime_id, :operator_key, :lease_key, :nomad_dispatch
@@ -54,6 +58,9 @@ class BrokerSettings
       raise ArgumentError, "Invalid gateway token" unless /\A[0-9a-f]{64}\z/.match?(@gateway_token)
       raise ArgumentError, "Gateway token must differ" if [@dispatcher_token, @provisioner_token].include?(@gateway_token)
       @request_limit = bound(env, "BROKER_SESSION_REQUEST_LIMIT", 1..1_000_000)
+      @token_budget = optional_bound(env, "BROKER_SESSION_TOKEN_BUDGET", 1..1_000_000_000)
+      @spend_budget_usd_micros = parse_spend_budget(env)
+      @model_pricing = parse_model_pricing(env)
       InferenceCall::ROUTES.each do |harness, route|
         prefix = "BROKER_#{harness.upcase}_UPSTREAM"
         next unless env.key?("#{prefix}_URL") || env.key?("#{prefix}_API_KEY_FILE")
@@ -73,6 +80,7 @@ class BrokerSettings
     if env.key?("BROKER_EGRESS_TOKEN")
       @egress_token = service_token(env, "BROKER_EGRESS_TOKEN")
     end
+    configure_dispatcher_reporting(env)
     @provisioner_uri = provisioner_uri_for(required(env, "BROKER_PROVISIONER_URL")).freeze
     @nomad_dispatch = NomadDispatch.new(env.fetch("BROKER_NOMAD_FILE")) if env.key?("BROKER_NOMAD_FILE")
     @runtime_id = required(env, "BROKER_RUNTIME_ID")
@@ -226,6 +234,64 @@ class BrokerSettings
     value = Integer(required(env, name), 10, exception: false)
     raise ArgumentError, "#{name} must be in #{range}" unless range.cover?(value)
     value
+  end
+
+  def optional_bound(env, name, range)
+    return nil unless env.key?(name) && !env[name].to_s.strip.empty?
+    bound(env, name, range)
+  end
+
+  def parse_spend_budget(env)
+    if env.key?("BROKER_SESSION_SPEND_BUDGET_USD_MICROS") && !env["BROKER_SESSION_SPEND_BUDGET_USD_MICROS"].to_s.strip.empty?
+      return bound(env, "BROKER_SESSION_SPEND_BUDGET_USD_MICROS", 1..10_000_000_000)
+    end
+    if env.key?("BROKER_SESSION_SPEND_BUDGET_USD") && !env["BROKER_SESSION_SPEND_BUDGET_USD"].to_s.strip.empty?
+      raw = env["BROKER_SESSION_SPEND_BUDGET_USD"].to_s.strip
+      raise ArgumentError, "BROKER_SESSION_SPEND_BUDGET_USD must be a positive decimal" unless /\A\d+(?:\.\d+)?\z/.match?(raw)
+      micros = (BigDecimal(raw) * 1_000_000).round.to_i
+      raise ArgumentError, "BROKER_SESSION_SPEND_BUDGET_USD must be > 0" unless (1..10_000_000_000).cover?(micros)
+      return micros
+    end
+    nil
+  end
+
+  def parse_model_pricing(env)
+    raw = env["BROKER_MODEL_PRICING_JSON"].to_s.strip
+    return {}.freeze if raw.empty?
+
+    parsed = JSON.parse(raw, allow_duplicate_key: false, max_nesting: 4)
+    raise ArgumentError, "BROKER_MODEL_PRICING_JSON must be a JSON object" unless parsed.is_a?(Hash)
+    parsed.freeze
+  rescue JSON::ParserError
+    raise ArgumentError, "BROKER_MODEL_PRICING_JSON must be valid JSON"
+  end
+
+  def configure_dispatcher_reporting(env)
+    raw_url = env["BROKER_DISPATCHER_URL"].to_s.strip
+    return if raw_url.empty?
+
+    if raw_url.start_with?("unix:")
+      path = raw_url.delete_prefix("unix://")
+      unless %r{\A(?:/[A-Za-z0-9._-]+)+\z}.match?(path) && (path.split("/") & %w[. ..]).empty?
+        raise ArgumentError, "BROKER_DISPATCHER_URL must use unix:/// with an absolute socket path"
+      end
+      @dispatcher_socket = path.freeze
+      @dispatcher_uri = URI("http://localhost/").freeze
+    else
+      uri = URI.parse(raw_url)
+      secure = uri.is_a?(URI::HTTPS) || (uri.is_a?(URI::HTTP) && %w[127.0.0.1 ::1].include?(uri.hostname))
+      unless secure && uri.host.present? && ["", "/"].include?(uri.path) && !uri.userinfo && !uri.query && !uri.fragment
+        raise ArgumentError, "BROKER_DISPATCHER_URL must be an HTTPS or loopback HTTP origin"
+      end
+      uri.path = "/"
+      @dispatcher_uri = uri.freeze
+    end
+
+    @dispatcher_usage_token = if env.key?("BROKER_DISPATCHER_USAGE_TOKEN") && !env["BROKER_DISPATCHER_USAGE_TOKEN"].to_s.strip.empty?
+      service_token(env, "BROKER_DISPATCHER_USAGE_TOKEN")
+    else
+      @dispatcher_token
+    end
   end
 
   def service_token(env, name)

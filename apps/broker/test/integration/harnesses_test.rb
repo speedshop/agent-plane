@@ -240,7 +240,9 @@ class HarnessesTest < PlacementsTest
     assert_response :ok
     ticket = response.parsed_body.fetch("ticket")
     exchange(proof(lease))
-    assert_error 429, "session_budget_exhausted"
+    assert_response 429
+    assert_equal "session_budget_exhausted", response.parsed_body["error"]
+    assert_equal "request_limit_exceeded", response.parsed_body["reason"]
     travel 16.seconds
     invoke(ticket)
     assert_error 403, "inference_not_authorized"
@@ -249,7 +251,9 @@ class HarnessesTest < PlacementsTest
     place(hosted("resume_from" => lease.harness_id))
     assert_response :ok
     exchange(proof(HarnessLease.order(:id).last))
-    assert_error 429, "session_budget_exhausted"
+    assert_response 429
+    assert_equal "session_budget_exhausted", response.parsed_body["error"]
+    assert_equal "request_limit_exceeded", response.parsed_body["reason"]
     exchange(proof(lease))
     assert_error 403, "inference_not_authorized"
   end

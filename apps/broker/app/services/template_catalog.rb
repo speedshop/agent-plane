@@ -1,3 +1,4 @@
+require "bigdecimal"
 require "open3"
 require "yaml"
 
@@ -45,7 +46,8 @@ class TemplateCatalog
   Template = Data.define(
     :name, :scope, :description, :inference_policy, :harness, :harnesses,
     :default_model, :default_thinking_level, :model_set, :model_route,
-    :allowed_routes, :allowed_projects, :allowed_compartments, :grants
+    :allowed_routes, :allowed_projects, :allowed_compartments, :grants,
+    :token_budget, :spend_budget_usd_micros, :request_limit
   ) do
     def allowed_for?(project:, compartment:)
       return false if !allowed_projects.empty? && !allowed_projects.include?(project)
@@ -895,6 +897,7 @@ class TemplateCatalog
     inference_policy = blank?(raw_policy) ? "unrestricted" : raw_policy
 
     grants = validate_template_grants(data["grants"], template_name: name)
+    token_budget, spend_budget_usd_micros, request_limit = parse_template_budgets(data, inference, template_name: name)
 
     Template.new(
       name: name.freeze,
@@ -910,8 +913,50 @@ class TemplateCatalog
       allowed_routes: allowed_routes.map(&:freeze).freeze,
       allowed_projects: allowed_projects.freeze,
       allowed_compartments: allowed_compartments.freeze,
-      grants: grants.freeze
+      grants: grants.freeze,
+      token_budget: token_budget,
+      spend_budget_usd_micros: spend_budget_usd_micros,
+      request_limit: request_limit
     )
+  end
+
+  def parse_template_budgets(data, inference, template_name:)
+    raw_budgets = inference["budgets"] || data["budgets"] || {}
+    raise InvalidCatalog, "Template #{template_name} budgets must be a mapping" unless raw_budgets.is_a?(Hash)
+
+    raw_tokens = raw_budgets["max_tokens"] || raw_budgets["token_budget"] || inference["max_tokens"] || inference["token_budget"]
+    token_budget = if !raw_tokens.nil?
+      unless raw_tokens.is_a?(Integer) && raw_tokens.between?(1, 1_000_000_000)
+        raise InvalidCatalog, "Template #{template_name} token budget must be a positive integer"
+      end
+      raw_tokens
+    end
+
+    raw_micros = raw_budgets["max_cost_usd_micros"] || raw_budgets["spend_budget_usd_micros"] || inference["max_cost_usd_micros"]
+    raw_usd = raw_budgets["max_cost_usd"] || raw_budgets["max_spend_usd"] || raw_budgets["spend_budget_usd"] || inference["max_cost_usd"]
+    spend_budget = if !raw_micros.nil?
+      unless raw_micros.is_a?(Integer) && raw_micros.between?(1, 10_000_000_000)
+        raise InvalidCatalog, "Template #{template_name} spend budget micros must be a positive integer"
+      end
+      raw_micros
+    elsif !raw_usd.nil?
+      unless raw_usd.is_a?(Numeric) || (raw_usd.is_a?(String) && /\A\d+(?:\.\d+)?\z/.match?(raw_usd.strip))
+        raise InvalidCatalog, "Template #{template_name} spend budget USD must be a positive number"
+      end
+      micros = (BigDecimal(raw_usd.to_s) * 1_000_000).round.to_i
+      raise InvalidCatalog, "Template #{template_name} spend budget USD must be > 0" unless micros.between?(1, 10_000_000_000)
+      micros
+    end
+
+    raw_requests = raw_budgets["max_requests"] || raw_budgets["request_limit"] || inference["max_requests"] || inference["request_limit"]
+    request_limit = if !raw_requests.nil?
+      unless raw_requests.is_a?(Integer) && raw_requests.between?(1, 1_000_000)
+        raise InvalidCatalog, "Template #{template_name} request limit must be a positive integer"
+      end
+      raw_requests
+    end
+
+    [token_budget, spend_budget, request_limit]
   end
 
   def validate_template_grants(raw_grants, template_name:)
