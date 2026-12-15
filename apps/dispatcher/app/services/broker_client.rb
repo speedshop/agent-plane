@@ -25,11 +25,12 @@ class BrokerClient
   class Unconfirmed < StandardError; end
 
   class RequestRejected < StandardError
-    attr_reader :status
+    attr_reader :status, :detail
 
-    def initialize(error, status)
+    def initialize(error, status, detail: nil)
       super(error)
       @status = status
+      @detail = detail
     end
   end
 
@@ -116,14 +117,25 @@ class BrokerClient
   def demand_workspace(harness_id, proof)
     status, body = submit_launch("#{@harness_uri}/#{harness_id}/workspace", proof)
     raise RequestRejected.new("unknown_harness", 404) if status == 404 && body["error"] == "unknown_harness"
+    if status == 422 && body["error"] == "workspace_startup_failed"
+      detail = body["detail"].is_a?(String) ? body["detail"] : nil
+      raise RequestRejected.new("workspace_startup_failed", 422, detail: detail)
+    end
 
-    operation_id, sandbox_id, resume_from = body.values_at("operation_id", "sandbox_id", "resume_from")
-    unless status == 200 && body.keys.sort == %w[operation_id resume_from sandbox_id status] && OperatorJws.id?(operation_id) &&
+    operation_id, sandbox_id, resume_from, failure_detail = body.values_at(
+      "operation_id", "sandbox_id", "resume_from", "failure_detail"
+    )
+    allowed_keys = %w[operation_id resume_from sandbox_id status]
+    extra_keys = body.keys - allowed_keys
+    valid_extra = extra_keys.empty? || (extra_keys == ["failure_detail"] && failure_detail.is_a?(String))
+    unless status == 200 && (allowed_keys - body.keys).empty? && valid_extra && OperatorJws.id?(operation_id) &&
         (resume_from.nil? || (OperatorJws.id?(resume_from) && resume_from != sandbox_id))
       raise Unconfirmed
     end
 
-    sandbox_result(body, DEMAND_STATUSES).merge("operation_id" => operation_id, "resume_from" => resume_from)
+    result = sandbox_result(body, DEMAND_STATUSES).merge("operation_id" => operation_id, "resume_from" => resume_from)
+    result["failure_detail"] = failure_detail if failure_detail.is_a?(String) && !failure_detail.empty?
+    result
   end
 
   def discover_models(compartment: nil)

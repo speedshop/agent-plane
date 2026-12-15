@@ -328,11 +328,13 @@ async fn supervise(config: Config, key: VerifyingKey, id: &str, signed: String) 
         Ok::<_, anyhow::Error>(result) => result,
         Err(error) => {
             eprintln!("workload {id}: {error}");
-            Completion::exited(Output::failure(if lease::now()? >= claim.exp {
-                "compute lease expired"
+            if lease::now()? >= claim.exp {
+                Completion::exited(Output::failure("compute lease expired"))
+            } else if let Some(failure) = error.downcast_ref::<workspace::PrepareFailure>() {
+                Completion::exited(Output::failure(&failure.to_string()))
             } else {
-                "sandbox failed to start"
-            }))
+                Completion::exited(Output::failure("sandbox failed to start"))
+            }
         }
     };
     while !finish(&job, &claim, true, &result)? {

@@ -39,6 +39,63 @@ use tokio::{
 
 const REPO: &str = "/workspace/repo";
 const SCRIPT: &str = include_str!("tool.py");
+const MAX_FAILURE_DETAIL_BYTES: usize = 2048;
+
+#[derive(Debug)]
+pub(crate) struct PrepareFailure {
+    pub stage: String,
+    pub exit_code: i32,
+    pub detail: String,
+}
+
+impl PrepareFailure {
+    pub(crate) fn from_output(
+        stage: impl Into<String>,
+        output: &Output,
+        redact: Option<&str>,
+    ) -> Self {
+        let raw = if !output.stderr.trim().is_empty() {
+            output.stderr.as_str()
+        } else {
+            output.stdout.as_str()
+        };
+        let sanitized = match redact {
+            Some(secret) if !secret.is_empty() => raw.replace(secret, "<redacted>"),
+            _ => raw.to_owned(),
+        };
+        let trimmed = sanitized.trim();
+        let detail = if trimmed.len() > MAX_FAILURE_DETAIL_BYTES {
+            let mut start = trimmed.len() - MAX_FAILURE_DETAIL_BYTES;
+            while !trimmed.is_char_boundary(start) {
+                start += 1;
+            }
+            format!("...{}", trimmed[start..].trim_start())
+        } else {
+            trimmed.to_owned()
+        };
+        Self {
+            stage: stage.into(),
+            exit_code: output.exit_code,
+            detail,
+        }
+    }
+}
+
+impl std::fmt::Display for PrepareFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.detail.is_empty() {
+            write!(f, "{} failed (exit {})", self.stage, self.exit_code)
+        } else {
+            write!(
+                f,
+                "{} failed (exit {}): {}",
+                self.stage, self.exit_code, self.detail
+            )
+        }
+    }
+}
+
+impl std::error::Error for PrepareFailure {}
 
 #[derive(Deserialize, Serialize)]
 #[serde(
@@ -374,7 +431,12 @@ impl Guest {
                 vec![],
             )
             .await?;
-        ensure!(checkout.exit_code == 0, "checkout failed");
+        let redact_token = space
+            .and_then(|s| s.git.as_ref())
+            .and_then(|g| g.stand_in_token.as_deref());
+        if checkout.exit_code != 0 {
+            return Err(PrepareFailure::from_output("checkout", &checkout, redact_token).into());
+        }
 
         if let Some(base) = auth_base {
             let instead_of_key = format!("url.{base}/.insteadOf");
@@ -392,7 +454,9 @@ impl Guest {
                     vec![],
                 )
                 .await?;
-            ensure!(cfg.exit_code == 0, "git insteadOf configuration failed");
+            if cfg.exit_code != 0 {
+                return Err(PrepareFailure::from_output("git insteadOf configuration", &cfg, redact_token).into());
+            }
 
             let remote = self
                 .exec(
@@ -401,7 +465,9 @@ impl Guest {
                     vec![],
                 )
                 .await?;
-            ensure!(remote.exit_code == 0, "git remote set-url failed");
+            if remote.exit_code != 0 {
+                return Err(PrepareFailure::from_output("git remote set-url", &remote, redact_token).into());
+            }
         }
 
         Ok(())
@@ -533,7 +599,9 @@ printf '%s\n' "$new""#,
                 vec![],
             )
             .await?;
-        ensure!(result.exit_code == 0, "git identity configuration failed");
+        if result.exit_code != 0 {
+            return Err(PrepareFailure::from_output("git identity configuration", &result, None).into());
+        }
         Ok(())
     }
 
@@ -551,7 +619,9 @@ printf '%s\n' "$new""#,
                 vec![],
             )
             .await?;
-        ensure!(result.exit_code == 0, "workspace services failed to start");
+        if result.exit_code != 0 {
+            return Err(PrepareFailure::from_output("workspace services", &result, None).into());
+        }
         Ok(())
     }
 
@@ -580,7 +650,9 @@ printf '%s\n' "$new""#,
         let result = self
             .exec(REPO, &["/bin/sh", "-ec", script, "sh", path], stdin)
             .await?;
-        ensure!(result.exit_code == 0, "{path} failed");
+        if result.exit_code != 0 {
+            return Err(PrepareFailure::from_output(path, &result, None).into());
+        }
         Ok(())
     }
 }

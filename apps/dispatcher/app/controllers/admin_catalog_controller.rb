@@ -8,15 +8,28 @@ class AdminCatalogController < OperatorController
     revision = parse_revision
     return if performed?
 
+    previous = configuration.catalog
     catalog = configuration.reload_catalog!(revision: revision)
-    Rails.logger.info("dispatcher catalog reloaded policy_revision=#{catalog.resolved_revision}")
-    render json: {reloaded: true, policy_revision: catalog.resolved_revision}, status: :ok
+    setup_changed = setup_changed_projects(previous, catalog)
+    Rails.logger.info("dispatcher catalog reloaded policy_revision=#{catalog.resolved_revision} setup_changed_projects=#{setup_changed.join(",")}")
+    payload = {reloaded: true, policy_revision: catalog.resolved_revision}
+    payload[:setup_changed_projects] = setup_changed unless setup_changed.empty?
+    render json: payload, status: :ok
   rescue TemplateCatalog::Error => error
     Rails.logger.warn("dispatcher catalog reload rejected error=#{error.class} message=#{error.message}")
     render json: {error: "invalid_catalog", detail: error.message}, status: 422
   end
 
   private
+
+  def setup_changed_projects(previous, current)
+    prev_projects = previous&.projects || {}
+    current.projects.each_with_object([]) do |(name, project), changed|
+      next if project.setup_script.nil?
+      prev_script = prev_projects[name]&.setup_script
+      changed << name if prev_script != project.setup_script
+    end.sort
+  end
 
   def parse_revision
     unless request.query_string.empty?

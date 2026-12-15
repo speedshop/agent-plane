@@ -57,7 +57,12 @@ class NomadDispatch
     else
       raise ProvisionerClient::Unconfirmed
     end
-    unless LaunchAuthorization::OPERATION_ID.match?(placement) && [lease.cpus, lease.memory_mib] == profile &&
+    profile_ok = if lease.is_a?(SandboxLease) && settings.catalog
+      lease.cpus.between?(1, settings.max_cpus) && lease.memory_mib.between?(256, settings.max_memory_mib)
+    else
+      [lease.cpus, lease.memory_mib] == profile
+    end
+    unless LaunchAuthorization::OPERATION_ID.match?(placement) && profile_ok &&
         lease.class.authorized(settings).exists?(lease.id) && lease.status == "reserved" &&
         lease.signed_lease.present? && lease.expires_at > Time.now.to_i
       raise ProvisionerClient::Unconfirmed

@@ -273,10 +273,45 @@ export function createSandboxClient(token, options = {}) {
         function handleResponse(res) {
           res.on('error', transportError);
           if (res.statusCode !== 200) {
-            const err = new Error(`Sandbox returned HTTP ${res.statusCode}`);
-            err.statusCode = res.statusCode;
-            finishReject(err);
-            res.destroy();
+            const errChunks = [];
+            let errBytes = 0;
+            const maxErrBytes = 4096;
+            res.on('data', chunk => {
+              if (errBytes < maxErrBytes) {
+                const keep = chunk.subarray(0, maxErrBytes - errBytes);
+                errChunks.push(keep);
+                errBytes += keep.length;
+              }
+            });
+            const rejectStatus = () => {
+              let detail = '';
+              if (errChunks.length > 0) {
+                try {
+                  const raw = Buffer.concat(errChunks).toString('utf8').trim();
+                  if (raw) {
+                    try {
+                      const parsed = JSON.parse(raw);
+                      if (parsed && typeof parsed === 'object') {
+                        const parts = [parsed.error, parsed.detail].filter(v => typeof v === 'string' && v.trim());
+                        detail = parts.join(': ');
+                      }
+                    } catch {
+                      detail = raw;
+                    }
+                  }
+                } catch {
+                  // Ignore unreadable error body.
+                }
+              }
+              const message = detail
+                ? `Sandbox returned HTTP ${res.statusCode}: ${detail}`
+                : `Sandbox returned HTTP ${res.statusCode}`;
+              const err = new Error(message);
+              err.statusCode = res.statusCode;
+              finishReject(err);
+            };
+            res.on('end', rejectStatus);
+            res.on('close', rejectStatus);
             return;
           }
           const chunks = [];

@@ -3,7 +3,7 @@ class WorkspaceDemandsController < ActionController::API
   MAX_BODY_BYTES = 128
 
   rescue_from BrokerClient::RequestRejected do |error|
-    render_error(error.message, error.status)
+    render_error(error.message, error.status, detail: error.detail)
   end
 
   rescue_from BrokerClient::Unconfirmed do
@@ -61,7 +61,9 @@ class WorkspaceDemandsController < ActionController::API
     false
   end
 
-  def render_error(error, status)
-    render json: {error: error}, status: status
+  def render_error(error, status, detail: nil)
+    body = {error: error}
+    body[:detail] = detail if detail.present?
+    render json: body, status: status
   end
 end

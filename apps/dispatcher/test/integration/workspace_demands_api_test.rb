@@ -216,6 +216,36 @@ class WorkspaceDemandsApiTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "forwards workspace_startup_failed 422 and failure_detail from Broker" do
+    with_broker do
+      create_placement
+      reply 200, receipt("exited").merge("failure_detail" => ".agents/setup failed (exit 127): bundle: not found")
+      demand
+      assert_response :ok
+      assert_forwarded
+      assert_equal(
+        {
+          "sandbox_id" => SANDBOX_ID,
+          "status" => "exited",
+          "failure_detail" => ".agents/setup failed (exit 127): bundle: not found"
+        },
+        response.parsed_body
+      )
+
+      reply 422, {"error" => "workspace_startup_failed", "detail" => ".agents/setup failed (exit 127): bundle: not found"}
+      demand
+      assert_response :unprocessable_entity
+      assert_forwarded
+      assert_equal(
+        {
+          "error" => "workspace_startup_failed",
+          "detail" => ".agents/setup failed (exit 127): bundle: not found"
+        },
+        response.parsed_body
+      )
+    end
+  end
+
   private
 
   def create_placement(**overrides)

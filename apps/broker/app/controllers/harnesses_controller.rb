@@ -11,7 +11,13 @@ class HarnessesController < PlacementsController
 
   def workspace
     lease = WorkspaceDemand.new(settings, @lease, @launch).call
-    render json: lease.slice(:operation_id, :sandbox_id, :resume_from, :status)
+    payload = lease.slice(:operation_id, :sandbox_id, :resume_from, :status)
+    if lease.status == "exited" && lease.workspace_ready == false && lease.failure_detail.present?
+      payload["failure_detail"] = lease.failure_detail
+    end
+    render json: payload
+  rescue WorkspaceDemand::StartupFailed => error
+    render json: {error: "workspace_startup_failed", detail: error.detail}, status: 422
   end
 
   def show

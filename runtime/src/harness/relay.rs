@@ -301,10 +301,26 @@ async fn forward<'a>(
     if matches!(route.target, Target::Tools { .. }) {
         serde_json::from_slice::<workspace::Tool>(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
     }
-    let (socket, token) = route.target.destination().await.map_err(|error| {
-        eprintln!("harness endpoint unavailable: {error}");
-        StatusCode::SERVICE_UNAVAILABLE
-    })?;
+    let (socket, token) = match route.target.destination().await {
+        Ok(destination) => destination,
+        Err(error) => {
+            eprintln!("harness endpoint unavailable: {error}");
+            if let Some(failure) = error.downcast_ref::<super::demand::StartupFailure>() {
+                let payload = serde_json::json!({
+                    "error": "workspace_startup_failed",
+                    "detail": failure.0,
+                });
+                let response = Response::builder()
+                    .status(StatusCode::UNPROCESSABLE_ENTITY)
+                    .header(CONTENT_TYPE, "application/json")
+                    .header("Cache-Control", "no-store")
+                    .body(Body::from(payload.to_string()))
+                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                return Ok(response);
+            }
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+    };
     route.check_suspend()?;
     send(&socket, &route.path, &token, body).await
 }

@@ -1,6 +1,7 @@
 class SandboxLease < ActiveRecord::Base
   ACTIVE = %w[reserved starting running].freeze
   MAX_SCRIPT_BYTES = 65_536
+  MAX_FAILURE_DETAIL_BYTES = 2048
   scope :active_at, ->(now) { where("expires_at > ?", now) }
 
   def self.authorized(settings)
@@ -46,6 +47,19 @@ class SandboxLease < ActiveRecord::Base
     nil
   end
 
+  def self.consecutive_startup_failures(session, policy_revision:)
+    leases = where(session_id: session, policy_revision: policy_revision)
+      .where.not(workspace_id: nil)
+      .order(Arel.sql("created_at DESC, rowid DESC"))
+      .to_a
+    failed = []
+    leases.each do |lease|
+      break unless lease.status == "exited" && lease.workspace_ready == false
+      failed << lease
+    end
+    failed
+  end
+
   def placed_on?(settings)
     runtime_id == settings.runtime_id && provisioner_url == settings.provisioner_uri.to_s
   end
@@ -72,7 +86,7 @@ class SandboxLease < ActiveRecord::Base
   def inspect_placement!(settings)
     queried_at = Time.now.to_i
     result = ProvisionerClient.new(settings).inspect_sandbox(self)
-    confirm!(result.fetch("status"), workspace_ready: result["workspace_ready"])
+    confirm!(result.fetch("status"), workspace_ready: result["workspace_ready"], failure_detail: result["stderr"])
     result
   rescue ProvisionerClient::Absent
     raise ProvisionerClient::Unconfirmed unless workspace_id && expires_at <= queried_at && !confirmed_at
@@ -83,7 +97,7 @@ class SandboxLease < ActiveRecord::Base
     {"sandbox_id" => sandbox_id, "status" => "expired"}
   end
 
-  def confirm!(observed, workspace_ready: nil)
+  def confirm!(observed, workspace_ready: nil, failure_detail: nil)
     eligible = case observed
     when "starting" then %w[reserved]
     when "running" then %w[reserved starting]
@@ -102,6 +116,12 @@ class SandboxLease < ActiveRecord::Base
         raise ProvisionerClient::Unconfirmed unless [true, false].include?(workspace_ready)
         candidates = candidates.where(workspace_ready: [nil, workspace_ready])
         changes[:workspace_ready] = workspace_ready
+        if workspace_ready == false && failure_detail.is_a?(String)
+          cleaned = failure_detail.strip
+          unless cleaned.empty?
+            changes[:failure_detail] = cleaned.byteslice(0, MAX_FAILURE_DETAIL_BYTES).scrub
+          end
+        end
       end
       candidates.update_all(changes)
       reload

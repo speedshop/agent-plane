@@ -146,6 +146,157 @@ class HarnessesTest < PlacementsTest
     assert_equal 2, SandboxLease.count
   end
 
+  test "workspace demand trips circuit breaker after repeated startup failures and returns failure_detail" do
+    @env.merge!("BROKER_MAX_MEMORY_MIB" => "4096", "BROKER_MAX_CPUS" => "4")
+    configure
+    provider_status("running")
+    place(hosted("workspace_seconds" => 30))
+    harness = HarnessLease.sole
+    key = decrypt(payload(@provider.requests.pop(true).body.fetch("lease"))).fetch("demand_key")
+
+    2.times do |attempt|
+      @provider.replies << lambda do |request|
+        id = payload(request.body.fetch("lease")).fetch("sub")
+        ["200 OK", JSON.generate(
+          sandbox_id: id, status: "exited", workspace_ready: false,
+          exit_code: 127, stdout: "", stderr: ".agents/setup failed (exit 127): bundle: not found"
+        )]
+      end
+      demand(harness, key, issued: Time.now.to_i)
+      assert_response :ok
+      body = response.parsed_body
+      assert_equal "exited", body.fetch("status")
+      assert_equal ".agents/setup failed (exit 127): bundle: not found", body.fetch("failure_detail")
+      @provider.requests.pop(true)
+      travel 2.seconds if attempt == 0
+    end
+
+    assert_equal 2, SandboxLease.count
+
+    # 3rd attempt under same policy_revision is rejected immediately with 422 and dispatches no sandbox.
+    travel 2.seconds
+    demand(harness, key, issued: Time.now.to_i)
+    assert_response :unprocessable_entity
+    assert_equal "workspace_startup_failed", response.parsed_body.fetch("error")
+    assert_equal ".agents/setup failed (exit 127): bundle: not found", response.parsed_body.fetch("detail")
+    assert_equal 2, SandboxLease.count
+    assert @provider.requests.empty?
+  end
+
+  test "workspace demand respects template granted sandbox cpu and memory and resets breaker on catalog reload" do
+    catalog_dir = Dir.mktmpdir("ap-catalog-demand")
+    FileUtils.mkdir_p(File.join(catalog_dir, "templates"))
+    File.write(File.join(catalog_dir, "routes.yml"), YAML.dump({
+      "local" => {"provider" => "openai", "inference_policies" => ["unrestricted"], "allowed_harnesses" => ["pi"]}
+    }))
+    File.write(File.join(catalog_dir, "models.yml"), YAML.dump({
+      "models" => [{"id" => "local/model", "route" => "local", "harnesses" => ["pi"]}]
+    }))
+    File.write(File.join(catalog_dir, "templates", "puma.yml"), YAML.dump({
+      "name" => "puma",
+      "scope" => "reusable",
+      "harnesses" => ["pi"],
+      "inference" => {"routes" => ["local"], "default" => {"model" => "local/model"}, "models" => ["*"], "policy" => "unrestricted"},
+      "grants" => {
+        "sandbox" => {
+          "granted" => {"cpu" => 2, "memory" => "2GiB", "network" => "public"}
+        }
+      }
+    }))
+    File.write(File.join(catalog_dir, "projects.yml"), YAML.dump({
+      "default_template" => "puma",
+      "projects" => [
+        {
+          "name" => "puma/puma",
+          "compartment" => "oss",
+          "inference_policy" => "unrestricted",
+          "repositories" => [{"url" => "https://github.com/puma/puma.git", "path" => "/work/puma"}],
+          "default_template" => "puma",
+          "setup" => "bundle install"
+        }
+      ]
+    }))
+    system("git", "-C", catalog_dir, "init", "-q", exception: true)
+    system("git", "-C", catalog_dir, "config", "user.email", "test@example.com", exception: true)
+    system("git", "-C", catalog_dir, "config", "user.name", "Test", exception: true)
+    system("git", "-C", catalog_dir, "add", ".", exception: true)
+    system("git", "-C", catalog_dir, "commit", "-q", "-m", "initial", exception: true)
+
+    @env.merge!(
+      "BROKER_CATALOG_PATH" => catalog_dir,
+      "BROKER_POLICY_REVISION" => "HEAD",
+      "BROKER_MAX_MEMORY_MIB" => "4096",
+      "BROKER_MAX_CPUS" => "4"
+    )
+    configure
+    provider_status("running")
+    place(hosted(
+      "project" => "puma/puma",
+      "compartment" => "oss",
+      "repository" => "puma/puma",
+      "policy_revision" => "HEAD",
+      "template" => "puma",
+      "workspace_seconds" => 30
+    ))
+    assert_response :ok
+    harness = HarnessLease.sole
+    key = decrypt(payload(@provider.requests.pop(true).body.fetch("lease"))).fetch("demand_key")
+
+    2.times do |attempt|
+      @provider.replies << lambda do |request|
+        claims = payload(request.body.fetch("lease"))
+        assert_equal 2, claims.fetch("cpus")
+        assert_equal 2048, claims.fetch("memory_mib")
+        ["200 OK", JSON.generate(
+          sandbox_id: claims.fetch("sub"), status: "exited", workspace_ready: false,
+          exit_code: 127, stdout: "", stderr: ".agents/setup failed (exit 127): bundle: not found"
+        )]
+      end
+      demand(harness, key, issued: Time.now.to_i)
+      assert_response :ok
+      @provider.requests.pop(true)
+      travel 2.seconds if attempt == 0
+    end
+
+    # Breaker is tripped under commit 1
+    travel 2.seconds
+    demand(harness, key, issued: Time.now.to_i)
+    assert_response :unprocessable_entity
+    assert_equal "workspace_startup_failed", response.parsed_body.fetch("error")
+
+    # Commit fixed setup script and reload catalog -> reports setup_changed_projects and resets breaker for same harness
+    File.write(File.join(catalog_dir, "projects.yml"), YAML.dump({
+      "default_template" => "puma",
+      "projects" => [
+        {
+          "name" => "puma/puma",
+          "compartment" => "oss",
+          "inference_policy" => "unrestricted",
+          "repositories" => [{"url" => "https://github.com/puma/puma.git", "path" => "/work/puma"}],
+          "default_template" => "puma",
+          "setup" => "apt-get install -y ruby-full ruby-bundler && bundle install"
+        }
+      ]
+    }))
+    system("git", "-C", catalog_dir, "add", "projects.yml", exception: true)
+    system("git", "-C", catalog_dir, "commit", "-q", "-m", "fix setup", exception: true)
+    post "/v1/admin/catalog/reload", headers: headers
+    assert_response :ok
+    assert_equal ["puma/puma"], response.parsed_body.fetch("setup_changed_projects")
+
+    # Same running harness now has a clean breaker under the new resolved commit SHA
+    @provider.replies << lambda do |request|
+      claims = payload(request.body.fetch("lease"))
+      ["200 OK", JSON.generate(sandbox_id: claims.fetch("sub"), status: "running")]
+    end
+    travel 2.seconds
+    demand(harness, key, issued: Time.now.to_i)
+    assert_response :ok
+    assert_equal "running", response.parsed_body.fetch("status")
+  ensure
+    FileUtils.rm_rf(catalog_dir) if catalog_dir
+  end
+
   test "a proof which found a live workspace cannot undo a later suspend" do
     @env.merge!("BROKER_MAX_MEMORY_MIB" => "4096", "BROKER_MAX_CPUS" => "4")
     configure

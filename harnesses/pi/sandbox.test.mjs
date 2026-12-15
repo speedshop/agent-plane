@@ -94,6 +94,21 @@ test('sandbox stops retrying when retryWindowMs is exhausted', async t => {
   assert.ok(calls.length >= 2, `expected at least 2 attempts, got ${calls.length}`);
 });
 
+test('sandbox does not retry 422 workspace startup failure and surfaces detail', async t => {
+  const { call, calls } = await fixture(t, res => {
+    res.writeHead(422, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      error: 'workspace_startup_failed',
+      detail: '.agents/setup failed (exit 127): /bin/sh: bundle: not found',
+    }));
+  }, 5_000, { retryWindowMs: 5_000 });
+  await assert.rejects(
+    call('read', { path: 'remote' }),
+    /HTTP 422: workspace_startup_failed: \.agents\/setup failed \(exit 127\): \/bin\/sh: bundle: not found/,
+  );
+  assert.equal(calls.length, 1);
+});
+
 test('sandbox caps streamed response bytes', async t => {
   const { call } = await fixture(t, res => {
     res.write(Buffer.alloc(100 * 1024, 'x'));

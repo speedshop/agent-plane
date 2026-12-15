@@ -48,8 +48,8 @@ impl Claim {
         ensure!(
             valid_id(&claim.jti)
                 && engine::valid_uuid(&claim.boot)
-                && (1..=4).contains(&claim.cpus)
-                && (256..=4096).contains(&claim.memory_mib),
+                && (1..=MAX_CPUS).contains(&claim.cpus)
+                && (256..=MAX_MEMORY_MIB).contains(&claim.memory_mib),
             "invalid runtime claim"
         );
         Ok(claim)

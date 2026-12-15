@@ -1,5 +1,15 @@
 class WorkspaceDemand
   PROOF = /\Av1\.(\d{1,12})\.(new|[0-9a-f]{32})\.([0-9a-f]{64})\z/
+  MAX_CONSECUTIVE_STARTUP_FAILURES = 2
+
+  class StartupFailed < StandardError
+    attr_reader :detail
+
+    def initialize(detail)
+      @detail = detail.presence || "workspace failed to start"
+      super(@detail)
+    end
+  end
 
   def initialize(settings, harness, proof)
     @settings = settings
@@ -45,6 +55,7 @@ class WorkspaceDemand
     current = SandboxLease.current_workspace(@harness.session_id)
     unless current
       raise SandboxLaunch::OperationConflict unless @after == "new"
+      check_startup_breaker!
       return reserve(nil, now)
     end
 
@@ -52,6 +63,21 @@ class WorkspaceDemand
     return current unless @after == current.sandbox_id
     return current unless current.status == "suspended" || (current.status == "exited" && current.workspace_ready)
     reserve(current, now)
+  end
+
+  def check_startup_breaker!
+    failures = SandboxLease.consecutive_startup_failures(
+      @harness.session_id,
+      policy_revision: effective_policy_revision
+    )
+    return if failures.size < MAX_CONSECUTIVE_STARTUP_FAILURES
+
+    detail = failures.first&.failure_detail.presence || "workspace failed to start after #{failures.size} attempts"
+    raise StartupFailed, detail
+  end
+
+  def effective_policy_revision
+    @settings.catalog&.resolved_revision || @harness.policy_revision
   end
 
   def check_scope!(lease)
@@ -77,15 +103,16 @@ class WorkspaceDemand
   end
 
   def reserve(prior, now)
-    cpus, memory = NomadDispatch::SANDBOX_PROFILE
+    resolved = resolve_project
+    cpus, memory = resolve_sandbox_profile(resolved)
     id = SecureRandom.hex(16)
-    lease = SandboxLease.new(@harness.attributes.slice("project", "compartment", "repository", "policy_revision",
+    lease = SandboxLease.new(@harness.attributes.slice("project", "compartment", "repository",
       "runtime_id", "provisioner_url", "session_id"))
     lease.assign_attributes(bound_harness_id: @harness.harness_id, workspace_id: prior&.workspace_id || id,
+      policy_revision: effective_policy_revision,
       resume_from: prior&.sandbox_id, sandbox_id: id, operation_id: SecureRandom.hex(16),
       launch_digest: @digest,
       cpus: cpus, memory_mib: memory, status: "reserved", expires_at: now + @harness.workspace_seconds)
-    resolved = resolve_project
     lease.sign!(
       @settings,
       now,
@@ -94,6 +121,18 @@ class WorkspaceDemand
       setup_script: resolved&.setup_script,
       resume_script: resolved&.resume_script
     )
+  end
+
+  def resolve_sandbox_profile(resolved)
+    default_cpus, default_memory = NomadDispatch::SANDBOX_PROFILE
+    template = resolved&.template
+    return [default_cpus, default_memory] unless template
+
+    cpus = template.sandbox_cpus || default_cpus
+    memory = template.sandbox_memory_mib || default_memory
+    cpus = cpus.clamp(1, @settings.max_cpus)
+    memory = memory.clamp(256, @settings.max_memory_mib)
+    [cpus, memory]
   end
 
   def resolve_project

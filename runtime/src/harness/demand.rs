@@ -31,11 +31,32 @@ use tokio_rustls::{
     },
 };
 
+#[derive(Debug)]
+pub(super) struct StartupFailure(pub String);
+
+impl std::fmt::Display for StartupFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for StartupFailure {}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Receipt {
     sandbox_id: String,
     status: String,
+    #[serde(default)]
+    failure_detail: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ErrorBody {
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    detail: Option<String>,
 }
 
 struct Demand {
@@ -188,6 +209,14 @@ impl Demand {
                 (status, body)
             }
         };
+        if status == StatusCode::UNPROCESSABLE_ENTITY {
+            let parsed = serde_json::from_slice::<ErrorBody>(&body).ok();
+            let message = parsed
+                .and_then(|e| e.detail.or(e.error))
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "workspace startup failed".to_owned());
+            return Err(StartupFailure(message).into());
+        }
         ensure!(
             status == StatusCode::OK,
             "workspace request refused: {}",
@@ -223,6 +252,13 @@ impl Demand {
                     sleep(Duration::from_millis(250)).await;
                 }
                 "suspended" | "exited" if after.is_none() && pending.is_none() => after = Some(id),
+                "exited" if pending.is_some() => {
+                    let detail = receipt
+                        .failure_detail
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| "workspace exited during startup".to_owned());
+                    return Err(StartupFailure(detail).into());
+                }
                 _ => bail!("workspace not available"),
             }
         }

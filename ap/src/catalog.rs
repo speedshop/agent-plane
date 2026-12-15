@@ -5,7 +5,7 @@ use std::{
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    process::ExitCode,
+    process::{Command, ExitCode, Stdio},
 };
 
 const SUPPORTED_HARNESSES: &[&str] = &["pi", "claude", "codex", "agy"];
@@ -201,6 +201,15 @@ fn run_validate(dir: &Path) -> Result<ExitCode> {
                                 errors.push(format!(
                                     "projects.yml: project {pname} references unknown snapshot_template {snap_tpl:?}"
                                 ));
+                            }
+                            for script_field in ["setup", "resume"] {
+                                if let Some(script) = yaml_str(entry, script_field) {
+                                    if let Err(reason) = validate_shell_script_syntax(script) {
+                                        errors.push(format!(
+                                            "projects.yml: project {pname} {script_field} script has invalid shell syntax: {reason}"
+                                        ));
+                                    }
+                                }
                             }
                         }
                     }
@@ -533,4 +542,43 @@ fn yaml_string_list(map: &Mapping, key: &str) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn validate_shell_script_syntax(script: &str) -> Result<(), String> {
+    if let Some(first_line) = script.lines().next()
+        && let Some(shebang) = first_line.strip_prefix("#!")
+    {
+        let interp = shebang.trim();
+        let is_sh = interp.ends_with("/sh")
+            || interp.ends_with(" sh")
+            || interp.ends_with("/bash")
+            || interp.ends_with(" bash");
+        if !is_sh {
+            return Ok(());
+        }
+    }
+
+    let mut child = Command::new("/bin/sh")
+        .arg("-n")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| format!("failed to run /bin/sh -n: {err}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(script.as_bytes());
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|err| format!("failed waiting for /bin/sh -n: {err}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        let err = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        Err(if err.is_empty() {
+            format!("exit {}", output.status.code().unwrap_or(1))
+        } else {
+            err
+        })
+    }
 }

@@ -31,7 +31,9 @@ class SandboxOperation < ActiveRecord::Base
     snapshot = operation.record_result!(result)
     raise HostedPlacement::Conflict unless BrokerClient::DEMAND_STATUSES.include?(snapshot.fetch("status"))
 
-    snapshot.slice("sandbox_id", "status")
+    payload = snapshot.slice("sandbox_id", "status")
+    payload["failure_detail"] = result["failure_detail"] if result["failure_detail"].present?
+    payload
   end
 
   def record_result!(result)

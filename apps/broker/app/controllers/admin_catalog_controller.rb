@@ -10,9 +10,13 @@ class AdminCatalogController < ActionController::API
     revision = parse_revision
     return if performed?
 
+    previous = @settings.catalog
     catalog = @settings.reload_catalog!(revision: revision)
-    Rails.logger.info("broker catalog reloaded policy_revision=#{catalog.resolved_revision}")
-    render json: {reloaded: true, policy_revision: catalog.resolved_revision}, status: :ok
+    setup_changed = setup_changed_projects(previous, catalog)
+    Rails.logger.info("broker catalog reloaded policy_revision=#{catalog.resolved_revision} setup_changed_projects=#{setup_changed.join(",")}")
+    payload = {reloaded: true, policy_revision: catalog.resolved_revision}
+    payload[:setup_changed_projects] = setup_changed unless setup_changed.empty?
+    render json: payload, status: :ok
   rescue TemplateCatalog::Error => error
     Rails.logger.warn("broker catalog reload rejected error=#{error.class} message=#{error.message}")
     render json: {error: "invalid_catalog", detail: error.message}, status: 422
@@ -60,6 +64,15 @@ class AdminCatalogController < ActionController::API
   rescue JSON::ParserError
     refuse("invalid_request", 400)
     nil
+  end
+
+  def setup_changed_projects(previous, current)
+    prev_projects = previous&.projects || {}
+    current.projects.each_with_object([]) do |(name, project), changed|
+      next if project.setup_script.nil?
+      prev_script = prev_projects[name]&.setup_script
+      changed << name if prev_script != project.setup_script
+    end.sort
   end
 
   def refuse(error, status)

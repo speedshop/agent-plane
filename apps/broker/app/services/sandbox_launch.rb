@@ -41,7 +41,7 @@ class SandboxLaunch
     end
 
     result = ProvisionerClient.new(@settings).start_sandbox(lease)
-    lease.confirm!(result.fetch("status"), workspace_ready: result["workspace_ready"])
+    lease.confirm!(result.fetch("status"), workspace_ready: result["workspace_ready"], failure_detail: result["stderr"])
   end
 
   private
