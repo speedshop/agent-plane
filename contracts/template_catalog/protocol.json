@@ -1,0 +1,194 @@
+{
+  "version": 1,
+  "transport": "ndjson-stdio",
+  "command": ["ap-catalog", "serve-stdio"],
+  "envelope": {
+    "request": {
+      "op": "string (one of operations below)",
+      "params": "object"
+    },
+    "response_ok": {
+      "ok": true,
+      "result": "any"
+    },
+    "response_err": {
+      "ok": false,
+      "error": {
+        "kind": "string (one of error_kinds below)",
+        "message": "string",
+        "code": "optional string (for invalid_model_selection)",
+        "rule": "optional string (for policy_violation)",
+        "template": "optional string (for policy_violation)",
+        "field": "optional string|null (for policy_violation)"
+      }
+    }
+  },
+  "error_kinds": [
+    "unknown_revision",
+    "superseded_revision",
+    "invalid_catalog",
+    "include_cycle",
+    "policy_violation",
+    "invalid_repository",
+    "unmatched_repository",
+    "unknown_project",
+    "template_not_allowed",
+    "invalid_binding",
+    "invalid_model_selection"
+  ],
+  "operations": {
+    "load": {
+      "params": {
+        "path": "string",
+        "revision": "string",
+        "enforce_starlark_rules": "boolean (default: true)",
+        "validate_scripts": "boolean (default: true)"
+      },
+      "result": "CatalogSnapshot"
+    },
+    "check_revision": {
+      "params": {
+        "path": "string",
+        "git": "boolean",
+        "accepted_revisions": ["string"],
+        "candidate": "string"
+      },
+      "result": {
+        "current": "boolean",
+        "superseded": "boolean"
+      }
+    },
+    "resolve_project": {
+      "params": {
+        "snapshot": "CatalogSnapshot",
+        "repository": "string|null",
+        "project": "string|null",
+        "visibility": "string|null",
+        "template": "string|null"
+      },
+      "result": "ResolvedProject"
+    },
+    "discover_models": {
+      "params": {
+        "snapshot": "CatalogSnapshot",
+        "resolved": "ResolvedProject",
+        "harness": "string|null",
+        "active_routes": "array|null",
+        "discovered_models": "array|null",
+        "models_dev_entries": "object|null",
+        "explain": "boolean (default: false)",
+        "apply_starlark_filters": "boolean (default: false)"
+      },
+      "result": {
+        "default_model": "string",
+        "default_thinking_level": "string",
+        "inference_policy": "string",
+        "allowed_harnesses": ["string"],
+        "ordered_routes": ["string"],
+        "models": ["object"],
+        "excluded": "optional array (when explain=true)"
+      }
+    },
+    "preview_models": {
+      "params": {
+        "snapshot": "CatalogSnapshot",
+        "template_name": "string",
+        "resolved": "ResolvedProject|null",
+        "harness": "string|null",
+        "active_routes": "array|null",
+        "discovered_models": "array|null",
+        "models_dev_entries": "object|null",
+        "explain": "boolean (default: false)",
+        "apply_starlark_filters": "boolean (default: true)"
+      },
+      "result": "same as discover_models"
+    },
+    "validate_model_selection": {
+      "params": {
+        "snapshot": "CatalogSnapshot",
+        "resolved": "ResolvedProject",
+        "harness": "string|null",
+        "model_id": "string|null",
+        "thinking_level": "string|null",
+        "active_routes": "array|null",
+        "discovered_models": "array|null"
+      },
+      "result": {
+        "harness": "string",
+        "model_id": "string",
+        "route": "string",
+        "inference_provider": "string",
+        "billing": "string",
+        "thinking_level": "string",
+        "supported_thinking_levels": ["string"],
+        "inference_policy": "string"
+      }
+    },
+    "verify_binding": {
+      "params": {
+        "snapshot": "CatalogSnapshot",
+        "project": "string|null",
+        "compartment": "string|null",
+        "repository": "string|null",
+        "template": "string|null",
+        "harness": "string|null",
+        "model_id": "string|null",
+        "thinking_level": "string|null",
+        "visibility": "string|null",
+        "active_routes": "array|null",
+        "discovered_models": "array|null",
+        "enforce_starlark_rules": "boolean (default: true)"
+      },
+      "result": "ResolvedProject"
+    },
+    "check_template": {
+      "params": {
+        "snapshot": "CatalogSnapshot|null",
+        "template_name": "string|null",
+        "routes": "object|null",
+        "rules": "optional array of {name, source}",
+        "template": "optional raw template object"
+      },
+      "result": {
+        "ok": "boolean",
+        "violations": ["PolicyViolation"]
+      }
+    },
+    "filter_models": {
+      "params": {
+        "rules": "array of {name, source}",
+        "template": "object",
+        "models": "array"
+      },
+      "result": {
+        "models": "array",
+        "excluded": "array"
+      }
+    },
+    "parse_git_identity": {
+      "params": {
+        "raw": "string|null"
+      },
+      "result": "object|null ({name, email})"
+    },
+    "normalize_repository": {
+      "params": {
+        "raw": "string"
+      },
+      "result": "string (owner/repo)"
+    },
+    "inspect": {
+      "params": {
+        "dir": "string"
+      },
+      "result": {
+        "ok": "boolean",
+        "validated_files": ["string"],
+        "templates_checked": "integer",
+        "rules_loaded": "integer",
+        "errors": ["string"],
+        "violations": ["PolicyViolation"]
+      }
+    }
+  }
+}

@@ -35,7 +35,7 @@ rust_legacy = %w[
   runtime/src/harness/pane.rs
   runtime/src/harness/relay.rs
 ]
-Dir.glob("{ap,runtime,harnesses/guest}/src/**/*.rs").sort.each do |file|
+Dir.glob("{ap,crates/*,runtime,harnesses/guest}/src/**/*.rs").sort.each do |file|
   next if file.include?("/tests/") || file.end_with?("/tests.rs")
   body = File.read(file)
   if body.match?(/#\[\s*(cfg\(\s*test\s*\)|test)\s*\]/) && !rust_legacy.include?(file)

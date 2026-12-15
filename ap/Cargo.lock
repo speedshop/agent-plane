@@ -64,6 +64,7 @@ version = "0.1.0"
 dependencies = [
  "anstyle",
  "anyhow",
+ "ap-catalog",
  "base64 0.22.1",
  "clap",
  "clap_complete",
@@ -83,6 +84,16 @@ dependencies = [
  "time",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "ap-catalog"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
 ]
 
 [[package]]

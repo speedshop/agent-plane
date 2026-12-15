@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "agent-plane Template Catalog Schema",
+  "type": "object",
+  "properties": {
+    "routes": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "provider": { "type": "string" },
+          "inference_provider": { "type": "string" },
+          "billing": { "type": "string" },
+          "priority": { "type": "integer", "minimum": 0 },
+          "allowed_harnesses": { "type": "array", "items": { "enum": ["pi", "claude", "codex", "agy"] } },
+          "inference_policies": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "models": {
+      "type": "object",
+      "properties": {
+        "models": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "route": { "type": "string" },
+              "harnesses": { "type": "array", "items": { "enum": ["pi", "claude", "codex", "agy"] } },
+              "thinking_levels": { "type": "array", "items": { "type": "string" } },
+              "tags": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        }
+      }
+    },
+    "template": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "scope": { "enum": ["reusable", "project-pinned", "compartment-pinned"] },
+        "description": { "type": "string" },
+        "project": { "type": "string" },
+        "compartment": { "type": "string" },
+        "allowed_projects": { "type": "array", "items": { "type": "string" } },
+        "allowed_compartments": { "type": "array", "items": { "type": "string" } },
+        "harness": { "enum": ["pi", "claude", "codex", "agy"] },
+        "harnesses": { "type": "array", "items": { "enum": ["pi", "claude", "codex", "agy"] } },
+        "inference": { "type": "object" },
+        "grants": { "type": ["object", "array"] },
+        "budgets": { "type": "object" },
+        "lifecycle": { "type": "object" },
+        "skills": { "type": "array" }
+      }
+    }
+  }
+}

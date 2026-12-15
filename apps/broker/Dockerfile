@@ -1,3 +1,8 @@
+FROM rust:1.89-slim-bookworm AS catalog-build
+WORKDIR /src/crates/ap-catalog
+COPY crates/ap-catalog .
+RUN cargo build --release
+
 FROM ruby:4.0.10-slim-bookworm AS base
 WORKDIR /app
 ENV RAILS_ENV=production BUNDLE_FROZEN=true BUNDLE_WITHOUT=test PORT=4060 \
@@ -5,7 +10,7 @@ ENV RAILS_ENV=production BUNDLE_FROZEN=true BUNDLE_WITHOUT=test PORT=4060 \
 
 FROM base AS build
 RUN apt-get update -qq && apt-get install -y --no-install-recommends build-essential libssl-dev libyaml-dev pkg-config && rm -rf /var/lib/apt/lists/*
-COPY Gemfile Gemfile.lock ./
+COPY apps/broker/Gemfile apps/broker/Gemfile.lock ./
 RUN bundle install && rm -rf /usr/local/bundle/ruby/*/cache
 
 FROM base
@@ -15,8 +20,9 @@ RUN apt-get update -qq && apt-get install -y --no-install-recommends libjemalloc
     && test -e /usr/local/lib/libjemalloc.so.2
 ENV LD_PRELOAD=/usr/local/lib/libjemalloc.so.2
 RUN groupadd --system --gid 1000 broker && useradd --system --uid 1000 --gid 1000 broker && install -d -o broker -g broker /var/lib/broker /app/tmp
+COPY --from=catalog-build /src/crates/ap-catalog/target/release/ap-catalog /usr/local/bin/ap-catalog
 COPY --from=build /usr/local/bundle /usr/local/bundle
-COPY . .
+COPY apps/broker/ .
 USER broker
 EXPOSE 4060
 CMD ["bundle", "exec", "puma", "-C", "config/puma.rb"]

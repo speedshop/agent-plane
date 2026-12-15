@@ -88,8 +88,8 @@ services:
   broker:
     image: ap-blackbox-broker:ci
     build:
-      context: ../../apps/broker
-      dockerfile: Dockerfile
+      context: ../..
+      dockerfile: apps/broker/Dockerfile
     network_mode: "service:vcr"
     depends_on:
       vcr:
@@ -147,8 +147,8 @@ services:
   dispatcher:
     image: ap-blackbox-dispatcher:ci
     build:
-      context: ../../apps/dispatcher
-      dockerfile: Dockerfile
+      context: ../..
+      dockerfile: apps/dispatcher/Dockerfile
     network_mode: "service:vcr"
     depends_on:
       broker:

@@ -1,9 +1,14 @@
+FROM rust:1.89-slim-bookworm AS catalog-build
+WORKDIR /src/crates/ap-catalog
+COPY crates/ap-catalog .
+RUN cargo build --release
+
 ARG RUBY_IMAGE=ruby:4.0.10-slim-bookworm
 FROM ${RUBY_IMAGE} AS build
 WORKDIR /app
 ENV BUNDLE_FROZEN=true BUNDLE_WITHOUT=test
 RUN apt-get update && apt-get install --no-install-recommends -y build-essential && rm -rf /var/lib/apt/lists/*
-COPY Gemfile Gemfile.lock ./
+COPY apps/dispatcher/Gemfile apps/dispatcher/Gemfile.lock ./
 RUN bundle install && rm -rf /usr/local/bundle/cache
 
 FROM ${RUBY_IMAGE}
@@ -14,8 +19,9 @@ RUN apt-get update && apt-get install --no-install-recommends -y nodejs libjemal
     && ln -sf "$(dpkg -L libjemalloc2 | grep '/libjemalloc\.so\.2$' | head -n1)" /usr/local/lib/libjemalloc.so.2 \
     && test -e /usr/local/lib/libjemalloc.so.2
 ENV LD_PRELOAD=/usr/local/lib/libjemalloc.so.2
+COPY --from=catalog-build /src/crates/ap-catalog/target/release/ap-catalog /usr/local/bin/ap-catalog
 COPY --from=build /usr/local/bundle /usr/local/bundle
-COPY . .
+COPY apps/dispatcher/ .
 RUN groupadd --system --gid 10001 dispatcher && useradd --system --uid 10001 --gid dispatcher dispatcher && install -d -m 0700 -o dispatcher -g dispatcher /app/storage
 USER 10001:10001
 EXPOSE 3000

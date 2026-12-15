@@ -1,0 +1,7 @@
+.git
+.worktrees
+tmp
+**/target
+**/vendor/bundle
+**/node_modules
+**/.DS_Store

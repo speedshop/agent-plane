@@ -17,7 +17,7 @@ mod preview_ingress;
 mod preview_install;
 mod proposals;
 mod services;
-mod starlark_policy;
+use ap_catalog::starlark_policy;
 mod trust;
 mod ui;
 mod worker;

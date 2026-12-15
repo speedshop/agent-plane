@@ -94,6 +94,13 @@ jobs:
                 e2e=true
                 blackbox_e2e=true
                 ;;
+              crates/ap-catalog/*|contracts/template_catalog/*)
+                rust=true
+                rails_broker=true
+                rails_dispatcher=true
+                e2e=true
+                blackbox_e2e=true
+                ;;
               runtime/*)
                 rust=true
                 blackbox_kvm=true
@@ -246,9 +253,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
+            crates/ap-catalog -> target
             ap -> target
             runtime -> target
             harnesses/guest -> target
+      - run: (cd crates/ap-catalog && cargo test)
       - run: (cd ap && cargo test)
       - run: (cd runtime && cargo test)
       - run: (cd harnesses/guest && cargo test)
@@ -272,6 +281,13 @@ jobs:
           path: ~/.cache/ap-bundle
           key: bundle-ruby4.0.7-broker-${{ hashFiles('apps/broker/Gemfile.lock') }}
           restore-keys: bundle-ruby4.0.7-broker-
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            crates/ap-catalog -> target
+      - name: Build ap-catalog binary
+        run: (cd crates/ap-catalog && cargo build)
       - name: Install gems
         working-directory: apps/broker
         run: |
@@ -302,6 +318,13 @@ jobs:
           path: ~/.cache/ap-bundle
           key: bundle-ruby4.0.7-dispatcher-${{ hashFiles('apps/dispatcher/Gemfile.lock') }}
           restore-keys: bundle-ruby4.0.7-dispatcher-
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            crates/ap-catalog -> target
+      - name: Build ap-catalog binary
+        run: (cd crates/ap-catalog && cargo build)
       - name: Install gems
         working-directory: apps/dispatcher
         run: |
@@ -451,7 +474,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: ap -> target
+          workspaces: |
+            crates/ap-catalog -> target
+            ap -> target
       - name: Cache Bundler gems
         uses: actions/cache@v4
         with:
@@ -465,6 +490,7 @@ jobs:
           for app in apps/broker apps/dispatcher apps/provisioner; do
             (cd "$app" && bundle install --jobs 4 --retry 3)
           done
+      - run: (cd crates/ap-catalog && cargo build)
       - run: (cd ap && cargo build)
       - run: bundle exec ruby test/e2e/control_plane_e2e_test.rb
       - run: bundle exec ruby test/e2e/mcp_gateway_and_cutover_e2e_test.rb
@@ -537,6 +563,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
+            crates/ap-catalog -> target
             ap -> target
             runtime -> target
       - uses: docker/setup-buildx-action@v3
@@ -597,6 +624,7 @@ jobs:
           bundle config set --global path "$HOME/.cache/ap-bundle"
           bundle install --jobs 4 --retry 3
       - run: |
+          (cd crates/ap-catalog && cargo build)
           (cd ap && cargo build)
           (cd runtime && cargo build)
       - name: Build black-box Compose images

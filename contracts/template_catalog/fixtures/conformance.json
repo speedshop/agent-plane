@@ -1,0 +1,106 @@
+{
+  "description": "Black-box conformance fixtures for ap-catalog",
+  "cases": [
+    {
+      "name": "normalize_repository_github_https_and_ssh",
+      "op": "normalize_repository",
+      "params": { "raw": "https://github.com/Acme-Org/Web_App.git" },
+      "expect_ok": true,
+      "expect_result": "Acme-Org/Web_App"
+    },
+    {
+      "name": "normalize_repository_rejects_invalid_owner",
+      "op": "normalize_repository",
+      "params": { "raw": "-bad/repo" },
+      "expect_ok": false,
+      "expect_error_kind": "invalid_repository"
+    },
+    {
+      "name": "parse_git_identity_valid",
+      "op": "parse_git_identity",
+      "params": { "raw": "Agent Plane <agent@speedshop.co>" },
+      "expect_ok": true,
+      "expect_result": { "name": "Agent Plane", "email": "agent@speedshop.co" }
+    },
+    {
+      "name": "parse_git_identity_rejects_malformed",
+      "op": "parse_git_identity",
+      "params": { "raw": "no-email-here" },
+      "expect_ok": false,
+      "expect_error_kind": "invalid_catalog"
+    },
+    {
+      "name": "inspect_accepts_canonical_catalog",
+      "files": {
+        "routes.yml": "claude-code:\n  provider: claude-code\n  inference_provider: anthropic\n  billing: subscription\n  allowed_harnesses: [pi, claude]\n  inference_policies: [usa-no-train, unrestricted]\n",
+        "models.yml": "models:\n  - id: claude-opus-5-5\n    route: claude-code\n    harnesses: [pi, claude]\n    thinking_levels: [low, medium, high]\n",
+        "projects.yml": "default_template: acme-dev\nprojects:\n  - name: acme/web-app\n    compartment: acme\n    inference_policy: usa-no-train\n    repositories: [github.com/acme/web-app]\n    default_template: acme-dev\n",
+        "templates/acme-dev.yml": "name: acme-dev\nscope: compartment-pinned\ncompartment: acme\nharnesses: [pi, claude]\ninference:\n  routes: [claude-code]\n  default: {model: claude-opus-5-5, thinking: medium}\n  models: [\"*\"]\n  policy: usa-no-train\ngrants:\n  sandbox:\n    granted: {cpu: 2, memory: 4GiB, network: public}\n  env:\n    GH_TOKEN:\n      connection: acme-github\n  mcp:\n    sentry:\n      connection: acme-sentry\n      granted: [list_issues]\n"
+      },
+      "op": "inspect",
+      "expect_ok": true,
+      "expect_fields": {
+        "ok": true,
+        "templates_checked": 1,
+        "rules_loaded": 0
+      }
+    },
+    {
+      "name": "inspect_rejects_plaintext_secret_and_env_requestable",
+      "files": {
+        "routes.yml": "vercel:\n  provider: vercel\n  inference_policies: [unrestricted]\n",
+        "templates/bad.yml": "name: bad\nharnesses: [pi]\ninference:\n  routes: [vercel]\n  default: {model: claude-opus-5-5, thinking: medium}\n  models: [\"*\"]\n  policy: usa-no-train\ngrants:\n  env:\n    GH_TOKEN:\n      connection: acme-github\n      requestable: [write]\n"
+      },
+      "op": "inspect",
+      "expect_ok": true,
+      "expect_fields": {
+        "ok": false
+      },
+      "expect_error_substrings": ["lacks it", "cannot declare requestable"]
+    },
+    {
+      "name": "load_and_resolve_project_with_rule_and_extends",
+      "files": {
+        "routes.yml": "claude-code:\n  provider: claude-code\n  inference_provider: anthropic\n  billing: subscription\n  allowed_harnesses: [pi, claude]\n  inference_policies: [usa-no-train, unrestricted]\n",
+        "models.yml": "models:\n  - id: claude-opus-5-5\n    route: claude-code\n    harnesses: [pi, claude]\n    thinking_levels: [low, medium, high]\n",
+        "projects.yml": "default_template: base-dev\nprojects:\n  - name: acme/web-app\n    compartment: acme\n    inference_policy: usa-no-train\n    repositories: [github.com/acme/web-app]\n    default_template: base-dev\nproject_rules:\n  - owner: acme\n    visibility: private\n    compartment: acme\n    inference_policy: usa-no-train\n    default_template: base-dev\n    git_author: \"Acme Bot <bot@acme.test>\"\n",
+        "partials/base.yml": "harnesses: [pi, claude]\ninference:\n  routes: [claude-code]\n  default: {model: claude-opus-5-5, thinking: medium}\n  models: [\"*\"]\n  policy: usa-no-train\n",
+        "templates/base-dev.yml": "extends: ../partials/base.yml\nname: base-dev\nscope: reusable\ngrants:\n  sandbox:\n    granted: {cpu: 2, memory: 4GiB}\n"
+      },
+      "op": "load_and_resolve",
+      "resolve_params": {
+        "repository": "acme/new-service",
+        "visibility": "private"
+      },
+      "expect_ok": true,
+      "expect_resolved": {
+        "name": "acme/new-service",
+        "compartment": "acme",
+        "inference_policy": "usa-no-train",
+        "source": "rule",
+        "git_author": "Acme Bot <bot@acme.test>"
+      }
+    },
+    {
+      "name": "load_rejects_include_cycle",
+      "files": {
+        "projects.yml": "default_template: a\nprojects: []\n",
+        "templates/a.yml": "extends: b.yml\nname: a\n",
+        "templates/b.yml": "extends: a.yml\nname: b\n"
+      },
+      "op": "load",
+      "expect_ok": false,
+      "expect_error_kind": "include_cycle"
+    },
+    {
+      "name": "load_rejects_reserved_private_cidr",
+      "files": {
+        "projects.yml": "default_template: badnet\nprojects:\n  - name: acme/app\n    compartment: acme\n    repositories: [acme/app]\n",
+        "templates/badnet.yml": "name: badnet\nharnesses: [pi]\ninference:\n  policy: unrestricted\ngrants:\n  sandbox:\n    granted:\n      network:\n        private: [\"169.254.169.254/32\"]\n"
+      },
+      "op": "load",
+      "expect_ok": false,
+      "expect_error_kind": "invalid_catalog"
+    }
+  ]
+}

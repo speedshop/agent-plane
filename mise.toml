@@ -27,7 +27,7 @@ run = "gitleaks dir --redact=75 --no-banner --no-color --max-target-megabytes 5 
 
 [tasks."lint:test-layout"]
 description = "Ban unit tests across Rails, Rust, and Go sub-packages (E2E and integration tests only)"
-sources = ["script/lint_test_layout.rb", "apps/*/test/**/*", "ap/src/**/*.rs", "runtime/src/**/*.rs", "harnesses/guest/src/**/*.rs", "gateways/**/*_test.go"]
+sources = ["script/lint_test_layout.rb", "apps/*/test/**/*", "ap/src/**/*.rs", "crates/*/src/**/*.rs", "runtime/src/**/*.rs", "harnesses/guest/src/**/*.rs", "gateways/**/*_test.go"]
 run = "ruby script/lint_test_layout.rb"
 
 [tasks."lint:test-hygiene"]
@@ -51,9 +51,10 @@ sources = ["README.md", "SECURITY.md", "PERF.md", "spec/*.md", "test/varar/**/*.
 run = "ruby script/spec_viewer.rb"
 
 [tasks."test:rust"]
-description = "Run Rust unit and integration tests for ap, runtime, and (on Linux) harnesses/guest"
+description = "Run Rust unit and integration tests for ap-catalog, ap, runtime, and (on Linux) harnesses/guest"
 run = """
 set -euo pipefail
+(cd crates/ap-catalog && cargo test)
 (cd ap && cargo test)
 (cd runtime && cargo test)
 if [ "$(uname -s)" = "Linux" ]; then
@@ -65,6 +66,7 @@ fi
 description = "Run Rails test suites for broker, dispatcher, and provisioner"
 run = """
 set -euo pipefail
+(cd crates/ap-catalog && cargo build)
 for app in apps/broker apps/dispatcher apps/provisioner; do
   (cd "$app" && RAILS_ENV=test bundle exec bin/rails db:prepare test)
 done
@@ -96,6 +98,7 @@ run = "node --test harnesses/tests/*.integration.test.mjs"
 description = "Run localhost control-plane, Story A, Self-Hosting, and Client Cutover E2E suites"
 run = """
 set -euo pipefail
+(cd crates/ap-catalog && cargo build)
 bundle exec ruby test/e2e/control_plane_e2e_test.rb
 bundle exec ruby test/e2e/story_a_t3_e2e_test.rb
 bundle exec ruby test/e2e/self_hosting_e2e_test.rb

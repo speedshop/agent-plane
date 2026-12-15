@@ -766,7 +766,7 @@ module CapabilitiesSteps
       ],
       status: :implemented,
       files: [
-        "ap/src/starlark_policy.rs",
+        "crates/ap-catalog/src/starlark_policy.rs",
         "ap/src/catalog.rs",
         "ap/tests/catalog_check_cli.rs",
         "apps/broker/app/services/starlark_policy_evaluator.rb",
