@@ -1,11 +1,15 @@
 class HostedPlacement < ActiveRecord::Base
   SCOPE_FIELDS = %w[owner broker_id project compartment policy_revision repository].freeze
   METADATA_FIELDS = %w[session_id harness_id status harness interface model_id sandbox_id resume_from].freeze
+  ARCHIVED = "archived".freeze
   TERMINAL_STATUSES = %w[suspended exited expired].freeze
   STATUS_ADVANCES = {
-    "starting" => %w[running stopping] + TERMINAL_STATUSES,
-    "running" => %w[stopping] + TERMINAL_STATUSES,
-    "stopping" => TERMINAL_STATUSES
+    "starting" => %w[running stopping archived] + TERMINAL_STATUSES,
+    "running" => %w[stopping archived] + TERMINAL_STATUSES,
+    "stopping" => %w[archived] + TERMINAL_STATUSES,
+    "suspended" => %w[archived],
+    "exited" => %w[archived],
+    "expired" => %w[archived]
   }.freeze
 
   class Conflict < StandardError
@@ -80,7 +84,11 @@ class HostedPlacement < ActiveRecord::Base
 
   def registry_attributes
     slice("repositories_json", "harness_host", "sandbox_runtime", "compute_surface",
-      "started_by_type", "started_by_id", "started_by_client")
+      "started_by_type", "started_by_id", "started_by_client", "template_name")
+  end
+
+  def archived?
+    status == ARCHIVED
   end
 
   def metadata(usage_record: :lookup, state_record: :lookup)
@@ -127,6 +135,8 @@ class HostedPlacement < ActiveRecord::Base
     result["forked_from_session_id"] = forked_from_session_id unless forked_from_session_id.nil?
     result["handed_off_from_harness"] = handed_off_from_harness unless handed_off_from_harness.nil?
     result["sandbox_endpoint_id"] = sandbox_endpoint_id unless sandbox_endpoint_id.nil?
+    result["archived_at"] = archived_at.iso8601 unless archived_at.nil?
+    result["archive_reason"] = archive_reason unless archive_reason.nil?
     result
   end
 
@@ -140,6 +150,52 @@ class HostedPlacement < ActiveRecord::Base
       raise Conflict unless workspace_demand_allowed?(bindings)
 
       SandboxOperation.record_demand!(result, bindings.merge("session_id" => session_id))
+    end
+  end
+
+  def archive!(reason: "explicit")
+    with_lock do
+      raise Conflict unless latest_confirmed == self
+      return self if archived?
+
+      update!(
+        status: ARCHIVED,
+        archived_at: Time.current,
+        archive_reason: reason.to_s,
+        sandbox_id: nil,
+        sandbox_endpoint_id: nil
+      )
+      self
+    end
+  end
+
+  def resume_from_archive!(bindings)
+    with_lock do
+      raise Conflict unless latest_confirmed == self
+      raise Conflict unless archived?
+
+      fresh_sandbox_id = SecureRandom.hex(16)
+      fresh_endpoint_id = "sbx-ep-#{SecureRandom.hex(8)}"
+
+      self.class.create!(
+        bindings.merge(
+          registry_attributes,
+          "session_id" => session_id,
+          "harness" => harness,
+          "interface" => interface,
+          "model_id" => model_id,
+          "sandbox_id" => fresh_sandbox_id,
+          "sandbox_endpoint_id" => fresh_endpoint_id,
+          "workspace_seconds" => workspace_seconds,
+          "resume_from" => harness_id,
+          "operation_id" => SecureRandom.hex(16),
+          "launch_digest" => "resume-archive:#{launch_digest}:#{SecureRandom.hex(8)}",
+          "harness_id" => SecureRandom.hex(16),
+          "status" => "running",
+          "archived_at" => nil,
+          "archive_reason" => nil
+        )
+      )
     end
   end
 

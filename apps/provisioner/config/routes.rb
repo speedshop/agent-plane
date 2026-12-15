@@ -16,6 +16,8 @@ Rails.application.routes.draw do
     post "previews", to: "previews#create"
     post "sessions/:session_id/revoke", to: "sessions#revoke", constraints: {session_id: /[^\/]+/}
     post "managed_sandboxes/reap_idle", to: "managed_sandboxes#reap_idle"
+    post "managed_sandboxes/reap_archive", to: "managed_sandboxes#reap_archive"
+    post "managed_sandboxes/evict_disk_pressure", to: "managed_sandboxes#evict_disk_pressure"
     post "managed_sandboxes/:sandbox_id/suspend", to: "managed_sandboxes#suspend", constraints: {sandbox_id: /[^\/]+/}
     post "managed_sandboxes/:sandbox_id/wake", to: "managed_sandboxes#wake", constraints: {sandbox_id: /[^\/]+/}
     post "managed_sandboxes/:sandbox_id/archive", to: "managed_sandboxes#archive", constraints: {sandbox_id: /[^\/]+/}

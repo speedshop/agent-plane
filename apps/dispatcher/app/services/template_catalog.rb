@@ -44,7 +44,7 @@ class TemplateCatalog
   Template = Data.define(
     :name, :scope, :description, :inference_policy, :harness, :harnesses,
     :default_model, :default_thinking_level, :model_set, :model_route,
-    :allowed_routes, :allowed_projects, :allowed_compartments, :grants
+    :allowed_routes, :allowed_projects, :allowed_compartments, :grants, :lifecycle
   ) do
     def allowed_for?(project:, compartment:)
       return false if !allowed_projects.empty? && !allowed_projects.include?(project)
@@ -883,6 +883,7 @@ class TemplateCatalog
     inference_policy = blank?(raw_policy) ? "unrestricted" : raw_policy
 
     grants = validate_template_grants(data["grants"], template_name: name)
+    lifecycle = validate_template_lifecycle(data["lifecycle"], template_name: name)
 
     Template.new(
       name: name.freeze,
@@ -898,8 +899,57 @@ class TemplateCatalog
       allowed_routes: allowed_routes.map(&:freeze).freeze,
       allowed_projects: allowed_projects.freeze,
       allowed_compartments: allowed_compartments.freeze,
-      grants: grants.freeze
+      grants: grants.freeze,
+      lifecycle: lifecycle.freeze
     )
+  end
+
+  def validate_template_lifecycle(raw_lifecycle, template_name:)
+    return {} if raw_lifecycle.nil?
+    raise InvalidCatalog, "Template #{template_name} lifecycle must be a mapping" unless raw_lifecycle.is_a?(Hash)
+
+    allowed_keys = %w[
+      sandbox_idle_suspend_seconds
+      harness_idle_suspend_seconds
+      archive_after_seconds
+      disk_high_water_percent
+      archived_reinvocation
+      archived_session_reinvocation_policy
+    ].freeze
+    unknown = raw_lifecycle.keys.map(&:to_s) - allowed_keys
+    unless unknown.empty?
+      raise InvalidCatalog, "Template #{template_name} lifecycle has unknown keys: #{unknown.join(", ")}"
+    end
+
+    normalized = {}
+    %w[sandbox_idle_suspend_seconds harness_idle_suspend_seconds archive_after_seconds].each do |key|
+      next unless raw_lifecycle.key?(key) && !raw_lifecycle[key].nil?
+
+      val = raw_lifecycle[key]
+      unless val.is_a?(Integer) && val > 0
+        raise InvalidCatalog, "Template #{template_name} lifecycle.#{key} must be a positive integer"
+      end
+      normalized[key] = val
+    end
+
+    if raw_lifecycle.key?("disk_high_water_percent") && !raw_lifecycle["disk_high_water_percent"].nil?
+      val = raw_lifecycle["disk_high_water_percent"]
+      unless val.is_a?(Integer) && val >= 1 && val <= 100
+        raise InvalidCatalog, "Template #{template_name} lifecycle.disk_high_water_percent must be an integer between 1 and 100"
+      end
+      normalized["disk_high_water_percent"] = val
+    end
+
+    raw_policy = raw_lifecycle["archived_session_reinvocation_policy"] || raw_lifecycle["archived_reinvocation"]
+    unless raw_policy.nil?
+      policy = raw_policy.to_s.strip.downcase
+      unless LifecycleThresholds::ALLOWED_REINVOCATION_POLICIES.include?(policy)
+        raise InvalidCatalog, "Template #{template_name} lifecycle.archived_reinvocation must be 'refuse' or 'resume'"
+      end
+      normalized["archived_session_reinvocation_policy"] = policy.freeze
+    end
+
+    normalized
   end
 
   def validate_template_grants(raw_grants, template_name:)

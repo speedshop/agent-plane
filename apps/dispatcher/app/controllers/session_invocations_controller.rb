@@ -29,7 +29,28 @@ class SessionInvocationsController < OperatorController
     body = parse_invocation_body
     return render_error("invalid_request", 400) unless body
 
-    previous_harness_id = wake_if_suspended!(body["resume_launch"])
+    if @placement.archived?
+      policy = resolve_archived_reinvocation_policy
+      unless policy == "resume"
+        return render json: {
+          error: "session_archived",
+          reason: "Session is archived and re-invocation is disabled"
+        }, status: :conflict
+      end
+
+      resumed_from_archive = true
+      durable_transcript = SessionTranscript.read_for(
+        session_id: @placement.session_id,
+        owner: @owner,
+        broker_id: configuration.broker_id
+      )
+      previous_harness_id = @placement.harness_id
+      @placement = @placement.resume_from_archive!(@placement.slice(*HostedPlacement::SCOPE_FIELDS))
+    else
+      resumed_from_archive = false
+      durable_transcript = nil
+      previous_harness_id = wake_if_suspended!(body["resume_launch"])
+    end
 
     invocation = SessionInvocation.submit!(
       placement: @placement,
@@ -49,16 +70,23 @@ class SessionInvocationsController < OperatorController
     )
 
     if previous_harness_id
+      event_payload = {
+        "state" => "running",
+        "resumed" => true,
+        "resumed_from" => previous_harness_id,
+        "harness_id" => @placement.harness_id
+      }
+      if resumed_from_archive
+        event_payload["resumed_from_archive"] = true
+        event_payload["sandbox_id"] = @placement.sandbox_id
+        event_payload["sandbox_endpoint_id"] = @placement.sandbox_endpoint_id
+        event_payload["transcript_entries"] = durable_transcript.size
+      end
       SessionEvent.append!(
         placement: @placement,
         event_type: "state_change",
         invocation_id: invocation.invocation_id,
-        payload: {
-          "state" => "running",
-          "resumed" => true,
-          "resumed_from" => previous_harness_id,
-          "harness_id" => @placement.harness_id
-        }
+        payload: event_payload
       )
     end
 
@@ -70,7 +98,16 @@ class SessionInvocationsController < OperatorController
       )
     end
 
-    render json: invocation.as_api_json, status: :created
+    response_payload = invocation.as_api_json
+    if resumed_from_archive
+      response_payload = response_payload.merge(
+        "resumed_from_archive" => true,
+        "sandbox_id" => @placement.sandbox_id,
+        "sandbox_endpoint_id" => @placement.sandbox_endpoint_id,
+        "transcript_entries" => durable_transcript.size
+      )
+    end
+    render json: response_payload, status: :created
   end
 
   def cancel
@@ -97,6 +134,24 @@ class SessionInvocationsController < OperatorController
   end
 
   private
+
+  def resolve_archived_reinvocation_policy
+    template = if configuration.catalog
+      begin
+        resolved = configuration.catalog.verify_binding!(
+          project: @placement.project,
+          compartment: @placement.compartment,
+          repository: @placement.repository,
+          template: @placement.template_name
+        )
+        resolved.template
+      rescue TemplateCatalog::Error
+        nil
+      end
+    end
+
+    LifecycleThresholds.resolve(template: template)[:archived_session_reinvocation_policy]
+  end
 
   def wake_if_suspended!(resume_launch)
     if HostedPlacement::TERMINAL_STATUSES.include?(@placement.status)

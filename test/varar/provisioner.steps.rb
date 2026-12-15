@@ -102,8 +102,16 @@ module ProvisionerSteps
         "When a suspended sandbox is archived—because it passed its configured archive threshold, because a compute surface crossed its configured disk-usage threshold (evicting least-recently-used suspended sandboxes first without touching running sandboxes), or on explicit request—the provisioner deletes its disk and any saved harness state.",
         "Before cleanup it preserves the transcript of a hosted harness in durable storage."
       ],
-      status: :someday,
-      note: "Needs archive threshold, LRU disk-usage eviction, and durable transcript preservation."
+      status: :implemented,
+      files: [
+        "apps/provisioner/app/services/lifecycle_thresholds.rb",
+        "apps/provisioner/app/services/compute_surface.rb",
+        "apps/provisioner/app/services/sandbox_lifecycle_service.rb",
+        "apps/provisioner/app/controllers/managed_sandboxes_controller.rb",
+        "apps/provisioner/db/migrate/20261215050000_add_archive_and_snapshot_fields_to_managed_sandboxes.rb",
+        "apps/provisioner/test/integration/archive_lru_and_thresholds_test.rb"
+      ],
+      note: "SandboxLifecycleService implements archive threshold reaping, LRU disk-pressure eviction of suspended sandboxes without touching running sandboxes, explicit archive, durable hosted-harness transcript preservation prior to cleanup, workspace/harness-state deletion, and pinned snapshot release."
     ),
     Rule.new(
       id: "PROV-SNAPSHOT-SCRIPTS",

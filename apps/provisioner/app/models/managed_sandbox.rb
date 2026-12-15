@@ -81,7 +81,11 @@ class ManagedSandbox < ActiveRecord::Base
       "last_activity_at" => last_activity_at&.iso8601,
       "suspended_at" => suspended_at&.iso8601,
       "archived_at" => archived_at&.iso8601,
+      "archive_reason" => archive_reason,
       "idle_timeout_seconds" => idle_timeout_seconds,
+      "archive_timeout_seconds" => archive_timeout_seconds,
+      "pinned_snapshot_id" => pinned_snapshot_id,
+      "transcript_preserved_at" => transcript_preserved_at&.iso8601,
       "created_at" => created_at&.iso8601,
       "updated_at" => updated_at&.iso8601
     }

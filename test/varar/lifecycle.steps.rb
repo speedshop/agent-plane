@@ -173,8 +173,17 @@ module LifecycleSteps
         "**Archive and disk reclamation:** A suspended sandbox (and its session's harness state) is archived when it stays suspended past its configured archive threshold, when its compute surface crosses its configured disk-usage threshold (evicting the least-recently-used suspended sandboxes first without touching running sandboxes), or when a client archives the session explicitly.",
         "Archiving deletes the sandbox's disk and saved harness state (releasing any snapshot the sandbox pinned for garbage collection) while keeping the session record and durable transcript readable."
       ],
-      status: :someday,
-      note: "Needs idle-archive sweep, LRU disk-pressure eviction of suspended sandboxes, explicit archive, and disk/snapshot cleanup."
+      status: :implemented,
+      files: [
+        "apps/provisioner/app/services/sandbox_lifecycle_service.rb",
+        "apps/provisioner/app/controllers/managed_sandboxes_controller.rb",
+        "apps/provisioner/db/migrate/20261215050000_add_archive_and_snapshot_fields_to_managed_sandboxes.rb",
+        "apps/provisioner/test/integration/archive_lru_and_thresholds_test.rb",
+        "apps/dispatcher/app/models/hosted_placement.rb",
+        "apps/dispatcher/app/controllers/sessions_controller.rb",
+        "apps/dispatcher/test/integration/archive_and_reinvocation_policy_test.rb"
+      ],
+      note: "SandboxLifecycleService implements idle-archive sweep (reap_archive!), LRU disk-pressure eviction of suspended sandboxes only (evict_for_disk_pressure!), disk/harness-state cleanup, and pinned snapshot release; Dispatcher POST /v1/sessions/:id/archive archives explicitly while keeping session and encrypted transcript readable."
     ),
     Rule.new(
       id: "LIFECYCLE-ARCHIVED-SESSION-REINVOCATION",
@@ -182,8 +191,14 @@ module LifecycleSteps
       sentences: [
         "Sending a new invocation to an archived session is either refused or resumes from the transcript with a fresh sandbox only if configured."
       ],
-      status: :someday,
-      note: "Needs configurable archived-session re-invocation policy (refuse vs resume from transcript with fresh sandbox)."
+      status: :implemented,
+      files: [
+        "apps/dispatcher/app/services/lifecycle_thresholds.rb",
+        "apps/dispatcher/app/models/hosted_placement.rb",
+        "apps/dispatcher/app/controllers/session_invocations_controller.rb",
+        "apps/dispatcher/test/integration/archive_and_reinvocation_policy_test.rb"
+      ],
+      note: "SessionInvocationsController enforces archived_session_reinvocation_policy (default refuse with 409 session_archived; resume from durable encrypted transcript with a fresh sandbox when configured via template or plane policy)."
     ),
     Rule.new(
       id: "LIFECYCLE-CONFIGURABLE-THRESHOLDS",
@@ -191,8 +206,16 @@ module LifecycleSteps
       sentences: [
         "All lifecycle thresholds—sandbox idle-suspend timeout, harness idle-suspend timeout, archive timeout, and per-surface disk high-water mark—are operator-configurable, with plane defaults that may be overridden per template or compute surface."
       ],
-      status: :someday,
-      note: "Needs operator-configurable lifecycle thresholds with plane defaults and per-template/per-surface overrides."
+      status: :implemented,
+      files: [
+        "apps/provisioner/app/services/lifecycle_thresholds.rb",
+        "apps/provisioner/app/services/compute_surface.rb",
+        "apps/provisioner/test/integration/archive_lru_and_thresholds_test.rb",
+        "apps/dispatcher/app/services/lifecycle_thresholds.rb",
+        "apps/dispatcher/app/services/template_catalog.rb",
+        "apps/dispatcher/test/integration/archive_and_reinvocation_policy_test.rb"
+      ],
+      note: "LifecycleThresholds resolves plane env defaults (SANDBOX_IDLE_SUSPEND_SECONDS, HARNESS_IDLE_SUSPEND_SECONDS, ARCHIVE_AFTER_SECONDS, DISK_HIGH_WATER_PERCENT, ARCHIVED_SESSION_REINVOCATION_POLICY) with per-template (TemplateCatalog lifecycle:) and per-surface (ComputeSurface) overrides."
     ),
     Rule.new(
       id: "LIFECYCLE-SESSION-END-CLEANUP",

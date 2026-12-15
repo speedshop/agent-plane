@@ -27,17 +27,48 @@ class ManagedSandboxesController < ActionController::API
     sandbox = find_sandbox!
     return unless sandbox
 
-    SandboxLifecycleService.archive!(sandbox)
+    body = parse_json_body
+    reason = body["reason"].presence || "explicit"
+    SandboxLifecycleService.archive!(sandbox, reason: reason)
     render json: sandbox.to_api_hash, status: :ok
   end
 
   def reap_idle
-    threshold = parse_idle_threshold
+    threshold = parse_optional_int("idle_threshold_seconds")
     suspended_ids = SandboxLifecycleService.reap_idle!(idle_threshold_seconds: threshold)
     render json: {
       suspended_sandboxes: suspended_ids,
       count: suspended_ids.length
     }, status: :ok
+  end
+
+  def reap_archive
+    threshold = parse_optional_int("archive_threshold_seconds")
+    archived_ids = SandboxLifecycleService.reap_archive!(archive_threshold_seconds: threshold)
+    render json: {
+      archived_sandboxes: archived_ids,
+      count: archived_ids.length
+    }, status: :ok
+  end
+
+  def evict_disk_pressure
+    body = parse_json_body
+    surface_id = body["surface_id"].presence || params[:surface_id].presence
+    raw_usage = body.key?("disk_usage_percent") ? body["disk_usage_percent"] : params[:disk_usage_percent]
+
+    if surface_id.blank? || raw_usage.nil? || raw_usage.to_s.strip.empty?
+      return render json: {error: "invalid_request", message: "surface_id and disk_usage_percent are required"}, status: :bad_request
+    end
+
+    result = SandboxLifecycleService.evict_for_disk_pressure!(
+      surface_id: surface_id,
+      disk_usage_percent: Float(raw_usage),
+      target_percent: body["target_percent"].present? ? Float(body["target_percent"]) : nil,
+      reclaimed_percent_per_sandbox: body["reclaimed_percent_per_sandbox"].present? ? Float(body["reclaimed_percent_per_sandbox"]) : nil
+    )
+    render json: result, status: :ok
+  rescue ArgumentError, TypeError => e
+    render json: {error: "invalid_request", message: e.message}, status: :bad_request
   end
 
   private
@@ -52,20 +83,22 @@ class ManagedSandboxesController < ActionController::API
     sandbox
   end
 
-  def parse_idle_threshold
+  def parse_json_body
     raw_body = request.raw_post.to_s
-    if raw_body.present?
-      parsed = JSON.parse(raw_body)
-      if parsed.is_a?(Hash) && parsed["idle_threshold_seconds"].present?
-        return parsed["idle_threshold_seconds"].to_i
-      end
-    end
-    if params[:idle_threshold_seconds].present?
-      return params[:idle_threshold_seconds].to_i
-    end
-    SandboxLifecycleService::DEFAULT_IDLE_THRESHOLD_SECONDS
+    return {} if raw_body.blank?
+
+    parsed = JSON.parse(raw_body)
+    parsed.is_a?(Hash) ? parsed : {}
   rescue JSON::ParserError
-    SandboxLifecycleService::DEFAULT_IDLE_THRESHOLD_SECONDS
+    {}
+  end
+
+  def parse_optional_int(key)
+    body = parse_json_body
+    return body[key].to_i if body[key].present?
+    return params[key].to_i if params[key].present?
+
+    nil
   end
 
   def authenticate_provisioner

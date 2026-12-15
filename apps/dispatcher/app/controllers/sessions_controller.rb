@@ -3,10 +3,11 @@ class SessionsController < OperatorController
   INDEX_QUERY_KEYS = %w[after compartment project].freeze
   HANDOFF_BODY_KEYS = %w[target_harness model thinking_level].freeze
   FORK_BODY_KEYS = %w[harness model thinking_level].freeze
+  ARCHIVE_BODY_KEYS = %w[reason transcript_entries].freeze
   MAX_CONTROL_BODY_BYTES = 16_384
 
   before_action :load_launch_token, only: %i[create suspend]
-  before_action :load_placement, only: %i[show suspend pane handoff fork]
+  before_action :load_placement, only: %i[show suspend archive pane handoff fork]
 
   rescue_from BrokerClient::Unconfirmed do
     Rails.logger.warn("Broker did not confirm hosted session request")
@@ -38,12 +39,67 @@ class SessionsController < OperatorController
   end
 
   def show
+    return render json: @placement.metadata if @placement.archived?
+
     render json: @placement.record_result!(broker.show_harness(@placement.harness_id))
   end
 
   def suspend
     HostedLaunch.verify_suspend!(@launch_token, configuration, @placement)
     render json: @placement.record_result!(broker.suspend_harness(@placement.harness_id, @launch_token))
+  end
+
+  def archive
+    return render_error("invalid_request", 400) unless request.query_string.empty?
+
+    body = parse_control_body(ARCHIVE_BODY_KEYS, allow_empty: true)
+    return render_error("invalid_request", 400) unless body
+
+    reason = body["reason"].is_a?(String) && !body["reason"].strip.empty? ? body["reason"].strip : "explicit"
+
+    if body["transcript_entries"].is_a?(Array)
+      body["transcript_entries"].each do |entry|
+        next unless entry.is_a?(Hash) && entry["content"].present?
+
+        role = SessionTranscript::ROLES.include?(entry["role"]) ? entry["role"] : "event"
+        SessionTranscript.append!(
+          placement: @placement,
+          role: role,
+          content: entry["content"],
+          harness: entry["harness"] || @placement.harness
+        )
+      end
+    end
+
+    previous_sandbox_id = @placement.sandbox_id
+    notify_provisioner_archive!(previous_sandbox_id, reason: reason) if previous_sandbox_id.present?
+
+    was_archived = @placement.archived?
+    @placement.archive!(reason: reason)
+
+    unless was_archived
+      SessionEvent.append!(
+        placement: @placement,
+        event_type: "state_change",
+        payload: {
+          "state" => "archived",
+          "reason" => reason,
+          "harness_id" => @placement.harness_id,
+          "previous_sandbox_id" => previous_sandbox_id
+        }
+      )
+    end
+
+    transcript_count = SessionTranscript.where(
+      session_id: @placement.session_id,
+      owner: @owner,
+      broker_id: configuration.broker_id
+    ).count
+
+    render json: @placement.metadata.merge(
+      "archived" => true,
+      "transcript_entries" => transcript_count
+    ), status: :ok
   end
 
   def pane
@@ -275,6 +331,27 @@ class SessionsController < OperatorController
       end
       requested_model || @placement.model_id
     end
+  end
+
+  def notify_provisioner_archive!(sandbox_id, reason:)
+    base_url = ENV["DISPATCHER_PROVISIONER_URL"]
+    token = ENV["DISPATCHER_PROVISIONER_TOKEN"]
+    return if base_url.blank? || token.blank?
+
+    uri = URI.parse("#{base_url.chomp("/")}/v1/managed_sandboxes/#{sandbox_id}/archive")
+    session = HTTPX.with(
+      timeout: {connect_timeout: 2, total_request_timeout: 5},
+      headers: {
+        "Authorization" => "Bearer #{token}",
+        "Content-Type" => "application/json",
+        "Accept" => "application/json"
+      }
+    )
+    session.post(uri, json: {"reason" => reason})
+  rescue StandardError => e
+    Rails.logger.warn("Provisioner archive notification failed for #{sandbox_id}: #{e.class}: #{e.message}")
+  ensure
+    session&.close
   end
 
   def load_placement

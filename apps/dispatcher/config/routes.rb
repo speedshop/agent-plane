@@ -15,6 +15,7 @@ Rails.application.routes.draw do
 
     resources :sessions, only: %i[create show index], constraints: {id: /[0-9a-f]{32}/} do
       post :suspend, on: :member
+      post :archive, on: :member
       post :pane, on: :member
       post :handoff, on: :member
       post :fork, on: :member
