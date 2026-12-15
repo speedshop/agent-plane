@@ -25,7 +25,8 @@ class SandboxMcpController < ActionController::API
       render json: jsonrpc_result(id, {
         "protocolVersion" => "2024-11-05",
         "capabilities" => {"tools" => {}},
-        "serverInfo" => {"name" => "agent-plane-sandbox", "version" => "1.0.0"}
+        "serverInfo" => {"name" => "agent-plane-sandbox", "version" => "1.0.0"},
+        "instructions" => SandboxMcpService.build_instructions(@grant)
       })
     when "notifications/initialized"
       head :no_content

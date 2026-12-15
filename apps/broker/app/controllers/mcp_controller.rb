@@ -123,6 +123,7 @@ class McpController < ActionController::API
     if mcp_token.plane_provided?
       now = Time.now.to_i
       grant = mcp_token.sandbox_grant
+      snapshot_status = grant["snapshot_status"].is_a?(String) && !grant["snapshot_status"].strip.empty? ? grant["snapshot_status"] : "base"
       cap_payload = {
         "session_id" => mcp_token.session_id,
         "compartment" => grant["compartment"].presence || mcp_token.compartment,
@@ -134,10 +135,14 @@ class McpController < ActionController::API
         "max_memory_mib" => grant["max_memory_mib"] || @settings.max_memory_mib,
         "max_concurrent" => grant["max_concurrent"] || 4,
         "allowed_features" => Array(grant["allowed_features"]),
+        "snapshot_status" => snapshot_status,
+        "can_propose_catalog_change" => grant["can_propose_catalog_change"] == true,
         "broker_id" => @settings.broker_id,
         "iat" => now,
         "exp" => now + SandboxCapabilityToken::DEFAULT_TTL_SECONDS
       }
+      cap_payload["network"] = grant["network"] if grant["network"].is_a?(Hash) || grant["network"].is_a?(String)
+      cap_payload["requestable"] = grant["requestable"] if grant["requestable"].is_a?(Hash)
       cap_token = SandboxCapabilityToken.mint(cap_payload)
 
       Rails.logger.info(

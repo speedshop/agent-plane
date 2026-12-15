@@ -12,8 +12,8 @@ class SignedLease
     raise Invalid unless claims.fetch("iat") <= now && now < claims.fetch("exp")
   end
 
-  def self.decode_grant(compact, configuration, type, allow_comments: true)
-    raise Invalid unless compact.is_a?(String) && compact.bytesize <= 65_524 && COMPACT_JWS.match?(compact)
+  def self.decode_grant(compact, configuration, type, allow_comments: true, max_bytes: 65_524)
+    raise Invalid unless compact.is_a?(String) && compact.bytesize <= max_bytes && COMPACT_JWS.match?(compact)
 
     header, payload, signature = compact.split(".")
     signature_bytes = decode(signature)

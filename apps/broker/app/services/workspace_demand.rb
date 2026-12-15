@@ -85,15 +85,23 @@ class WorkspaceDemand
       resume_from: prior&.sandbox_id, sandbox_id: id, operation_id: SecureRandom.hex(16),
       launch_digest: @digest,
       cpus: cpus, memory_mib: memory, status: "reserved", expires_at: now + @harness.workspace_seconds)
-    lease.sign!(@settings, now, nil, network: resolve_network_policy)
+    resolved = resolve_project
+    lease.sign!(
+      @settings,
+      now,
+      nil,
+      network: resolved&.template&.sandbox_network_policy,
+      setup_script: resolved&.setup_script,
+      resume_script: resolved&.resume_script
+    )
   end
 
-  def resolve_network_policy
+  def resolve_project
     catalog = @settings.catalog
     return nil unless catalog
 
     template_name = @harness.template.presence
-    resolved = begin
+    begin
       catalog.resolve_project(
         project: @harness.project,
         repository: @harness.repository,
@@ -110,6 +118,5 @@ class WorkspaceDemand
     rescue TemplateCatalog::Error
       nil
     end
-    resolved&.template&.sandbox_network_policy
   end
 end

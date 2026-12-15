@@ -96,6 +96,10 @@ pub fn setup_command(setup_override: Option<&str>) -> Result<String> {
     crate::scripts::snapshot_setup_command(setup_override)
 }
 
+pub fn catalog_setup_command() -> &'static str {
+    crate::scripts::guest_hook_with_catalog_fallback()
+}
+
 pub(crate) fn disk(dir: &Path, name: &str) -> Result<File> {
     let f = File::options()
         .read(true)

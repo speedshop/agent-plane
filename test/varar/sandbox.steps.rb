@@ -53,8 +53,15 @@ module SandboxSteps
       sentences: [
         "Every sandbox in a project starts from that project's newest [snapshot](3_provisioner.md#snapshots) for its sandbox runtime (or from a sealed prepared base when no snapshot exists), so dependencies and builds are already in its workspace."
       ],
-      status: :someday,
-      note: "Sealed prepared base is implemented (runtime/src/base.rs); per-project snapshots are todo."
+      status: :implemented,
+      files: [
+        "runtime/src/base.rs",
+        "runtime/src/snapshot.rs",
+        "runtime/src/scripts.rs",
+        "runtime/src/workspace.rs",
+        "runtime/tests/setup_override_test.rs"
+      ],
+      note: "Per-project snapshots and sealed prepared base start with repo-first .agents/setup or projects.yml setup fallback implemented."
     ),
     Rule.new(
       id: "SANDBOX-DEFERRED-WORKSPACE",

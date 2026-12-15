@@ -3,7 +3,9 @@ require "ipaddr"
 class SandboxLease < SignedLease
   REPOSITORY = /\A[A-Za-z0-9-]{1,39}\/[A-Za-z0-9_.-]{1,100}\z/
   COMMON_CLAIMS = %w[aud cpus exp iat jti memory_mib repository sub].freeze
-  OPTIONAL_CLAIMS = %w[network].freeze
+  OPTIONAL_CLAIMS = %w[network setup_script resume_script].freeze
+  MAX_SCRIPT_BYTES = 65_536
+  MAX_COMPACT_BYTES = 262_144
   COMMAND = (COMMON_CLAIMS + %w[command]).sort.freeze
   SNAPSHOT_COMMAND = (COMMAND + %w[snapshot]).sort.freeze
   SNAPSHOT_BUILD = (COMMON_CLAIMS + %w[snapshot]).sort.freeze
@@ -47,7 +49,7 @@ class SandboxLease < SignedLease
   end
 
   def self.verify(compact, configuration)
-    claims = decode_grant(compact, configuration, "JWT")
+    claims = decode_grant(compact, configuration, "JWT", max_bytes: MAX_COMPACT_BYTES)
     case (claims.keys - OPTIONAL_CLAIMS).sort
     when COMMAND, SNAPSHOT_COMMAND
       command = claims.fetch("command")
@@ -61,6 +63,8 @@ class SandboxLease < SignedLease
       raise Invalid
     end
     verify_network(claims["network"]) if claims.key?("network")
+    verify_script(claims["setup_script"]) if claims.key?("setup_script")
+    verify_script(claims["resume_script"]) if claims.key?("resume_script")
     raise Invalid unless claims.values_at("jti", "sub").all? { |value| valid_id?(value) }
     raise Invalid unless claims["repository"].is_a?(String) && REPOSITORY.match?(claims["repository"]) &&
       !%w[. ..].include?(claims["repository"].split("/").last)
@@ -105,6 +109,12 @@ class SandboxLease < SignedLease
   def self.verify_snapshot(snapshot, build:)
     raise Invalid unless snapshot.is_a?(Hash) && snapshot.keys.sort == SNAPSHOT_BINDINGS && snapshot["build"] == build
     raise Invalid unless snapshot.values_at("project", "compartment").all? { |value| scope_name?(value) }
+  end
+
+  def self.verify_script(value)
+    raise Invalid unless value.is_a?(String) && value.valid_encoding? &&
+      (value.encoding == Encoding::UTF_8 || value.ascii_only?) &&
+      value.present? && value.bytesize <= MAX_SCRIPT_BYTES && !value.include?("\0")
   end
 
   def self.verify_network(network)
@@ -181,6 +191,6 @@ class SandboxLease < SignedLease
     FORBIDDEN_PRIVATE_CIDRS.any? { |forbidden| parsed_cidr.ipv4? == forbidden.ipv4? && (parsed_cidr.include?(forbidden) || forbidden.include?(parsed_cidr)) }
   end
 
-  private_class_method :verify_workspace, :verify_git, :verify_snapshot, :verify_network,
+  private_class_method :verify_workspace, :verify_git, :verify_snapshot, :verify_script, :verify_network,
     :valid_dns_host?, :valid_dns_pattern?, :parse_cidr, :forbidden_private_cidr?
 end

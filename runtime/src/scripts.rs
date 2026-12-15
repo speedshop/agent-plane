@@ -59,6 +59,55 @@ pub struct ServiceSpec {
     pub restart: RestartPolicy,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScriptSource<'a> {
+    Repo,
+    Catalog(&'a str),
+    None,
+}
+
+/// Repo-first simple override: if the repository provides the hook script,
+/// run ONLY the repository script (never compose both). Otherwise fall back
+/// to the catalog-provided script, if any.
+pub fn select_script<'a>(
+    repo_has_script: bool,
+    catalog_script: Option<&'a str>,
+) -> ScriptSource<'a> {
+    if repo_has_script {
+        ScriptSource::Repo
+    } else if let Some(script) = catalog_script {
+        ScriptSource::Catalog(script)
+    } else {
+        ScriptSource::None
+    }
+}
+
+/// POSIX shell snippet executed inside the guest sandbox with cwd `/workspace/repo`,
+/// positional `$1` set to the repo-relative hook path (e.g. `.agents/setup` or `.agents/resume`),
+/// and the catalog fallback script body piped on stdin.
+///
+/// Repo-first simple override:
+/// - If `$1` exists as a regular file in the repo, drains stdin and runs ONLY `$1`.
+/// - Otherwise writes stdin to a temporary file under `/tmp` (never touching `/workspace/repo`),
+///   executes it with cwd `/workspace/repo`, removes the temp file on exit, and runs `sync`.
+pub fn guest_hook_with_catalog_fallback() -> &'static str {
+    r#"if test -f "$1"; then
+  cat >/dev/null
+  "$1" </dev/null
+else
+  tmp=$(mktemp /tmp/ap-catalog-script.XXXXXX)
+  trap 'rm -f "$tmp"' EXIT
+  cat >"$tmp"
+  chmod 0700 "$tmp"
+  IFS= read -r first_line <"$tmp" || true
+  case "$first_line" in
+    '#!'*) "$tmp" </dev/null ;;
+    *) /bin/sh "$tmp" </dev/null ;;
+  esac
+fi
+sync"#
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScriptPlan {
     pub setup: Option<PathBuf>,

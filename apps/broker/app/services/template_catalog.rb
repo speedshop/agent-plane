@@ -10,6 +10,7 @@ class TemplateCatalog
   SUPPORTED_HARNESSES = %w[pi claude codex agy].freeze
   DEFAULT_THINKING_LEVELS = %w[low medium high xhigh].freeze
   DEFAULT_THINKING_LEVEL = "medium".freeze
+  MAX_SCRIPT_BYTES = 65_536
 
   GIT_IDENTITY = /\A([^<>\r\n\0]+?)\s*<([^<>\s\r\n\0]+@[^<>\s\r\n\0]+)>\z/
 
@@ -1035,8 +1036,8 @@ class TemplateCatalog
         default_template: default_template.freeze,
         snapshot_template: entry["snapshot_template"]&.to_s&.freeze,
         repositories: repos.freeze,
-        setup_script: entry["setup"]&.to_s&.freeze,
-        resume_script: entry["resume"]&.to_s&.freeze,
+        setup_script: validate_optional_script(entry["setup"], field: "setup", context: "project #{name}"),
+        resume_script: validate_optional_script(entry["resume"], field: "resume", context: "project #{name}"),
         git_author: validate_optional_git_author(entry["git_author"], context: "project #{name}"),
         pinned: !!entry["pinned"]
       )
@@ -1209,6 +1210,28 @@ class TemplateCatalog
     "#{parsed["name"]} <#{parsed["email"]}>".freeze
   rescue InvalidCatalog => error
     raise InvalidCatalog, "#{context} has invalid git_author: #{error.message}"
+  end
+
+  def validate_optional_script(raw, field:, context:)
+    return nil if raw.nil?
+
+    unless raw.is_a?(String)
+      raise InvalidCatalog, "#{context} #{field} must be a string"
+    end
+    unless raw.valid_encoding? && (raw.encoding == Encoding::UTF_8 || raw.ascii_only?)
+      raise InvalidCatalog, "#{context} #{field} must be valid UTF-8"
+    end
+    if raw.strip.empty?
+      raise InvalidCatalog, "#{context} #{field} must be a non-empty string"
+    end
+    if raw.bytesize > MAX_SCRIPT_BYTES
+      raise InvalidCatalog, "#{context} #{field} exceeds maximum size of #{MAX_SCRIPT_BYTES} bytes"
+    end
+    if raw.include?("\0")
+      raise InvalidCatalog, "#{context} #{field} must not contain NUL bytes"
+    end
+
+    raw.encode(Encoding::UTF_8).freeze
   end
 
   def blank?(value)

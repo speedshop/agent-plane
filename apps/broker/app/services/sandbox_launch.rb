@@ -110,7 +110,14 @@ class SandboxLaunch
         project: launch.project, compartment: launch.compartment, policy_revision: launch.policy_revision,
         repository: launch.repository, runtime_id: @settings.runtime_id, provisioner_url: @settings.provisioner_uri.to_s,
         cpus: launch.cpus, memory_mib: launch.memory_mib, status: "reserved", expires_at: now + launch.lease_seconds
-      ).sign!(@settings, now, launch.command, network: resolve_network_policy(launch))
+      ).sign!(
+        @settings,
+        now,
+        launch.command,
+        network: resolve_network_policy(launch),
+        setup_script: launch.resolved&.setup_script,
+        resume_script: launch.resolved&.resume_script
+      )
     end
   end
 
