@@ -127,7 +127,7 @@ impl Grant {
                 && grant.model_id.bytes().all(|b| b.is_ascii_graphic())
                 && grant.cpus == 1
                 && grant.memory_mib == 1536
-                && (80..=131_072).contains(&grant.sealed.len())
+                && (80..=393_216).contains(&grant.sealed.len())
                 && grant.exp > grant.iat
                 && grant.exp - grant.iat <= 3600,
             "invalid harness grant"

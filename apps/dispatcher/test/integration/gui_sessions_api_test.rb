@@ -283,7 +283,7 @@ class GuiSessionsApiTest < ActionDispatch::IntegrationTest
       assert_equal ["POST", BROKER_PATH], [actual_method, actual_path]
       assert_equal({"launch" => wake_token}, JSON.parse(body))
 
-      # Suspend again, then Case 2: Transparent wake without resume_launch
+      # Suspend again, then Case 2: Invoking without resume_launch returns 409 resume_launch_required
       suspend_token_2 = sign_suspend(harness_id: NEXT_HARNESS_ID)
       reply 200, {"harness_id" => NEXT_HARNESS_ID, "status" => "suspended"}
       post "#{PATH}/#{SESSION_ID}/suspend", params: {launch: suspend_token_2}, headers: AUTH, as: :json
@@ -294,20 +294,17 @@ class GuiSessionsApiTest < ActionDispatch::IntegrationTest
         params: {prompt: "Follow-up after second suspend"},
         headers: AUTH,
         as: :json
-      assert_response :created
-      transparent = response.parsed_body
-      assert_equal "running", transparent["status"]
-      assert_equal NEXT_HARNESS_ID, transparent["resumed_from"]
-      refute_equal NEXT_HARNESS_ID, transparent["harness_id"]
+      assert_response :conflict
+      assert_equal "resume_launch_required", response.parsed_body["error"]
 
-      # SSE reconnect after sequence 1 delivers the wake state_change events cleanly with monotonic sequences
+      # SSE reconnect after sequence 1 delivers the wake state_change event cleanly with monotonic sequences
       get "#{PATH}/#{SESSION_ID}/events",
         headers: AUTH.merge("Accept" => "text/event-stream", "Last-Event-ID" => "1")
       assert_response :ok
       frames = parse_sse(response.body)
-      assert_equal 2, frames.size
-      assert_equal %w[2 3], frames.map { |f| f[:id] }
-      assert_equal [true, true], frames.map { |f| f[:data].dig("payload", "resumed") }
+      assert_equal 1, frames.size
+      assert_equal %w[2], frames.map { |f| f[:id] }
+      assert_equal [true], frames.map { |f| f[:data].dig("payload", "resumed") }
     end
   end
 

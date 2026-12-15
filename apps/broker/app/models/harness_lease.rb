@@ -159,10 +159,22 @@ class HarnessLease < ActiveRecord::Base
         next unless connection_name.is_a?(String) && !connection_name.strip.empty?
 
         connection = Connection.active.find_by(name: connection_name, compartment: compartment)
-        next unless connection
+        unless connection
+          Rails.logger.warn(
+            "harness_lease mcp grant skipped reason=missing_connection toolkit=#{toolkit} " \
+            "connection=#{connection_name} compartment=#{compartment} session_id=#{session_id}"
+          )
+          next
+        end
 
         upstream_url = entry["upstream_url"].presence || connection.metadata["upstream_url"].presence
-        next if upstream_url.blank?
+        if upstream_url.blank?
+          Rails.logger.warn(
+            "harness_lease mcp grant skipped reason=missing_upstream_url toolkit=#{toolkit} " \
+            "connection=#{connection_name} compartment=#{compartment} session_id=#{session_id}"
+          )
+          next
+        end
 
         allowed_tools = entry["granted"]
         next unless allowed_tools.is_a?(Array) && !allowed_tools.empty?

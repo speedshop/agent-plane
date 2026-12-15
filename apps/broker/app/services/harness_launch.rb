@@ -40,6 +40,10 @@ class HarnessLaunch
       end
     end
 
+    if claims["resume_from"].present?
+      refresh_previous_harness!(claims.fetch("session_id"), claims["resume_from"])
+    end
+
     lease = reserve(claims, Digest::SHA256.hexdigest(token), resolved: resolved, pinned: pinned)
     return lease unless lease.status == "reserved"
 
@@ -172,6 +176,16 @@ class HarnessLaunch
       lease.save!
       lease
     end
+  end
+
+  def refresh_previous_harness!(session_id, resume_from)
+    previous = HarnessLease.find_by(session_id: session_id, harness_id: resume_from)
+    return unless previous && previous.status == "stopping"
+
+    observed = @client.inspect_harness(previous)
+    previous.confirm!(observed)
+  rescue ProvisionerClient::Unconfirmed
+    nil
   end
 
   def check_session!(claims, now, pinned: nil)

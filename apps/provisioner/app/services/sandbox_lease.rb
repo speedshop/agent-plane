@@ -2,6 +2,7 @@ require "ipaddr"
 
 class SandboxLease < SignedLease
   REPOSITORY = /\A[A-Za-z0-9-]{1,39}\/[A-Za-z0-9_.-]{1,100}\z/
+  REPOLESS_PROJECT = /\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z/
   COMMON_CLAIMS = %w[aud cpus exp iat jti memory_mib repository sub].freeze
   OPTIONAL_CLAIMS = %w[network setup_script resume_script skip_setup].freeze
   MAX_SCRIPT_BYTES = 65_536
@@ -69,8 +70,7 @@ class SandboxLease < SignedLease
       raise Invalid
     end
     raise Invalid unless claims.values_at("jti", "sub").all? { |value| valid_id?(value) }
-    raise Invalid unless claims["repository"].is_a?(String) && REPOSITORY.match?(claims["repository"]) &&
-      !%w[. ..].include?(claims["repository"].split("/").last)
+    raise Invalid unless valid_repository?(claims["repository"], workspace: claims["workspace"])
     raise Invalid unless integer_between?(claims["cpus"], 1, 64) && integer_between?(claims["memory_mib"], 256, 131_072)
 
     verify_window(claims, 3600)
@@ -193,6 +193,19 @@ class SandboxLease < SignedLease
     FORBIDDEN_PRIVATE_CIDRS.any? { |forbidden| parsed_cidr.ipv4? == forbidden.ipv4? && (parsed_cidr.include?(forbidden) || forbidden.include?(parsed_cidr)) }
   end
 
+  def self.valid_repository?(value, workspace: nil)
+    return false unless value.is_a?(String)
+
+    if REPOSITORY.match?(value) && !%w[. ..].include?(value.split("/").last)
+      return true
+    end
+
+    workspace.is_a?(Hash) &&
+      value == workspace["project"] &&
+      REPOLESS_PROJECT.match?(value) &&
+      !%w[. ..].include?(value)
+  end
+
   private_class_method :verify_workspace, :verify_git, :verify_snapshot, :verify_script, :verify_network,
-    :valid_dns_host?, :valid_dns_pattern?, :parse_cidr, :forbidden_private_cidr?
+    :valid_dns_host?, :valid_dns_pattern?, :parse_cidr, :forbidden_private_cidr?, :valid_repository?
 end

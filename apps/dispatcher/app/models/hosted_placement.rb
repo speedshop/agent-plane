@@ -21,6 +21,8 @@ class HostedPlacement < ActiveRecord::Base
     end
   end
 
+  class ResumeLaunchRequired < Conflict; end
+
   scope :confirmed, -> { where.not(harness_id: nil) }
 
   def self.reserve!(launch, bindings, registry: {})
@@ -269,37 +271,15 @@ class HostedPlacement < ActiveRecord::Base
     end
   end
 
-  def resume_for_invocation!(bindings, attached_clients: nil)
+  def resume_for_invocation!(_bindings = nil, attached_clients: nil)
     with_lock do
       raise Conflict unless latest_confirmed == self
       raise Conflict if status == "stopping" || ended? || archived?
-      return self unless TERMINAL_STATUSES.include?(status)
+      if TERMINAL_STATUSES.include?(status) || harness_suspended?
+        raise ResumeLaunchRequired, "A signed resume_launch token is required to wake a suspended session"
+      end
 
-      now = Time.current
-      self.class.create!(
-        bindings.merge(
-          registry_attributes,
-          "session_id" => session_id,
-          "harness" => harness,
-          "interface" => interface,
-          "model_id" => model_id,
-          "sandbox_id" => sandbox_id,
-          "sandbox_endpoint_id" => sandbox_endpoint_id,
-          "sandbox_state" => sandbox_state,
-          "sandbox_suspended_at" => sandbox_suspended_at,
-          "sandbox_identity_closed_at" => sandbox_identity_closed_at,
-          "last_sandbox_activity_at" => last_sandbox_activity_at,
-          "harness_state" => "running",
-          "last_harness_activity_at" => now,
-          "attached_clients_count" => attached_clients.nil? ? attached_clients_count.to_i : attached_clients.to_i,
-          "workspace_seconds" => workspace_seconds,
-          "resume_from" => harness_id,
-          "operation_id" => SecureRandom.hex(16),
-          "launch_digest" => "resume:#{launch_digest}:#{SecureRandom.hex(8)}",
-          "harness_id" => SecureRandom.hex(16),
-          "status" => "running"
-        )
-      )
+      self
     end
   end
 

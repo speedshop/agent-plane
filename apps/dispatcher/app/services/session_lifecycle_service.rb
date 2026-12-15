@@ -435,7 +435,17 @@ class SessionLifecycleService
       placement
     end
 
-    def wake_harness!(placement:, trigger: "attach", attach: false, now: Time.current, broker: nil, require_broker_confirmation: false)
+    def wake_harness!(
+      placement:,
+      trigger: "attach",
+      attach: false,
+      now: Time.current,
+      broker: nil,
+      require_broker_confirmation: false,
+      resume_launch: nil,
+      configuration: nil,
+      bindings: nil
+    )
       raise HostedPlacement::Conflict, "Session is ended or archived" if placement.ended? || placement.archived?
 
       if placement.harness_suspended?
@@ -453,10 +463,33 @@ class SessionLifecycleService
           broker_id: placement.broker_id
         ).count
 
-        resumed = placement.resume_for_invocation!(
-          placement.slice(*HostedPlacement::SCOPE_FIELDS),
-          attached_clients: attach ? placement.attached_clients_count.to_i + 1 : placement.attached_clients_count.to_i
-        )
+        if resume_launch.is_a?(String) && !resume_launch.empty? && configuration && broker
+          launch = HostedLaunch.new(resume_launch, configuration)
+          scope_bindings = (bindings || placement.slice(*HostedPlacement::SCOPE_FIELDS)).merge(launch.scope_bindings)
+          resumed = HostedPlacement.reserve!(launch, scope_bindings)
+          begin
+            resumed.record_result!(broker.launch_harness(resume_launch))
+          rescue BrokerClient::Unconfirmed, BrokerClient::RequestRejected, HostedPlacement::Conflict
+            resumed.destroy if resumed.persisted? && resumed.harness_id.blank?
+            raise
+          end
+          resumed.update!(
+            harness_state: "running",
+            last_harness_activity_at: now,
+            attached_clients_count: attach ? placement.attached_clients_count.to_i + 1 : placement.attached_clients_count.to_i,
+            sandbox_id: resumed.sandbox_id || placement.sandbox_id,
+            sandbox_endpoint_id: resumed.sandbox_endpoint_id || placement.sandbox_endpoint_id,
+            sandbox_state: placement.sandbox_state,
+            sandbox_suspended_at: placement.sandbox_suspended_at,
+            sandbox_identity_closed_at: placement.sandbox_identity_closed_at,
+            last_sandbox_activity_at: placement.last_sandbox_activity_at
+          )
+        else
+          resumed = placement.resume_for_invocation!(
+            placement.slice(*HostedPlacement::SCOPE_FIELDS),
+            attached_clients: attach ? placement.attached_clients_count.to_i + 1 : placement.attached_clients_count.to_i
+          )
+        end
 
         SessionEvent.append!(
           placement: resumed,
@@ -519,7 +552,7 @@ class SessionLifecycleService
         end
 
         # Independent hosted harness idle-suspend (head): stays running while a client pane is attached
-        if placement.status == "running" && placement.attached_clients_count.to_i == 0
+        if %w[starting running].include?(placement.status) && placement.attached_clients_count.to_i == 0
           last_hrn = placement.last_harness_activity_at || placement.updated_at || placement.created_at
           if last_hrn && last_hrn <= now - thresholds[:harness_idle_suspend_seconds].seconds
             suspend_harness!(

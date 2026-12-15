@@ -540,14 +540,14 @@ impl Lease {
             (1..=64).contains(&lease.cpus) && (256..=131_072).contains(&lease.memory_mib),
             "invalid resources"
         );
-        let (owner, repo) = lease
-            .repository
-            .split_once('/')
-            .ok_or_else(|| anyhow::anyhow!("missing owner"))?;
-        ensure!(
-            github_name(owner, 39) && github_name(repo, 100),
-            "invalid repository"
-        );
+        let valid_repo = if let Some((owner, repo)) = lease.repository.split_once('/') {
+            github_name(owner, 39) && github_name(repo, 100)
+        } else {
+            lease.workspace.as_ref().is_some_and(|space| {
+                lease.repository == space.project && github_name(&lease.repository, 128)
+            })
+        };
+        ensure!(valid_repo, "invalid repository");
         ensure!(
             lease
                 .snapshot

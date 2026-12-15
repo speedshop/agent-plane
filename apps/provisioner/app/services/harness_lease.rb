@@ -7,7 +7,9 @@ class HarnessLease < SignedLease
     "agy" => %w[tui rpc stream-json].freeze
   }.freeze
   MODEL_ID = /\A[!-~]{1,200}\z/
-  SEALED = /\A[A-Za-z0-9_-]{80,2048}\z/
+  MIN_SEALED_BYTES = 80
+  MAX_SEALED_BYTES = 393_216
+  SEALED = /\A[A-Za-z0-9_-]+\z/
 
   def self.verify(compact, configuration)
     claims = decode_grant(compact, configuration, "ap-harness+jwt", max_bytes: 524_288)
@@ -17,7 +19,9 @@ class HarnessLease < SignedLease
     raise Invalid unless claims.values_at("project", "compartment").all? { |value| scope_name?(value) }
     raise Invalid unless INTERFACES[claims["harness"]]&.include?(claims["interface"])
     raise Invalid unless claims["model_id"].is_a?(String) && MODEL_ID.match?(claims["model_id"])
-    raise Invalid unless claims["sealed"].is_a?(String) && SEALED.match?(claims["sealed"])
+    raise Invalid unless claims["sealed"].is_a?(String) &&
+      claims["sealed"].bytesize.between?(MIN_SEALED_BYTES, MAX_SEALED_BYTES) &&
+      SEALED.match?(claims["sealed"])
     raise Invalid unless integer_between?(claims["cpus"], 1, 1) && integer_between?(claims["memory_mib"], 1536, 1536)
 
     verify_window(claims, 3600)

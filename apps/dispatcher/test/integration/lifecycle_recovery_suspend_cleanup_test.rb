@@ -379,13 +379,40 @@ class LifecycleRecoverySuspendCleanupTest < ActionDispatch::IntegrationTest
         assert_equal "suspended", placement.harness_state
         assert placement.identity_closed_at.present?
 
-        # Next attach request wakes the suspended hosted harness with a fresh session identity from saved transcript
-        post "/v1/sessions/#{SESSION_ID}/clients/attach", headers: AUTH
+        # Next attach request wakes the suspended hosted harness with a fresh broker-issued session identity
+        SandboxOperation.create!(
+          owner: "operator",
+          broker_id: BROKER_ID,
+          project: PROJECT,
+          compartment: COMPARTMENT,
+          policy_revision: POLICY_REVISION,
+          repository: REPOSITORY,
+          session_id: SESSION_ID,
+          sandbox_id: SANDBOX_ID,
+          operation_id: SecureRandom.hex(16),
+          launch_digest: "sbx-#{SecureRandom.hex(8)}",
+          status: "running"
+        )
+        next_harness_id = "d8" * 16
+        wake_token = sign(
+          launch_claims.except("command", "cpus", "memory_mib").merge(
+            "jti" => SecureRandom.hex(16),
+            "session_id" => SESSION_ID,
+            "harness" => placement.harness,
+            "interface" => placement.interface,
+            "model_id" => placement.model_id,
+            "resume_from" => HARNESS_ID,
+            "sandbox_id" => SANDBOX_ID
+          ),
+          header: {alg: "EdDSA", typ: "ap-host+jwt"}
+        )
+        reply 200, {"harness_id" => next_harness_id, "status" => "running"}
+        post "/v1/sessions/#{SESSION_ID}/clients/attach", params: {resume_launch: wake_token}, headers: AUTH, as: :json
         assert_response :ok
         woken = response.parsed_body
         assert_equal true, woken["harness_woken"]
         assert_equal HARNESS_ID, woken["resumed_from"]
-        assert_not_equal HARNESS_ID, woken["harness_id"]
+        assert_equal next_harness_id, woken["harness_id"]
         assert_equal "running", woken["status"]
         assert_equal 1, woken["attached_clients_count"]
         assert_operator woken["transcript_entries"], :>=, 3

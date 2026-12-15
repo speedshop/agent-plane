@@ -96,6 +96,32 @@ Dir.glob("gateways/{model,mcp,egress}/**/*.go").sort.each do |file|
   end
 end
 
+# 7. Ban fabricated SecureRandom harness IDs in Dispatcher resume paths.
+Dir.glob("apps/dispatcher/app/**/*.rb").sort.each do |file|
+  in_resume_method = false
+  resume_indent = 0
+  File.readlines(file, chomp: true).each_with_index do |line, idx|
+    lineno = idx + 1
+    next if line.lstrip.start_with?("#")
+
+    if line =~ /^(\s*)def\s+resume_for_invocation\b/
+      in_resume_method = true
+      resume_indent = Regexp.last_match(1).length
+      next
+    end
+
+    if in_resume_method
+      if line =~ /^(\s*)end\b/ && Regexp.last_match(1).length == resume_indent
+        in_resume_method = false
+        next
+      end
+      if line.match?(/["']harness_id["']\s*=>\s*SecureRandom\.|harness_id:\s*SecureRandom\./)
+        errors << "#{file}:#{lineno}: fabricating a random harness_id via SecureRandom in resume_for_invocation is forbidden (require a signed resume_launch)"
+      end
+    end
+  end
+end
+
 unless errors.empty?
   errors.each { |e| warn "poka-yoke error: #{e}" }
   exit 1

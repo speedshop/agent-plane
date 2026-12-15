@@ -16,6 +16,13 @@ class SessionInvocationsController < OperatorController
     render_error("operation_conflict", 409)
   end
 
+  rescue_from HostedPlacement::ResumeLaunchRequired do
+    render json: {
+      error: "resume_launch_required",
+      message: ErrorPresenter.message_for("resume_launch_required")
+    }, status: :conflict
+  end
+
   def index
     render json: {
       session_id: @placement.session_id,
@@ -190,7 +197,7 @@ class SessionInvocationsController < OperatorController
   end
 
   def wake_if_suspended!(resume_launch)
-    if %w[starting running].include?(@placement.status) && resume_launch
+    if %w[starting running stopping].include?(@placement.status) && resume_launch
       begin
         live = broker.show_harness(@placement.harness_id)
         @placement.record_result!(live) if live["status"] && live["status"] != @placement.status
@@ -204,7 +211,12 @@ class SessionInvocationsController < OperatorController
       if resume_launch
         launch = HostedLaunch.new(resume_launch, configuration)
         replacement = HostedPlacement.reserve!(launch, bindings.merge(launch.scope_bindings))
-        replacement.record_result!(broker.launch_harness(resume_launch))
+        begin
+          replacement.record_result!(broker.launch_harness(resume_launch))
+        rescue BrokerClient::Unconfirmed, BrokerClient::RequestRejected, HostedPlacement::Conflict
+          replacement.destroy if replacement.persisted? && replacement.harness_id.blank?
+          raise
+        end
         @placement = replacement
       else
         @placement = @placement.resume_for_invocation!(@placement.slice(*HostedPlacement::SCOPE_FIELDS))

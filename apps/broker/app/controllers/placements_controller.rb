@@ -26,6 +26,10 @@ class PlacementsController < ActionController::API
     refuse("capacity_exhausted", 409)
   end
 
+  rescue_from NomadDispatch::CapacityExhausted do
+    refuse("capacity_exhausted", 503)
+  end
+
   rescue_from SandboxLaunch::OperationConflict do
     refuse("operation_conflict", 409)
   end

@@ -204,13 +204,41 @@ class SessionApiAndIdentityLifecycleTest < ActionDispatch::IntegrationTest
       assert_equal ["POST", "/v1/sessions/#{SESSION_ID}/revoke"], @broker_requests.pop(true).first(2)
       assert_equal 1, HostedPlacement.where(session_id: SESSION_ID).count
 
-      # Once broker confirms old session identity is closed -> harness wakes with new identity
+      # Once broker confirms old session identity is closed -> harness wakes with new broker-issued identity
+      SandboxOperation.create!(
+        owner: "operator",
+        broker_id: BROKER_ID,
+        project: PROJECT,
+        compartment: COMPARTMENT,
+        policy_revision: POLICY_REVISION,
+        repository: REPOSITORY,
+        session_id: SESSION_ID,
+        sandbox_id: SANDBOX_ID,
+        operation_id: SecureRandom.hex(16),
+        launch_digest: "sbx-#{SecureRandom.hex(8)}",
+        status: "running"
+      )
+      next_harness_id = "d9" * 16
+      wake_token = sign(
+        launch_claims.except("command", "cpus", "memory_mib").merge(
+          "jti" => SecureRandom.hex(16),
+          "session_id" => SESSION_ID,
+          "harness" => placement.harness,
+          "interface" => placement.interface,
+          "model_id" => placement.model_id,
+          "resume_from" => HARNESS_ID,
+          "sandbox_id" => SANDBOX_ID
+        ),
+        header: {alg: "EdDSA", typ: "ap-host+jwt"}
+      )
       reply 200, {"session_id" => SESSION_ID, "status" => "revoked"}
-      post "/v1/sessions/#{SESSION_ID}/clients/attach", headers: AUTH, as: :json
+      reply 200, {"harness_id" => next_harness_id, "status" => "running"}
+      post "/v1/sessions/#{SESSION_ID}/clients/attach", params: {resume_launch: wake_token}, headers: AUTH, as: :json
       assert_response :ok
       assert_equal true, response.parsed_body["harness_woken"]
-      assert_not_equal HARNESS_ID, response.parsed_body["harness_id"]
+      assert_equal next_harness_id, response.parsed_body["harness_id"]
       assert_equal ["POST", "/v1/sessions/#{SESSION_ID}/revoke"], @broker_requests.pop(true).first(2)
+      assert_equal ["POST", "/v1/harnesses"], @broker_requests.pop(true).first(2)
     end
   end
 

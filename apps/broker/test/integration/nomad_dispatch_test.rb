@@ -16,7 +16,10 @@ class NomadDispatchTest < PlacementsTest
     context.verify_mode = OpenSSL::SSL::VERIFY_PEER | OpenSSL::SSL::VERIFY_FAIL_IF_NO_PEER_CERT
     @nomad_token = SecureRandom.uuid
     @nomad = LoopbackProvisioner.new(ssl_context: context) do |request|
-      if request.method == "GET" && request.path.start_with?("/v1/job/ap-sandbox")
+      if request.method == "GET" && request.path.start_with?("/v1/evaluation/")
+        eval_id = request.path.split("/").last.split("?").first
+        ["200 OK", JSON.generate(ID: eval_id, Status: "complete")]
+      elsif request.method == "GET" && request.path.start_with?("/v1/job/ap-sandbox")
         ["200 OK", JSON.generate(sandbox_job_template)]
       elsif request.method == "POST" && request.path.start_with?("/v1/jobs")
         ["200 OK", JSON.generate(EvalID: SecureRandom.uuid)]
@@ -415,6 +418,12 @@ class NomadDispatchTest < PlacementsTest
       assert_equal({"Meta" => {"placement" => id}}, request.body)
       assert_equal @nomad_token, request.headers.fetch("x-nomad-token")
       refute request.headers.key?("authorization")
+    end
+    unless @nomad.requests.empty?
+      eval_req = @nomad.requests.pop(true)
+      assert_equal "GET", eval_req.method
+      assert eval_req.path.start_with?("/v1/evaluation/"), "unexpected nomad request: #{eval_req.method} #{eval_req.path}"
+      assert_equal @nomad_token, eval_req.headers.fetch("x-nomad-token")
     end
   end
 

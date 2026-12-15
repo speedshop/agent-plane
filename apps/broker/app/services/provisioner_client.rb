@@ -37,7 +37,10 @@ class ProvisionerClient
   end
 
   def start_harness(lease)
-    start_placement(@harnesses, lease).fetch("status")
+    status = start_placement(@harnesses, lease).fetch("status")
+    raise Unconfirmed unless %w[starting running].include?(status)
+
+    status
   end
 
   def suspend_harness(lease, grant)

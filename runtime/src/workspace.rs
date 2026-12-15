@@ -425,6 +425,19 @@ impl Guest {
             (Some(gateway_url), Some(token)) => Some(egress_auth_base(gateway_url, token)?),
             _ => None,
         };
+        if !lease.repository.contains('/') {
+            let init = self
+                .exec(
+                    "/",
+                    &["sh", "-c", "mkdir -p /workspace/repo && git -C /workspace/repo init --quiet"],
+                    vec![],
+                )
+                .await?;
+            if init.exit_code != 0 {
+                return Err(PrepareFailure::from_output("checkout", &init, None).into());
+            }
+            return Ok(());
+        }
         let github_url = format!("https://github.com/{}.git", lease.repository);
         let clone_url = match &auth_base {
             Some(base) => format!("{base}/{}.git", lease.repository),

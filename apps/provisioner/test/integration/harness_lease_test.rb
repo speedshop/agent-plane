@@ -32,7 +32,7 @@ class HarnessLeaseTest < ActiveSupport::TestCase
       "harness" => ["unknown", "claude"], "interface" => ["stream-json", "json", nil],
       "model_id" => ["", "a" * 201, "a b", "a\tb", "a\u00E9", "a\x7f", []],
       "cpus" => ["1", 1.0, 2], "memory_mib" => ["1536", 1536.0, 1535],
-      "sealed" => [nil, "a" * 79, "a" * 2049, "a" * 80 + "=", "a" * 80 + "+/", "a" * 80 + "\n"]
+      "sealed" => [nil, "a" * 79, "a" * (HarnessLease::MAX_SEALED_BYTES + 1), "a" * 80 + "=", "a" * 80 + "+/", "a" * 80 + "\n"]
     }
     invalid.each do |claim, values|
       values.each { |value| assert_raises(HarnessLease::Invalid, claim) { verify(sign_harness(valid.merge(claim => value))) } }

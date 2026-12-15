@@ -84,13 +84,32 @@ class HarnessContextResolver
     def collect_skills_from_dir(dir, include_list, result, total_bytes)
       Dir.children(dir).sort.each do |name|
         next unless SKILL_SLUG_RE.match?(name)
-        next if include_list && !include_list.include?(name)
+        next if include_list && !include_list.any? { |pat| pat == name || File.fnmatch?(pat, name) }
 
-        skill_md = File.join(dir, name, "SKILL.md")
+        skill_dir = File.join(dir, name)
+        skill_md = File.join(skill_dir, "SKILL.md")
         next unless File.file?(skill_md)
 
         content = File.read(skill_md, encoding: "UTF-8")
-        next if content.bytesize == 0 || (total_bytes + content.bytesize) > MAX_SKILLS_BYTES
+        next if content.bytesize == 0
+
+        refs_dir = File.join(skill_dir, "references")
+        if File.directory?(refs_dir)
+          Dir.glob(File.join(refs_dir, "**", "*")).sort.each do |ref_path|
+            next unless File.file?(ref_path)
+
+            rel = ref_path.delete_prefix("#{skill_dir}/")
+            ref_body = File.read(ref_path, encoding: "UTF-8").scrub("")
+            next if ref_body.strip.empty?
+
+            section = "\n\n## Reference: #{rel}\n\n#{ref_body}"
+            break if (total_bytes + content.bytesize + section.bytesize) > MAX_SKILLS_BYTES
+
+            content += section
+          end
+        end
+
+        next if (total_bytes + content.bytesize) > MAX_SKILLS_BYTES
 
         result[name] = content
         total_bytes += content.bytesize
@@ -112,11 +131,12 @@ class HarnessContextResolver
         @git_refreshed_at[digest] = now
         FileUtils.mkdir_p(skills_cache_dir)
         env = {"GIT_TERMINAL_PROMPT" => "0"}
+        git_opts = ["-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=5"]
         if File.directory?(File.join(target, ".git"))
-          _out, _err, _status = Open3.capture3(env, "git", "-C", target, "pull", "--ff-only", "--quiet")
+          _out, _err, _status = Open3.capture3(env, "git", *git_opts, "-C", target, "pull", "--ff-only", "--quiet")
         else
           FileUtils.rm_rf(target)
-          _out, _err, status = Open3.capture3(env, "git", "clone", "--depth", "1", "--quiet", source_url, target)
+          _out, _err, status = Open3.capture3(env, "git", *git_opts, "clone", "--depth", "1", "--quiet", source_url, target)
           return nil unless status.success?
         end
         target
@@ -130,10 +150,20 @@ class HarnessContextResolver
       parts = []
 
       if catalog&.path
-        global_path = File.join(catalog.path.to_s, "AGENTS.md")
+        catalog_root = File.expand_path(catalog.path.to_s)
+        global_path = File.join(catalog_root, "AGENTS.md")
         if File.file?(global_path)
           text = File.read(global_path, encoding: "UTF-8").strip
           parts << text unless text.empty?
+        end
+
+        template_agents = template.respond_to?(:agents_md) ? template.agents_md : nil
+        if template_agents.is_a?(String) && !template_agents.strip.empty?
+          tpl_path = File.expand_path(template_agents.strip, catalog_root)
+          if tpl_path.start_with?("#{catalog_root}/") && File.file?(tpl_path)
+            text = File.read(tpl_path, encoding: "UTF-8").strip
+            parts << text unless text.empty?
+          end
         end
       end
 

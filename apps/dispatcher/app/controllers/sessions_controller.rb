@@ -6,6 +6,7 @@ class SessionsController < OperatorController
   SANDBOX_RECOVER_BODY_KEYS = %w[reason interrupted_command needs_workspace preserved_disk_session_id snapshot_id confirm_broker_closure].freeze
   SANDBOX_SUSPEND_BODY_KEYS = %w[reason confirm_broker_closure].freeze
   HARNESS_SUSPEND_BODY_KEYS = %w[reason confirm_broker_closure].freeze
+  ATTACH_BODY_KEYS = %w[reason confirm_broker_closure resume_launch].freeze
   END_BODY_KEYS = %w[ended_by reason transcript_entries confirm_broker_closure].freeze
   SWEEP_BODY_KEYS = %w[now confirm_broker_closure].freeze
   FORK_BODY_KEYS = %w[harness model thinking_level].freeze
@@ -26,6 +27,13 @@ class SessionsController < OperatorController
 
   rescue_from HostedPlacement::Conflict do
     render_error("operation_conflict", 409)
+  end
+
+  rescue_from HostedPlacement::ResumeLaunchRequired do
+    render json: {
+      error: "resume_launch_required",
+      message: ErrorPresenter.message_for("resume_launch_required")
+    }, status: :conflict
   end
 
   rescue_from SessionLifecycleService::CrossSessionDiskError do |error|
@@ -344,7 +352,7 @@ class SessionsController < OperatorController
   def attach_client
     return render_error("invalid_request", 400) unless request.query_string.empty?
 
-    body = parse_control_body(HARNESS_SUSPEND_BODY_KEYS, allow_empty: true)
+    body = parse_control_body(ATTACH_BODY_KEYS, allow_empty: true)
     return render_error("invalid_request", 400) unless body
 
     require_confirmation = body.key?("confirm_broker_closure") ? (body["confirm_broker_closure"] == true) : false
@@ -353,7 +361,10 @@ class SessionsController < OperatorController
       trigger: "attach",
       attach: true,
       broker: broker,
-      require_broker_confirmation: require_confirmation
+      require_broker_confirmation: require_confirmation,
+      resume_launch: body["resume_launch"],
+      configuration: configuration,
+      bindings: bindings
     )
 
     placed = result.fetch("placement")

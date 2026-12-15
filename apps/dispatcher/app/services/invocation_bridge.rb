@@ -263,6 +263,9 @@ class InvocationBridge
         when *STREAMED_EVENT_TYPES
           accumulated_text << payload["text"] if event_type == "text_delta" && payload["text"].is_a?(String)
           accumulated_tool_calls << payload if event_type == "tool_call"
+          if event_type == "error" && payload["message"].is_a?(String)
+            payload = payload.merge("message" => ErrorPresenter.sanitize(payload["message"]))
+          end
           with_db_connection do
             SessionEvent.append!(
               placement: placement,
@@ -364,7 +367,8 @@ class InvocationBridge
           invocation: invocation,
           reason: reason,
           exit_status: harness_status&.exitstatus,
-          last_recorded_state: last_recorded_state
+          last_recorded_state: last_recorded_state,
+          configuration: configuration
         )
       end
     rescue => error
@@ -373,9 +377,10 @@ class InvocationBridge
       record_failure!(
         placement: placement,
         invocation: invocation,
-        reason: error.message,
+        reason: ErrorPresenter.present(error),
         exit_status: nil,
-        last_recorded_state: last_recorded_state
+        last_recorded_state: last_recorded_state,
+        configuration: configuration
       )
     ensure
       close_quietly(harness_in_r, harness_in_w, pipe_r, pipe_w, adapter_out_r, adapter_out_w, err_r, err_w)
@@ -430,7 +435,8 @@ class InvocationBridge
       end
     end
 
-    def record_failure!(placement:, invocation:, reason:, exit_status:, last_recorded_state:)
+    def record_failure!(placement:, invocation:, reason:, exit_status:, last_recorded_state:, configuration: nil)
+      safe_reason = ErrorPresenter.sanitize(reason)
       with_db_connection do
         if last_recorded_state != "failed"
           SessionState.record!(
@@ -439,7 +445,7 @@ class InvocationBridge
             session_id: placement.session_id,
             state: "failed",
             invocation_id: invocation.invocation_id,
-            reason: reason
+            reason: safe_reason
           )
         end
 
@@ -447,13 +453,13 @@ class InvocationBridge
           placement: placement,
           event_type: "error",
           invocation_id: invocation.invocation_id,
-          payload: {"message" => reason, "exit_status" => exit_status}.compact
+          payload: {"message" => safe_reason, "exit_status" => exit_status}.compact
         )
 
         SessionTranscript.append!(
           placement: placement,
           role: "event",
-          content: "Invocation #{invocation.invocation_id} failed: #{reason}",
+          content: "Invocation #{invocation.invocation_id} failed: #{safe_reason}",
           invocation_id: invocation.invocation_id,
           harness: placement.harness
         )
@@ -463,10 +469,36 @@ class InvocationBridge
             placement: placement,
             event_type: "state_change",
             invocation_id: invocation.invocation_id,
-            payload: {"state" => "failed", "reason" => reason}
+            payload: {"state" => "failed", "reason" => safe_reason}
           )
         end
+
+        auto_suspend_failed_first_invocation!(placement: placement, configuration: configuration)
       end
+    end
+
+    def auto_suspend_failed_first_invocation!(placement:, configuration:)
+      return unless configuration
+
+      placement.reload
+      return if placement.ended? || placement.archived? || placement.harness_suspended?
+      return if placement.attached_clients_count.to_i > 0
+
+      invocations_on_harness = SessionInvocation.where(
+        session_id: placement.session_id,
+        harness_id: placement.harness_id
+      ).count
+      return if invocations_on_harness > 1
+
+      SessionLifecycleService.suspend_harness!(
+        placement: placement,
+        broker: BrokerClient.new(configuration),
+        reason: "first_invocation_failed",
+        require_broker_confirmation: false
+      )
+    rescue StandardError => error
+      Rails.logger&.warn("[InvocationBridge] auto-suspend after first invocation failure skipped: #{error.class}: #{error.message}")
+      nil
     end
 
     def failure_reason(harness_status, adapter_status, stderr_buf)

@@ -1,8 +1,13 @@
+require "cgi"
 require "ipaddr"
 require "openssl"
 require "uri"
 
 class NomadDispatch
+  class CapacityExhausted < StandardError; end
+
+  EVAL_POLL_WINDOW_SECONDS = 0.5
+  EVAL_POLL_INTERVAL_SECONDS = 0.05
   CONFIG_KEYS = %w[address ca_file cert_file harness_job key_file namespace sandbox_job token_file].freeze
   NAME = /\A[A-Za-z0-9][A-Za-z0-9_-]{0,127}\z/
   DNS_LABEL = /\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\z/
@@ -93,10 +98,12 @@ class NomadDispatch
 
     result = NomadHttp.json(reply)
     dispatched_id = result["DispatchedJobID"] if result.is_a?(Hash)
+    eval_id = result["EvalID"] if result.is_a?(Hash)
     prefix = "#{parent}/dispatch-"
     unless dispatched_id.is_a?(String) && dispatched_id.start_with?(prefix) && NAME.match?(dispatched_id.delete_prefix(prefix))
       raise ProvisionerClient::Unconfirmed
     end
+    verify_evaluation!(eval_id, job_id: dispatched_id, remaining: remaining) if eval_id.is_a?(String) && NAME.match?(eval_id)
   ensure
     reply&.close
     session&.close
@@ -119,6 +126,58 @@ class NomadDispatch
     result = NomadHttp.json(reply)
     eval_id = result["EvalID"] if result.is_a?(Hash)
     raise ProvisionerClient::Unconfirmed unless eval_id.is_a?(String) && NAME.match?(eval_id)
+    verify_evaluation!(eval_id, job_id: job.fetch("ID"), remaining: remaining)
+  ensure
+    reply&.close
+    session&.close
+  end
+
+  def verify_evaluation!(eval_id, job_id:, remaining:)
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + [EVAL_POLL_WINDOW_SECONDS, remaining].min
+    endpoint = "#{@address}/v1/evaluation/#{CGI.escape(eval_id)}?namespace=#{@namespace}"
+
+    loop do
+      time_left = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      return if time_left <= 0
+
+      session = NomadHttp.session(MAX_JOB_BYTES, timeout: [time_left, 2].min, ssl: @ssl)
+      reply = session.request(:get, endpoint, headers: {"X-Nomad-Token" => @token})
+      if reply.is_a?(HTTPX::Response) && reply.status == 200
+        evaluation = NomadHttp.json(reply, max_nesting: 12)
+        if evaluation.is_a?(Hash)
+          failed = evaluation["FailedTGAllocs"]
+          if failed.is_a?(Hash) && !failed.empty?
+            Rails.logger.warn("nomad placement capacity exhausted job_id=#{job_id} eval_id=#{eval_id} groups=#{failed.keys.join(",")}")
+            purge_job!(job_id)
+            raise CapacityExhausted, "Nomad failed to place #{job_id}: #{failed.keys.join(", ")}"
+          end
+          return unless evaluation["Status"] == "pending"
+        else
+          return
+        end
+      else
+        return
+      end
+
+      sleep_for = [EVAL_POLL_INTERVAL_SECONDS, deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)].min
+      return if sleep_for <= 0
+
+      sleep(sleep_for)
+    ensure
+      reply&.close
+      session&.close
+    end
+  rescue HTTPX::Error, SocketError, SystemCallError, IOError, OpenSSL::SSL::SSLError, JSON::ParserError, ProvisionerClient::Unconfirmed
+    nil
+  end
+
+  def purge_job!(job_id)
+    endpoint = "#{@address}/v1/job/#{CGI.escape(job_id)}?purge=true&namespace=#{@namespace}"
+    session = NomadHttp.session(MAX_REPLY_BYTES, timeout: 2, ssl: @ssl)
+    reply = session.request(:delete, endpoint, headers: {"X-Nomad-Token" => @token})
+    nil
+  rescue StandardError
+    nil
   ensure
     reply&.close
     session&.close
