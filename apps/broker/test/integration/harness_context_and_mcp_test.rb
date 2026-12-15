@@ -216,7 +216,7 @@ class HarnessContextAndMcpTest < PlacementsTest
     assert_includes log_io.string, "gtd"
   end
 
-  test "BUG-006 & BUG-022: Pi harness can use messages route for Anthropic models and switch models mid-session within policy" do
+  test "BUG-006: Pi harness can use messages route for Anthropic models while still rejecting unbound models" do
     write_catalog_file("routes.yml", <<~YAML)
       anthropic:
         provider: anthropic
@@ -300,7 +300,7 @@ class HarnessContextAndMcpTest < PlacementsTest
       template: "scratch",
       harness: "pi",
       interface: "rpc",
-      model_id: "gpt-6.1-terra",
+      model_id: "claude-haiku-5-5",
       status: "running",
       request_limit: 100,
       cpus: 1,
@@ -308,7 +308,7 @@ class HarnessContextAndMcpTest < PlacementsTest
       expires_at: Time.now.to_i + 600
     )
 
-    # Pi launched on gpt-6.1-terra switches mid-session to claude-haiku-5-5 over Anthropic /v1/messages
+    # Pi launched on claude-haiku-5-5 exchanges a ticket over Anthropic /v1/messages
     now = Time.now.to_i
     nonce = SecureRandom.hex(16)
     message = ["ap-model-request-v1", lease.harness_id, "messages", "claude-haiku-5-5", now.to_s, nonce].join("\n")
@@ -321,15 +321,15 @@ class HarnessContextAndMcpTest < PlacementsTest
     })
     assert result[:ticket].present?
 
-    # Disallowed model not in template is still rejected
+    # Unbound model is still rejected (SEC-P18)
     bad_nonce = SecureRandom.hex(16)
-    bad_msg = ["ap-model-request-v1", lease.harness_id, "messages", "disallowed-model", now.to_s, bad_nonce].join("\n")
+    bad_msg = ["ap-model-request-v1", lease.harness_id, "chat/completions", "gpt-6.1-terra", now.to_s, bad_nonce].join("\n")
     bad_sig = OpenSSL::HMAC.hexdigest("SHA256", lease.token(settings, "model"), bad_msg)
     assert_raises(InferenceCall::Forbidden) do
       InferenceCall.exchange!(settings, {
         "harness_id" => lease.harness_id,
-        "route" => "messages",
-        "model" => "disallowed-model",
+        "route" => "chat/completions",
+        "model" => "gpt-6.1-terra",
         "proof" => "v1.#{now}.#{bad_nonce}.#{bad_sig}"
       })
     end

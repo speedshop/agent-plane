@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import { describe, test } from "node:test";
 
 import { verifyOaths } from "../lib/oaths.mjs";
-import { createHostedSession, httpRequest, loadTarget, runAp, signEd25519Jws } from "../lib/target.mjs";
+import { createHostedSession, httpRequest, loadTarget, runAp, signEd25519Jws, signHostedResumeLaunch } from "../lib/target.mjs";
 
 const SCENARIO = "10_dispatcher_and_lifecycle";
 
@@ -986,8 +986,23 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
         assert.notEqual(recoverHarnessRes.json.harness_id, handedOffHarnessId);
         const recoveredHarnessId = recoverHarnessRes.json.harness_id;
 
-        // 3. Harness suspend & wake: stays running while client attached, suspends when detached, wakes on attach/invocation.
-        const attach1 = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/clients/attach`, {
+        // 3. Harness suspend & wake: stays running while client attached, suspends when detached, wakes on attach with signed resume_launch.
+        const { res: wakeSessionRes, sessionId: wakeSessionId } = await createHostedSession(target, {
+          template: "scratch",
+          harness: "pi",
+          model_id: "gpt-5.4",
+        });
+        assert.equal(wakeSessionRes.status, 200, `createHostedSession for suspend/wake failed: ${wakeSessionRes.text}`);
+        const wakeInitialHarnessId = wakeSessionRes.json.harness_id;
+
+        const seedTranscript = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${wakeSessionId}/transcript`, {
+          method: "POST",
+          headers: opHeaders,
+          body: { role: "user", content: "remember-across-suspend" },
+        });
+        assert.equal(seedTranscript.status, 201, `seed transcript failed: ${seedTranscript.text}`);
+
+        const attach1 = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${wakeSessionId}/clients/attach`, {
           method: "POST",
           headers: opHeaders,
           body: {},
@@ -995,7 +1010,7 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
         assert.equal(attach1.status, 200);
         assert.equal(attach1.json.attached_clients_count, 1);
 
-        const blockedSuspend = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/harness/suspend`, {
+        const blockedSuspend = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${wakeSessionId}/harness/suspend`, {
           method: "POST",
           headers: opHeaders,
           body: { confirm_broker_closure: true },
@@ -1003,7 +1018,7 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
         assert.equal(blockedSuspend.status, 409, `expected 409 client_attached, got ${blockedSuspend.status}: ${blockedSuspend.text}`);
         assert.equal(blockedSuspend.json.error, "client_attached");
 
-        const detach1 = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/clients/detach`, {
+        const detach1 = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${wakeSessionId}/clients/detach`, {
           method: "POST",
           headers: opHeaders,
           body: {},
@@ -1011,7 +1026,7 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
         assert.equal(detach1.status, 200);
         assert.equal(detach1.json.attached_clients_count, 0);
 
-        const suspHarness = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/harness/suspend`, {
+        const suspHarness = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${wakeSessionId}/harness/suspend`, {
           method: "POST",
           headers: opHeaders,
           body: { reason: "idle_threshold", confirm_broker_closure: true },
@@ -1019,19 +1034,34 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
         assert.equal(suspHarness.status, 200, `POST harness/suspend failed: ${suspHarness.text}`);
         assert.equal(suspHarness.json.harness_state, "suspended");
 
-        const wakeOnAttach = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/clients/attach`, {
+        const wakeMissingLaunch = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${wakeSessionId}/clients/attach`, {
           method: "POST",
           headers: opHeaders,
           body: {},
         });
+        assert.equal(wakeMissingLaunch.status, 409, `expected 409 resume_launch_required, got ${wakeMissingLaunch.status}: ${wakeMissingLaunch.text}`);
+        assert.equal(wakeMissingLaunch.json?.error, "resume_launch_required");
+
+        const wakeResumeLaunch = signHostedResumeLaunch(target, {
+          sessionId: wakeSessionId,
+          resumeFrom: wakeInitialHarnessId,
+          template: "scratch",
+          harness: "pi",
+          model_id: "gpt-5.4",
+        });
+        const wakeOnAttach = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${wakeSessionId}/clients/attach`, {
+          method: "POST",
+          headers: opHeaders,
+          body: { resume_launch: wakeResumeLaunch },
+        });
         assert.equal(wakeOnAttach.status, 200, `wake on attach failed: ${wakeOnAttach.text}`);
         assert.equal(wakeOnAttach.json.harness_woken, true);
-        assert.equal(wakeOnAttach.json.resumed_from, recoveredHarnessId);
-        assert.notEqual(wakeOnAttach.json.harness_id, recoveredHarnessId);
+        assert.equal(wakeOnAttach.json.resumed_from, wakeInitialHarnessId);
+        assert.notEqual(wakeOnAttach.json.harness_id, wakeInitialHarnessId);
         assert.ok(wakeOnAttach.json.transcript_entries >= 1, "expected transcript continuity on wake");
 
         // Detach so we can test threshold-driven idle sweep below.
-        await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/clients/detach`, {
+        await httpRequest(`${target.urls.dispatcher}/v1/sessions/${wakeSessionId}/clients/detach`, {
           method: "POST",
           headers: opHeaders,
           body: {},

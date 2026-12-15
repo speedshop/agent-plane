@@ -143,6 +143,32 @@ export async function createHostedSession(target, { template = "scratch", harnes
   return { res, sessionId, harnessId };
 }
 
+export function signHostedResumeLaunch(
+  target,
+  { sessionId, resumeFrom, template = "scratch", harness = "pi", interfaceName = "rpc", model_id = "gpt-5.4", sandbox_id = null }
+) {
+  const now = Math.floor(Date.now() / 1000);
+  const claims = {
+    aud: target.broker_id,
+    jti: crypto.randomBytes(16).toString("hex"),
+    session_id: sessionId,
+    project: target.project,
+    compartment: target.compartment,
+    repository: target.repository,
+    template,
+    policy_revision: target.policy_revision,
+    harness,
+    interface: interfaceName,
+    model_id,
+    lease_seconds: 300,
+    sandbox_id,
+    resume_from: resumeFrom,
+    iat: now,
+    exp: now + 120,
+  };
+  return signEd25519Jws(target.keys.operator_private_pem, claims, "ap-host+jwt");
+}
+
 export function buildWebAuthnAssertion({ authenticator, challengeB64Url, origin, signCount = 1 }) {
   const clientDataJson = JSON.stringify({
     type: "webauthn.get",

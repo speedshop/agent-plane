@@ -9,7 +9,7 @@ import { describe, test } from "node:test";
 import { materializeHarnessConfig, SUPPORTED_HARNESSES } from "../../../harnesses/adapter/config_layout.mjs";
 import { loadHarnessRegistry } from "../../../harnesses/adapter/registry.mjs";
 import { verifyOaths } from "../lib/oaths.mjs";
-import { createHostedSession, httpRequest, loadTarget, REPO_ROOT, signEd25519Jws } from "../lib/target.mjs";
+import { createHostedSession, httpRequest, loadTarget, REPO_ROOT, signEd25519Jws, signHostedResumeLaunch } from "../lib/target.mjs";
 
 const SCENARIO = "09_harness_and_adapters";
 const ADAPTER_BIN = path.join(REPO_ROOT, "harnesses", "adapter", "bin", "ap-adapter.mjs");
@@ -794,7 +794,8 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
         assert.doesNotMatch(sseResume.text, /event: thread_title/, "Last-Event-ID resume must not replay older events");
         assert.match(sseResume.text, /"state":"cancelled"/);
 
-        // 6. Suspend harness, then send follow-up invocation 2 -> wakes transparently with a fresh harness_id.
+        // 6. Suspend harness: invoking without resume_launch returns 409 resume_launch_required;
+        //    invoking with a signed resume_launch wakes with a fresh broker-issued harness_id.
         const suspendRes = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/harness/suspend`, {
           method: "POST",
           headers: opHeaders,
@@ -802,10 +803,25 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
         });
         assert.equal(suspendRes.status, 200, `POST harness/suspend failed: ${suspendRes.text}`);
 
+        const missingResumeRes = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/invocations`, {
+          method: "POST",
+          headers: opHeaders,
+          body: { prompt: "Follow-up without resume_launch" },
+        });
+        assert.equal(missingResumeRes.status, 409, `expected 409 resume_launch_required, got ${missingResumeRes.status}: ${missingResumeRes.text}`);
+        assert.equal(missingResumeRes.json?.error, "resume_launch_required");
+
+        const resumeLaunch = signHostedResumeLaunch(target, {
+          sessionId,
+          resumeFrom: initialHarnessId,
+          template: "scratch",
+          harness: "pi",
+          model_id: "gpt-5.4",
+        });
         const inv2Res = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/invocations`, {
           method: "POST",
           headers: opHeaders,
-          body: { prompt: "Follow-up after suspension" },
+          body: { prompt: "Follow-up after suspension", resume_launch: resumeLaunch },
         });
         assert.equal(inv2Res.status, 201, `follow-up invocation after suspend failed: ${inv2Res.text}`);
         assert.equal(inv2Res.json.resumed_from, initialHarnessId, "follow-up must record resumed_from previous harness_id");
