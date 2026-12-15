@@ -16,8 +16,9 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       rust: ${{ steps.filter.outputs.rust }}
-      rails: ${{ steps.filter.outputs.rails }}
-      rails_apps: ${{ steps.filter.outputs.rails_apps }}
+      rails_broker: ${{ steps.filter.outputs.rails_broker }}
+      rails_dispatcher: ${{ steps.filter.outputs.rails_dispatcher }}
+      rails_provisioner: ${{ steps.filter.outputs.rails_provisioner }}
       go: ${{ steps.filter.outputs.go }}
       pi: ${{ steps.filter.outputs.pi }}
       adapter: ${{ steps.filter.outputs.adapter }}
@@ -41,8 +42,9 @@ jobs:
           if [ "${{ github.event_name }}" != "pull_request" ]; then
             cat <<'EOF' >> "$GITHUB_OUTPUT"
           rust=true
-          rails=true
-          rails_apps=["apps/broker","apps/dispatcher","apps/provisioner"]
+          rails_broker=true
+          rails_dispatcher=true
+          rails_provisioner=true
           go=true
           pi=true
           adapter=true
@@ -182,18 +184,6 @@ jobs:
             blackbox_kvm=true
           fi
 
-          rails_list=()
-          [ "$rails_broker" = true ] && rails_list+=('"apps/broker"')
-          [ "$rails_dispatcher" = true ] && rails_list+=('"apps/dispatcher"')
-          [ "$rails_provisioner" = true ] && rails_list+=('"apps/provisioner"')
-          if [ "${#rails_list[@]}" -gt 0 ]; then
-            rails=true
-            rails_apps="[$(IFS=,; echo "${rails_list[*]}")]"
-          else
-            rails=false
-            rails_apps="[]"
-          fi
-
           harness_list=()
           [ "$h_codex" = true ] && harness_list+=('"codex"')
           [ "$h_claude" = true ] && harness_list+=('"claude"')
@@ -209,8 +199,9 @@ jobs:
 
           {
             echo "rust=${rust}"
-            echo "rails=${rails}"
-            echo "rails_apps=${rails_apps}"
+            echo "rails_broker=${rails_broker}"
+            echo "rails_dispatcher=${rails_dispatcher}"
+            echo "rails_provisioner=${rails_provisioner}"
             echo "go=${go}"
             echo "pi=${pi}"
             echo "adapter=${adapter}"
@@ -250,23 +241,53 @@ jobs:
       - run: (cd runtime && cargo test)
       - run: (cd harnesses/guest && cargo test)
 
-  rails:
-    name: Rails (${{ matrix.app }})
+  rails-broker:
+    name: Rails (broker, dispatcher, provisioner) (apps/broker)
     needs: changes
-    if: needs.changes.outputs.rails == 'true'
+    if: needs.changes.outputs.rails_broker == 'true'
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        app: ${{ fromJson(needs.changes.outputs.rails_apps) }}
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2
       - name: Install gems
-        working-directory: ${{ matrix.app }}
+        working-directory: apps/broker
         run: bundle install
       - name: Run Rails tests
-        working-directory: ${{ matrix.app }}
+        working-directory: apps/broker
+        env:
+          RAILS_ENV: test
+        run: bundle exec bin/rails db:prepare test
+
+  rails-dispatcher:
+    name: Rails (broker, dispatcher, provisioner) (apps/dispatcher)
+    needs: changes
+    if: needs.changes.outputs.rails_dispatcher == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+      - name: Install gems
+        working-directory: apps/dispatcher
+        run: bundle install
+      - name: Run Rails tests
+        working-directory: apps/dispatcher
+        env:
+          RAILS_ENV: test
+        run: bundle exec bin/rails db:prepare test
+
+  rails-provisioner:
+    name: Rails (broker, dispatcher, provisioner) (apps/provisioner)
+    needs: changes
+    if: needs.changes.outputs.rails_provisioner == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+      - name: Install gems
+        working-directory: apps/provisioner
+        run: bundle install
+      - name: Run Rails tests
+        working-directory: apps/provisioner
         env:
           RAILS_ENV: test
         run: bundle exec bin/rails db:prepare test
