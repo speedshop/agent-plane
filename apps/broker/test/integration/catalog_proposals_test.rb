@@ -6,17 +6,22 @@ class CatalogProposalsTest < PlacementsTest
   setup do
     CatalogProposal.delete_all
     @catalog_dir = Dir.mktmpdir("ap-broker-proposals-")
+    @host_key_file = Tempfile.new("host-key")
+    @host_key_file.write(SecureRandom.hex(32))
+    @host_key_file.flush
     @rev1 = init_git_catalog(@catalog_dir)
     @env["BROKER_CATALOG_PATH"] = @catalog_dir
     @env["BROKER_POLICY_REVISION"] = @rev1
     @env["BROKER_PROJECT"] = "acme/web-app"
     @env["BROKER_COMPARTMENT"] = "acme"
     @env["BROKER_REPOSITORY"] = "acme/web-app"
+    @env["BROKER_HOST_KEY_FILE"] = @host_key_file.path
     configure
   end
 
   teardown do
     FileUtils.rm_rf(@catalog_dir) if @catalog_dir
+    @host_key_file&.close!
   end
 
   test "blank template forbids propose_catalog_change and invalid boolean type fails catalog load" do
@@ -163,7 +168,7 @@ class CatalogProposalsTest < PlacementsTest
   end
 
   test "out-of-scope edits and invalid network CIDRs are rejected" do
-    # Attempt to modify harnesses on template
+    # Attempt to rename template is forbidden
     post "/v1/catalog/proposals",
       params: JSON.generate(
         session_id: "sess-dev-3",
@@ -171,8 +176,8 @@ class CatalogProposalsTest < PlacementsTest
         project: "acme/web-app",
         template: "dev",
         target_kind: "template",
-        changes: {harnesses: %w[pi claude codex]},
-        reason: "Try to widen harnesses"
+        changes: {name: "locked"},
+        reason: "Try to rename template"
       ),
       headers: headers
     assert_response :unprocessable_entity
@@ -341,7 +346,125 @@ class CatalogProposalsTest < PlacementsTest
     assert_equal "forbidden", response.parsed_body.dig("result", "structuredContent", "error")
   end
 
+  test "template proposal can modify arbitrary template fields and push directly to a configured git remote" do
+    bare_remote = Dir.mktmpdir("ap-catalog-bare-")
+    work_dir = Dir.mktmpdir("ap-catalog-work-")
+    git(bare_remote, "init", "--bare", "-b", "main")
+    git(@catalog_dir, "remote", "add", "origin", bare_remote)
+    git(@catalog_dir, "push", "-u", "origin", "main")
+
+    post "/v1/catalog/proposals",
+      params: JSON.generate(
+        session_id: "sess-dev-5",
+        compartment: "acme",
+        project: "acme/web-app",
+        template: "dev",
+        target_kind: "template",
+        changes: {
+          description: "Updated dev template description",
+          harnesses: %w[pi claude],
+          grants: {
+            sandbox: {
+              granted: {
+                cpu: 4
+              }
+            }
+          }
+        },
+        reason: "Update description, harnesses, and CPU"
+      ),
+      headers: headers
+    assert_response :created
+    proposal_id = response.parsed_body.fetch("proposal_id")
+
+    old_remote = ENV["BROKER_CATALOG_GIT_REMOTE"]
+    old_branch = ENV["BROKER_CATALOG_GIT_BRANCH"]
+    old_work = ENV["BROKER_CATALOG_WORK_DIR"]
+    begin
+      ENV["BROKER_CATALOG_GIT_REMOTE"] = bare_remote
+      ENV["BROKER_CATALOG_GIT_BRANCH"] = "main"
+      ENV["BROKER_CATALOG_WORK_DIR"] = work_dir
+
+      post "/v1/catalog/proposals/#{proposal_id}/approve", headers: headers
+      assert_response :ok
+      body = response.parsed_body
+      assert_equal "applied", body["status"]
+      assert_match(/\A[0-9a-f]{40}\z/, body["commit_sha"])
+
+      remote_head = git(bare_remote, "rev-parse", "refs/heads/main").strip
+      assert_equal body["commit_sha"], remote_head
+
+      remote_yaml = YAML.safe_load(git(bare_remote, "show", "refs/heads/main:templates/dev.yml"))
+      assert_equal "Updated dev template description", remote_yaml["description"]
+      assert_equal %w[pi claude], remote_yaml["harnesses"]
+      assert_equal 4, remote_yaml.dig("grants", "sandbox", "granted", "cpu")
+      assert_equal "2GiB", remote_yaml.dig("grants", "sandbox", "granted", "memory")
+      assert_equal true, remote_yaml.dig("grants", "propose_catalog_change")
+    ensure
+      ENV["BROKER_CATALOG_GIT_REMOTE"] = old_remote
+      ENV["BROKER_CATALOG_GIT_BRANCH"] = old_branch
+      ENV["BROKER_CATALOG_WORK_DIR"] = old_work
+      FileUtils.rm_rf(bare_remote)
+      FileUtils.rm_rf(work_dir)
+    end
+  end
+
+  test "HarnessLease auto-mints catalog MCP token when template grants propose_catalog_change" do
+    settings = BrokerSettings.current
+    dev_tpl = settings.catalog.templates.fetch("dev")
+    locked_tpl = settings.catalog.templates.fetch("locked")
+
+    dev_lease = HarnessLease.new(
+      session_id: "sess-auto-mcp-1",
+      harness_id: SecureRandom.hex(16),
+      runtime_id: settings.runtime_id,
+      project: "acme/web-app",
+      compartment: "acme",
+      template: "dev",
+      expires_at: Time.now.to_i + 600
+    )
+    dev_sealed = dev_lease.sealed_tokens(settings, template: dev_tpl)
+    dev_tokens = unseal_tokens(settings, dev_lease, dev_sealed)
+    assert_includes dev_tokens.fetch("mcp_servers"), "catalog"
+    catalog_token = dev_tokens.dig("mcp_tokens", "catalog")
+    assert catalog_token.start_with?(McpToken::TOKEN_PREFIX)
+
+    # Verify the minted token works against /mcp/catalog
+    post "/mcp/catalog",
+      params: JSON.generate(jsonrpc: "2.0", id: 1, method: "tools/list"),
+      headers: {"Authorization" => "Bearer #{catalog_token}", "Content-Type" => "application/json"}
+    assert_response :ok
+    assert_equal ["propose_catalog_change"], response.parsed_body.dig("result", "tools").map { |t| t["name"] }
+
+    locked_lease = HarnessLease.new(
+      session_id: "sess-auto-mcp-2",
+      harness_id: SecureRandom.hex(16),
+      runtime_id: settings.runtime_id,
+      project: "acme/web-app",
+      compartment: "acme",
+      template: "locked",
+      expires_at: Time.now.to_i + 600
+    )
+    locked_sealed = locked_lease.sealed_tokens(settings, template: locked_tpl)
+    locked_tokens = unseal_tokens(settings, locked_lease, locked_sealed)
+    assert_nil locked_tokens["mcp_servers"]
+    assert_nil locked_tokens["mcp_tokens"]
+  end
+
   private
+
+  def unseal_tokens(settings, lease, sealed)
+    raw = Base64.urlsafe_decode64(sealed)
+    nonce = raw.byteslice(0, 12)
+    tag = raw.byteslice(-16, 16)
+    ciphertext = raw.byteslice(12, raw.bytesize - 28)
+    decipher = OpenSSL::Cipher.new("aes-256-gcm").decrypt
+    decipher.key = settings.host_key
+    decipher.iv = nonce
+    decipher.auth_tag = tag
+    decipher.auth_data = "ap-harness-v1:#{lease.runtime_id}:#{lease.harness_id}"
+    JSON.parse(decipher.update(ciphertext) + decipher.final)
+  end
 
   def init_git_catalog(dir)
     FileUtils.mkdir_p(File.join(dir, "templates"))

@@ -82,44 +82,80 @@ class HarnessLease < ActiveRecord::Base
   private
 
   def issue_mcp_tokens(settings, template, pinned_policy: nil)
-    mcp_grants = if pinned_policy
-      pinned_policy.resolved_grants.dig("mcp")
+    return {} unless ActiveRecord::Base.connection.data_source_exists?("mcp_tokens")
+
+    grants = if pinned_policy
+      pinned_policy.resolved_grants
     else
-      template&.grants&.dig("mcp")
+      template&.grants
     end
-    return {} unless mcp_grants.is_a?(Hash) && !mcp_grants.empty?
-    return {} unless ActiveRecord::Base.connection.data_source_exists?("mcp_tokens") &&
-      ActiveRecord::Base.connection.data_source_exists?("connections")
+    return {} unless grants.is_a?(Hash) && !grants.empty?
 
     ttl = [[expires_at - Time.now.to_i, 1].max, settings.max_lease_seconds].min
-    mcp_grants.each_with_object({}) do |(toolkit, entry), issued|
-      next if toolkit == "sandbox" || !entry.is_a?(Hash)
+    issued = {}
 
-      connection_name = entry["connection"]
-      next unless connection_name.is_a?(String) && !connection_name.strip.empty?
-
-      connection = Connection.active.find_by(name: connection_name, compartment: compartment)
-      next unless connection
-
-      upstream_url = entry["upstream_url"].presence || connection.metadata["upstream_url"].presence
-      next if upstream_url.blank?
-
-      allowed_tools = entry["granted"]
-      next unless allowed_tools.is_a?(Array) && !allowed_tools.empty?
-
-      forbidden_tools = entry["forbidden"] if entry["forbidden"].is_a?(Array)
-      _record, raw_token = McpToken.issue!(
-        session_id: session_id,
-        compartment: compartment,
-        toolkit: toolkit,
-        connection_name: connection.name,
-        upstream_url: upstream_url,
-        allowed_tools: allowed_tools,
-        forbidden_tools: forbidden_tools,
-        ttl_seconds: ttl,
-        max_ttl_seconds: settings.max_lease_seconds
-      )
-      issued[toolkit] = raw_token
+    if propose_catalog_change_granted?(grants)
+      resolved_template = pinned_policy&.template_name || template&.name || self[:template]
+      if resolved_template.is_a?(String) && !resolved_template.strip.empty?
+        _record, raw_token = McpToken.issue!(
+          session_id: session_id,
+          compartment: compartment,
+          toolkit: McpToken::CATALOG_TOOLKIT,
+          allowed_tools: ["propose_catalog_change"],
+          metadata: {
+            "compartment" => compartment,
+            "project" => project,
+            "template" => resolved_template
+          },
+          ttl_seconds: ttl,
+          max_ttl_seconds: settings.max_lease_seconds,
+          settings: settings
+        )
+        issued[McpToken::CATALOG_TOOLKIT] = raw_token
+      end
     end
+
+    mcp_grants = grants["mcp"]
+    if mcp_grants.is_a?(Hash) && !mcp_grants.empty? &&
+        ActiveRecord::Base.connection.data_source_exists?("connections")
+      mcp_grants.each do |toolkit, entry|
+        next if toolkit == "sandbox" || toolkit == McpToken::CATALOG_TOOLKIT || !entry.is_a?(Hash)
+
+        connection_name = entry["connection"]
+        next unless connection_name.is_a?(String) && !connection_name.strip.empty?
+
+        connection = Connection.active.find_by(name: connection_name, compartment: compartment)
+        next unless connection
+
+        upstream_url = entry["upstream_url"].presence || connection.metadata["upstream_url"].presence
+        next if upstream_url.blank?
+
+        allowed_tools = entry["granted"]
+        next unless allowed_tools.is_a?(Array) && !allowed_tools.empty?
+
+        forbidden_tools = entry["forbidden"] if entry["forbidden"].is_a?(Array)
+        _record, raw_token = McpToken.issue!(
+          session_id: session_id,
+          compartment: compartment,
+          toolkit: toolkit,
+          connection_name: connection.name,
+          upstream_url: upstream_url,
+          allowed_tools: allowed_tools,
+          forbidden_tools: forbidden_tools,
+          ttl_seconds: ttl,
+          max_ttl_seconds: settings.max_lease_seconds
+        )
+        issued[toolkit] = raw_token
+      end
+    end
+
+    issued
+  end
+
+  def propose_catalog_change_granted?(grants)
+    return true if grants["propose_catalog_change"] == true
+
+    catalog_granted = grants.dig("catalog", "granted")
+    catalog_granted.is_a?(Array) && catalog_granted.include?("propose_catalog_change")
   end
 end

@@ -114,6 +114,24 @@ class BrokerClient
       allowed_statuses: HARNESS_SUSPEND_STATUSES)
   end
 
+  def list_catalog_proposals(status: nil)
+    path = "/v1/catalog/proposals"
+    path = "#{path}?status=#{CGI.escape(status)}" if status.is_a?(String) && !status.empty?
+    exchange(:get, @uri.merge(path), max_nesting: 16)
+  end
+
+  def show_catalog_proposal(proposal_id)
+    exchange(:get, @uri.merge("/v1/catalog/proposals/#{proposal_id}"), max_nesting: 16)
+  end
+
+  def approve_catalog_proposal(proposal_id)
+    exchange(:post, @uri.merge("/v1/catalog/proposals/#{proposal_id}/approve"), max_nesting: 16, timeout: {connect_timeout: 3, total_request_timeout: 60})
+  end
+
+  def reject_catalog_proposal(proposal_id)
+    exchange(:post, @uri.merge("/v1/catalog/proposals/#{proposal_id}/reject"), max_nesting: 16)
+  end
+
   def demand_workspace(harness_id, proof)
     status, body = submit_launch("#{@harness_uri}/#{harness_id}/workspace", proof)
     raise RequestRejected.new("unknown_harness", 404) if status == 404 && body["error"] == "unknown_harness"

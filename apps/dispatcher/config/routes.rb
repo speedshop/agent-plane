@@ -3,6 +3,10 @@ Rails.application.routes.draw do
 
   scope "/v1", format: false do
     post "admin/catalog/reload", to: "admin_catalog#reload"
+    get "catalog/proposals", to: "catalog_proposals#index"
+    get "catalog/proposals/:proposal_id", to: "catalog_proposals#show", constraints: {proposal_id: /prop_[0-9a-f]{24}/}
+    post "catalog/proposals/:proposal_id/approve", to: "catalog_proposals#approve", constraints: {proposal_id: /prop_[0-9a-f]{24}/}
+    post "catalog/proposals/:proposal_id/reject", to: "catalog_proposals#reject", constraints: {proposal_id: /prop_[0-9a-f]{24}/}
     post "harnesses/:id/workspace", to: "workspace_demands#create", constraints: {id: /[0-9a-f]{32}/}
 
     get "workspaces", to: "sandboxes#workspaces"

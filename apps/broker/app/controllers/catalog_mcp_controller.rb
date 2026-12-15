@@ -130,14 +130,21 @@ class CatalogMcpController < ActionController::API
     [
       {
         "name" => TOOL_NAME,
-        "description" => "Submit a structured catalog change proposal scoped strictly to the session's own project setup/resume or template sandbox grants for operator approval.",
+        "description" => "Submit a structured catalog change proposal scoped strictly to the session's own template (any field in templates/<template>.yml except name) or project setup/resume in projects.yml for operator approval.",
         "inputSchema" => {
           "type" => "object",
           "required" => %w[target_kind changes reason],
           "properties" => {
-            "target_kind" => {"type" => "string", "enum" => %w[project template]},
-            "changes" => {"type" => "object"},
-            "reason" => {"type" => "string"}
+            "target_kind" => {
+              "type" => "string",
+              "enum" => %w[project template],
+              "description" => "'template' to patch templates/<template>.yml, or 'project' to update setup/resume in projects.yml."
+            },
+            "changes" => {
+              "type" => "object",
+              "description" => "For 'template': top-level YAML fields to merge into templates/<template>.yml (e.g. description, skills, harnesses, git_co_author, grants) or shorthand 'sandbox' for grants.sandbox.granted. Null values delete keys. For 'project': 'setup' and/or 'resume' scripts."
+            },
+            "reason" => {"type" => "string", "description" => "Short human-readable explanation of why this change is needed."}
           }
         }
       }

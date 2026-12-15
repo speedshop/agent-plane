@@ -2,6 +2,7 @@ require "fileutils"
 require "json"
 require "open3"
 require "securerandom"
+require "shellwords"
 require "tempfile"
 require "tmpdir"
 require "yaml"
@@ -26,11 +27,12 @@ class CatalogProposalService
   class Conflict < Error; end
 
   PROJECT_ALLOWED_KEYS = %w[setup resume].freeze
-  TEMPLATE_ALLOWED_KEYS = %w[sandbox].freeze
+  TEMPLATE_FORBIDDEN_KEYS = %w[name].freeze
   SANDBOX_ALLOWED_KEYS = %w[network cpu memory max_concurrent features].freeze
   TEMPLATE_NAME_FORMAT = /\A[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}\z/
   MEMORY_FORMAT = /\A[1-9]\d*(?:MiB|GiB|MB|GB|M|G)?\z/
   MAX_SCRIPT_BYTES = 65_536
+  MAX_CHANGES_BYTES = 65_536
   MAX_REASON_BYTES = 4_096
 
   def self.propose!(session_id:, compartment:, project:, template:, target_kind:, changes:, reason:, settings:)
@@ -123,19 +125,26 @@ class CatalogProposalService
     raise Conflict, "Proposal #{proposal_id} is already #{proposal.status}" unless proposal.pending?
 
     changes = proposal.changes
-    _before, after_content = dry_run_apply_and_validate!(
-      target_kind: proposal.target_kind,
-      target_path: proposal.target_path,
-      project: proposal.project,
-      template: proposal.template,
-      changes: changes
-    )
+    git_remote = ENV["BROKER_CATALOG_GIT_REMOTE"].to_s.strip
 
-    target_full_path = safe_catalog_file_path!(proposal.target_path)
-    atomic_write(target_full_path, after_content)
+    commit_sha = if !git_remote.empty?
+      apply_and_push_remote!(proposal, changes, git_remote)
+    else
+      _before, after_content = dry_run_apply_and_validate!(
+        target_kind: proposal.target_kind,
+        target_path: proposal.target_path,
+        project: proposal.project,
+        template: proposal.template,
+        changes: changes
+      )
 
-    commit_sha = commit_catalog_change_if_git!(proposal)
-    @settings.reload_catalog!
+      target_full_path = safe_catalog_file_path!(proposal.target_path)
+      atomic_write(target_full_path, after_content)
+
+      sha = commit_catalog_change_if_git!(proposal)
+      @settings.reload_catalog!
+      sha
+    end
 
     rebuild_queued = (proposal.target_kind == "project" && changes.key?("setup"))
     proposal.update!(
@@ -201,22 +210,29 @@ class CatalogProposalService
         raise InvalidProposal, "Invalid template name: #{template}"
       end
 
-      extra = changes.keys - TEMPLATE_ALLOWED_KEYS
-      unless extra.empty? && changes.key?("sandbox")
-        raise InvalidProposal, "Template proposals may only modify sandbox grants"
+      forbidden = changes.keys & TEMPLATE_FORBIDDEN_KEYS
+      unless forbidden.empty?
+        raise InvalidProposal, "Template proposals cannot modify #{forbidden.join(", ")}"
       end
 
-      sandbox_changes = changes["sandbox"]
-      unless sandbox_changes.is_a?(Hash) && !sandbox_changes.empty?
-        raise InvalidProposal, "Template sandbox changes must be a non-empty mapping"
+      if JSON.generate(changes).bytesize > MAX_CHANGES_BYTES
+        raise InvalidProposal, "Template changes exceed maximum size (#{MAX_CHANGES_BYTES} bytes)"
       end
+      validate_json_values!(changes)
 
-      extra_sandbox = sandbox_changes.keys - SANDBOX_ALLOWED_KEYS
-      unless extra_sandbox.empty?
-        raise InvalidProposal, "Template sandbox proposals may only modify #{SANDBOX_ALLOWED_KEYS.join(", ")} (got: #{extra_sandbox.join(", ")})"
+      if changes.key?("sandbox")
+        sandbox_changes = changes["sandbox"]
+        unless sandbox_changes.is_a?(Hash) && !sandbox_changes.empty?
+          raise InvalidProposal, "Template sandbox changes must be a non-empty mapping"
+        end
+
+        extra_sandbox = sandbox_changes.keys - SANDBOX_ALLOWED_KEYS
+        unless extra_sandbox.empty?
+          raise InvalidProposal, "Template sandbox proposals may only modify #{SANDBOX_ALLOWED_KEYS.join(", ")} (got: #{extra_sandbox.join(", ")})"
+        end
+
+        validate_sandbox_values!(sandbox_changes)
       end
-
-      validate_sandbox_values!(sandbox_changes)
 
       target_path = "templates/#{template}.yml"
       full_path = safe_catalog_file_path!(target_path)
@@ -271,8 +287,8 @@ class CatalogProposalService
     end
   end
 
-  def dry_run_apply_and_validate!(target_kind:, target_path:, project:, template:, changes:)
-    source_dir = File.expand_path(@settings.catalog_path)
+  def dry_run_apply_and_validate!(target_kind:, target_path:, project:, template:, changes:, source_dir: nil)
+    source_dir = File.expand_path(source_dir || @settings.catalog_path)
     Dir.mktmpdir("ap-catalog-proposal-") do |tmp_dir|
       copy_catalog_without_git(source_dir, tmp_dir)
 
@@ -299,12 +315,24 @@ class CatalogProposalService
           raise Forbidden, "Template file #{target_path} does not match template #{template}"
         end
 
-        parsed["grants"] = {} unless parsed["grants"].is_a?(Hash)
-        parsed["grants"]["sandbox"] = {} unless parsed["grants"]["sandbox"].is_a?(Hash)
-        parsed["grants"]["sandbox"]["granted"] = {} unless parsed["grants"]["sandbox"]["granted"].is_a?(Hash)
+        changes.each do |key, value|
+          next if TEMPLATE_FORBIDDEN_KEYS.include?(key)
 
-        changes.fetch("sandbox").each do |key, value|
-          parsed["grants"]["sandbox"]["granted"][key] = deep_dup(value)
+          if key == "sandbox" && value.is_a?(Hash)
+            parsed["grants"] = {} unless parsed["grants"].is_a?(Hash)
+            parsed["grants"]["sandbox"] = {} unless parsed["grants"]["sandbox"].is_a?(Hash)
+            parsed["grants"]["sandbox"]["granted"] = {} unless parsed["grants"]["sandbox"]["granted"].is_a?(Hash)
+
+            value.each do |sk, sv|
+              parsed["grants"]["sandbox"]["granted"][sk] = deep_dup(sv)
+            end
+          elsif value.nil?
+            parsed.delete(key)
+          elsif value.is_a?(Hash) && parsed[key].is_a?(Hash)
+            deep_merge_patch!(parsed[key], value)
+          else
+            parsed[key] = deep_dup(value)
+          end
         end
       end
 
@@ -323,6 +351,94 @@ class CatalogProposalService
     end
   rescue Psych::Exception => e
     raise InvalidProposal, "Invalid YAML in #{target_path}: #{e.message}"
+  end
+
+  def validate_json_values!(obj)
+    case obj
+    when Hash
+      obj.each do |k, v|
+        unless k.is_a?(String) && k.valid_encoding? && !k.include?("\0") && !k.strip.empty?
+          raise InvalidProposal, "Change keys must be non-empty UTF-8 strings"
+        end
+        validate_json_values!(v)
+      end
+    when Array
+      obj.each { |v| validate_json_values!(v) }
+    when String
+      unless obj.valid_encoding? && !obj.include?("\0")
+        raise InvalidProposal, "Change string values must be valid UTF-8 without NUL bytes"
+      end
+    when Integer, Float, TrueClass, FalseClass, NilClass
+      true
+    else
+      raise InvalidProposal, "Unsupported value type in changes"
+    end
+  end
+
+  def deep_merge_patch!(target, patch)
+    patch.each do |k, v|
+      if v.nil?
+        target.delete(k)
+      elsif v.is_a?(Hash) && target[k].is_a?(Hash)
+        deep_merge_patch!(target[k], v)
+      else
+        target[k] = deep_dup(v)
+      end
+    end
+  end
+
+  def apply_and_push_remote!(proposal, changes, git_remote)
+    git_branch = ENV["BROKER_CATALOG_GIT_BRANCH"].to_s.strip
+    git_branch = "main" if git_branch.empty?
+    work_dir = ENV["BROKER_CATALOG_WORK_DIR"].to_s.strip
+    work_dir = File.join(Dir.tmpdir, "ap-broker-catalog-repo") if work_dir.empty?
+
+    sync_remote_work_dir!(work_dir, git_remote, git_branch)
+
+    _before, after_content = dry_run_apply_and_validate!(
+      target_kind: proposal.target_kind,
+      target_path: proposal.target_path,
+      project: proposal.project,
+      template: proposal.template,
+      changes: changes,
+      source_dir: work_dir
+    )
+
+    work_target = safe_path_under!(work_dir, proposal.target_path)
+    atomic_write(work_target, after_content)
+
+    commit_sha = commit_catalog_change_if_git!(proposal, catalog_dir: work_dir)
+    run_git!(work_dir, "push", "origin", "HEAD:refs/heads/#{git_branch}")
+
+    # Best-effort local sync so Broker immediately sees the updated catalog without waiting for GitOps.
+    local_target = safe_catalog_file_path!(proposal.target_path)
+    if File.writable?(File.dirname(local_target)) && (!File.exist?(local_target) || File.writable?(local_target))
+      atomic_write(local_target, after_content)
+      @settings.reload_catalog!
+    end
+
+    commit_sha
+  end
+
+  def sync_remote_work_dir!(work_dir, git_remote, git_branch)
+    if File.directory?(File.join(work_dir, ".git"))
+      run_git!(work_dir, "remote", "set-url", "origin", git_remote)
+      run_git!(work_dir, "fetch", "--prune", "origin", git_branch)
+      run_git!(work_dir, "checkout", "-B", git_branch, "origin/#{git_branch}")
+      run_git!(work_dir, "reset", "--hard", "origin/#{git_branch}")
+    else
+      FileUtils.mkdir_p(File.dirname(work_dir))
+      run_git_env!("git", "clone", "--branch", git_branch, git_remote, work_dir)
+    end
+  end
+
+  def safe_path_under!(root_dir, target_path)
+    root = File.expand_path(root_dir)
+    full = File.expand_path(File.join(root, target_path))
+    unless full.start_with?("#{root}/")
+      raise InvalidProposal, "Invalid target path: #{target_path}"
+    end
+    full
   end
 
   def copy_catalog_without_git(source_dir, dest_dir)
@@ -357,8 +473,8 @@ class CatalogProposalService
     end
   end
 
-  def commit_catalog_change_if_git!(proposal)
-    catalog_dir = File.expand_path(@settings.catalog_path)
+  def commit_catalog_change_if_git!(proposal, catalog_dir: nil)
+    catalog_dir = File.expand_path(catalog_dir || @settings.catalog_path)
     return nil unless File.exist?(File.join(catalog_dir, ".git"))
 
     run_git!(catalog_dir, "add", "--", proposal.target_path)
@@ -385,8 +501,32 @@ class CatalogProposalService
     run_git!(catalog_dir, "rev-parse", "HEAD").strip
   end
 
+  def git_env
+    env = {"GIT_TERMINAL_PROMPT" => "0"}
+    ssh_key = ENV["BROKER_CATALOG_GIT_SSH_KEY_FILE"].to_s.strip
+    unless ssh_key.empty?
+      known_hosts = ENV["BROKER_CATALOG_GIT_KNOWN_HOSTS_FILE"].to_s.strip
+      known_hosts = File.join(Dir.tmpdir, "broker-catalog-known-hosts") if known_hosts.empty?
+      env["GIT_SSH_COMMAND"] = [
+        "ssh",
+        "-i", Shellwords.escape(ssh_key),
+        "-o", "IdentitiesOnly=yes",
+        "-o", "BatchMode=yes",
+        "-o", "StrictHostKeyChecking=accept-new",
+        "-o", "UserKnownHostsFile=#{Shellwords.escape(known_hosts)}"
+      ].join(" ")
+    end
+    env
+  end
+
+  def run_git_env!(*args)
+    out, err, status = Open3.capture3(git_env, *args)
+    raise Error, "#{args.first(2).join(" ")} failed: #{err.strip}" unless status.success?
+    out
+  end
+
   def run_git!(dir, *args)
-    out, err, status = Open3.capture3("git", "-C", dir, *args)
+    out, err, status = Open3.capture3(git_env, "git", "-C", dir, *args)
     raise Error, "git #{args.first} failed: #{err.strip}" unless status.success?
     out
   end
