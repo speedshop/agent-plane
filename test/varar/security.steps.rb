@@ -266,8 +266,14 @@ module SecuritySteps
       sentences: [
         "Transcripts and the state of the access broker and the dispatcher are backed up to storage that no session or untrusted component can delete or overwrite, and restores are tested."
       ],
-      status: :someday,
-      note: "Backup and restore automation not yet wired."
+      status: :implemented,
+      files: [
+        "ops/backup/control_plane_backup.rb",
+        "apps/broker/app/services/backup_service.rb",
+        "apps/broker/test/integration/durable_backup_restore_test.rb",
+        "apps/dispatcher/test/integration/durable_backup_restore_test.rb"
+      ],
+      note: "Consistent online SQLite backups of broker and dispatcher (with encrypted transcripts) to immutable 0500/0400 bundles outside sandbox/runtime paths, with automated clean-temp restore verification, SHA-256 tamper detection, integrity checks, and transcript decryption round-trip."
     ),
     Rule.new(
       id: "SEC-P27-REBUILDABLE-HOSTS",

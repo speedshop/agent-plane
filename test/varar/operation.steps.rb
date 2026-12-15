@@ -142,8 +142,15 @@ module OperationSteps
       sentences: [
         "Upgrading a compute host's sandbox runtime or harness images leaves existing running sandboxes untouched on their copy-on-write snapshot clones, while new snapshot builds and newly launched sandboxes use the upgraded runtime and harness images."
       ],
-      status: :someday,
-      note: "Needs non-disruptive compute host runtime/image upgrades preserving live copy-on-write sandbox clones."
+      status: :implemented,
+      files: [
+        "runtime/src/upgrade.rs",
+        "runtime/tests/host_upgrade_test.rs",
+        "apps/provisioner/app/services/host_upgrade_service.rb",
+        "apps/provisioner/app/controllers/host_upgrades_controller.rb",
+        "apps/provisioner/test/integration/host_upgrade_test.rb"
+      ],
+      note: "Immutable versioned host releases with atomic current pointer preserve live CoW sandbox clones and pins across upgrades while routing new snapshot builds and launches to the upgraded release and gating GC on running pins."
     )
   ])
 end
