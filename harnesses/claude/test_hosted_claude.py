@@ -81,6 +81,8 @@ class Fixture(BaseHTTPRequestHandler):
             stdout = "z" * MAX_MESSAGE
         elif tool == "read" and arguments == {"path": "rejected"}:
             return self.send_json({"error": TOKEN}, 503)
+        elif tool == "read" and arguments == {"path": "startup_failed"}:
+            return self.send_json({"error": "workspace_startup_failed", "detail": f".agents/setup failed (exit 1): {TOKEN}"}, 422)
         else:
             assert arguments == EXAMPLES[tool]
             if tool == "write":
@@ -342,7 +344,13 @@ def main():
     for path in ("oversized", "rejected", TOKEN):
         result = call_tool(TOKEN, {"name": "read", "arguments": {"path": path}})
         assert result["isError"] and TOKEN not in json.dumps(result)
-    assert requests == ["read", "read", "read"]
+    startup_err = call_tool(TOKEN, {"name": "read", "arguments": {"path": "startup_failed"}})
+    assert startup_err["isError"]
+    err_text = startup_err["content"][0]["text"]
+    assert "HTTP 422" in err_text
+    assert "workspace_startup_failed: .agents/setup failed (exit 1): [redacted]" in err_text
+    assert TOKEN not in err_text
+    assert requests == ["read", "read", "read", "read"]
     requests.clear()
     configure(SESSION, True)
     home = Path("/data/claude")

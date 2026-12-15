@@ -75,8 +75,44 @@ function postSandboxTool(name, args) {
       res => {
         res.on('error', () => reject(new Error('Sandbox connection failed')));
         if (res.statusCode !== 200) {
-          res.destroy();
-          reject(new Error(`Sandbox endpoint rejected the request (HTTP ${res.statusCode})`));
+          const errChunks = [];
+          let errBytes = 0;
+          const maxErrBytes = 4096;
+          res.on('data', chunk => {
+            if (errBytes < maxErrBytes) {
+              const keep = chunk.subarray(0, maxErrBytes - errBytes);
+              errChunks.push(keep);
+              errBytes += keep.length;
+            }
+          });
+          res.on('end', () => {
+            let detail = '';
+            if (errChunks.length > 0) {
+              try {
+                const raw = Buffer.concat(errChunks).toString('utf8').trim();
+                if (raw) {
+                  try {
+                    const parsed = JSON.parse(raw);
+                    if (parsed && typeof parsed === 'object') {
+                      const parts = [parsed.error, parsed.detail].filter(
+                        v => typeof v === 'string' && v.trim(),
+                      );
+                      detail = parts.join(': ');
+                    }
+                  } catch {
+                    detail = raw;
+                  }
+                }
+              } catch {
+                // Ignore unreadable error body.
+              }
+            }
+            const safeDetail = detail ? redact(detail) : '';
+            const message = safeDetail
+              ? `Sandbox endpoint rejected the request (HTTP ${res.statusCode}): ${safeDetail}`
+              : `Sandbox endpoint rejected the request (HTTP ${res.statusCode})`;
+            reject(new Error(message));
+          });
           return;
         }
         const chunks = [];

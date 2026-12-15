@@ -60,7 +60,29 @@ def call_tool(token, params):
         connection.request("POST", "/v1/tools", body, {"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
         with connection.getresponse() as response:
             if response.status != 200:
-                return tool_result("Sandbox endpoint rejected the request", True)
+                err_wire = response.read(4096)
+                detail = ""
+                if err_wire:
+                    raw = err_wire.decode("utf-8", errors="replace").strip()
+                    if raw:
+                        try:
+                            parsed = json.loads(raw)
+                            if isinstance(parsed, dict):
+                                parts = [
+                                    parsed[k].strip()
+                                    for k in ("error", "detail")
+                                    if isinstance(parsed.get(k), str) and parsed[k].strip()
+                                ]
+                                detail = ": ".join(parts)
+                        except ValueError:
+                            detail = raw
+                safe_detail = detail.replace(token, "[redacted]") if detail else ""
+                message = (
+                    f"Sandbox endpoint rejected the request (HTTP {response.status}): {safe_detail}"
+                    if safe_detail
+                    else f"Sandbox endpoint rejected the request (HTTP {response.status})"
+                )
+                return tool_result(message, True)
             wire = response.read(MAX_MESSAGE + 1)
         if len(wire) > MAX_MESSAGE:
             return tool_result("Sandbox response exceeds the size limit", True)
