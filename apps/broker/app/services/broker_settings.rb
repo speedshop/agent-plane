@@ -16,7 +16,7 @@ class BrokerSettings
     :dispatcher_uri, :dispatcher_socket, :dispatcher_usage_token,
     :egress_token, :route_env, :model_discovery_cache
   attr_reader :broker_id, :project, :compartment, :repository, :catalog_path,
-    :max_cpus, :max_memory_mib, :max_lease_seconds, :dispatcher_token,
+    :max_cpus, :max_memory_mib, :max_lease_seconds, :dispatcher_token, :operator_token,
     :provisioner_token, :provisioner_uri, :runtime_id, :operator_key, :lease_key, :nomad_dispatch
 
   def initialize(env)
@@ -79,6 +79,12 @@ class BrokerSettings
     end
     if env.key?("BROKER_EGRESS_TOKEN")
       @egress_token = service_token(env, "BROKER_EGRESS_TOKEN")
+    end
+    if env.key?("BROKER_OPERATOR_TOKEN")
+      @operator_token = service_token(env, "BROKER_OPERATOR_TOKEN")
+      if [@dispatcher_token, @provisioner_token, @gateway_token, @egress_token, @preview_token].compact.include?(@operator_token)
+        raise ArgumentError, "Operator token must differ from service tokens"
+      end
     end
     configure_dispatcher_reporting(env)
     @provisioner_uri = provisioner_uri_for(required(env, "BROKER_PROVISIONER_URL")).freeze

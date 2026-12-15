@@ -1,6 +1,7 @@
 class PoliciesController < ActionController::API
   MAX_BODY_BYTES = 65_536
   EVALUATE_KEYS = %w[grants use reservations].freeze
+  VALIDATE_SCOPE_KEYS = %w[capability scope action_scope resource_scope credential_name underlying_credential delivery].freeze
 
   before_action :authenticate_dispatcher
 
@@ -22,8 +23,41 @@ class PoliciesController < ActionController::API
     render json: result
   rescue GrantPolicy::InvalidPolicy => e
     refuse(e.error_code, 422)
+  rescue NativeScopeValidator::Error => e
+    refuse(e.error_code, 422, detail: e.message)
   rescue ArgumentError
     refuse("invalid_request", 400)
+  end
+
+  def validate_scope
+    payload = read_json
+    return unless payload
+
+    return refuse("invalid_request", 400) unless (payload.keys - VALIDATE_SCOPE_KEYS).empty?
+    return refuse("invalid_request", 400) unless payload["capability"].is_a?(String) && payload["scope"].is_a?(Hash)
+
+    credential = payload["underlying_credential"]
+    if credential.nil? && payload["credential_name"].is_a?(String) && !payload["credential_name"].empty?
+      credential = RegisteredCredential.active.find_by(name: payload["credential_name"])
+      return refuse("unknown_credential", 404) unless credential
+    end
+
+    normalized = NativeScopeValidator.validate!(
+      capability: payload["capability"],
+      scope: payload["scope"],
+      action_scope: payload["action_scope"],
+      resource_scope: payload["resource_scope"],
+      underlying_credential: credential,
+      delivery: payload["delivery"] || "stand_in"
+    )
+
+    render json: {
+      valid: true,
+      capability: payload["capability"],
+      normalized_scope: normalized
+    }
+  rescue NativeScopeValidator::Error => e
+    refuse(e.error_code, 422, detail: e.message)
   end
 
   private
@@ -61,8 +95,10 @@ class PoliciesController < ActionController::API
     nil
   end
 
-  def refuse(error, status)
+  def refuse(error, status, detail: nil)
     Rails.logger.info("policy request refused error=#{error}")
-    render json: {error: error}, status: status
+    body = {error: error}
+    body[:detail] = detail if detail.present?
+    render json: body, status: status
   end
 end

@@ -246,8 +246,17 @@ module CapabilitiesSteps
         "**Scoped static credentials with introspection:** For providers offering scoped static tokens (such as fine-grained GitHub PATs, JMAP tokens, Sentry, or Datadog), the operator registers a narrowly scoped credential in the broker.",
         "`ap doctor` calls optional provider introspection endpoints to flag expired, missing, or over-privileged scopes, and `ap credential plan <template>` outputs the minimal provider-native permission block required by a template."
       ],
-      status: :someday,
-      note: "Needs broker static credential registration, ap doctor scope introspection, and ap credential plan."
+      status: :implemented,
+      files: [
+        "apps/broker/app/models/registered_credential.rb",
+        "apps/broker/app/services/credential_introspector.rb",
+        "apps/broker/app/services/credential_planner.rb",
+        "apps/broker/app/controllers/credentials_controller.rb",
+        "apps/broker/test/integration/native_scopes_and_credentials_test.rb",
+        "ap/src/doctor.rs",
+        "ap/tests/credentials_cli.rs"
+      ],
+      note: "Broker registers encrypted scoped static credentials, introspects optional provider endpoints for expired/missing/over-privileged scopes, and plans minimal provider-native permission blocks; ap doctor and ap credential plan consume them with --json and local catalog fallback."
     ),
     Rule.new(
       id: "CAP-UNSCOPED-TOKENS-MCP-ONLY",
@@ -266,8 +275,15 @@ module CapabilitiesSteps
         "A grant may instead disclose a dynamic secret, such as a database login the broker creates for the session and deletes when the grant ends.",
         "Only an operator, working directly in the broker, discloses a static credential."
       ],
-      status: :someday,
-      note: "Needs dynamic secret lifecycle and operator-only static credential disclosure."
+      status: :implemented,
+      files: [
+        "apps/broker/app/models/dynamic_secret.rb",
+        "apps/broker/app/models/registered_credential.rb",
+        "apps/broker/app/controllers/credentials_controller.rb",
+        "apps/broker/app/services/session_identity_revocation.rb",
+        "apps/broker/test/integration/native_scopes_and_credentials_test.rb"
+      ],
+      note: "Broker issues session-scoped dynamic secrets and deletes/revokes them on explicit revoke or session close; POST /v1/credentials/:name/disclose enforces operator-only disclosure (rejecting dispatcher/gateway/session/sandbox tokens with 403 operator_only_disclosure)."
     ),
     Rule.new(
       id: "CAP-GRANT-POLICY-EVALUATION",
@@ -300,8 +316,14 @@ module CapabilitiesSteps
         "It never combines a tool or action from one scope with a resource from another.",
         "A stand-in or disclosed secret cannot promise finer control than the underlying credential allows."
       ],
-      status: :someday,
-      note: "Needs strict native scope dimension validation in apps/broker."
+      status: :implemented,
+      files: [
+        "apps/broker/app/services/native_scope_validator.rb",
+        "apps/broker/app/controllers/policies_controller.rb",
+        "apps/broker/app/controllers/credentials_controller.rb",
+        "apps/broker/test/integration/native_scopes_and_credentials_test.rb"
+      ],
+      note: "NativeScopeValidator enforces canonical native scope dimensions per capability kind, rejects unsupported constraints (422 unsupported_scope_constraint), prevents cross-scope mixing (422 cross_scope_mixing), and rejects promises finer than underlying static credentials (422 coarse_credential)."
     ),
     Rule.new(
       id: "CAP-INDEPENDENT-CATALOG-REVISION",

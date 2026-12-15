@@ -1,9 +1,9 @@
 use anyhow::{Context, Result, bail, ensure};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_yaml_ng::{Mapping, Value as YamlValue};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
+    env, fs,
     io::{self, Write},
     path::{Path, PathBuf},
     process::ExitCode,
@@ -16,6 +16,9 @@ pub struct DoctorOptions<'a> {
     pub catalog: Option<&'a Path>,
     pub mcp_url: Option<&'a str>,
     pub mcp_token: Option<&'a str>,
+    pub broker_url: Option<&'a str>,
+    pub broker_token: Option<&'a str>,
+    pub json: bool,
 }
 
 impl<'a> DoctorOptions<'a> {
@@ -23,6 +26,9 @@ impl<'a> DoctorOptions<'a> {
         let mut catalog: Option<&'a Path> = None;
         let mut mcp_url: Option<&'a str> = None;
         let mut mcp_token: Option<&'a str> = None;
+        let mut broker_url: Option<&'a str> = None;
+        let mut broker_token: Option<&'a str> = None;
+        let mut json = false;
 
         let mut i = 0;
         while i < args.len() {
@@ -52,6 +58,28 @@ impl<'a> DoctorOptions<'a> {
                     mcp_token = Some(value.as_str());
                     i += 2;
                 }
+                "--broker-url" => {
+                    ensure!(broker_url.is_none(), "duplicate --broker-url flag");
+                    let value = args.get(i + 1).context("--broker-url requires a URL")?;
+                    ensure!(
+                        value.starts_with("http://") || value.starts_with("https://"),
+                        "--broker-url must start with http:// or https://"
+                    );
+                    broker_url = Some(value.as_str());
+                    i += 2;
+                }
+                "--broker-token" => {
+                    ensure!(broker_token.is_none(), "duplicate --broker-token flag");
+                    let value = args.get(i + 1).context("--broker-token requires a token")?;
+                    ensure!(!value.trim().is_empty(), "--broker-token cannot be empty");
+                    broker_token = Some(value.as_str());
+                    i += 2;
+                }
+                "--json" => {
+                    ensure!(!json, "duplicate --json flag");
+                    json = true;
+                    i += 1;
+                }
                 other => bail!("unknown doctor option: {other}"),
             }
         }
@@ -60,6 +88,9 @@ impl<'a> DoctorOptions<'a> {
             catalog,
             mcp_url,
             mcp_token,
+            broker_url,
+            broker_token,
+            json,
         })
     }
 }
@@ -72,6 +103,8 @@ pub enum PlanFormat {
 pub struct CredentialPlanOptions<'a> {
     pub template: &'a str,
     pub catalog: Option<&'a Path>,
+    pub broker_url: Option<&'a str>,
+    pub broker_token: Option<&'a str>,
     pub format: PlanFormat,
 }
 
@@ -82,6 +115,8 @@ impl<'a> CredentialPlanOptions<'a> {
             "template name or path is required"
         );
         let mut catalog: Option<&'a Path> = None;
+        let mut broker_url: Option<&'a str> = None;
+        let mut broker_token: Option<&'a str> = None;
         let mut format = PlanFormat::Json;
         let mut format_seen = false;
 
@@ -95,6 +130,29 @@ impl<'a> CredentialPlanOptions<'a> {
                         .context("--catalog requires a directory path")?;
                     catalog = Some(Path::new(value));
                     i += 2;
+                }
+                "--broker-url" => {
+                    ensure!(broker_url.is_none(), "duplicate --broker-url flag");
+                    let value = rest.get(i + 1).context("--broker-url requires a URL")?;
+                    ensure!(
+                        value.starts_with("http://") || value.starts_with("https://"),
+                        "--broker-url must start with http:// or https://"
+                    );
+                    broker_url = Some(value.as_str());
+                    i += 2;
+                }
+                "--broker-token" => {
+                    ensure!(broker_token.is_none(), "duplicate --broker-token flag");
+                    let value = rest.get(i + 1).context("--broker-token requires a token")?;
+                    ensure!(!value.trim().is_empty(), "--broker-token cannot be empty");
+                    broker_token = Some(value.as_str());
+                    i += 2;
+                }
+                "--json" => {
+                    ensure!(!format_seen, "duplicate format flag");
+                    format = PlanFormat::Json;
+                    format_seen = true;
+                    i += 1;
                 }
                 "--format" => {
                     ensure!(!format_seen, "duplicate --format flag");
@@ -116,17 +174,53 @@ impl<'a> CredentialPlanOptions<'a> {
         Ok(Self {
             template,
             catalog,
+            broker_url,
+            broker_token,
             format,
         })
     }
 }
 
-#[derive(Default)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
+struct CredentialIntrospectionEntry {
+    name: String,
+    provider: String,
+    #[serde(default)]
+    kind: String,
+    status: String,
+    #[serde(default)]
+    expired: bool,
+    #[serde(default)]
+    missing_scopes: Vec<String>,
+    #[serde(default)]
+    over_privileged_scopes: Vec<String>,
+    #[serde(default)]
+    introspection_checked: bool,
+    #[serde(default)]
+    introspection_error: Option<String>,
+    #[serde(default)]
+    findings: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BrokerIntrospectionResponse {
+    #[serde(default)]
+    checked: usize,
+    #[serde(default)]
+    credentials: Vec<CredentialIntrospectionEntry>,
+}
+
+#[derive(Default, Serialize)]
 struct DoctorReport {
     templates_checked: usize,
     projects_checked: usize,
     routes_checked: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
     live_mcp_tools: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credentials_checked: Option<usize>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    credentials: Vec<CredentialIntrospectionEntry>,
     errors: Vec<String>,
     warnings: Vec<String>,
 }
@@ -240,6 +334,80 @@ pub fn run_doctor(opts: DoctorOptions<'_>) -> Result<ExitCode> {
         }
     }
 
+    // 6. Optional broker credential introspection (expired, missing, over-privileged scopes)
+    let env_broker_url = env::var("AP_BROKER_URL").ok().filter(|v| !v.trim().is_empty());
+    let env_broker_token = env::var("AP_BROKER_TOKEN")
+        .ok()
+        .filter(|v| !v.trim().is_empty());
+    let effective_broker_url = opts.broker_url.or(env_broker_url.as_deref());
+    let effective_broker_token = opts.broker_token.or(env_broker_token.as_deref());
+
+    if let Some(broker_url) = effective_broker_url {
+        match introspect_broker_credentials(broker_url, effective_broker_token) {
+            Ok(resp) => {
+                report.credentials_checked = Some(resp.checked);
+                for entry in resp.credentials {
+                    if entry.expired {
+                        report.errors.push(format!(
+                            "credential '{}' ({}) is expired",
+                            entry.name, entry.provider
+                        ));
+                    }
+                    if !entry.missing_scopes.is_empty() {
+                        report.errors.push(format!(
+                            "credential '{}' ({}) is missing scopes: {}",
+                            entry.name,
+                            entry.provider,
+                            entry.missing_scopes.join(", ")
+                        ));
+                    }
+                    if !entry.over_privileged_scopes.is_empty() {
+                        let msg = format!(
+                            "credential '{}' ({}) has over-privileged scopes: {}",
+                            entry.name,
+                            entry.provider,
+                            entry.over_privileged_scopes.join(", ")
+                        );
+                        report.warnings.push(msg.clone());
+                        report.errors.push(msg);
+                    }
+                    if let Some(ref err) = entry.introspection_error {
+                        report.errors.push(format!(
+                            "credential '{}' ({}) introspection failed: {err}",
+                            entry.name, entry.provider
+                        ));
+                    }
+                    report.credentials.push(entry);
+                }
+            }
+            Err(err) => {
+                report.errors.push(format!(
+                    "broker credential introspection failed for {broker_url}: {err}"
+                ));
+            }
+        }
+    }
+
+    if opts.json {
+        let payload = serde_json::json!({
+            "ok": report.errors.is_empty(),
+            "templates_checked": report.templates_checked,
+            "projects_checked": report.projects_checked,
+            "routes_checked": report.routes_checked,
+            "live_mcp_tools": report.live_mcp_tools,
+            "credentials_checked": report.credentials_checked,
+            "credentials": report.credentials,
+            "errors": report.errors,
+            "warnings": report.warnings,
+        });
+        write_stdout(&format!("{}\n", serde_json::to_string_pretty(&payload)?))?;
+        return Ok(if report.errors.is_empty() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        });
+    }
+
     let mut out = String::new();
     out.push_str(&format!(
         "Checked {} templates, {} projects, {} routes",
@@ -247,6 +415,9 @@ pub fn run_doctor(opts: DoctorOptions<'_>) -> Result<ExitCode> {
     ));
     if let Some(count) = report.live_mcp_tools {
         out.push_str(&format!(", {count} live MCP tools"));
+    }
+    if let Some(count) = report.credentials_checked {
+        out.push_str(&format!(", {count} broker credentials"));
     }
     out.push('\n');
 
@@ -298,6 +469,28 @@ struct McpToolkitScaffold {
 }
 
 pub fn run_credential_plan(opts: CredentialPlanOptions<'_>) -> Result<ExitCode> {
+    let env_broker_url = env::var("AP_BROKER_URL").ok().filter(|v| !v.trim().is_empty());
+    let env_broker_token = env::var("AP_BROKER_TOKEN")
+        .ok()
+        .filter(|v| !v.trim().is_empty());
+    let effective_broker_url = if opts.catalog.is_some() {
+        opts.broker_url
+    } else {
+        opts.broker_url.or(env_broker_url.as_deref())
+    };
+    let effective_broker_token = opts.broker_token.or(env_broker_token.as_deref());
+
+    if let Some(broker_url) = effective_broker_url {
+        let remote_plan =
+            fetch_broker_credential_plan(broker_url, effective_broker_token, opts.template)?;
+        let rendered = match opts.format {
+            PlanFormat::Json => format!("{}\n", serde_json::to_string_pretty(&remote_plan)?),
+            PlanFormat::Yaml => serde_yaml_ng::to_string(&remote_plan)?,
+        };
+        write_stdout(&rendered)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+
     let template_path = resolve_template_path(opts.template, opts.catalog)?;
     let doc = load_yaml_file(&template_path)
         .with_context(|| format!("reading template {}", template_path.display()))?;
@@ -756,6 +949,89 @@ fn is_unscoped_static_token(entry: &Mapping) -> bool {
         .is_some_and(|s| !s.is_empty() && !s.iter().any(|v| v.as_str() == Some("*")));
 
     !(has_repos || has_scopes || has_permissions || has_narrow_resources)
+}
+
+fn introspect_broker_credentials(
+    broker_url: &str,
+    broker_token: Option<&str>,
+) -> Result<BrokerIntrospectionResponse> {
+    let url = format!("{}/v1/credentials/introspect", broker_url.trim_end_matches('/'));
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .timeout(MCP_HTTP_TIMEOUT)
+        .build()
+        .context("building HTTP client")?;
+
+    let mut req = client
+        .post(&url)
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json")
+        .body("{}");
+    if let Some(token) = broker_token {
+        req = req.header("Authorization", format!("Bearer {token}"));
+    }
+
+    let resp = req
+        .send()
+        .with_context(|| format!("sending credential introspection request to {url}"))?;
+    let status = resp.status();
+    let body = resp
+        .text()
+        .context("reading credential introspection response")?;
+    ensure!(
+        status.is_success(),
+        "broker returned HTTP {status}: {}",
+        body.trim()
+    );
+
+    serde_json::from_str(&body).context("parsing broker credential introspection JSON")
+}
+
+fn fetch_broker_credential_plan(
+    broker_url: &str,
+    broker_token: Option<&str>,
+    template: &str,
+) -> Result<serde_json::Value> {
+    let encoded_template = url_encode_query_value(template);
+    let url = format!(
+        "{}/v1/credentials/plan?template={encoded_template}",
+        broker_url.trim_end_matches('/')
+    );
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .timeout(MCP_HTTP_TIMEOUT)
+        .build()
+        .context("building HTTP client")?;
+
+    let mut req = client.get(&url).header("Accept", "application/json");
+    if let Some(token) = broker_token {
+        req = req.header("Authorization", format!("Bearer {token}"));
+    }
+
+    let resp = req
+        .send()
+        .with_context(|| format!("fetching credential plan from {url}"))?;
+    let status = resp.status();
+    let body = resp.text().context("reading credential plan response")?;
+    ensure!(
+        status.is_success(),
+        "broker returned HTTP {status}: {}",
+        body.trim()
+    );
+
+    serde_json::from_str(&body).context("parsing broker credential plan JSON")
+}
+
+fn url_encode_query_value(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
 }
 
 fn fetch_live_mcp_tools(mcp_url: &str, mcp_token: Option<&str>) -> Result<BTreeSet<String>> {

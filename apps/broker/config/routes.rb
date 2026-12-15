@@ -32,6 +32,15 @@ Rails.application.routes.draw do
     end
     get "models/discover", to: "models#discover"
     post "policies/evaluate", to: "policies#evaluate"
+    post "policies/validate_scope", to: "policies#validate_scope"
+    get "credentials", to: "credentials#index"
+    post "credentials", to: "credentials#create"
+    post "credentials/introspect", to: "credentials#introspect"
+    get "credentials/plan", to: "credentials#plan"
+    post "credentials/plan", to: "credentials#plan"
+    post "credentials/:name/disclose", to: "credentials#disclose", constraints: {name: /[a-z0-9]+(?:-[a-z0-9]+)*/ }
+    post "dynamic_secrets", to: "credentials#create_dynamic_secret"
+    post "dynamic_secrets/:id/revoke", to: "credentials#revoke_dynamic_secret", constraints: {id: /[a-zA-Z0-9._-]{1,128}/}
     post "stand_ins", to: "stand_ins#create"
     post "stand_ins/egress", to: "stand_ins#egress"
     post "stand_ins/:sandbox_id/revoke", to: "stand_ins#revoke", constraints: {sandbox_id: /[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}/}

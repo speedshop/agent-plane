@@ -19,6 +19,7 @@ class SessionIdentityRevocation
     now = Time.current
     revoked_mcp_tokens = revoke_mcp_tokens!(session_id, compartment: compartment, now: now)
     revoked_stand_ins = revoke_stand_ins!(session_id, compartment: compartment)
+    revoked_dynamic_secrets = revoke_dynamic_secrets!(session_id, compartment: compartment)
     cancelled_sandbox_ids = cancel_sandboxes!(session_id, compartment: compartment, include_workspaces: include_workspaces, now: now)
     stopped_harness_ids = stop_harnesses ? stop_harnesses!(session_id, compartment: compartment, now: now) : []
 
@@ -34,7 +35,8 @@ class SessionIdentityRevocation
 
     Rails.logger.info(
       "session_identity revoked session_id=#{session_id} mcp_tokens=#{revoked_mcp_tokens} " \
-      "stand_ins=#{revoked_stand_ins} cancelled_sandboxes=#{cancelled_sandbox_ids.size} " \
+      "stand_ins=#{revoked_stand_ins} dynamic_secrets=#{revoked_dynamic_secrets} " \
+      "cancelled_sandboxes=#{cancelled_sandbox_ids.size} " \
       "stopped_harnesses=#{stopped_harness_ids.size}"
     )
 
@@ -42,6 +44,7 @@ class SessionIdentityRevocation
       session_id: session_id,
       revoked_mcp_tokens: revoked_mcp_tokens,
       revoked_stand_ins: revoked_stand_ins,
+      revoked_dynamic_secrets: revoked_dynamic_secrets,
       cancelled_sandbox_ids: cancelled_sandbox_ids,
       stopped_harness_ids: stopped_harness_ids
     }
@@ -61,6 +64,12 @@ class SessionIdentityRevocation
     return 0 unless ActiveRecord::Base.connection.data_source_exists?("stand_ins")
 
     StandIn.revoke_session!(session_id, compartment: compartment)
+  end
+
+  def revoke_dynamic_secrets!(session_id, compartment:)
+    return 0 unless ActiveRecord::Base.connection.data_source_exists?("dynamic_secrets")
+
+    DynamicSecret.revoke_session!(session_id, compartment: compartment)
   end
 
   def cancel_sandboxes!(session_id, compartment:, include_workspaces:, now:)
@@ -101,6 +110,7 @@ class SessionIdentityRevocation
       session_id: session_id,
       revoked_mcp_tokens: 0,
       revoked_stand_ins: 0,
+      revoked_dynamic_secrets: 0,
       cancelled_sandbox_ids: [],
       stopped_harness_ids: []
     }
