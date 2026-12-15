@@ -321,6 +321,17 @@ func (h *handler) resolveTarget(r *http.Request) (*url.URL, string, error) {
 		if !strings.HasPrefix(reqPath, "/") {
 			reqPath = "/" + reqPath
 		}
+		if strings.EqualFold(target.Hostname(), "github.com") {
+			if rest, ok := strings.CutPrefix(reqPath, "/api/v3/"); ok {
+				target.Host = "api.github.com"
+				reqPath = "/" + rest
+			} else if reqPath == "/api/graphql" || reqPath == "/graphql" {
+				target.Host = "api.github.com"
+				reqPath = "/graphql"
+			} else if strings.HasPrefix(reqPath, "/repos/") {
+				target.Host = "api.github.com"
+			}
+		}
 		target.Path = basePath + reqPath
 		target.RawQuery = r.URL.RawQuery
 		return &target, target.Host, nil

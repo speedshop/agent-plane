@@ -168,6 +168,7 @@ struct Guest {
     state: PathBuf,
     job: PathBuf,
     token: Option<String>,
+    env: Vec<(String, String)>,
     deadline: SystemTime,
     busy: Mutex<()>,
 }
@@ -317,6 +318,7 @@ impl Guest {
             state: engine::State::path(job),
             job: job.to_owned(),
             token: None,
+            env: Vec::new(),
             deadline,
             busy: Mutex::new(()),
         }
@@ -343,9 +345,13 @@ impl Guest {
             .as_secs()
             .min(if self.token.is_some() { 120 } else { 3600 });
         ensure!(left > 0, "workspace lease expiring");
-        let mut child = self
-            .command("exec")
-            .args(["-i", "-w", dir, "--timeout", &format!("{left}s"), "--"])
+        let mut cmd = self.command("exec");
+        cmd.args(["-i", "-w", dir, "--timeout", &format!("{left}s")]);
+        for (key, value) in &self.env {
+            cmd.args(["-e", &format!("{key}={value}")]);
+        }
+        let mut child = cmd
+            .arg("--")
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1154,11 +1160,26 @@ pub async fn run(
 ) -> Result<()> {
     let state = acquire(job, lease, space, config.sandbox_base)?;
     let deadline = UNIX_EPOCH + Duration::from_secs(lease.exp);
+    let mut guest_env = Vec::new();
+    if let (Some(gateway_url), Some(token)) = (
+        config.egress_gateway_url.as_deref(),
+        space
+            .git
+            .as_ref()
+            .and_then(|g| g.stand_in_token.as_deref()),
+    ) {
+        let api_base = format!("{}/api/v3", gateway_url.trim_end_matches('/'));
+        guest_env.push(("GH_TOKEN".to_owned(), token.to_owned()));
+        guest_env.push(("GITHUB_TOKEN".to_owned(), token.to_owned()));
+        guest_env.push(("GH_ENTERPRISE_TOKEN".to_owned(), token.to_owned()));
+        guest_env.push(("GITHUB_API_URL".to_owned(), api_base));
+    }
     let guest = Arc::new(Guest {
         smolvm: config.smolvm.clone(),
         state,
         job: job.to_owned(),
         token: Some(space.token_sha256.clone()),
+        env: guest_env,
         deadline,
         busy: Mutex::new(()),
     });
