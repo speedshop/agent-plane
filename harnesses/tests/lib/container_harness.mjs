@@ -32,7 +32,10 @@ function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-export async function withMockNetwork(fn, { replyText = 'HARNESS_INTEGRATION_OK' } = {}) {
+export async function withMockNetwork(
+  fn,
+  { replyText = 'HARNESS_INTEGRATION_OK', mcpDelayMs = 0 } = {},
+) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-harness-mock-'));
   const stateDir = path.join(tmpDir, 'state');
   fs.mkdirSync(stateDir, { recursive: true, mode: 0o777 });
@@ -48,6 +51,8 @@ export async function withMockNetwork(fn, { replyText = 'HARNESS_INTEGRATION_OK'
     '--network=none',
     '-e',
     `MOCK_REPLY_TEXT=${replyText}`,
+    '-e',
+    `MOCK_MCP_DELAY_MS=${mcpDelayMs}`,
     '-v',
     `${mockServerScript}:/mock_server.mjs:ro`,
     '-v',

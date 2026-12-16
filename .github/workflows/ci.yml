@@ -365,6 +365,15 @@ jobs:
           AP_HARNESS_IMAGE_PI: ap-harness-integration-pi:ci
           AP_HARNESS_IMAGE_AGY: ap-harness-integration-agy:ci
         run: node --test harnesses/tests/${{ matrix.harness }}*.integration.test.mjs
+      - name: Run ${{ matrix.harness }} parallel tool-calling conformance test
+        if: matrix.harness == 'claude' || matrix.harness == 'codex' || matrix.harness == 'pi'
+        env:
+          AP_HARNESS_IMAGE_CODEX: ap-harness-integration-codex:ci
+          AP_HARNESS_IMAGE_CLAUDE: ap-harness-integration-claude:ci
+          AP_HARNESS_IMAGE_PI: ap-harness-integration-pi:ci
+          AP_HARNESS_IMAGE_AGY: ap-harness-integration-agy:ci
+          AP_PARALLEL_HARNESS: ${{ matrix.harness }}
+        run: node --test harnesses/tests/parallel_tools.integration.test.mjs
 
   e2e:
     name: Control Plane E2E

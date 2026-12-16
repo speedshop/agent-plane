@@ -2,14 +2,16 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Map, Value, json};
 use std::{
     fs,
-    io::{self, BufRead, Write},
+    io::{self, Write},
     path::{Path, PathBuf},
     process::ExitCode,
+    sync::Arc,
     time::Duration,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream, UnixStream},
+    sync::Mutex,
     time::timeout,
 };
 
@@ -434,10 +436,18 @@ async fn handle_message(config: &Config, message: &Value) -> Option<Value> {
 }
 
 async fn run_stdio(config: Config) -> Result<ExitCode> {
-    let stdin = io::stdin();
-    let mut stdout = io::stdout();
-    for line in stdin.lock().lines() {
-        let line = line?;
+    let config = Arc::new(config);
+    let stdout = Arc::new(Mutex::new(tokio::io::stdout()));
+    let mut reader = BufReader::new(tokio::io::stdin());
+    let mut handles = Vec::new();
+    let mut line = String::new();
+
+    loop {
+        line.clear();
+        let n = reader.read_line(&mut line).await?;
+        if n == 0 {
+            break;
+        }
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -445,10 +455,25 @@ async fn run_stdio(config: Config) -> Result<ExitCode> {
         let Ok(message) = serde_json::from_str::<Value>(trimmed) else {
             continue;
         };
-        if let Some(reply) = handle_message(&config, &message).await {
-            writeln!(stdout, "{reply}")?;
-            stdout.flush()?;
+        if handles.len() >= 64 {
+            handles.retain(|h: &tokio::task::JoinHandle<()>| !h.is_finished());
         }
+        let cfg = config.clone();
+        let out = stdout.clone();
+        handles.push(tokio::spawn(async move {
+            if let Some(reply) = handle_message(&cfg, &message).await {
+                let mut wire = reply.to_string();
+                wire.push('\n');
+                let mut guard = out.lock().await;
+                if guard.write_all(wire.as_bytes()).await.is_ok() {
+                    let _ = guard.flush().await;
+                }
+            }
+        }));
+    }
+
+    for handle in handles {
+        let _ = handle.await;
     }
     Ok(ExitCode::SUCCESS)
 }

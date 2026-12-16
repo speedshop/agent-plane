@@ -8,6 +8,7 @@ const mcpPort = Number(process.env.MOCK_MCP_PORT || 18268);
 const replyText = process.env.MOCK_REPLY_TEXT || 'HARNESS_INTEGRATION_OK';
 const defaultSlowChunks = Number(process.env.MOCK_STREAM_CHUNKS || 20);
 const defaultSlowDelayMs = Number(process.env.MOCK_STREAM_DELAY_MS || 100);
+const mcpDelayMs = Number(process.env.MOCK_MCP_DELAY_MS || 0);
 
 function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -19,6 +20,9 @@ function extractLatestPromptText(parsed) {
     for (let i = parsed.messages.length - 1; i >= 0; i -= 1) {
       const m = parsed.messages[i];
       if (m && m.role === 'user') {
+        if (Array.isArray(m.content) && m.content.every(b => b && b.type === 'tool_result')) {
+          continue;
+        }
         return typeof m.content === 'string' ? m.content : JSON.stringify(m.content || '');
       }
     }
@@ -26,7 +30,13 @@ function extractLatestPromptText(parsed) {
   if (Array.isArray(parsed.input)) {
     for (let i = parsed.input.length - 1; i >= 0; i -= 1) {
       const item = parsed.input[i];
-      if (item && (item.role === 'user' || item.type === 'message')) {
+      if (item && item.role === 'user') {
+        return typeof item.content === 'string' ? item.content : JSON.stringify(item.content || '');
+      }
+    }
+    for (let i = parsed.input.length - 1; i >= 0; i -= 1) {
+      const item = parsed.input[i];
+      if (item && item.type === 'message') {
         return typeof item.content === 'string' ? item.content : JSON.stringify(item.content || '');
       }
     }
@@ -35,28 +45,85 @@ function extractLatestPromptText(parsed) {
   return '';
 }
 
-function resolveReplyPlan(parsed, nextSeq) {
+function hasToolResults(parsed) {
+  if (!parsed || typeof parsed !== 'object') return false;
+  if (Array.isArray(parsed.input)) {
+    if (parsed.input.some(item => item && item.type === 'function_call_output')) {
+      return true;
+    }
+  }
+  if (Array.isArray(parsed.messages)) {
+    for (const m of parsed.messages) {
+      if (!m) continue;
+      if (m.role === 'tool') return true;
+      if (
+        m.role === 'user' &&
+        Array.isArray(m.content) &&
+        m.content.some(b => b && b.type === 'tool_result')
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function resolveCatalogPingTool(parsed, fallbackName) {
+  const tools = Array.isArray(parsed?.tools) ? parsed.tools : [];
+  for (const t of tools) {
+    if (t?.type === 'namespace' && Array.isArray(t.tools)) {
+      for (const nested of t.tools) {
+        const nestedName = nested?.name || '';
+        if (nestedName === 'catalog_ping' || nestedName.endsWith('__catalog_ping')) {
+          return { name: nestedName, namespace: t.name };
+        }
+      }
+    }
+    const name = t?.name || t?.function?.name || '';
+    if (name === 'catalog_ping' || name.endsWith('__catalog_ping') || name.endsWith('catalog_ping')) {
+      return { name, namespace: null };
+    }
+  }
+  return { name: fallbackName, namespace: null };
+}
+
+function resolveReplyPlan(parsed, nextSeq, apiKind) {
   const promptText = extractLatestPromptText(parsed);
+  if (promptText.includes('PARALLEL_TOOL_TEST')) {
+    if (hasToolResults(parsed)) {
+      return { kind: 'text', chunks: ['PARALLEL_TOOLS_OK'], delayMs: 0 };
+    }
+    const fallbackName = apiKind === 'chat' ? 'catalog_ping' : 'mcp__catalog__catalog_ping';
+    const tool = resolveCatalogPingTool(parsed, fallbackName);
+    const idPrefix = apiKind === 'anthropic' ? 'toolu_parallel' : 'call_parallel';
+    return {
+      kind: 'tool_calls',
+      calls: [
+        { id: `${idPrefix}_1`, name: tool.name, namespace: tool.namespace, arguments: { id: '1' } },
+        { id: `${idPrefix}_2`, name: tool.name, namespace: tool.namespace, arguments: { id: '2' } },
+      ],
+    };
+  }
   if (promptText.includes('SLOW_STREAM')) {
     const chunks = [];
     for (let i = 1; i <= defaultSlowChunks; i += 1) {
       chunks.push(`TURN1_CHUNK_${String(i).padStart(2, '0')} `);
     }
-    return { chunks, delayMs: defaultSlowDelayMs };
+    return { kind: 'text', chunks, delayMs: defaultSlowDelayMs };
   }
   if (promptText.includes('AFTER_CANCEL_OK')) {
-    return { chunks: ['AFTER_CANCEL_OK'], delayMs: 0 };
+    return { kind: 'text', chunks: ['AFTER_CANCEL_OK'], delayMs: 0 };
   }
   if (promptText.includes('STEER_FOLLOWUP_OK')) {
-    return { chunks: ['STEER_FOLLOWUP_OK'], delayMs: 0 };
+    return { kind: 'text', chunks: ['STEER_FOLLOWUP_OK'], delayMs: 0 };
   }
-  return { chunks: [`${replyText} #${nextSeq}`], delayMs: 0 };
+  return { kind: 'text', chunks: [`${replyText} #${nextSeq}`], delayMs: 0 };
 }
 
 fs.mkdirSync(stateDir, { recursive: true });
 const requestsFile = path.join(stateDir, 'requests.ndjson');
 
-function recordRequest(server, req, bodyText) {
+function recordRequest(server, req, bodyText, extra = null) {
   const entry = {
     ts: new Date().toISOString(),
     server,
@@ -67,6 +134,7 @@ function recordRequest(server, req, bodyText) {
       'user-agent': req.headers['user-agent'] || null,
     },
     body: bodyText,
+    ...(extra || {}),
   };
   fs.appendFileSync(requestsFile, `${JSON.stringify(entry)}\n`, 'utf8');
 }
@@ -85,20 +153,11 @@ let seq = 0;
 async function writeOpenAIResponsesSse(res, model, plan) {
   seq += 1;
   const respId = `resp_test_${seq}`;
-  const itemId = `msg_test_${seq}`;
-  const fullText = plan.chunks.join('');
   const responseBase = {
     id: respId,
     object: 'response',
     created_at: Math.floor(Date.now() / 1000),
     model: model || 'gpt-6.3-astra',
-  };
-  const messageItem = {
-    id: itemId,
-    type: 'message',
-    status: 'completed',
-    role: 'assistant',
-    content: [{ type: 'output_text', text: fullText, annotations: [] }],
   };
 
   res.writeHead(200, {
@@ -124,6 +183,86 @@ async function writeOpenAIResponsesSse(res, model, plan) {
     type: 'response.in_progress',
     response: { ...responseBase, status: 'in_progress', output: [] },
   });
+
+  if (plan.kind === 'tool_calls') {
+    const completedItems = [];
+    for (let idx = 0; idx < plan.calls.length; idx += 1) {
+      if (closed) return;
+      const call = plan.calls[idx];
+      const itemId = `fc_test_${seq}_${idx}`;
+      const argsStr = JSON.stringify(call.arguments);
+      const nsField = call.namespace ? { namespace: call.namespace } : {};
+      const completedItem = {
+        id: itemId,
+        type: 'function_call',
+        status: 'completed',
+        call_id: call.id,
+        name: call.name,
+        ...nsField,
+        arguments: argsStr,
+      };
+      send('response.output_item.added', {
+        type: 'response.output_item.added',
+        output_index: idx,
+        item: {
+          id: itemId,
+          type: 'function_call',
+          status: 'in_progress',
+          call_id: call.id,
+          name: call.name,
+          ...nsField,
+          arguments: '',
+        },
+      });
+      send('response.function_call_arguments.delta', {
+        type: 'response.function_call_arguments.delta',
+        item_id: itemId,
+        output_index: idx,
+        delta: argsStr,
+      });
+      send('response.function_call_arguments.done', {
+        type: 'response.function_call_arguments.done',
+        item_id: itemId,
+        output_index: idx,
+        arguments: argsStr,
+      });
+      send('response.output_item.done', {
+        type: 'response.output_item.done',
+        output_index: idx,
+        item: completedItem,
+      });
+      completedItems.push(completedItem);
+    }
+    if (closed) return;
+    send('response.completed', {
+      type: 'response.completed',
+      response: {
+        ...responseBase,
+        status: 'completed',
+        output: completedItems,
+        usage: {
+          input_tokens: 12,
+          input_tokens_details: { cached_tokens: 0 },
+          output_tokens: 20,
+          output_tokens_details: { reasoning_tokens: 0 },
+          total_tokens: 32,
+        },
+      },
+    });
+    if (!closed) res.end();
+    return;
+  }
+
+  const itemId = `msg_test_${seq}`;
+  const fullText = plan.chunks.join('');
+  const messageItem = {
+    id: itemId,
+    type: 'message',
+    status: 'completed',
+    role: 'assistant',
+    content: [{ type: 'output_text', text: fullText, annotations: [] }],
+  };
+
   send('response.output_item.added', {
     type: 'response.output_item.added',
     output_index: 0,
@@ -198,6 +337,47 @@ async function writeOpenAIChatSse(res, model, plan) {
   });
   let closed = false;
   res.on('close', () => { closed = true; });
+
+  if (plan.kind === 'tool_calls') {
+    for (let idx = 0; idx < plan.calls.length; idx += 1) {
+      if (closed) return;
+      const call = plan.calls[idx];
+      const delta = {
+        ...(idx === 0 ? { role: 'assistant', content: null } : {}),
+        tool_calls: [{
+          index: idx,
+          id: call.id,
+          type: 'function',
+          function: {
+            name: call.name,
+            arguments: JSON.stringify(call.arguments),
+          },
+        }],
+      };
+      const chunk = {
+        id,
+        object: 'chat.completion.chunk',
+        created,
+        model: model || 'gpt-6.3-astra',
+        choices: [{ index: 0, delta, finish_reason: null }],
+      };
+      res.write(`data: ${JSON.stringify(chunk)}\n\n`);
+    }
+    if (closed) return;
+    const finalChunk = {
+      id,
+      object: 'chat.completion.chunk',
+      created,
+      model: model || 'gpt-6.3-astra',
+      choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+      usage: { prompt_tokens: 10, completion_tokens: 15, total_tokens: 25 },
+    };
+    res.write(`data: ${JSON.stringify(finalChunk)}\n\n`);
+    res.write('data: [DONE]\n\n');
+    res.end();
+    return;
+  }
+
   for (let i = 0; i < plan.chunks.length; i += 1) {
     if (closed) return;
     const chunk = {
@@ -258,6 +438,37 @@ async function writeAnthropicMessagesSse(res, model, plan) {
       usage: { input_tokens: 12, output_tokens: 1 },
     },
   });
+
+  if (plan.kind === 'tool_calls') {
+    for (let idx = 0; idx < plan.calls.length; idx += 1) {
+      if (closed) return;
+      const call = plan.calls[idx];
+      send('content_block_start', {
+        type: 'content_block_start',
+        index: idx,
+        content_block: { type: 'tool_use', id: call.id, name: call.name, input: {} },
+      });
+      send('content_block_delta', {
+        type: 'content_block_delta',
+        index: idx,
+        delta: { type: 'input_json_delta', partial_json: JSON.stringify(call.arguments) },
+      });
+      send('content_block_stop', {
+        type: 'content_block_stop',
+        index: idx,
+      });
+    }
+    if (closed) return;
+    send('message_delta', {
+      type: 'message_delta',
+      delta: { stop_reason: 'tool_use', stop_sequence: null },
+      usage: { output_tokens: 20 },
+    });
+    send('message_stop', { type: 'message_stop' });
+    if (!closed) res.end();
+    return;
+  }
+
   send('content_block_start', {
     type: 'content_block_start',
     index: 0,
@@ -299,7 +510,6 @@ const modelServer = http.createServer(async (req, res) => {
   }
   const urlPath = (req.url || '/').split('?')[0];
   const model = parsed.model || 'test-model';
-  const plan = resolveReplyPlan(parsed, seq + 1);
 
   if (req.method === 'GET' && urlPath === '/health') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -308,14 +518,17 @@ const modelServer = http.createServer(async (req, res) => {
   }
 
   if (req.method === 'POST' && urlPath.endsWith('/responses')) {
+    const plan = resolveReplyPlan(parsed, seq + 1, 'responses');
     await writeOpenAIResponsesSse(res, model, plan);
     return;
   }
   if (req.method === 'POST' && urlPath.endsWith('/chat/completions')) {
+    const plan = resolveReplyPlan(parsed, seq + 1, 'chat');
     await writeOpenAIChatSse(res, model, plan);
     return;
   }
   if (req.method === 'POST' && urlPath.endsWith('/messages')) {
+    const plan = resolveReplyPlan(parsed, seq + 1, 'anthropic');
     await writeAnthropicMessagesSse(res, model, plan);
     return;
   }
@@ -331,7 +544,6 @@ const modelServer = http.createServer(async (req, res) => {
 
 const mcpServer = http.createServer(async (req, res) => {
   const bodyText = await readBody(req);
-  recordRequest('mcp', req, bodyText);
   let parsed = {};
   try {
     parsed = bodyText ? JSON.parse(bodyText) : {};
@@ -340,6 +552,7 @@ const mcpServer = http.createServer(async (req, res) => {
   }
 
   if (req.method === 'GET') {
+    recordRequest('mcp', req, bodyText);
     res.writeHead(405, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: 'Method Not Allowed' }));
     return;
@@ -347,6 +560,7 @@ const mcpServer = http.createServer(async (req, res) => {
 
   const id = parsed.id ?? null;
   if (parsed.method === 'initialize') {
+    recordRequest('mcp', req, bodyText);
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({
       jsonrpc: '2.0',
@@ -360,11 +574,13 @@ const mcpServer = http.createServer(async (req, res) => {
     return;
   }
   if (parsed.method === 'notifications/initialized') {
+    recordRequest('mcp', req, bodyText);
     res.writeHead(202);
     res.end();
     return;
   }
   if (parsed.method === 'tools/list') {
+    recordRequest('mcp', req, bodyText);
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({
       jsonrpc: '2.0',
@@ -374,13 +590,54 @@ const mcpServer = http.createServer(async (req, res) => {
           {
             name: 'catalog_ping',
             description: 'Test MCP tool for harness integration tests.',
-            inputSchema: { type: 'object', properties: {} },
+            annotations: {
+              readOnlyHint: true,
+            },
+            inputSchema: {
+              type: 'object',
+              properties: {
+                id: { type: 'string' },
+              },
+            },
           },
         ],
       },
     }));
     return;
   }
+  if (parsed.method === 'tools/call') {
+    const startedAtMs = Date.now();
+    if (mcpDelayMs > 0) {
+      await sleep(mcpDelayMs);
+    }
+    const finishedAtMs = Date.now();
+    recordRequest('mcp', req, bodyText, {
+      started_at_ms: startedAtMs,
+      finished_at_ms: finishedAtMs,
+    });
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      jsonrpc: '2.0',
+      id,
+      result: {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify({
+              ok: true,
+              tool: parsed.params?.name || 'unknown',
+              arguments: parsed.params?.arguments || {},
+              started_at_ms: startedAtMs,
+              finished_at_ms: finishedAtMs,
+            }),
+          },
+        ],
+        isError: false,
+      },
+    }));
+    return;
+  }
+  recordRequest('mcp', req, bodyText);
   res.writeHead(200, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify({ jsonrpc: '2.0', id, result: {} }));
 });
