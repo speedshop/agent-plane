@@ -3,6 +3,17 @@ import { join, normalize, relative, resolve, sep } from 'node:path';
 
 export const SUPPORTED_HARNESSES = Object.freeze(['pi', 'claude', 'codex', 'agy']);
 export const SANDBOX_TOOLS = Object.freeze(['bash', 'read', 'write', 'edit']);
+export const SANDBOX_CAPABILITY_TOOLS = Object.freeze([
+  'create_sandbox',
+  'list_sandboxes',
+  'cancel_sandbox',
+  'exec',
+  'read_file',
+  'write_file',
+  'wait_sandbox',
+  'sandbox_logs',
+  'read_sandbox_artifact',
+]);
 
 const SAFE_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
@@ -57,13 +68,128 @@ function normalizeSandboxEndpoint(sandbox) {
     const requestedTools = Array.isArray(sandbox.tools)
       ? sandbox.tools.filter(tool => SANDBOX_TOOLS.includes(tool))
       : [...SANDBOX_TOOLS];
+    const headers = normalizeMcpHeaders(sandbox);
+    const defaultSandboxId = typeof sandbox.defaultSandboxId === 'string' && sandbox.defaultSandboxId.trim()
+      ? sandbox.defaultSandboxId.trim()
+      : (typeof sandbox.default_sandbox_id === 'string' && sandbox.default_sandbox_id.trim()
+        ? sandbox.default_sandbox_id.trim()
+        : null);
     return {
       url,
       ...(typeof sandbox.socket === 'string' && sandbox.socket.trim() ? { socket: sandbox.socket.trim() } : {}),
+      ...(headers ? { headers } : {}),
+      ...(defaultSandboxId ? { defaultSandboxId } : {}),
       tools: requestedTools.length > 0 ? requestedTools : [...SANDBOX_TOOLS],
     };
   }
   return null;
+}
+
+function normalizeSandboxCapability(capability) {
+  if (!capability || typeof capability !== 'object') return null;
+  const endpoint = typeof capability.endpoint === 'string' && capability.endpoint.trim()
+    ? capability.endpoint.trim()
+    : (typeof capability.url === 'string' && capability.url.trim() ? capability.url.trim() : null);
+  if (!endpoint) return null;
+
+  const headers = normalizeMcpHeaders(capability);
+  const rawDefaultId = capability.defaultSandboxId ?? capability.default_sandbox_id;
+  const defaultSandboxId = typeof rawDefaultId === 'string' && rawDefaultId.trim()
+    ? rawDefaultId.trim()
+    : null;
+
+  const rawFeatures = capability.allowedFeatures ?? capability.allowed_features;
+  const allowedFeatures = Array.isArray(rawFeatures)
+    ? rawFeatures.filter(f => typeof f === 'string' && f.trim().length > 0).map(f => f.trim())
+    : [];
+
+  const rawBounds = capability.computeBounds ?? capability.compute_bounds;
+  const computeBounds = {};
+  if (rawBounds && typeof rawBounds === 'object') {
+    if (rawBounds.cpu !== undefined && rawBounds.cpu !== null) {
+      computeBounds.cpu = rawBounds.cpu;
+    }
+    if (rawBounds.memory !== undefined && rawBounds.memory !== null) {
+      computeBounds.memory = String(rawBounds.memory).trim();
+    }
+    const maxConcurrent = rawBounds.maxConcurrent ?? rawBounds.max_concurrent;
+    if (maxConcurrent !== undefined && maxConcurrent !== null) {
+      computeBounds.maxConcurrent = maxConcurrent;
+    }
+  }
+
+  const requestedTools = Array.isArray(capability.tools)
+    ? capability.tools.filter(tool => SANDBOX_TOOLS.includes(tool))
+    : [...SANDBOX_TOOLS];
+
+  return {
+    endpoint,
+    url: endpoint,
+    ...(headers ? { headers } : {}),
+    ...(defaultSandboxId ? { defaultSandboxId } : {}),
+    allowedFeatures,
+    computeBounds,
+    tools: requestedTools.length > 0 ? requestedTools : [...SANDBOX_TOOLS],
+    capabilityTools: [...SANDBOX_CAPABILITY_TOOLS],
+    isCapability: true,
+  };
+}
+
+function renderSandboxComputeSkill(capability) {
+  const featuresList = capability.allowedFeatures.length > 0
+    ? capability.allowedFeatures.map(f => `- \`${f}\``).join('\n')
+    : '- (default runtime)';
+
+  const boundsLines = [];
+  if (capability.computeBounds.cpu !== undefined) {
+    boundsLines.push(`- **cpu**: ${capability.computeBounds.cpu}`);
+  }
+  if (capability.computeBounds.memory !== undefined) {
+    boundsLines.push(`- **memory**: ${capability.computeBounds.memory}`);
+  }
+  if (capability.computeBounds.maxConcurrent !== undefined) {
+    boundsLines.push(`- **max_concurrent**: ${capability.computeBounds.maxConcurrent}`);
+  }
+  if (boundsLines.length === 0) {
+    boundsLines.push('- Managed by session policy');
+  }
+
+  const defaultSandboxSection = capability.defaultSandboxId
+    ? `\n## Default Sandbox\n\n- **default_sandbox_id**: \`${capability.defaultSandboxId}\`\n- Native workspace tools (\`bash\`, \`read\`, \`write\`, \`edit\`) target this sandbox by default.\n`
+    : '';
+
+  return [
+    '---',
+    'name: sandbox-compute',
+    'description: Session sandbox compute capability bounds, allowed features, and unified MCP tools.',
+    '---',
+    '',
+    '# Sandbox Compute Capability',
+    '',
+    'All shell commands, file operations, and additional sandboxes run through the unified `sandbox` MCP capability.',
+    defaultSandboxSection.trimEnd(),
+    '',
+    '## Allowed Features',
+    '',
+    featuresList,
+    '',
+    '## Compute Bounds',
+    '',
+    ...boundsLines,
+    '',
+    '## Available Tools',
+    '',
+    '- `create_sandbox`: Start an interactive or one-shot sandbox (`command`, `ref`, optional `name`, `features`, `resources`, `priority`, `artifacts`, `supersede_key`, `wait_seconds`).',
+    '- `list_sandboxes`: List active and recent sandboxes belonging to this session.',
+    '- `cancel_sandbox`: Cancel or destroy a queued or running sandbox.',
+    '- `exec`: Run a command inside an interactive sandbox.',
+    '- `read_file`: Read a file from an interactive sandbox workspace.',
+    '- `write_file`: Write or edit a file in an interactive sandbox workspace.',
+    '- `wait_sandbox`: Block until one or more sandboxes reach a terminal state.',
+    '- `sandbox_logs`: Read live or completed output from a sandbox (supports `tail`, `offset`, and `until`).',
+    '- `read_sandbox_artifact`: Read a file captured from a sandbox\'s declared `artifacts` before teardown.',
+    '',
+  ].join('\n');
 }
 
 function normalizeMcpHeaders(entry) {
@@ -275,17 +401,30 @@ function buildCodexToml({ model, sandbox, mcp, agentsRelPath, skillsRelDir }) {
   }
 
   if (sandbox) {
+    const codexSandboxTools = sandbox.isCapability
+      ? [...sandbox.tools, ...sandbox.capabilityTools]
+      : sandbox.tools;
     lines.push(
       '',
       '[mcp_servers.sandbox]',
       'transport = "http"',
       `url = ${tomlString(sandbox.url)}`,
-      `enabled_tools = [${sandbox.tools.map(tomlString).join(', ')}]`,
+      `enabled_tools = [${codexSandboxTools.map(tomlString).join(', ')}]`,
     );
+    if (sandbox.defaultSandboxId) {
+      lines.push(`default_sandbox_id = ${tomlString(sandbox.defaultSandboxId)}`);
+    }
+    if (sandbox.headers && Object.keys(sandbox.headers).length > 0) {
+      const pairs = Object.entries(sandbox.headers)
+        .map(([k, v]) => `${tomlString(k)} = ${tomlString(v)}`)
+        .join(', ');
+      lines.push(`http_headers = { ${pairs} }`);
+    }
   }
 
   if (mcp) {
     for (const [serverName, server] of Object.entries(mcp.servers)) {
+      if (serverName === 'sandbox' && sandbox) continue;
       lines.push(
         '',
         `[mcp_servers.${serverName}]`,
@@ -311,7 +450,14 @@ function buildCodexToml({ model, sandbox, mcp, agentsRelPath, skillsRelDir }) {
  * Materializes a template's instructions (AGENTS.md), read-only skills, and gateway endpoints
  * into the target harness's config layout inside a confined directory.
  */
-export function materializeHarnessConfig({ harness, targetDir, template, mcpToolkits, sandboxEndpoint }) {
+export function materializeHarnessConfig({
+  harness,
+  targetDir,
+  template,
+  mcpToolkits,
+  sandboxEndpoint,
+  sandboxCapability,
+}) {
   if (!SUPPORTED_HARNESSES.includes(harness)) {
     throw new Error(`Unsupported harness "${harness}". Expected one of: ${SUPPORTED_HARNESSES.join(', ')}`);
   }
@@ -327,15 +473,27 @@ export function materializeHarnessConfig({ harness, targetDir, template, mcpTool
 
   const endpoints = template.endpoints ?? {};
   const model = normalizeModelEndpoint(endpoints.model);
+  const rawCapability = sandboxCapability !== undefined
+    ? sandboxCapability
+    : (template.sandboxCapability !== undefined ? template.sandboxCapability : endpoints.sandboxCapability);
+  const capability = normalizeSandboxCapability(rawCapability);
   const rawSandbox = sandboxEndpoint !== undefined
     ? sandboxEndpoint
     : (template.sandboxEndpoint !== undefined ? template.sandboxEndpoint : endpoints.sandbox);
-  const sandbox = normalizeSandboxEndpoint(rawSandbox);
+  const sandbox = capability ?? normalizeSandboxEndpoint(rawSandbox);
   const rawMcp = mcpToolkits !== undefined
     ? mcpToolkits
     : (template.mcpToolkits !== undefined ? template.mcpToolkits : endpoints.mcp);
   const mcp = normalizeMcpEndpoint(rawMcp);
   const skills = normalizeSkills(template.skills);
+  if (capability) {
+    const filtered = skills.filter(s => s.name !== 'sandbox-compute');
+    filtered.push({
+      name: 'sandbox-compute',
+      files: { 'SKILL.md': renderSandboxComputeSkill(capability) },
+    });
+    skills.splice(0, skills.length, ...filtered);
+  }
   const instructions = typeof template.instructions === 'string'
     ? template.instructions
     : (typeof template.agentsMd === 'string' ? template.agentsMd : '');
@@ -346,8 +504,31 @@ export function materializeHarnessConfig({ harness, targetDir, template, mcpTool
 
   const configFiles = [];
   const enabledTools = sandbox ? [...sandbox.tools] : [];
-  const mcpServerNames = mcp ? Object.keys(mcp.servers) : [];
+  const baseMcpServers = mcp ? { ...mcp.servers } : {};
+  const baseMcpToolkits = mcp ? [...mcp.toolkits] : [];
+  if (capability) {
+    baseMcpServers.sandbox = {
+      url: capability.endpoint,
+      ...(capability.headers ? { headers: capability.headers } : {}),
+    };
+    if (!baseMcpToolkits.includes('sandbox')) {
+      baseMcpToolkits.push('sandbox');
+    }
+  }
+  const effectiveMcp = Object.keys(baseMcpServers).length > 0
+    ? { servers: baseMcpServers, toolkits: baseMcpToolkits }
+    : null;
+  const mcpServerNames = effectiveMcp ? Object.keys(effectiveMcp.servers) : [];
   let skillsDir;
+
+  const sandboxConfigObj = sandbox
+    ? {
+        url: sandbox.url,
+        tools: sandbox.tools,
+        ...(sandbox.defaultSandboxId ? { defaultSandboxId: sandbox.defaultSandboxId } : {}),
+        ...(sandbox.headers ? { headers: sandbox.headers } : {}),
+      }
+    : null;
 
   if (harness === 'pi') {
     const piDir = join(rootDir, 'pi');
@@ -366,8 +547,8 @@ export function materializeHarnessConfig({ harness, targetDir, template, mcpTool
         ...(model.modelId ? { modelId: model.modelId } : {}),
       },
       tools: enabledTools,
-      ...(sandbox ? { sandbox: { url: sandbox.url, tools: sandbox.tools } } : {}),
-      ...(mcp ? { mcp: { servers: mcp.servers, toolkits: mcp.toolkits } } : {}),
+      ...(sandboxConfigObj ? { sandbox: sandboxConfigObj } : {}),
+      ...(effectiveMcp ? { mcp: { servers: effectiveMcp.servers, toolkits: effectiveMcp.toolkits } } : {}),
     };
     const configPath = join(piDir, 'config.json');
     writeFileSync(configPath, `${JSON.stringify(piConfig, null, 2)}\n`, 'utf8');
@@ -380,13 +561,24 @@ export function materializeHarnessConfig({ harness, targetDir, template, mcpTool
     const mcpServers = {};
     const allowedTools = [];
     if (sandbox) {
-      mcpServers.sandbox = { type: 'http', url: sandbox.url };
+      mcpServers.sandbox = {
+        type: 'http',
+        url: sandbox.url,
+        ...(sandbox.headers ? { headers: sandbox.headers } : {}),
+        ...(sandbox.defaultSandboxId ? { defaultSandboxId: sandbox.defaultSandboxId } : {}),
+      };
       for (const tool of sandbox.tools) {
         allowedTools.push(`mcp__sandbox__${tool}`);
+      }
+      if (sandbox.isCapability) {
+        for (const tool of sandbox.capabilityTools) {
+          allowedTools.push(`mcp__sandbox__${tool}`);
+        }
       }
     }
     if (mcp) {
       for (const [serverName, server] of Object.entries(mcp.servers)) {
+        if (serverName === 'sandbox' && sandbox) continue;
         mcpServers[serverName] = {
           type: 'http',
           url: server.url,
@@ -410,6 +602,7 @@ export function materializeHarnessConfig({ harness, targetDir, template, mcpTool
       env: {
         ANTHROPIC_BASE_URL: model.url,
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+        ...(sandbox?.defaultSandboxId ? { AP_DEFAULT_SANDBOX_ID: sandbox.defaultSandboxId } : {}),
       },
       ...(model.modelId ? { model: model.modelId } : {}),
     };
@@ -446,8 +639,8 @@ export function materializeHarnessConfig({ harness, targetDir, template, mcpTool
         ...(model.modelId ? { modelId: model.modelId } : {}),
       },
       tools: enabledTools,
-      ...(sandbox ? { sandbox: { url: sandbox.url, tools: sandbox.tools } } : {}),
-      ...(mcp ? { mcpServers: mcp.servers, toolkits: mcp.toolkits } : {}),
+      ...(sandboxConfigObj ? { sandbox: sandboxConfigObj } : {}),
+      ...(effectiveMcp ? { mcpServers: effectiveMcp.servers, toolkits: effectiveMcp.toolkits } : {}),
     };
     const configPath = join(agyDir, 'config.json');
     writeFileSync(configPath, `${JSON.stringify(agyConfig, null, 2)}\n`, 'utf8');
@@ -463,6 +656,7 @@ export function materializeHarnessConfig({ harness, targetDir, template, mcpTool
     enabledTools,
     mcpServers: mcpServerNames,
     hasSandbox: Boolean(sandbox),
-    hasMcp: Boolean(mcp),
+    hasMcp: Boolean(effectiveMcp),
+    ...(sandbox?.defaultSandboxId ? { defaultSandboxId: sandbox.defaultSandboxId } : {}),
   };
 }
