@@ -178,12 +178,27 @@ fn egress_gateway_host(url: &str) -> Option<&str> {
     (!host.is_empty()).then_some(host)
 }
 
+fn ip_in_tailscale_cidr(ip: IpAddr, cidr: &str) -> bool {
+    match (ip, cidr) {
+        (IpAddr::V4(v4), "100.64.0.0/10") => {
+            let o = v4.octets();
+            o[0] == 100 && (o[1] & 0xc0) == 64
+        }
+        (IpAddr::V6(v6), "fd7a:115c:a1e0::/48") => {
+            let s = v6.segments();
+            s[0] == 0xfd7a && s[1] == 0x115c && s[2] == 0xa1e0
+        }
+        _ => false,
+    }
+}
+
 pub fn network_args(
     policy: Option<&SandboxNetworkPolicy>,
     egress_gateway_url: Option<&str>,
 ) -> Vec<String> {
     const TAILSCALE_DENY_CIDRS: [&str; 2] = ["100.64.0.0/10", "fd7a:115c:a1e0::/48"];
     let gw_host = egress_gateway_url.and_then(egress_gateway_host);
+    let gw_ip = gw_host.and_then(|h| h.parse::<IpAddr>().ok());
     match policy.map(|p| p.mode.as_str()) {
         Some("public") => {
             let policy = policy.unwrap();
@@ -195,6 +210,7 @@ pub fn network_args(
             for cidr in TAILSCALE_DENY_CIDRS {
                 if !policy.allow_private.iter().any(|c| c == cidr)
                     && !policy.deny_cidrs.iter().any(|c| c == cidr)
+                    && !gw_ip.is_some_and(|ip| ip_in_tailscale_cidr(ip, cidr))
                 {
                     args.push("--deny-cidr".to_owned());
                     args.push(cidr.to_owned());
@@ -233,6 +249,7 @@ pub fn network_args(
             for cidr in TAILSCALE_DENY_CIDRS {
                 if !policy.allow_private.iter().any(|c| c == cidr)
                     && !policy.deny_cidrs.iter().any(|c| c == cidr)
+                    && !gw_ip.is_some_and(|ip| ip_in_tailscale_cidr(ip, cidr))
                 {
                     args.push("--deny-cidr".to_owned());
                     args.push(cidr.to_owned());

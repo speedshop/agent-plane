@@ -252,8 +252,6 @@ fn network_args_public_never_adds_allow_host_or_allow_cidr() {
             "--allow-private",
             "10.0.0.0/8",
             "--deny-cidr",
-            "100.64.0.0/10",
-            "--deny-cidr",
             "fd7a:115c:a1e0::/48",
             "--deny-cidr",
             "198.51.100.0/24",
@@ -263,6 +261,10 @@ fn network_args_public_never_adds_allow_host_or_allow_cidr() {
     );
     assert!(!args.iter().any(|a| a == "--allow-host"));
     assert!(!args.iter().any(|a| a == "--allow-cidr"));
+
+    // Without an egress gateway, Tailscale CGNAT is explicitly denied in addition to --block-private
+    let args_no_gw = network_args(Some(&p), None);
+    assert!(args_no_gw.windows(2).any(|w| w == ["--deny-cidr", "100.64.0.0/10"]));
 
     // Hostname egress gateway in public mode also must not add --allow-host
     let args_host_gw = network_args(Some(&p), Some("https://egress.example.com"));
@@ -294,8 +296,6 @@ fn network_args_allowlist_emits_hosts_patterns_private_deny_and_gateway() {
             "10.20.0.0/16",
             "--allow-cidr",
             "10.20.0.0/16",
-            "--deny-cidr",
-            "100.64.0.0/10",
             "--deny-cidr",
             "fd7a:115c:a1e0::/48",
             "--deny-cidr",
