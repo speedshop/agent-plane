@@ -424,7 +424,7 @@ class McpAuthorizeAndEncryptionTest < PlacementsTest
         allowed_tools: ["*"]
       ),
       headers: headers
-    assert_response :bad_request
+    assert_response :unprocessable_entity
   end
 
   private
