@@ -97,6 +97,13 @@ class HarnessLaunch
     )
     status = @client.lifecycle(workspace, "suspend", ws_grant)
     workspace.confirm!(status)
+    if %w[starting running].include?(workspace.status)
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 5.0
+      while %w[starting running].include?(workspace.status) && Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+        sleep 0.4
+        workspace.inspect_placement!(@settings)
+      end
+    end
   rescue ProvisionerClient::Unconfirmed, ProvisionerClient::Rejected => error
     Rails.logger.warn("harness suspend workspace cleanup skipped session_id=#{lease.session_id} sandbox_id=#{workspace&.sandbox_id} error=#{error.class}")
   end

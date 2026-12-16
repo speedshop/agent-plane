@@ -45,7 +45,8 @@ class WorkspaceDemand
         raise unless lease.confirmed_at && %w[starting running].include?(lease.status) && lease.expires_at > Time.now.to_i
         lease
       end
-    elsif %w[starting expired].include?(lease.status) && !lease.absent_at
+    elsif (%w[starting expired].include?(lease.status) ||
+        (lease.status == "running" && lease.bound_harness_id.present? && lease.bound_harness_id != @harness.harness_id)) && !lease.absent_at
       lease.inspect_placement!(@settings)
       lease
     else
