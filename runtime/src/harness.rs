@@ -700,7 +700,11 @@ pub async fn prewarm_image_seeds(smolvm: PathBuf) {
     let mut images: Vec<PathBuf> = entries
         .flatten()
         .map(|entry| entry.path())
-        .filter(|path| path.is_file() && path.extension().is_some_and(|ext| ext == "tar"))
+        .filter(|path| {
+            path.is_file()
+                && path.extension().is_some_and(|ext| ext == "tar")
+                && fs::metadata(path).is_ok_and(|m| m.len() >= 1024 * 1024)
+        })
         .collect();
     images.sort();
     for image in images {

@@ -191,6 +191,7 @@ struct Guest {
     deadline: SystemTime,
     busy: RwLock<()>,
     file_worker: Mutex<Option<ToolWorker>>,
+    file_worker_disabled: AtomicBool,
 }
 
 /// If smolvm has already cached the default public sandbox image in
@@ -370,6 +371,7 @@ impl Guest {
             deadline,
             busy: RwLock::new(()),
             file_worker: Mutex::new(None),
+            file_worker_disabled: AtomicBool::new(false),
         }
     }
 
@@ -607,7 +609,24 @@ impl Guest {
         .kill_on_drop(true);
         let mut child = cmd.spawn()?;
         let stdin = child.stdin.take().context("missing file worker stdin")?;
-        let stdout = BufReader::new(child.stdout.take().context("missing file worker stdout")?);
+        let mut stdout = BufReader::new(child.stdout.take().context("missing file worker stdout")?);
+        let mut ready = String::new();
+        let ready_res = tokio::time::timeout(
+            Duration::from_secs(2),
+            stdout.read_line(&mut ready),
+        )
+        .await;
+        match ready_res {
+            Ok(Ok(n)) if n > 0 && ready.trim() == r#"{"ready":true}"# => {}
+            _ => {
+                drop(stdin);
+                let _ = tokio::time::timeout(Duration::from_millis(500), child.wait()).await;
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                self.file_worker_disabled.store(true, Ordering::Release);
+                anyhow::bail!("file worker did not send ready banner");
+            }
+        }
         let ttl = left.saturating_sub(15).max(1);
         Ok(ToolWorker {
             child,
@@ -618,9 +637,14 @@ impl Guest {
     }
 
     async fn run_file_tool(&self, request: &Tool) -> Result<Output> {
+        if self.file_worker_disabled.load(Ordering::Acquire) {
+            anyhow::bail!("file worker disabled");
+        }
         let mut line = serde_json::to_vec(request)?;
         line.push(b'\n');
-        let mut guard = self.file_worker.lock().await;
+        let Ok(mut guard) = self.file_worker.try_lock() else {
+            anyhow::bail!("file worker busy");
+        };
         let stale = guard
             .as_ref()
             .is_some_and(|w| Instant::now() >= w.expires_at);
@@ -637,7 +661,12 @@ impl Guest {
             worker.stdin.write_all(&line).await?;
             worker.stdin.flush().await?;
             let mut resp = String::new();
-            let n = worker.stdout.read_line(&mut resp).await?;
+            let n = tokio::time::timeout(
+                Duration::from_secs(30),
+                worker.stdout.read_line(&mut resp),
+            )
+            .await
+            .context("file worker timed out")??;
             ensure!(n > 0, "file worker closed stdout");
             Ok(resp)
         }
@@ -1459,6 +1488,7 @@ pub async fn run(
         deadline,
         busy: RwLock::new(()),
         file_worker: Mutex::new(None),
+        file_worker_disabled: AtomicBool::new(false),
     });
     let serve = async {
         guest.prepare(config, lease, space, scope).await?;

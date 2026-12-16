@@ -4,6 +4,8 @@ import pathlib
 import sys
 
 root = pathlib.Path.cwd()
+sys.stdout.write('{"ready":true}\n')
+sys.stdout.flush()
 
 for line in sys.stdin:
     line = line.strip()
