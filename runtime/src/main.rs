@@ -499,6 +499,12 @@ async fn serve(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()>
             }
         }
     });
+    if runtime.config.docker.is_none() {
+        let smolvm = runtime.config.smolvm.clone();
+        tokio::spawn(async move {
+            harness::prewarm_image_seeds(smolvm).await;
+        });
+    }
     let (harnesses, sandboxes) = if runtime.config.nomad {
         ("/v1/nomad/harnesses", "/v1/nomad/sandboxes")
     } else {

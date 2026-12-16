@@ -685,3 +685,57 @@ async fn run(
     }
     Ok(Completion::suspended())
 }
+
+/// Pre-builds smolvm image seeds for local harness tarballs in `harnesses/*.tar`
+/// using `smolvm` directly (outside `engine-entry`'s single-VMM guard) so subsequent
+/// harness launches hit the shared `image-seeds/` cache instead of unpacking on boot.
+pub async fn prewarm_image_seeds(smolvm: PathBuf) {
+    let Ok(root) = env::current_dir() else {
+        return;
+    };
+    let bundle = root.join("harnesses");
+    let Ok(entries) = fs::read_dir(&bundle) else {
+        return;
+    };
+    let mut images: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file() && path.extension().is_some_and(|ext| ext == "tar"))
+        .collect();
+    images.sort();
+    for image in images {
+        let Ok(tmp) = TempDir::new() else {
+            continue;
+        };
+        if engine::link_image_cache(tmp.path()).is_err() {
+            continue;
+        }
+        let mut cmd = tokio::process::Command::new(&smolvm);
+        cmd.env_clear()
+            .env("PATH", engine::SYSTEM_PATH)
+            .env("HOME", tmp.path())
+            .env("SMOLVM_IMAGE_SEEDS", "1")
+            .current_dir(tmp.path())
+            .args(["machine", "run", "--image"])
+            .arg(&image)
+            .args([
+                "--cpus",
+                "2",
+                "--mem",
+                "1536",
+                "--storage",
+                "2",
+                "--overlay",
+                "2",
+                "--user",
+                "0",
+                "--",
+                "/bin/true",
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let _ = timeout(Duration::from_secs(60), cmd.status()).await;
+    }
+}

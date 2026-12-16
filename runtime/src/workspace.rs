@@ -33,15 +33,16 @@ use std::{
 use subtle::ConstantTimeEq;
 use tempfile::{NamedTempFile, TempDir};
 use tokio::{
-    io::AsyncWriteExt,
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::UnixListener,
-    process::{Child, Command},
-    sync::RwLock,
-    time::sleep,
+    process::{Child, ChildStdin, ChildStdout, Command},
+    sync::{Mutex, RwLock},
+    time::{Instant, sleep},
 };
 
 const REPO: &str = "/workspace/repo";
 const SCRIPT: &str = include_str!("tool.py");
+const WORKER_SCRIPT: &str = include_str!("tool_worker.py");
 const MAX_FAILURE_DETAIL_BYTES: usize = 2048;
 
 #[derive(Debug)]
@@ -166,6 +167,20 @@ impl Placement {
     }
 }
 
+struct ToolWorker {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    expires_at: Instant,
+}
+
+#[derive(Deserialize)]
+struct WorkerResponse {
+    exit_code: i32,
+    stdout: String,
+    stderr: String,
+}
+
 struct Guest {
     smolvm: PathBuf,
     state: PathBuf,
@@ -175,6 +190,7 @@ struct Guest {
     gh_tls_proxy: AtomicBool,
     deadline: SystemTime,
     busy: RwLock<()>,
+    file_worker: Mutex<Option<ToolWorker>>,
 }
 
 /// If smolvm has already cached the default public sandbox image in
@@ -353,6 +369,7 @@ impl Guest {
             gh_tls_proxy: AtomicBool::new(false),
             deadline,
             busy: RwLock::new(()),
+            file_worker: Mutex::new(None),
         }
     }
 
@@ -553,6 +570,97 @@ impl Guest {
         Ok(())
     }
 
+    async fn close_file_worker(&self) {
+        if let Some(mut worker) = self.file_worker.lock().await.take() {
+            drop(worker.stdin);
+            let _ = tokio::time::timeout(Duration::from_secs(2), worker.child.wait()).await;
+            let _ = worker.child.kill().await;
+            let _ = worker.child.wait().await;
+        }
+    }
+
+    async fn spawn_file_worker(&self) -> Result<ToolWorker> {
+        let left = self
+            .deadline
+            .duration_since(SystemTime::now())?
+            .as_secs()
+            .min(110);
+        ensure!(left > 2, "workspace lease expiring");
+        let mut cmd = self.command("exec");
+        cmd.args([
+            "-i",
+            "-w",
+            REPO,
+            "--timeout",
+            &format!("{left}s"),
+            "--",
+            "python3",
+            "-I",
+            "-S",
+            "-u",
+            "-c",
+            WORKER_SCRIPT,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+        let mut child = cmd.spawn()?;
+        let stdin = child.stdin.take().context("missing file worker stdin")?;
+        let stdout = BufReader::new(child.stdout.take().context("missing file worker stdout")?);
+        let ttl = left.saturating_sub(15).max(1);
+        Ok(ToolWorker {
+            child,
+            stdin,
+            stdout,
+            expires_at: Instant::now() + Duration::from_secs(ttl),
+        })
+    }
+
+    async fn run_file_tool(&self, request: &Tool) -> Result<Output> {
+        let mut line = serde_json::to_vec(request)?;
+        line.push(b'\n');
+        let mut guard = self.file_worker.lock().await;
+        let stale = guard
+            .as_ref()
+            .is_some_and(|w| Instant::now() >= w.expires_at);
+        if stale && let Some(mut old) = guard.take() {
+            drop(old.stdin);
+            let _ = tokio::time::timeout(Duration::from_millis(500), old.child.wait()).await;
+            let _ = old.child.kill().await;
+        }
+        if guard.is_none() {
+            *guard = Some(self.spawn_file_worker().await?);
+        }
+        let worker = guard.as_mut().context("missing file worker")?;
+        let io_res: Result<String> = async {
+            worker.stdin.write_all(&line).await?;
+            worker.stdin.flush().await?;
+            let mut resp = String::new();
+            let n = worker.stdout.read_line(&mut resp).await?;
+            ensure!(n > 0, "file worker closed stdout");
+            Ok(resp)
+        }
+        .await;
+        match io_res {
+            Ok(resp) => {
+                let parsed: WorkerResponse = serde_json::from_str(&resp)?;
+                Ok(Output {
+                    exit_code: parsed.exit_code,
+                    stdout: parsed.stdout,
+                    stderr: parsed.stderr,
+                })
+            }
+            Err(err) => {
+                if let Some(mut old) = guard.take() {
+                    let _ = old.child.kill().await;
+                    let _ = old.child.wait().await;
+                }
+                Err(err)
+            }
+        }
+    }
+
     async fn refresh(&self, lease: &Lease) -> Result<String> {
         let result = self
             .exec(
@@ -562,8 +670,13 @@ impl Guest {
                     "-ec",
                     r#"head=$(git ls-remote --symref "$1" HEAD)
 branch=$(printf '%s\n' "$head" | awk '$1 == "ref:" && $3 == "HEAD" && sub("^refs/heads/", "", $2) { print $2 }')
+remote_sha=$(printf '%s\n' "$head" | awk '$2 == "HEAD" { print $1; exit }')
 git check-ref-format --branch "$branch" >/dev/null
 previous=$(git branch --show-current)
+if test -n "$remote_sha" && test "$previous" = "$branch" && test "$(git rev-parse HEAD 2>/dev/null || true)" = "$remote_sha"; then
+    printf '%s\n' "$remote_sha"
+    exit 0
+fi
 if test -n "$previous" && test "$previous" != "$branch"; then
     git update-ref -d "refs/remotes/origin/$previous"
     git branch -M "$branch"
@@ -737,8 +850,8 @@ printf '%s\n' "$new""#,
         let script = r#"
 command -v openssl >/dev/null 2>&1 || exit 1
 command -v ruby >/dev/null 2>&1 || exit 1
-openssl req -x509 -newkey rsa:2048 -nodes \
-  -keyout /tmp/ap-gh-proxy.key -out /tmp/ap-gh-proxy.crt \
+openssl ecparam -name prime256v1 -genkey -noout -out /tmp/ap-gh-proxy.key >/dev/null 2>&1
+openssl req -new -x509 -key /tmp/ap-gh-proxy.key -out /tmp/ap-gh-proxy.crt \
   -days 2 -subj /CN=127.0.0.1 \
   -addext subjectAltName=IP:127.0.0.1,DNS:localhost >/dev/null 2>&1
 if [ -f /etc/ssl/certs/ca-certificates.crt ]; then
@@ -753,6 +866,7 @@ ctx = OpenSSL::SSL::SSLContext.new
 ctx.cert = OpenSSL::X509::Certificate.new(File.read("/tmp/ap-gh-proxy.crt"))
 ctx.key = OpenSSL::PKey.read(File.read("/tmp/ap-gh-proxy.key"))
 srv = OpenSSL::SSL::SSLServer.new(TCPServer.new("127.0.0.1", 18443), ctx)
+Process.daemon(true, false)
 loop do
   c = srv.accept rescue next
   Thread.new(c) do |cli|
@@ -772,8 +886,7 @@ loop do
   end
 end
 RUBY
-nohup ruby /tmp/ap-gh-proxy.rb "$1" "$2" </dev/null >/dev/null 2>&1 &
-ruby -rsocket -e '20.times { begin; TCPSocket.new("127.0.0.1", 18443).close; exit 0; rescue SystemCallError; sleep 0.1; end }; exit 1'
+ruby /tmp/ap-gh-proxy.rb "$1" "$2"
 "#;
         if let Ok(out) = self
             .exec_with_timeout("/", &["/bin/sh", "-ec", script, "sh", host, port], vec![], 15)
@@ -785,6 +898,7 @@ ruby -rsocket -e '20.times { begin; TCPSocket.new("127.0.0.1", 18443).close; exi
     }
 
     async fn stop(&self) -> Result<()> {
+        self.close_file_worker().await;
         if engine::vm_live(&self.job)? {
             self.manage("stop", &[]).await?;
             while engine::vm_live(&self.job)? {
@@ -836,6 +950,13 @@ async fn tool(
         || guest.job.join("suspend").try_exists().map_err(internal)?
     {
         return Err(StatusCode::GONE);
+    }
+    if matches!(
+        request,
+        Tool::Read { .. } | Tool::Write { .. } | Tool::Edit { .. }
+    ) && let Ok(output) = guest.run_file_tool(&request).await
+    {
+        return Ok(Json(output));
     }
     let data = serde_json::to_vec(&request).map_err(internal)?;
     let output = guest
@@ -1337,6 +1458,7 @@ pub async fn run(
         gh_tls_proxy: AtomicBool::new(false),
         deadline,
         busy: RwLock::new(()),
+        file_worker: Mutex::new(None),
     });
     let serve = async {
         guest.prepare(config, lease, space, scope).await?;
