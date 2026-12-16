@@ -10,6 +10,7 @@ class SessionEvent < ActiveRecord::Base
     state_change
     invocation_complete
     error
+    client_tool_request
   ].freeze
   MAX_APPEND_ATTEMPTS = 5
 

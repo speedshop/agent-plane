@@ -154,6 +154,7 @@ class McpController < ActionController::API
       snapshot_status = grant["snapshot_status"].is_a?(String) && !grant["snapshot_status"].strip.empty? ? grant["snapshot_status"] : "base"
       cap_payload = {
         "session_id" => mcp_token.session_id,
+        "toolkit" => mcp_token.toolkit,
         "compartment" => grant["compartment"].presence || mcp_token.compartment,
         "project" => grant["project"].presence || @settings.project,
         "template" => grant["template"].presence,
@@ -171,7 +172,7 @@ class McpController < ActionController::API
       }
       cap_payload["network"] = grant["network"] if grant["network"].is_a?(Hash) || grant["network"].is_a?(String)
       cap_payload["requestable"] = grant["requestable"] if grant["requestable"].is_a?(Hash)
-      cap_payload["allowed_tools"] = mcp_token.allowed_tools if mcp_token.toolkit == McpToken::DISPATCHER_TOOLKIT
+      cap_payload["allowed_tools"] = mcp_token.allowed_tools if mcp_token.toolkit == McpToken::DISPATCHER_TOOLKIT || mcp_token.toolkit == McpToken::UI_TOOLKIT
       cap_token = SandboxCapabilityToken.mint(cap_payload)
 
       Rails.logger.info(

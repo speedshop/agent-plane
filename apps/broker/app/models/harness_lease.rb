@@ -149,11 +149,30 @@ class HarnessLease < ActiveRecord::Base
       end
     end
 
+    if ENV["BROKER_UI_MCP_URL"].present? || grants.dig("mcp", McpToken::UI_TOOLKIT).present?
+      resolved_template = pinned_policy&.template_name || template&.name || self[:template]
+      _record, raw_token = McpToken.issue!(
+        session_id: session_id,
+        compartment: compartment,
+        toolkit: McpToken::UI_TOOLKIT,
+        allowed_tools: McpToken::UI_MCP_TOOLS,
+        metadata: {
+          "compartment" => compartment,
+          "project" => project,
+          "template" => resolved_template
+        }.compact,
+        ttl_seconds: ttl,
+        max_ttl_seconds: McpToken::MAX_TTL_SECONDS,
+        settings: settings
+      )
+      issued[McpToken::UI_TOOLKIT] = raw_token
+    end
+
     mcp_grants = grants["mcp"]
     if mcp_grants.is_a?(Hash) && !mcp_grants.empty? &&
         ActiveRecord::Base.connection.data_source_exists?("connections")
       mcp_grants.each do |toolkit, entry|
-        next if toolkit == "sandbox" || toolkit == McpToken::CATALOG_TOOLKIT || toolkit == McpToken::DISPATCHER_TOOLKIT || !entry.is_a?(Hash)
+        next if toolkit == "sandbox" || toolkit == McpToken::CATALOG_TOOLKIT || toolkit == McpToken::DISPATCHER_TOOLKIT || toolkit == McpToken::UI_TOOLKIT || !entry.is_a?(Hash)
 
         connection_name = entry["connection"]
         next unless connection_name.is_a?(String) && !connection_name.strip.empty?
@@ -164,6 +183,15 @@ class HarnessLease < ActiveRecord::Base
             "harness_lease mcp grant skipped reason=missing_connection toolkit=#{toolkit} " \
             "connection=#{connection_name} compartment=#{compartment} session_id=#{session_id}"
           )
+          AuditLog.record!(
+            event_type: "refusal",
+            session_id: session_id,
+            actor: "broker",
+            capability: "mcp",
+            action: "grant_skipped",
+            outcome: "refused",
+            details: {reason: "missing_connection", toolkit: toolkit, connection: connection_name, compartment: compartment}
+          )
           next
         end
 
@@ -172,6 +200,15 @@ class HarnessLease < ActiveRecord::Base
           Rails.logger.warn(
             "harness_lease mcp grant skipped reason=missing_upstream_url toolkit=#{toolkit} " \
             "connection=#{connection_name} compartment=#{compartment} session_id=#{session_id}"
+          )
+          AuditLog.record!(
+            event_type: "refusal",
+            session_id: session_id,
+            actor: "broker",
+            capability: "mcp",
+            action: "grant_skipped",
+            outcome: "refused",
+            details: {reason: "missing_upstream_url", toolkit: toolkit, connection: connection_name, compartment: compartment}
           )
           next
         end

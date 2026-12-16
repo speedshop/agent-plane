@@ -1,6 +1,7 @@
 Rails.application.routes.draw do
   get "/health", to: "health#show", format: false
   post "/mcp/dispatcher", to: "dispatcher_mcp#handle", format: false
+  post "/mcp/t3", to: "t3_mcp#handle", format: false
 
   scope "/v1", format: false do
     post "admin/catalog/reload", to: "admin_catalog#reload"
@@ -35,6 +36,7 @@ Rails.application.routes.draw do
       post "harness/suspend", on: :member, action: :harness_suspend
       post "clients/attach", on: :member, action: :attach_client
       post "clients/detach", on: :member, action: :detach_client
+      post "client_tools/:call_id", on: :member, to: "client_tools#create", constraints: {call_id: /[A-Za-z0-9._-]{1,128}/}
       post :state_hooks, on: :member, to: "session_state_hooks#create"
       resources :access_requests, only: %i[index create], controller: "session_access_requests"
       resource :transcript, only: %i[show create], controller: "session_transcripts"
