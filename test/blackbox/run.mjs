@@ -209,6 +209,35 @@ async function main() {
       console.log("[blackbox] local stack healthy! Running parallel black-box scenarios...");
     }
 
+    const execCmd = process.env.AP_BLACKBOX_EXEC?.trim();
+    if (execCmd) {
+      console.log("[blackbox] running AP_BLACKBOX_EXEC command against live stack...");
+      const execRun = await runAsync("bash", ["-euo", "pipefail", "-c", execCmd], {
+        cwd: process.env.AP_BLACKBOX_EXEC_CWD || REPO_ROOT,
+        env: {
+          ...process.env,
+          ...extraEnv,
+          AP_CLIENT_HOME: path.join(stateDir, "ap-home"),
+          AP_BLACKBOX_STATE_DIR: stateDir,
+        },
+      });
+      const execStatus = execRun.status ?? 1;
+      if (execStatus !== 0) {
+        if (supervisor === "docker" && composeArgs) {
+          spawnSync("docker", ["compose", ...composeArgs, "logs", "--tail=60"], {
+            cwd: REPO_ROOT,
+            stdio: "inherit",
+          });
+        }
+        if (kvmRuntime && fs.existsSync(kvmRuntime.logFile)) {
+          console.log("[blackbox] ap-runtime.log tail:");
+          console.log(fs.readFileSync(kvmRuntime.logFile, "utf8").slice(-8000));
+        }
+        process.exitCode = execStatus;
+      }
+      return;
+    }
+
     if (skipTests) {
       console.log("[blackbox] AP_BLACKBOX_SKIP_TESTS=1 set; stack is booted and healthy.");
       return;
