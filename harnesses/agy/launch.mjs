@@ -395,7 +395,11 @@ if (mode === 'tui') {
       });
 
       child.stdin.on('error', () => {});
-      child.stdin.end(`${rawLine}\n`);
+      let wireLine = rawLine;
+      if (parsed && typeof parsed === 'object' && !parsed.event && parsed.type === 'user' && parsed.message) {
+        wireLine = JSON.stringify({ event: 'user', message: parsed.message });
+      }
+      child.stdin.end(`${wireLine}\n`);
     });
   }
 
