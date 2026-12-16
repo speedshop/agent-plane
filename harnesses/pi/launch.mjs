@@ -17,7 +17,7 @@ process.umask(0o077);
 const runtime = mkdtempSync('/tmp/hosted-pi-');
 const child = spawn('/usr/bin/flock', [
   '--exclusive', '--nonblock', '--conflict-exit-code', '75', '--no-fork', '/data/.pi.lock',
-  '/usr/local/bin/node', '--permission', '--allow-net',
+  '/usr/local/bin/node', '--permission', '--allow-net', '--allow-worker',
   '--allow-fs-read=/app', '--allow-fs-read=/work', '--allow-fs-read=/data',
   '--allow-fs-read=/.agents/skills', '--allow-fs-read=/.git',
   '--allow-fs-read=/config/session.json', '--allow-fs-read=/config/session.token',

@@ -364,7 +364,7 @@ jobs:
           AP_HARNESS_IMAGE_CLAUDE: ap-harness-integration-claude:ci
           AP_HARNESS_IMAGE_PI: ap-harness-integration-pi:ci
           AP_HARNESS_IMAGE_AGY: ap-harness-integration-agy:ci
-        run: node --test harnesses/tests/${{ matrix.harness }}.integration.test.mjs
+        run: node --test harnesses/tests/${{ matrix.harness }}*.integration.test.mjs
 
   e2e:
     name: Control Plane E2E

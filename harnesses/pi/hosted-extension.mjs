@@ -161,7 +161,7 @@ export function hostedExtension(config, token, CustomEditor, { mcpClient, mcpToo
             required: fields,
             additionalProperties: false,
           },
-          executionMode: 'sequential',
+          executionMode: 'parallel',
           async execute(_id, args, signal) {
             const result = await callSandbox(tool, args, signal);
             if (result.exit_code !== 0) {
@@ -183,7 +183,7 @@ export function hostedExtension(config, token, CustomEditor, { mcpClient, mcpToo
           label: `MCP ${tool.server}:${tool.toolName}`,
           description: tool.description,
           parameters: tool.inputSchema,
-          executionMode: 'sequential',
+          executionMode: 'parallel',
           async execute(_id, args, signal) {
             return mcpClient.callTool(tool.server, tool.toolName, args, signal);
           },
@@ -204,7 +204,7 @@ export function hostedExtension(config, token, CustomEditor, { mcpClient, mcpToo
             required: ['name'],
             additionalProperties: false,
           },
-          executionMode: 'sequential',
+          executionMode: 'parallel',
           async execute(_id, args, signal) {
             return mcpClient.callTool(args.server, args.name, args.arguments, signal);
           },
