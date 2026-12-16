@@ -136,7 +136,7 @@ struct Sandbox {
 type ApiResult = Result<Json<Sandbox>, StatusCode>;
 
 fn internal(error: impl std::fmt::Display) -> StatusCode {
-    eprintln!("runtime: {error}");
+    eprintln!("runtime: {error:#}");
     StatusCode::INTERNAL_SERVER_ERROR
 }
 

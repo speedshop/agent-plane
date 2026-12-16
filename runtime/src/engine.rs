@@ -175,7 +175,7 @@ impl State {
             let entry = entry?;
             let is_directory = entry.file_type()?.is_dir();
             let result = if is_directory {
-                fs::remove_dir_all(entry.path())
+                remove_dir_all_writable(&entry.path())
             } else {
                 fs::remove_file(entry.path())
             };
@@ -194,6 +194,29 @@ impl State {
         }
         durable(&directory)?;
         Ok(true)
+    }
+}
+
+fn remove_dir_all_writable(path: &Path) -> io::Result<()> {
+    make_tree_writable(path);
+    fs::remove_dir_all(path)
+}
+
+fn make_tree_writable(path: &Path) {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return;
+    };
+    if !meta.file_type().is_dir() {
+        return;
+    }
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+    let Ok(entries) = fs::read_dir(path) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            make_tree_writable(&entry.path());
+        }
     }
 }
 

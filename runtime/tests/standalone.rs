@@ -1228,6 +1228,31 @@ fn recovery_retries_pending_cleanup_without_deleting_replacement_state() {
     );
 }
 
+#[test]
+fn engine_cleanup_removes_readonly_nested_directories_and_releases_reservation() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (_dir, vm) = fake_machine();
+    let server = Server::new(vm);
+    let signed = server.sign(&claims());
+    server.request(TOKEN, Some(&signed), 200);
+    wait_for_pids(&server.events.join("boots"), 1);
+    let job = job(&server);
+    let nested = job.join("engine/config/skills/deep-research");
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(nested.join("SKILL.md"), "readonly skill").unwrap();
+    fs::set_permissions(nested.join("SKILL.md"), fs::Permissions::from_mode(0o444)).unwrap();
+    fs::set_permissions(&nested, fs::Permissions::from_mode(0o555)).unwrap();
+    fs::set_permissions(
+        job.join("engine/config/skills"),
+        fs::Permissions::from_mode(0o555),
+    )
+    .unwrap();
+    fs::File::create(server.events.join("finish")).unwrap();
+    assert_eq!(server.wait()["stdout"], "ran once\n");
+    assert_clean(&job);
+}
+
 fn real_engine() -> PathBuf {
     fs::canonicalize(env::var_os("AP_SMOLVM").unwrap()).unwrap()
 }
