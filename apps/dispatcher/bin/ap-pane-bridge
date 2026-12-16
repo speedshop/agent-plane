@@ -195,7 +195,11 @@ function formatPrompt(harness, iface, prompt, thinkingLevel = '', { attachments 
         if (trimmedModel) {
           lines.push(JSON.stringify({ type: 'set_model', model: trimmedModel }));
         }
+        const trimmedLevel = typeof thinkingLevel === 'string' ? thinkingLevel.trim() : '';
         const msg = { type: 'user', message: { role: 'user', content: prompt } };
+        if (trimmedLevel) {
+          msg.thinking_level = trimmedLevel;
+        }
         if (images.length > 0) {
           msg.images = images;
         }

@@ -232,12 +232,18 @@ if (mode === 'tui') {
   });
 } else {
   const VALID_EFFORTS = new Set(['none', 'low', 'medium', 'high', 'xhigh', 'max']);
+  const UNSUPPORTED_EFFORT_RE = /--effort\s+is\s+not\s+supported\s+for\s+model|invalid\s+model\s+selection\b[^\n]*--effort/i;
+  const modelsWithoutEffort = new Set();
   let activeChild = null;
   let activeCancelled = false;
   let conversationId = null;
   let activeModel = session.modelId;
   let activeThinking = session.thinkingLevel;
   let terminating = false;
+
+  function isUnsupportedEffortError(text) {
+    return typeof text === 'string' && UNSUPPORTED_EFFORT_RE.test(text);
+  }
 
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
     process.on(signal, () => {
@@ -542,149 +548,174 @@ if (mode === 'tui') {
       return runAcpTurn(extractPromptText(parsed, rawLine), images, invocationId);
     }
 
-    return new Promise(resolve => {
-      const agyArgs = [
-        '--dangerously-skip-permissions',
-        '--settings', settingsPath,
-        '--model', activeModel,
-      ];
-      if (activeThinking && VALID_EFFORTS.has(activeThinking)) {
-        agyArgs.push('--effort', activeThinking);
-      }
-      if (conversationId) {
-        agyArgs.push('--conversation', conversationId);
-      }
-      if (mode === 'rpc') {
-        agyArgs.push('--input-format', 'stream-json', '--output-format', 'stream-json');
-      } else {
-        agyArgs.push('--output-format', 'stream-json');
-      }
-
-      const child = spawn(
-        '/usr/bin/flock',
-        [
-          '--exclusive', '--nonblock', '--conflict-exit-code', '75', '--no-fork', '/data/.agy.lock',
-          '/usr/local/bin/agy',
-          ...agyArgs,
-        ],
-        {
-          cwd: workDir,
-          env: agyBaseEnv,
-          stdio: ['pipe', 'pipe', 'pipe'],
-        },
-      );
-      activeChild = child;
-      activeCancelled = false;
-
-      let lineBuf = '';
-      let stderrTail = '';
-      let sawTerminalEvent = false;
-      let sawErrorEvent = false;
-      let sawTextDelta = false;
-
-      const writeEvent = obj => {
-        if (activeCancelled) return;
-        const out = invocationId && typeof obj === 'object' && obj !== null
-          ? { ...obj, ap_invocation_id: invocationId }
-          : obj;
-        process.stdout.write(`${JSON.stringify(out)}\n`);
-      };
-
-      const emitFailure = message => {
-        if (activeCancelled) return;
-        if (!sawErrorEvent) {
-          sawErrorEvent = true;
-          writeEvent({ type: 'error', message });
+    function runSubprocess(retriedWithoutEffort) {
+      return new Promise(resolve => {
+        const passEffort = Boolean(
+          !retriedWithoutEffort &&
+          activeThinking &&
+          VALID_EFFORTS.has(activeThinking) &&
+          !modelsWithoutEffort.has(activeModel),
+        );
+        const agyArgs = [
+          '--dangerously-skip-permissions',
+          '--settings', settingsPath,
+          '--model', activeModel,
+        ];
+        if (passEffort) {
+          agyArgs.push('--effort', activeThinking);
         }
-        if (!sawTerminalEvent) {
-          sawTerminalEvent = true;
-          writeEvent({ type: 'invocation_complete', status: 'failed' });
+        if (conversationId) {
+          agyArgs.push('--conversation', conversationId);
         }
-      };
+        if (mode === 'rpc') {
+          agyArgs.push('--input-format', 'stream-json', '--output-format', 'stream-json');
+        } else {
+          agyArgs.push('--output-format', 'stream-json');
+        }
 
-      child.stdout.on('data', chunk => {
-        if (activeCancelled) return;
-        lineBuf += chunk.toString('utf8');
-        let nl;
-        while ((nl = lineBuf.indexOf('\n')) !== -1) {
-          const line = lineBuf.slice(0, nl).trim();
-          lineBuf = lineBuf.slice(nl + 1);
-          if (!line) continue;
-          try {
-            const event = JSON.parse(line);
-            const convId = event?.result?.conversation_id ?? event?.conversation_id;
-            if (typeof convId === 'string' && convId.length > 0) {
-              conversationId = convId;
-            }
-            if (event?.event === 'step_update' && typeof event?.step_update?.text_delta === 'string' && event.step_update.text_delta.length > 0) {
-              sawTextDelta = true;
-            }
-            if (event?.event === 'result' && event.result && typeof event.result === 'object') {
-              const res = event.result;
-              if (res.status === 'ERROR' || res.error) {
-                emitFailure(String(res.error || 'agy turn failed'));
-              } else {
-                if (!sawTextDelta && typeof res.response === 'string' && res.response.length > 0) {
-                  writeEvent({ type: 'text_delta', text: res.response });
-                }
-                if (!sawTerminalEvent) {
-                  sawTerminalEvent = true;
-                  writeEvent({
-                    type: 'invocation_complete',
-                    ...(res.usage ? { usage: res.usage } : {}),
-                  });
-                }
+        const child = spawn(
+          '/usr/bin/flock',
+          [
+            '--exclusive', '--nonblock', '--conflict-exit-code', '75', '--no-fork', '/data/.agy.lock',
+            '/usr/local/bin/agy',
+            ...agyArgs,
+          ],
+          {
+            cwd: workDir,
+            env: agyBaseEnv,
+            stdio: ['pipe', 'pipe', 'pipe'],
+          },
+        );
+        activeChild = child;
+        activeCancelled = false;
+
+        let lineBuf = '';
+        let stderrTail = '';
+        let sawTerminalEvent = false;
+        let sawErrorEvent = false;
+        let sawTextDelta = false;
+        let unsupportedEffortDetected = false;
+
+        const writeEvent = obj => {
+          if (activeCancelled) return;
+          const out = invocationId && typeof obj === 'object' && obj !== null
+            ? { ...obj, ap_invocation_id: invocationId }
+            : obj;
+          process.stdout.write(`${JSON.stringify(out)}\n`);
+        };
+
+        const emitFailure = message => {
+          if (activeCancelled) return;
+          if (!sawErrorEvent) {
+            sawErrorEvent = true;
+            writeEvent({ type: 'error', message });
+          }
+          if (!sawTerminalEvent) {
+            sawTerminalEvent = true;
+            writeEvent({ type: 'invocation_complete', status: 'failed' });
+          }
+        };
+
+        child.stdout.on('data', chunk => {
+          if (activeCancelled) return;
+          lineBuf += chunk.toString('utf8');
+          let nl;
+          while ((nl = lineBuf.indexOf('\n')) !== -1) {
+            const line = lineBuf.slice(0, nl).trim();
+            lineBuf = lineBuf.slice(nl + 1);
+            if (!line) continue;
+            try {
+              const event = JSON.parse(line);
+              const convId = event?.result?.conversation_id ?? event?.conversation_id;
+              if (typeof convId === 'string' && convId.length > 0) {
+                conversationId = convId;
               }
-              continue;
-            }
-            if (event?.type === 'invocation_complete' || event?.type === 'turn_complete' || event?.type === 'done') {
-              sawTerminalEvent = true;
-            }
-            if (event?.type === 'error') {
-              sawErrorEvent = true;
-            }
-            writeEvent(event);
-          } catch {
-            if (!activeCancelled) {
-              process.stdout.write(`${line}\n`);
+              if (event?.event === 'step_update' && typeof event?.step_update?.text_delta === 'string' && event.step_update.text_delta.length > 0) {
+                sawTextDelta = true;
+              }
+              if (event?.event === 'result' && event.result && typeof event.result === 'object') {
+                const res = event.result;
+                if (res.status === 'ERROR' || res.error) {
+                  const errMsg = String(res.error || 'agy turn failed');
+                  if (passEffort && isUnsupportedEffortError(errMsg)) {
+                    unsupportedEffortDetected = true;
+                  } else {
+                    emitFailure(errMsg);
+                  }
+                } else {
+                  if (!sawTextDelta && typeof res.response === 'string' && res.response.length > 0) {
+                    writeEvent({ type: 'text_delta', text: res.response });
+                  }
+                  if (!sawTerminalEvent) {
+                    sawTerminalEvent = true;
+                    writeEvent({
+                      type: 'invocation_complete',
+                      ...(res.usage ? { usage: res.usage } : {}),
+                    });
+                  }
+                }
+                continue;
+              }
+              if (event?.type === 'invocation_complete' || event?.type === 'turn_complete' || event?.type === 'done') {
+                sawTerminalEvent = true;
+              }
+              if (event?.type === 'error') {
+                if (passEffort && isUnsupportedEffortError(event.message)) {
+                  unsupportedEffortDetected = true;
+                  continue;
+                }
+                sawErrorEvent = true;
+              }
+              writeEvent(event);
+            } catch {
+              if (!activeCancelled) {
+                process.stdout.write(`${line}\n`);
+              }
             }
           }
+        });
+
+        child.stderr.on('data', chunk => {
+          process.stderr.write(chunk);
+          stderrTail = (stderrTail + chunk.toString('utf8')).slice(-4096);
+        });
+
+        child.on('error', error => {
+          console.error(`Cannot start hosted agy: ${error.message}`);
+          emitFailure(`Cannot start hosted agy: ${error.message}`);
+        });
+
+        child.on('close', (code, signal) => {
+          activeChild = null;
+          if (code === 75) {
+            console.error('Hosted agy data directory already has an active writer');
+          }
+          if (!terminating && !activeCancelled && !sawTerminalEvent) {
+            if (passEffort && (unsupportedEffortDetected || isUnsupportedEffortError(stderrTail))) {
+              modelsWithoutEffort.add(activeModel);
+              runSubprocess(true).then(resolve);
+              return;
+            }
+            const reason =
+              code === 75
+                ? 'Hosted agy data directory already has an active writer'
+                : `Hosted agy exited with ${signal ? `signal ${signal}` : `code ${code}`}`;
+            const detail = stderrTail.trim();
+            emitFailure(detail ? `${reason}: ${detail}` : reason);
+          }
+          resolve(code ?? 0);
+        });
+
+        child.stdin.on('error', () => {});
+        let wireLine = rawLine;
+        if (parsed && typeof parsed === 'object' && !parsed.event && parsed.type === 'user' && parsed.message) {
+          wireLine = JSON.stringify({ event: 'user', message: parsed.message });
         }
+        child.stdin.end(`${wireLine}\n`);
       });
+    }
 
-      child.stderr.on('data', chunk => {
-        process.stderr.write(chunk);
-        stderrTail = (stderrTail + chunk.toString('utf8')).slice(-4096);
-      });
-
-      child.on('error', error => {
-        console.error(`Cannot start hosted agy: ${error.message}`);
-        emitFailure(`Cannot start hosted agy: ${error.message}`);
-      });
-
-      child.on('close', (code, signal) => {
-        activeChild = null;
-        if (code === 75) {
-          console.error('Hosted agy data directory already has an active writer');
-        }
-        if (!terminating && !activeCancelled && !sawTerminalEvent) {
-          const reason =
-            code === 75
-              ? 'Hosted agy data directory already has an active writer'
-              : `Hosted agy exited with ${signal ? `signal ${signal}` : `code ${code}`}`;
-          const detail = stderrTail.trim();
-          emitFailure(detail ? `${reason}: ${detail}` : reason);
-        }
-        resolve(code ?? 0);
-      });
-
-      child.stdin.on('error', () => {});
-      let wireLine = rawLine;
-      if (parsed && typeof parsed === 'object' && !parsed.event && parsed.type === 'user' && parsed.message) {
-        wireLine = JSON.stringify({ event: 'user', message: parsed.message });
-      }
-      child.stdin.end(`${wireLine}\n`);
-    });
+    return runSubprocess(false);
   }
 
   let queue = Promise.resolve();

@@ -463,7 +463,7 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
     end
   end
 
-  test "streams thinking_delta events and forwards thinking_level to pi and codex over ap-pane-bridge" do
+  test "streams thinking_delta events and forwards thinking_level to pi, codex, and agy over ap-pane-bridge" do
     with_broker do
       with_pane_server(unix: false) do |pane_url, pane_requests, pane_replies|
         broker_url = Rails.application.config.x.dispatcher.broker_uri.to_s.sub(%r{/v1/sandboxes\z}, "")
@@ -560,6 +560,47 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
         assert_response :ok
         codex_thinking = response.parsed_body["events"].select { |e| e["type"] == "thinking_delta" }
         assert_equal ["Inspecting files"], codex_thinking.map { |e| e.dig("payload", "text") }
+
+        # 3. AGY: forwards thinking_level in rpc user payload and streams thinking_delta
+        agy_session = "1" * 31 + "a"
+        agy_harness = "2" * 31 + "a"
+        create_running_session(
+          session_id: agy_session,
+          harness_id: agy_harness,
+          operation_id: "3" * 31 + "a",
+          harness: "agy",
+          interface: "rpc",
+          model_id: "google/gemini-3.8-flash"
+        )
+        reply 200, {"harness_id" => agy_harness, "status" => "running", "pane_token" => PANE_TOKEN}
+        agy_out = [
+          JSON.generate(type: "thinking_delta", text: "Checking flash"),
+          JSON.generate(type: "text_delta", text: "Flash ok"),
+          JSON.generate(type: "invocation_complete")
+        ].join("\n") + "\n"
+        pane_replies << [200, {"offset" => agy_out.bytesize, "data" => Base64.urlsafe_encode64(agy_out, padding: false), "closed" => false}]
+
+        post "/v1/sessions/#{agy_session}/invocations",
+          params: {prompt: "Check agy", model: "google/gemini-3.8-flash", thinking_level: "low"},
+          headers: AUTH,
+          as: :json
+        assert_response :created
+
+        wait_until(timeout: 15.0) do
+          get "/v1/sessions/#{agy_session}/state", headers: AUTH
+          response.parsed_body.dig("current", "state") == "finished"
+        end
+        InvocationBridge.wait_all(timeout: 5.0)
+
+        agy_first = JSON.parse(pane_requests.pop(true)[:body])
+        pane_requests.pop(true) until pane_requests.empty?
+        expected_agy_input = "#{JSON.generate(type: "user", message: {role: "user", content: "Check agy"}, thinking_level: "low")}\n"
+        assert_equal expected_agy_input, Base64.urlsafe_decode64(agy_first["input"])
+
+        get "/v1/sessions/#{agy_session}/events", headers: AUTH
+        assert_response :ok
+        agy_thinking = response.parsed_body["events"].select { |e| e["type"] == "thinking_delta" }
+        assert_equal ["Checking flash"], agy_thinking.map { |e| e.dig("payload", "text") }
       end
     end
   end

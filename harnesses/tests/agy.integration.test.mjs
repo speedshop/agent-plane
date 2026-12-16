@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import {
   ensureHarnessImage,
@@ -143,6 +145,142 @@ test('agy harness in rpc mode catches child failures, emits structured error + i
       proc.endInput();
       const exitInfo = await proc.waitForExit(10_000);
       assert.equal(exitInfo.code, 0, `expected clean exit 0 after stdin EOF, got ${JSON.stringify(exitInfo)}`);
+    } finally {
+      await proc.close();
+      dirs.cleanup();
+    }
+  });
+});
+
+test('agy harness forwards per-turn thinking_level, retries once without --effort when model rejects it, and remembers modelsWithoutEffort (BUG-001)', async () => {
+  await withMockNetwork(async ({ networkContainer, modelUrl }) => {
+    const dirs = prepareConfigAndData({
+      session: {
+        session_id: crypto.randomUUID(),
+        sandbox: false,
+        model_id: 'gemini-3.8-flash',
+        model_url: modelUrl,
+        thinking_level: 'medium',
+      },
+    });
+
+    const stubAgyPath = path.join(dirs.root, 'stub-agy');
+    const stubAgyScript = `#!/usr/bin/env node
+import { appendFileSync } from 'node:fs';
+
+const args = process.argv.slice(2);
+appendFileSync('/data/agy-invocations.ndjson', JSON.stringify(args) + '\\n');
+
+const modelIdx = args.indexOf('--model');
+const effortIdx = args.indexOf('--effort');
+const model = modelIdx >= 0 ? args[modelIdx + 1] : '';
+const effort = effortIdx >= 0 ? args[effortIdx + 1] : null;
+
+if (model === 'gemini-3.8-flash' && effort !== null) {
+  process.stderr.write(\`invalid model selection (--model "\${model}" --effort "\${effort}"): --effort is not supported for model "\${model}"\\n\`);
+  process.exit(1);
+}
+
+process.stdin.resume();
+process.stdin.on('end', () => {
+  process.stdout.write(JSON.stringify({
+    event: 'result',
+    result: {
+      conversation_id: 'conv-effort-test',
+      response: \`OK:\${model}:\${effort ?? 'no-effort'}\`,
+    },
+  }) + '\\n');
+  process.exit(0);
+});
+`;
+    fs.writeFileSync(stubAgyPath, stubAgyScript, { mode: 0o755 });
+
+    const proc = startHarnessSession({
+      image,
+      networkContainer,
+      mode: 'rpc',
+      configDir: dirs.configDir,
+      dataDir: dirs.dataDir,
+      extraDockerArgs: ['-v', `${stubAgyPath}:/usr/local/bin/agy:ro`],
+    });
+
+    try {
+      // Turn 1: thinking_level "low" overrides session "medium"; gemini-3.8-flash rejects --effort,
+      // so launcher must retry once without --effort and succeed without emitting an error event.
+      proc.sendLine({
+        type: 'user',
+        message: { role: 'user', content: 'Turn 1' },
+        thinking_level: 'low',
+      });
+      const turn1 = await proc.waitFor(
+        events => events.filter(e => e.type === 'invocation_complete').length >= 1,
+        { timeoutMs: 20_000, label: 'agy turn 1 completion after retry without --effort' },
+      );
+
+      assert.equal(
+        turn1.events.some(e => e.type === 'error'),
+        false,
+        `expected no error event when retry without --effort succeeds, got: ${JSON.stringify(turn1.events)}`,
+      );
+      assert.ok(
+        turn1.events.some(e => e.type === 'text_delta' && e.text === 'OK:gemini-3.8-flash:no-effort'),
+        `expected successful text_delta after retry, got: ${JSON.stringify(turn1.events)}`,
+      );
+      const turn1Complete = turn1.events.find(e => e.type === 'invocation_complete');
+      assert.notEqual(turn1Complete?.status, 'failed');
+
+      // Turn 2: same model with thinking_level "high" must skip --effort immediately (cached in modelsWithoutEffort).
+      proc.sendLine({
+        type: 'user',
+        message: { role: 'user', content: 'Turn 2' },
+        thinking_level: 'high',
+      });
+      const turn2 = await proc.waitFor(
+        events => events.filter(e => e.type === 'invocation_complete').length >= 2,
+        { timeoutMs: 20_000, label: 'agy turn 2 completion using cached modelsWithoutEffort' },
+      );
+      assert.equal(
+        turn2.events.some(e => e.type === 'error'),
+        false,
+        `expected no error event on turn 2, got: ${JSON.stringify(turn2.events)}`,
+      );
+
+      // Turn 3: switching to a model that supports --effort must pass --effort high.
+      proc.sendLine({ type: 'set_model', id: 'm1', model: 'gemini-4-neon' });
+      proc.sendLine({
+        type: 'user',
+        message: { role: 'user', content: 'Turn 3' },
+        thinking_level: 'high',
+      });
+      const turn3 = await proc.waitFor(
+        events => events.filter(e => e.type === 'invocation_complete').length >= 3,
+        { timeoutMs: 20_000, label: 'agy turn 3 completion with model supporting --effort' },
+      );
+      assert.ok(
+        turn3.events.some(e => e.type === 'text_delta' && e.text === 'OK:gemini-4-neon:high'),
+        `expected gemini-4-neon turn to run with --effort high, got: ${JSON.stringify(turn3.events)}`,
+      );
+
+      proc.endInput();
+      const exitInfo = await proc.waitForExit(10_000);
+      assert.equal(exitInfo.code, 0, `expected clean exit 0, got ${JSON.stringify(exitInfo)}`);
+
+      const invocations = fs
+        .readFileSync(path.join(dirs.dataDir, 'agy-invocations.ndjson'), 'utf8')
+        .trim()
+        .split('\n')
+        .map(line => JSON.parse(line));
+
+      assert.equal(invocations.length, 4, `expected 4 agy spawns (1 failed + 1 retry + 1 cached + 1 new model), got ${JSON.stringify(invocations)}`);
+      // Invocation 1: Turn 1 initial attempt with overridden thinking_level "low"
+      assert.equal(invocations[0][invocations[0].indexOf('--effort') + 1], 'low');
+      // Invocation 2: Turn 1 retry without --effort
+      assert.equal(invocations[1].includes('--effort'), false);
+      // Invocation 3: Turn 2 skips --effort on first try
+      assert.equal(invocations[2].includes('--effort'), false);
+      // Invocation 4: Turn 3 with gemini-4-neon passes --effort high
+      assert.equal(invocations[3][invocations[3].indexOf('--model') + 1], 'gemini-4-neon');
+      assert.equal(invocations[3][invocations[3].indexOf('--effort') + 1], 'high');
     } finally {
       await proc.close();
       dirs.cleanup();
