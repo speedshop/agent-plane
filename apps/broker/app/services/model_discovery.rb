@@ -77,9 +77,12 @@ class ModelDiscovery
 
     def store_failure(key, now: Time.now.to_f)
       @mutex.synchronize do
-        @entries[key] = {models: [].freeze, expires_at: now + @failure_ttl}
+        previous = @entries[key]
+        preserved = previous && !previous[:models].empty? ? previous[:models] : [].freeze
+        @entries[key] = {models: preserved, expires_at: now + @failure_ttl}
         @generation += 1
         @discovered.clear
+        preserved
       end
     end
 
@@ -227,7 +230,8 @@ class ModelDiscovery
           @cache.store(target[:cache_key], models)
           results[target[:name]] = models
         else
-          @cache.store_failure(target[:cache_key])
+          preserved = @cache.store_failure(target[:cache_key])
+          results[target[:name]] = preserved unless preserved.empty?
         end
       end
     else
@@ -243,7 +247,8 @@ class ModelDiscovery
           @cache.store(target[:cache_key], models)
           results[target[:name]] = models
         else
-          @cache.store_failure(target[:cache_key])
+          preserved = @cache.store_failure(target[:cache_key])
+          results[target[:name]] = preserved unless preserved.empty?
         end
       end
     end

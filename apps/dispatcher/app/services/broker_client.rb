@@ -183,13 +183,21 @@ class BrokerClient
     result
   end
 
+  DISCOVER_CONNECT_TIMEOUT_SECONDS = 2
+  DISCOVER_TOTAL_TIMEOUT_SECONDS = 12
+
   def discover_models(compartment: nil)
     uri = @uri.merge("/v1/models/discover")
     if compartment.is_a?(String) && !compartment.strip.empty?
       uri = URI.parse("#{uri}?compartment=#{CGI.escape(compartment)}")
     end
 
-    status, body = exchange(:get, uri, max_nesting: 6, timeout: {connect_timeout: 2, total_request_timeout: 6})
+    status, body = exchange(
+      :get,
+      uri,
+      max_nesting: 6,
+      timeout: {connect_timeout: DISCOVER_CONNECT_TIMEOUT_SECONDS, total_request_timeout: DISCOVER_TOTAL_TIMEOUT_SECONDS}
+    )
     return nil unless status == 200 && body.is_a?(Hash) && body["models"].is_a?(Array)
 
     routes = body["routes"].is_a?(Hash) ? body["routes"] : nil

@@ -395,6 +395,42 @@ class ModelDiscoveryTest < PlacementsTest
     end
   end
 
+  test "preserves last-known-good discovered models when upstream refresh transiently fails after TTL expiry" do
+    fail_refresh = false
+    upstream = start_stub_server do |path, _req_headers|
+      case path
+      when "/baseten/v1/models"
+        if fail_refresh
+          [503, JSON.generate({"error" => "upstream_unavailable"})]
+        else
+          [200, JSON.generate({"data" => [{"id" => "deepseek-ai/DeepSeek-V4-StaleOk"}]})]
+        end
+      else
+        [404, "{}"]
+      end
+    end
+
+    rev = init_discovery_catalog(@catalog_dir, include_models_yml: false)
+    @env.merge!(
+      "BROKER_CATALOG_PATH" => @catalog_dir,
+      "BROKER_POLICY_REVISION" => rev,
+      "BROKER_ROUTE_BASETEN_API_KEY" => "test-baseten-key",
+      "BROKER_ROUTE_BASETEN_MODELS_URL" => "#{upstream}/baseten/v1/models"
+    )
+    configure
+
+    get "/v1/models/discover", headers: headers
+    assert_response :ok
+    assert_includes response.parsed_body.fetch("models").map { |m| m["id"] }, "deepseek-ai/DeepSeek-V4-StaleOk"
+
+    fail_refresh = true
+    travel 6.minutes do
+      get "/v1/models/discover", headers: headers
+      assert_response :ok
+      assert_includes response.parsed_body.fetch("models").map { |m| m["id"] }, "deepseek-ai/DeepSeek-V4-StaleOk"
+    end
+  end
+
   private
 
   def start_stub_server(&handler)

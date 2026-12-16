@@ -198,6 +198,22 @@ if File.file?(preview_file)
   end
 end
 
+# 14. Dispatcher BrokerClient#discover_models total_request_timeout must strictly exceed Broker ModelDiscovery upstream timeout budget.
+broker_client_file = "apps/dispatcher/app/services/broker_client.rb"
+model_discovery_file = "apps/broker/app/services/model_discovery.rb"
+if File.file?(broker_client_file) && File.file?(model_discovery_file)
+  bc = File.read(broker_client_file)
+  md = File.read(model_discovery_file)
+  md_connect = md[/\bCONNECT_TIMEOUT_SECONDS\s*=\s*(\d+)/, 1]&.to_i
+  md_read = md[/\bREAD_TIMEOUT_SECONDS\s*=\s*(\d+)/, 1]&.to_i
+  bc_total = bc[/\bDISCOVER_TOTAL_TIMEOUT_SECONDS\s*=\s*(\d+)/, 1]&.to_i ||
+    bc[/def discover_models\b.*?total_request_timeout:\s*(\d+)/m, 1]&.to_i
+
+  if md_connect && md_read && bc_total && bc_total <= (md_connect + md_read)
+    errors << "#{broker_client_file}: discover_models total_request_timeout (#{bc_total}s) must strictly exceed ModelDiscovery CONNECT_TIMEOUT_SECONDS + READ_TIMEOUT_SECONDS (#{md_connect}+#{md_read}=#{md_connect + md_read}s) so cold/expired discovery never times out and falls back to static catalog"
+  end
+end
+
 unless errors.empty?
   errors.each { |e| warn "poka-yoke error: #{e}" }
   exit 1
