@@ -582,11 +582,10 @@ async fn run(
         .await??;
         (Process::Container(container), pane)
     } else {
-        let image_ref = cached_harness_image(&root, &image, &grant.harness);
         let mut vm = machine::command(job, &config.smolvm);
         vm.env("SMOLVM_IMAGE_SEEDS", "1")
             .args(["machine", "run", "--image"])
-            .arg(&image_ref)
+            .arg(image)
             .args([
                 "--cpus",
                 "2",
@@ -761,87 +760,6 @@ pub async fn prewarm_image_seeds(smolvm: PathBuf) {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true);
-        let status = timeout(Duration::from_secs(60), cmd.status()).await;
-        if matches!(status, Ok(Ok(s)) if s.success()) {
-            let _ = write_harness_digest_sidecar(&root, &seed_work_dir, &image);
-        }
-    }
-}
-
-fn tar_stamp(path: &Path) -> Option<(u64, u64)> {
-    let meta = fs::metadata(path).ok()?;
-    let mtime = meta
-        .modified()
-        .ok()?
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?
-        .as_secs();
-    Some((meta.len(), mtime))
-}
-
-fn write_harness_digest_sidecar(root: &Path, sidecar_dir: &Path, image: &Path) -> Result<()> {
-    use sha2::{Digest, Sha256};
-    let stem = image
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .context("missing harness stem")?;
-    let Some((len, mtime)) = tar_stamp(image) else {
-        return Ok(());
-    };
-    let mut file = File::open(image)?;
-    let mut hasher = Sha256::new();
-    std::io::copy(&mut file, &mut hasher)?;
-    let digest = format!("{:x}", hasher.finalize());
-    if !root
-        .join(engine::IMAGE_CACHE)
-        .join(&digest)
-        .join("archive.tar")
-        .is_file()
-    {
-        return Ok(());
-    }
-    let sidecar = sidecar_dir.join(format!("{stem}.digest"));
-    fs::write(sidecar, format!("{len}:{mtime}:{digest}\n"))?;
-    Ok(())
-}
-
-/// If `harnesses/<name>.tar` has already been cached by smolvm in `public-images/<sha256>/archive.tar`
-/// and matches the recorded `(len, mtime)` sidecar, return `local:<sha256>` so `smolvm` skips
-/// hashing the 113–252 MiB tarball on every harness launch.
-fn cached_harness_image(root: &Path, image: &Path, harness: &str) -> String {
-    let fallback = || image.to_string_lossy().into_owned();
-    let Some((len, mtime)) = tar_stamp(image) else {
-        return fallback();
-    };
-    let sidecar = root
-        .join("image-seeds-tmp")
-        .join(format!("{harness}.digest"));
-    let Ok(raw) = fs::read_to_string(&sidecar) else {
-        return fallback();
-    };
-    let mut parts = raw.trim().splitn(3, ':');
-    let (Some(rec_len), Some(rec_mtime), Some(digest)) =
-        (parts.next(), parts.next(), parts.next())
-    else {
-        return fallback();
-    };
-    if rec_len.parse::<u64>().ok() != Some(len)
-        || rec_mtime.parse::<u64>().ok() != Some(mtime)
-        || digest.len() != 64
-        || !digest
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-    {
-        return fallback();
-    }
-    if root
-        .join(engine::IMAGE_CACHE)
-        .join(digest)
-        .join("archive.tar")
-        .is_file()
-    {
-        format!("local:{digest}")
-    } else {
-        fallback()
+        let _ = timeout(Duration::from_secs(60), cmd.status()).await;
     }
 }
