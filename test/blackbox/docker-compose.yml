@@ -101,7 +101,7 @@ services:
       RAILS_ENV: production
       PORT: "4060"
       BROKER_BIND: "0.0.0.0"
-      RAILS_MAX_THREADS: "8"
+      RAILS_MAX_THREADS: "16"
       SECRET_KEY_BASE: "${SECRET_KEY_BASE_BROKER}"
       BROKER_DB_PATH: "/var/lib/broker/production.sqlite3"
       BROKER_ID: "${BROKER_ID}"

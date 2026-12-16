@@ -53,7 +53,8 @@ class InferenceStream
   IDLE_TIMEOUT = 300
   KEEPALIVE = ": keepalive\n\n"
   MAX_RESPONSE = 16 * 1024 * 1024
-  THREADS = [ENV.fetch("RAILS_MAX_THREADS", "5"), ENV["PUMA_MAX_THREADS"] || ENV["MAX_THREADS"] || "5"].map { |n| Integer(n, 10) }.min
+  RAILS_THREADS = ENV.fetch("RAILS_MAX_THREADS", "5")
+  THREADS = [RAILS_THREADS, ENV["PUMA_MAX_THREADS"] || ENV["MAX_THREADS"] || RAILS_THREADS].map { |n| Integer(n, 10) }.min
   SLOTS = SizedQueue.new([1, (THREADS - 1) / 2].max)
 
   def self.reserve(settings, route, ticket, model)
