@@ -102,6 +102,7 @@ class SandboxLease < ActiveRecord::Base
       .update_all(status: "expired", signed_lease: nil, absent_at: Time.now, updated_at: Time.now)
     reload
     raise ProvisionerClient::Unconfirmed unless absent_at
+    revoke_credentials!
     {"sandbox_id" => sandbox_id, "status" => "expired"}
   end
 
@@ -133,6 +134,17 @@ class SandboxLease < ActiveRecord::Base
       end
       candidates.update_all(changes)
       reload
+    end
+    revoke_credentials! unless ACTIVE.include?(status)
+    self
+  end
+
+  def revoke_credentials!
+    if ActiveRecord::Base.connection.data_source_exists?("stand_ins")
+      StandIn.revoke_sandbox!(sandbox_id: sandbox_id, compartment: compartment)
+    end
+    if ActiveRecord::Base.connection.data_source_exists?("dynamic_secrets")
+      DynamicSecret.revoke_sandbox!(sandbox_id: sandbox_id, compartment: compartment)
     end
   end
 

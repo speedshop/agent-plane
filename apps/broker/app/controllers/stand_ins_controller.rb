@@ -184,8 +184,21 @@ class StandInsController < ActionController::API
       return false
     end
 
+    if (lease = owning_sandbox_lease(stand_in)) && (!SandboxLease::ACTIVE.include?(lease.status) || lease.expires_at <= Time.now.to_i)
+      StandIn.revoke_sandbox!(sandbox_id: stand_in.sandbox_id, compartment: stand_in.compartment)
+      response.headers["WWW-Authenticate"] = "Bearer"
+      refuse("stand_in_revoked", 401)
+      return false
+    end
+
     @stand_in = stand_in
     true
+  end
+
+  def owning_sandbox_lease(stand_in)
+    return nil unless ActiveRecord::Base.connection.data_source_exists?("sandbox_leases")
+
+    SandboxLease.find_by(sandbox_id: stand_in.sandbox_id, compartment: stand_in.compartment)
   end
 
   def resolve_egress_credential!(connection, repository:)

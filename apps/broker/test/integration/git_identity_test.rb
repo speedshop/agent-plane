@@ -170,6 +170,183 @@ class GitIdentityTest < PlacementsTest
     assert token.start_with?("ap_si_"), "expected ap_si_ stand-in token, got: #{token.inspect}"
   end
 
+  test "revokes stand-in token immediately when one-shot sandbox exits" do
+    Connection.create!(
+      name: "speedshop-github",
+      compartment: "speedshop",
+      kind: "github_app",
+      service: "github",
+      metadata: {
+        "app_id" => "12345",
+        "installation_id" => "67890"
+      }
+    )
+
+    sandbox_status = "running"
+    @provider.stop
+    @provider = LoopbackProvisioner.new do |request|
+      if request.method == "GET"
+        body = {sandbox_id: request.path.split("/").last, status: sandbox_status}
+        if sandbox_status == "exited"
+          body.merge!(exit_code: 0, stdout: "ok\n", stderr: "")
+        end
+        ["200 OK", JSON.generate(body)]
+      else
+        claims = payload(request.body.fetch("lease"))
+        @captured_leases << claims
+        ["200 OK", JSON.generate(sandbox_id: claims.fetch("sub"), status: "running")]
+      end
+    end
+    @env["BROKER_PROVISIONER_URL"] = @provider.origin
+    configure
+
+    submit(custom_workspace_launch(
+      "project" => "speedshop/agent-plane",
+      "compartment" => "speedshop",
+      "repository" => "speedshop/agent-plane",
+      "policy_revision" => @rev,
+      "command" => "echo hello",
+      "lease_seconds" => 300
+    ))
+    assert_response :success
+
+    sandbox_id = response.parsed_body.fetch("sandbox_id")
+    token = @captured_leases.last.dig("git", "stand_in_token")
+    assert token.start_with?("ap_si_")
+
+    # While running, the stand-in token authorizes egress
+    post "/v1/stand_ins/egress",
+      params: JSON.generate(repository: "speedshop/agent-plane"),
+      headers: headers(token)
+    assert_response :ok
+
+    # Sandbox exits on the provisioner; broker observes exit via GET /v1/sandboxes/:id
+    sandbox_status = "exited"
+    get "/v1/sandboxes/#{sandbox_id}", headers: headers
+    assert_response :ok
+    assert_equal "exited", response.parsed_body.fetch("status")
+
+    # Stand-in must be revoked immediately (not valid for the remaining ~300s lease)
+    stand_in = StandIn.find_by!(sandbox_id: sandbox_id)
+    assert stand_in.revoked?, "expected stand-in to be revoked when sandbox exited"
+
+    post "/v1/stand_ins/egress",
+      params: JSON.generate(repository: "speedshop/agent-plane"),
+      headers: headers(token)
+    assert_error 401, "stand_in_revoked"
+  end
+
+  test "revokes stand-in token when workspace sandbox is suspended" do
+    Connection.create!(
+      name: "speedshop-github",
+      compartment: "speedshop",
+      kind: "github_app",
+      service: "github",
+      metadata: {
+        "app_id" => "12345",
+        "installation_id" => "67890"
+      }
+    )
+
+    @provider.stop
+    @provider = LoopbackProvisioner.new do |request|
+      if request.method == "POST" && request.path.end_with?("/suspend")
+        sandbox_id = request.path.split("/")[-2]
+        ["200 OK", JSON.generate(sandbox_id: sandbox_id, status: "suspended")]
+      elsif request.method == "GET"
+        ["200 OK", JSON.generate(sandbox_id: request.path.split("/").last, status: "running")]
+      else
+        claims = payload(request.body.fetch("lease"))
+        @captured_leases << claims
+        ["200 OK", JSON.generate(sandbox_id: claims.fetch("sub"), status: "running")]
+      end
+    end
+    @env["BROKER_PROVISIONER_URL"] = @provider.origin
+    configure
+
+    session_id = SecureRandom.hex(16)
+    submit(custom_workspace_launch(
+      "project" => "speedshop/agent-plane",
+      "compartment" => "speedshop",
+      "repository" => "speedshop/agent-plane",
+      "policy_revision" => @rev,
+      "lease_seconds" => 300,
+      "workspace" => {"session_id" => session_id, "resume_from" => nil}
+    ))
+    assert_response :success
+
+    sandbox_id = response.parsed_body.fetch("sandbox_id")
+    token = @captured_leases.last.dig("workspace", "git", "stand_in_token")
+    assert token.start_with?("ap_si_")
+
+    post "/v1/stand_ins/egress",
+      params: JSON.generate(repository: "speedshop/agent-plane"),
+      headers: headers(token)
+    assert_response :ok
+
+    now = Time.now.to_i
+    suspend_token = CompactJws.sign(
+      {
+        "aud" => @env.fetch("BROKER_ID"),
+        "sub" => sandbox_id,
+        "session_id" => session_id,
+        "project" => "speedshop/agent-plane",
+        "compartment" => "speedshop",
+        "repository" => "speedshop/agent-plane",
+        "policy_revision" => @rev,
+        "iat" => now,
+        "exp" => now + 60
+      },
+      @operator,
+      type: "ap-suspend+jwt"
+    )
+    post "/v1/sandboxes/#{sandbox_id}/suspend",
+      params: JSON.generate(launch: suspend_token),
+      headers: headers
+    assert_response :ok
+    assert_equal "suspended", response.parsed_body.fetch("status")
+
+    post "/v1/stand_ins/egress",
+      params: JSON.generate(repository: "speedshop/agent-plane"),
+      headers: headers(token)
+    assert_error 401, "stand_in_revoked"
+  end
+
+  test "stand-in egress fails closed when owning sandbox lease is already closed" do
+    Connection.create!(
+      name: "speedshop-github",
+      compartment: "speedshop",
+      kind: "github_app",
+      service: "github",
+      metadata: {
+        "app_id" => "12345",
+        "installation_id" => "67890"
+      }
+    )
+
+    submit(custom_workspace_launch(
+      "project" => "speedshop/agent-plane",
+      "compartment" => "speedshop",
+      "repository" => "speedshop/agent-plane",
+      "policy_revision" => @rev,
+      "command" => "echo hello",
+      "lease_seconds" => 300
+    ))
+    assert_response :success
+
+    sandbox_id = response.parsed_body.fetch("sandbox_id")
+    token = @captured_leases.last.dig("git", "stand_in_token")
+
+    # Simulate a lease transitioning to exited/expired outside confirm!
+    SandboxLease.where(sandbox_id: sandbox_id).update_all(status: "expired")
+
+    post "/v1/stand_ins/egress",
+      params: JSON.generate(repository: "speedshop/agent-plane"),
+      headers: headers(token)
+    assert_error 401, "stand_in_revoked"
+    assert StandIn.find_by!(sandbox_id: sandbox_id).revoked?
+  end
+
   private
 
   def custom_workspace_launch(overrides = {})

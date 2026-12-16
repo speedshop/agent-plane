@@ -227,6 +227,22 @@ if File.file?(nomad_dispatch_file)
   end
 end
 
+# 16. SandboxLease#confirm! must revoke sandbox credentials on non-active status, and StandInsController must fail closed on closed owning leases.
+sandbox_lease_file = "apps/broker/app/models/sandbox_lease.rb"
+if File.file?(sandbox_lease_file)
+  sandbox_lease_src = File.read(sandbox_lease_file)
+  unless sandbox_lease_src.include?("revoke_credentials! unless ACTIVE.include?(status)")
+    errors << "#{sandbox_lease_file}: SandboxLease#confirm! must call `revoke_credentials! unless ACTIVE.include?(status)` so stand-ins and dynamic secrets end when the sandbox ends"
+  end
+end
+stand_ins_controller_file = "apps/broker/app/controllers/stand_ins_controller.rb"
+if File.file?(stand_ins_controller_file)
+  stand_ins_src = File.read(stand_ins_controller_file)
+  unless stand_ins_src.include?("owning_sandbox_lease(stand_in)") && stand_ins_src.include?("SandboxLease::ACTIVE.include?(lease.status)")
+    errors << "#{stand_ins_controller_file}: authenticate_stand_in_token must verify owning_sandbox_lease(stand_in) is in SandboxLease::ACTIVE and not expired"
+  end
+end
+
 unless errors.empty?
   errors.each { |e| warn "poka-yoke error: #{e}" }
   exit 1

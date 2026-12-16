@@ -65,6 +65,15 @@ class DynamicSecret < ActiveRecord::Base
     scope.update_all(status: "revoked", revoked_at: now, cleanup_status: "deleted", updated_at: now)
   end
 
+  def self.revoke_sandbox!(sandbox_id:, compartment: nil)
+    return 0 if sandbox_id.blank?
+
+    scope = active.where(sandbox_id: sandbox_id)
+    scope = scope.where(compartment: compartment) if compartment.present?
+    now = Time.current
+    scope.update_all(status: "revoked", revoked_at: now, cleanup_status: "deleted", updated_at: now)
+  end
+
   def active?(now = Time.current)
     status == "active" && expires_at > now
   end
