@@ -21,16 +21,16 @@ target "provisioner" {
 }
 
 target "broker" {
-  context    = "apps/broker"
-  dockerfile = "Dockerfile"
+  context    = "."
+  dockerfile = "apps/broker/Dockerfile"
   tags       = ["ap-blackbox-broker:ci"]
   cache-from = ["type=gha,scope=blackbox-broker"]
   cache-to   = CACHE_TO_MODE != "" ? ["type=gha,mode=${CACHE_TO_MODE},scope=blackbox-broker"] : []
 }
 
 target "dispatcher" {
-  context    = "apps/dispatcher"
-  dockerfile = "Dockerfile"
+  context    = "."
+  dockerfile = "apps/dispatcher/Dockerfile"
   tags       = ["ap-blackbox-dispatcher:ci"]
   cache-from = ["type=gha,scope=blackbox-dispatcher"]
   cache-to   = CACHE_TO_MODE != "" ? ["type=gha,mode=${CACHE_TO_MODE},scope=blackbox-dispatcher"] : []
