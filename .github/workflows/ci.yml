@@ -440,6 +440,9 @@ jobs:
       - uses: docker/setup-buildx-action@v3
         with:
           driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+          config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
       - name: Build ${{ matrix.harness }} harness image
         uses: docker/build-push-action@v6
         with:
@@ -531,6 +534,9 @@ jobs:
       - uses: docker/setup-buildx-action@v3
         with:
           driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+          config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
       - name: Cache Bundler gems
         uses: actions/cache@v4
         with:
@@ -587,6 +593,9 @@ jobs:
       - uses: docker/setup-buildx-action@v3
         with:
           driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+          config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
       - name: Enable nested /dev/kvm access
         run: |
           ls -la /dev/kvm
