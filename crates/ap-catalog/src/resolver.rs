@@ -870,19 +870,30 @@ pub fn validate_model_selection(
         let best = accepted.into_iter().min_by_key(|(_, _, p)| *p).unwrap();
         matched_route_name = best.1;
         supported_levels = model_thinking_levels(best.0);
-    } else if let Some(ref model_route) = tpl.model_route
+    } else if (!tpl.allowed_routes.is_empty() || tpl.model_route.is_some())
         && (!routes_map.is_empty() || active_routes.is_some())
     {
-        let route = routes_map.get(model_route);
-        if !route.is_some_and(|r| route_accepts(r, &policy, Some(harness))) {
+        let candidates: Vec<&str> = if !tpl.allowed_routes.is_empty() {
+            tpl.allowed_routes.iter().map(String::as_str).collect()
+        } else {
+            tpl.model_route.as_deref().into_iter().collect()
+        };
+        let found = candidates.iter().copied().find(|route_name| {
+            routes_map
+                .get(*route_name)
+                .is_some_and(|r| route_accepts(r, &policy, Some(harness)))
+        });
+        let Some(route_name) = found else {
+            let label = tpl
+                .model_route
+                .as_deref()
+                .unwrap_or_else(|| candidates.first().copied().unwrap_or("unknown"));
             return Err(CatalogError::invalid_model_selection(
-                format!(
-                    "Route {model_route} does not accept harness {harness} under policy {policy}"
-                ),
+                format!("Route {label} does not accept harness {harness} under policy {policy}"),
                 "route_not_allowed",
             ));
-        }
-        matched_route_name = Some(model_route.clone());
+        };
+        matched_route_name = Some(route_name.to_owned());
     }
 
     let resolved_thinking = match thinking_level {
@@ -1154,13 +1165,26 @@ fn verify_inference_binding(
                 )));
             }
         }
-    } else if let Some(ref model_route) = tpl.model_route
+    } else if (!tpl.allowed_routes.is_empty() || tpl.model_route.is_some())
         && (!routes_map.is_empty() || active_routes.is_some())
     {
-        let route = routes_map.get(model_route);
-        if !route.is_some_and(|r| route_accepts(r, &effective_policy, harness)) {
+        let candidates: Vec<&str> = if !tpl.allowed_routes.is_empty() {
+            tpl.allowed_routes.iter().map(String::as_str).collect()
+        } else {
+            tpl.model_route.as_deref().into_iter().collect()
+        };
+        let accepted = candidates.iter().copied().any(|route_name| {
+            routes_map
+                .get(route_name)
+                .is_some_and(|r| route_accepts(r, &effective_policy, harness))
+        });
+        if !accepted {
+            let label = tpl
+                .model_route
+                .as_deref()
+                .unwrap_or_else(|| candidates.first().copied().unwrap_or("unknown"));
             return Err(CatalogError::invalid_binding(format!(
-                "Route {model_route} does not accept harness {} under policy {effective_policy}",
+                "Route {label} does not accept harness {} under policy {effective_policy}",
                 harness.unwrap_or("")
             )));
         }
