@@ -122,4 +122,29 @@ class T3McpTest < ActionDispatch::IntegrationTest
     assert_equal 1, SessionEvent.where(session_id: session_id, event_type: "client_tool_request").count
     assert_equal placement.session_id, session_id
   end
+
+  test "POST /v1/sessions/:id/client_tools/:call_id completes an in-flight client tool call" do
+    session_id = SecureRandom.hex(16)
+    HostedPlacement.create!(
+      operation_id: SecureRandom.hex(16),
+      session_id: session_id,
+      harness_id: SecureRandom.hex(16),
+      owner: "operator",
+      broker_id: Rails.configuration.x.dispatcher.broker_id,
+      project: "scratch",
+      compartment: "personal",
+      repository: "scratch",
+      policy_revision: "HEAD",
+      harness: "claude",
+      interface: "stream-json",
+      model_id: "claude-haiku-5-5",
+      status: "running",
+      launch_digest: SecureRandom.hex(32)
+    )
+    post "/v1/sessions/#{session_id}/client_tools/call-123",
+      params: JSON.generate(result: {"content" => [{"type" => "text", "text" => "ok"}]}),
+      headers: {"CONTENT_TYPE" => "application/json", "HTTP_AUTHORIZATION" => "Bearer #{Rails.configuration.x.dispatcher.operator_token}"}
+    assert_response :ok
+    assert_equal true, response.parsed_body["ok"]
+  end
 end

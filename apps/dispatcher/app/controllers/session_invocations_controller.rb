@@ -209,16 +209,28 @@ class SessionInvocationsController < OperatorController
   end
 
   def wake_if_suspended!(resume_launch)
-    if %w[starting running stopping].include?(@placement.status) && resume_launch
+    if %w[starting running stopping].include?(@placement.status) && resume_launch && @placement.harness_id.present?
       begin
         live = broker.show_harness(@placement.harness_id)
         @placement.record_result!(live) if live["status"] && live["status"] != @placement.status
       rescue BrokerClient::Unconfirmed, HostedPlacement::Conflict
         nil
       end
+      if @placement.status == "stopping"
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 5.0
+        while @placement.status == "stopping" && Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+          sleep 0.4
+          begin
+            live = broker.show_harness(@placement.harness_id)
+            @placement.record_result!(live) if live["status"] && live["status"] != @placement.status
+          rescue BrokerClient::Unconfirmed, HostedPlacement::Conflict
+            break
+          end
+        end
+      end
     end
 
-    if HostedPlacement::TERMINAL_STATUSES.include?(@placement.status)
+    if HostedPlacement::TERMINAL_STATUSES.include?(@placement.status) || @placement.harness_id.blank?
       previous_harness_id = @placement.harness_id
       if resume_launch
         launch = HostedLaunch.new(resume_launch, configuration)

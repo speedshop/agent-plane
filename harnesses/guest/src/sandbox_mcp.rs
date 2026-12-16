@@ -21,7 +21,7 @@ const MAX_TOKEN_BYTES: usize = 8192;
 const MAX_MESSAGE_BYTES: usize = 128 * 1024;
 const MAX_OUTPUT_BYTES: usize = 16 * 1024;
 const MAX_ERROR_BODY_BYTES: usize = 4096;
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(240);
 
 const PROTOCOL_VERSIONS: &[&str] = &[
     "2024-11-05",

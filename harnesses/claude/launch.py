@@ -204,9 +204,22 @@ def run_stream_json_supervisor(args, env, ports):
         "cancelling": False,
         "active_invocation_id": None,
         "interrupt_seq": 0,
+        "awaiting_control_id": None,
     }
     pending = deque()
     stdin_eof = threading.Event()
+    control_timer = [None]
+
+    def clear_control_wait(expected_id=None):
+        with lock:
+            if expected_id is not None and state["awaiting_control_id"] != expected_id:
+                return
+            state["awaiting_control_id"] = None
+            timer = control_timer[0]
+            control_timer[0] = None
+            if timer is not None:
+                timer.cancel()
+            flush_pending()
 
     def write_child(obj_or_line):
         if proc.stdin is None or proc.stdin.closed:
@@ -230,7 +243,7 @@ def run_stream_json_supervisor(args, env, ports):
         })
 
     def flush_pending():
-        while not state["in_flight"] and pending:
+        while not state["in_flight"] and state["awaiting_control_id"] is None and pending:
             item = pending.popleft()
             if isinstance(item, dict) and item.get("type") == "user":
                 state["in_flight"] = True
@@ -240,8 +253,22 @@ def run_stream_json_supervisor(args, env, ports):
                 forwarded = {k: v for k, v in item.items() if k != "ap_invocation_id"}
                 write_child(forwarded)
                 return
+            if (
+                isinstance(item, dict)
+                and item.get("type") == "control_request"
+                and isinstance(item.get("request"), dict)
+                and item["request"].get("subtype") == "set_model"
+            ):
+                req_id = item.get("request_id") or "ap-set-model"
+                state["awaiting_control_id"] = req_id
+                write_child(item)
+                timer = threading.Timer(3.0, clear_control_wait, args=(req_id,))
+                timer.daemon = True
+                control_timer[0] = timer
+                timer.start()
+                return
             write_child(item)
-        if not state["in_flight"] and not pending and stdin_eof.is_set():
+        if not state["in_flight"] and state["awaiting_control_id"] is None and not pending and stdin_eof.is_set():
             if proc.stdin is not None and not proc.stdin.closed:
                 try:
                     proc.stdin.close()
@@ -274,6 +301,18 @@ def run_stream_json_supervisor(args, env, ports):
                     out_line = json.dumps(ev) + "\n"
                 else:
                     out_line = text + "\n"
+                if isinstance(ev, dict) and ev.get("type") == "control_response":
+                    resp = ev.get("response") if isinstance(ev.get("response"), dict) else {}
+                    resp_id = resp.get("request_id") or ev.get("request_id")
+                    if state["awaiting_control_id"] is not None and (
+                        resp_id is None or resp_id == state["awaiting_control_id"]
+                    ):
+                        state["awaiting_control_id"] = None
+                        timer = control_timer[0]
+                        control_timer[0] = None
+                        if timer is not None:
+                            timer.cancel()
+                        flush_pending()
                 if isinstance(ev, dict) and ev.get("type") == "result":
                     state["in_flight"] = False
                     state["active_invocation_id"] = None
@@ -322,8 +361,16 @@ def run_stream_json_supervisor(args, env, ports):
                     else:
                         flush_pending()
                     continue
-                if state["in_flight"] or pending:
+                if state["in_flight"] or state["awaiting_control_id"] is not None or pending:
                     pending.append(cmd if isinstance(cmd, dict) else trimmed)
+                elif (
+                    isinstance(cmd, dict)
+                    and cmd.get("type") == "control_request"
+                    and isinstance(cmd.get("request"), dict)
+                    and cmd["request"].get("subtype") == "set_model"
+                ):
+                    pending.append(cmd)
+                    flush_pending()
                 else:
                     write_child(cmd if isinstance(cmd, dict) else trimmed)
     finally:

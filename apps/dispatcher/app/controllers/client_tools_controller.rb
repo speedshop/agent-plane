@@ -8,7 +8,11 @@ class ClientToolsController < OperatorController
   def create
     return render_error("invalid_request", 400) unless request.media_type == "application/json"
 
-    placement = HostedPlacement.for_session(params[:id], owner: @owner, broker_id: configuration.broker_id)
+    placement = HostedPlacement.where(
+      owner: @owner,
+      broker_id: configuration.broker_id,
+      session_id: params[:id]
+    ).order(id: :desc).first
     return render_error("unknown_session", 404) unless placement
 
     raw = request.body.read(MAX_BODY_BYTES + 1)

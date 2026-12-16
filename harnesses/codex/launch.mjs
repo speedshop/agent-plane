@@ -78,7 +78,7 @@ function readSession() {
 function buildConfigToml(modelUrl, enableSandboxMcp, mcpUrl, mcpServers, hasSkills) {
   const lines = [
     'approval_policy = "never"',
-    'sandbox_mode = "read-only"',
+    'sandbox_mode = "danger-full-access"',
     'model_provider = "agent_plane"',
     'web_search = "disabled"',
   ];
@@ -182,7 +182,7 @@ if (agentsParts.length > 0) {
 }
 
 const codexFlags = [
-  '-c', 'sandbox_mode="read-only"',
+  '-c', 'sandbox_mode="danger-full-access"',
   '-c', 'approval_policy="never"',
   '-c', 'features.shell_tool=false',
   '-c', 'features.unified_exec=false',
@@ -332,7 +332,7 @@ if (mode === 'tui') {
     return new Promise(resolve => {
       if (model) activeModel = model;
       const baseFlags = [
-        '-c', 'sandbox_mode="read-only"',
+        '-c', 'sandbox_mode="danger-full-access"',
         '-c', 'approval_policy="never"',
         '-c', 'features.shell_tool=false',
         '-c', 'features.unified_exec=false',
@@ -346,7 +346,7 @@ if (mode === 'tui') {
         baseFlags.push('-c', `model_reasoning_effort=${JSON.stringify(session.thinkingLevel)}`);
       }
       const turnFlags = thinkingLevel
-        ? [...baseFlags, '-c', `model_reasoning_effort=${thinkingLevel}`]
+        ? [...baseFlags, '-c', `model_reasoning_effort=${JSON.stringify(thinkingLevel)}`]
         : baseFlags;
       const imagePaths = writeImagesToRuntime(images);
       const imageFlags = imagePaths.flatMap(p => ['--image', p]);
