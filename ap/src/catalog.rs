@@ -1,4 +1,4 @@
-use anyhow::{Result, bail};
+use anyhow::Result;
 use ap_catalog::inspect::inspect_catalog;
 use std::{
     io::{self, Write},

@@ -1,5 +1,5 @@
 use ap_catalog::inspect::inspect_catalog;
-use ap_catalog::{Request, handle_request, starlark_policy};
+use ap_catalog::{Request, handle_request};
 use std::io::{self, BufRead, Write};
 use std::path::Path;
 use std::process::ExitCode;
@@ -13,22 +13,9 @@ fn main() -> ExitCode {
             run_validate(Path::new(dir))
         }
         Some("check") => run_check(&args[1..]),
-        Some("policy") => match starlark_policy::PolicyCommand::parse(&args[1..]) {
-            Ok(cmd) => match starlark_policy::run(cmd) {
-                Ok(code) => code,
-                Err(e) => {
-                    eprintln!("ERROR: {e}");
-                    ExitCode::FAILURE
-                }
-            },
-            Err(e) => {
-                eprintln!("ERROR: {e}");
-                ExitCode::FAILURE
-            }
-        },
         _ => {
             eprintln!(
-                "Usage: ap-catalog serve-stdio\n       ap-catalog validate [DIR]\n       ap-catalog check [--catalog PATH] [--json]\n       ap-catalog policy ..."
+                "Usage: ap-catalog serve-stdio\n       ap-catalog validate [DIR]\n       ap-catalog check [--catalog PATH] [--json]"
             );
             ExitCode::FAILURE
         }
