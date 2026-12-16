@@ -392,8 +392,7 @@ class McpAuthorizeAndEncryptionTest < PlacementsTest
         name: "acme-ynab",
         service: "ynab",
         kind: "static_token",
-        compartment: "acme",
-        token: "ynab-secret-123"
+        secret: "ynab_test_value"
       ),
       headers: headers
     assert_response :created
