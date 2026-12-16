@@ -731,6 +731,117 @@ class DynamicInferenceForwardingTest < PlacementsTest
     end
   end
 
+  test "logs upstream_rejected with status and error body when codex backend returns 400 JSON error" do
+    error_body = JSON.generate(detail: "The 'gpt-5.4-mini' model is not supported when using Codex with a ChatGPT account.")
+
+    with_stub_upstream(
+      error_body,
+      status: "400 Bad Request",
+      content_type: "application/json",
+      expected_path: "/backend-api/codex/responses",
+      expected_headers: {"authorization" => "Bearer #{@chatgpt_oauth}"}
+    ) do |base_url, _peer|
+      configure_dynamic_catalog(
+        default_model: "gpt-5.4-mini",
+        routes_yaml: <<~YAML,
+          chatgpt:
+            provider: openai
+            billing: subscription
+            priority: 10
+            inference_policies: [zero_data_retention, unrestricted]
+            allowed_harnesses: [pi, codex]
+        YAML
+        models_yaml: <<~YAML,
+          models:
+            - id: gpt-5.4-mini
+              route: chatgpt
+              harnesses: [pi, codex]
+        YAML
+        extra_env: {
+          "BROKER_ROUTE_CHATGPT_OAUTH_TOKEN" => @chatgpt_oauth,
+          "BROKER_ROUTE_CHATGPT_BASE_URL" => base_url
+        }
+      )
+
+      lease = launch_harness(
+        project: "acme/app",
+        compartment: "acme",
+        repository: "acme/app",
+        harness: "codex",
+        interface: "rpc",
+        model_id: "gpt-5.4-mini"
+      )
+
+      ticket = exchange_ticket(lease, route: "responses", model: "gpt-5.4-mini")
+      logs = capture_rails_logs do
+        invoke_stream(ticket, route: "responses", model: "gpt-5.4-mini")
+      end
+
+      assert_response :bad_gateway
+      assert_equal "inference_unavailable", response.parsed_body["error"]
+      assert_equal "upstream_error", InferenceCall.sole.outcome
+      assert_includes logs, "inference upstream_rejected"
+      assert_includes logs, "status=400"
+      assert_includes logs, 'content_type="application/json"'
+      assert_includes logs, 'model="gpt-5.4-mini"'
+      assert_includes logs, "The 'gpt-5.4-mini' model is not supported"
+      refute_includes logs, @chatgpt_oauth
+    end
+  end
+
+  test "logs upstream_error_detail when codex backend returns an SSE response.failed event" do
+    failed_sse = "event: response.failed\ndata: #{JSON.generate({type: "response.failed", response: {status: "failed", error: {code: "model_not_supported", message: "model unavailable"}}})}\n\n"
+
+    with_stub_upstream(
+      failed_sse,
+      expected_path: "/backend-api/codex/responses",
+      expected_headers: {"authorization" => "Bearer #{@chatgpt_oauth}"}
+    ) do |base_url, _peer|
+      configure_dynamic_catalog(
+        default_model: "gpt-5.4-mini",
+        routes_yaml: <<~YAML,
+          chatgpt:
+            provider: openai
+            billing: subscription
+            priority: 10
+            inference_policies: [zero_data_retention, unrestricted]
+            allowed_harnesses: [pi, codex]
+        YAML
+        models_yaml: <<~YAML,
+          models:
+            - id: gpt-5.4-mini
+              route: chatgpt
+              harnesses: [pi, codex]
+        YAML
+        extra_env: {
+          "BROKER_ROUTE_CHATGPT_OAUTH_TOKEN" => @chatgpt_oauth,
+          "BROKER_ROUTE_CHATGPT_BASE_URL" => base_url
+        }
+      )
+
+      lease = launch_harness(
+        project: "acme/app",
+        compartment: "acme",
+        repository: "acme/app",
+        harness: "codex",
+        interface: "rpc",
+        model_id: "gpt-5.4-mini"
+      )
+
+      ticket = exchange_ticket(lease, route: "responses", model: "gpt-5.4-mini")
+      logs = capture_rails_logs do
+        invoke_stream(ticket, route: "responses", model: "gpt-5.4-mini")
+      end
+
+      assert_response :bad_gateway
+      assert_equal "inference_unavailable", response.parsed_body["error"]
+      assert_equal "upstream_error", InferenceCall.sole.outcome
+      assert_includes logs, "inference upstream_error_detail"
+      assert_includes logs, "error_class=InferenceStream::Interrupted"
+      assert_includes logs, 'model="gpt-5.4-mini"'
+    end
+  end
+
   private
 
   def configure_dynamic_catalog(default_model:, routes_yaml:, models_yaml:, default_harness: "pi", template_policy: "unrestricted", template_budgets_yaml: "", extra_env: {})
@@ -835,7 +946,17 @@ class DynamicInferenceForwardingTest < PlacementsTest
       headers: headers(@gateway_token).merge("X-Agent-Plane-Ticket" => ticket)
   end
 
-  def with_stub_upstream(content, expected_path:, expected_headers: {})
+  def capture_rails_logs
+    io = StringIO.new
+    original = Rails.logger
+    Rails.logger = ActiveSupport::Logger.new(io)
+    yield
+    io.string
+  ensure
+    Rails.logger = original
+  end
+
+  def with_stub_upstream(content, expected_path:, expected_headers: {}, status: "200 OK", content_type: "text/event-stream")
     server = TCPServer.new("127.0.0.1", 0)
     port = server.local_address.ip_port
     peer = Thread.new do
@@ -859,7 +980,7 @@ class DynamicInferenceForwardingTest < PlacementsTest
         end
 
         data = JSON.parse(socket.read(Integer(head[/content-length: (\d+)/i, 1])))
-        socket.write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: #{content.bytesize}\r\nConnection: close\r\n\r\n#{content}")
+        socket.write("HTTP/1.1 #{status}\r\nContent-Type: #{content_type}\r\nContent-Length: #{content.bytesize}\r\nConnection: close\r\n\r\n#{content}")
         raise "upstream socket not closed" unless socket.wait_readable(6) && socket.read(1).nil?
         data
       ensure

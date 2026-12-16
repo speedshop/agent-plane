@@ -90,7 +90,7 @@ class InferenceEvents
     type = data["type"] || name
     raise InferenceStream::Interrupted unless type.is_a?(String) && !type.empty?
     raise InferenceStream::Interrupted if name && data["type"] && name != data["type"]
-    raise InferenceStream::Interrupted if type == "response.failed" || type == "error" || !type.start_with?("response.")
+    raise InferenceStream::Interrupted, "upstream sse event #{type}" if type == "response.failed" || type == "error" || !type.start_with?("response.")
 
     @started = true
     if type == "response.completed" || type == "response.incomplete"
@@ -104,7 +104,7 @@ class InferenceEvents
   def parse_codex_responses(name, data)
     type = data["type"] || name
     raise InferenceStream::Interrupted unless type.is_a?(String) && !type.empty?
-    raise InferenceStream::Interrupted if type == "response.failed" || type == "error"
+    raise InferenceStream::Interrupted, "upstream sse event #{type}" if type == "response.failed" || type == "error"
 
     case type
     when "response.created"

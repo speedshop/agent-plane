@@ -300,6 +300,101 @@ class ModelDiscoveryTest < PlacementsTest
     end
   end
 
+  test "discovers chatgpt codex models live from codex/models endpoint and routes unsupported models to openai" do
+    openai_url = start_stub_server do |_path, _headers|
+      [200, JSON.generate({"data" => [{"id" => "gpt-6.3-astra"}, {"id" => "gpt-5.4-mini"}]})]
+    end
+
+    codex_requests = []
+    codex_url = start_stub_server do |path, req_headers|
+      codex_requests << {path: path, auth: req_headers["authorization"]}
+      [200, JSON.generate({
+        "models" => [
+          {"slug" => "gpt-6.3-astra", "visibility" => "list", "supported_in_api" => true},
+          {"slug" => "gpt-hidden", "visibility" => "hide", "supported_in_api" => true},
+          {"slug" => "gpt-no-api", "visibility" => "list", "supported_in_api" => false}
+        ]
+      })]
+    end
+
+    models_dev = ModelsDevCatalog.new(data: {
+      "openai" => {
+        "models" => {
+          "gpt-6.3-astra" => {"family" => "gpt-6"},
+          "gpt-5.4-mini" => {"family" => "gpt-5.4"}
+        }
+      }
+    })
+
+    Dir.mktmpdir do |dir|
+      FileUtils.mkdir_p(File.join(dir, "templates"))
+      File.write(File.join(dir, "routes.yml"), <<~YAML)
+        chatgpt:
+          provider: openai
+          inference_provider: openai
+          auth_mode: oauth_egress
+          priority: 10
+          allowed_harnesses: [pi, codex]
+          inference_policies: [usa-no-train, unrestricted]
+        openai:
+          provider: openai
+          inference_provider: openai
+          auth_mode: api_key
+          priority: 20
+          allowed_harnesses: [pi, codex]
+          inference_policies: [usa-no-train, unrestricted]
+      YAML
+      File.write(File.join(dir, "templates/default.yml"), <<~YAML)
+        name: default
+        scope: reusable
+        inference_policy: unrestricted
+        harnesses: [pi, codex]
+        model: gpt-6.3-astra
+        model_set: ["*"]
+        grants:
+          inference:
+            routes: [chatgpt, openai]
+            models: ["*"]
+            policy: unrestricted
+      YAML
+      File.write(File.join(dir, "projects.yml"), <<~YAML)
+        default_template: default
+        projects:
+          - name: scratch
+            compartment: lab
+            inference_policy: unrestricted
+            repositories: []
+            default_template: default
+      YAML
+
+      env = @env.merge(
+        "BROKER_CATALOG_PATH" => dir,
+        "BROKER_CATALOG_REVISION" => "local",
+        "BROKER_OPENAI_API_KEY" => "sk-test-openai",
+        "BROKER_OPENAI_MODELS_URL" => openai_url,
+        "BROKER_ROUTE_CHATGPT_OAUTH_TOKEN" => "oauth-test-chatgpt",
+        "BROKER_ROUTE_CHATGPT_MODELS_URL" => "#{codex_url}/backend-api/codex/models?client_version=0.177.4"
+      )
+      settings = BrokerSettings.new(env)
+      result = ModelDiscovery.new(settings, env: env, models_dev: models_dev).discover(compartment: "lab")
+      models = result["models"]
+
+      assert_equal 1, codex_requests.size
+      assert_equal "Bearer oauth-test-chatgpt", codex_requests.first[:auth]
+      assert models.any? { |m| m["id"] == "gpt-6.3-astra" && m["route"] == "chatgpt" && m["source"] == "live" }
+      refute models.any? { |m| m["id"] == "gpt-5.4-mini" && m["route"] == "chatgpt" }, "chatgpt must not claim models absent from codex/models"
+      refute models.any? { |m| m["id"] == "gpt-hidden" && m["route"] == "chatgpt" }
+      refute models.any? { |m| m["id"] == "gpt-no-api" && m["route"] == "chatgpt" }
+      assert models.any? { |m| m["id"] == "gpt-5.4-mini" && m["route"] == "openai" && m["source"] == "live" }
+
+      resolver = ModelRouteResolver.new(settings, env: env)
+      astra_route = resolver.resolve!(harness: "codex", model_id: "gpt-6.3-astra", compartment: "lab", template: "default")
+      mini_route = resolver.resolve!(harness: "codex", model_id: "gpt-5.4-mini", compartment: "lab", template: "default")
+      assert_equal "chatgpt", astra_route["route_name"]
+      assert_equal "openai", mini_route["route_name"]
+    end
+  end
+
   private
 
   def start_stub_server(&handler)

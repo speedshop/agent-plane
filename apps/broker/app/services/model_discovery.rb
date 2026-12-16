@@ -27,6 +27,8 @@ class ModelDiscovery
   ANTHROPIC_PROVIDERS = %w[anthropic].freeze
   GOOGLE_PROVIDERS = %w[google google-api].freeze
   ANTHROPIC_VERSION = "2023-06-01".freeze
+  CODEX_MODELS_URL = "https://chatgpt.com/backend-api/codex/models?client_version=0.177.4".freeze
+  CODEX_USER_AGENT = "codex_cli_rs/0.177.4".freeze
 
   NON_CHAT_PATTERNS = [
     /\Awhisper(?:[-_.]|\z)/i,
@@ -190,20 +192,31 @@ class ModelDiscovery
 
     active_routes.each do |name, route|
       provider = route["provider"] || route["inference_provider"]
-      next unless determine_auth_mode(route, provider) == "api_key"
+      auth_mode = determine_auth_mode(route, provider)
+      codex_route = ModelRouteResolver.codex_responses_route?(route_name: name, provider: provider, auth_mode: auth_mode)
 
-      models_url = resolve_models_url(name, provider, route)
-      next unless models_url
+      if auth_mode == "api_key"
+        models_url = resolve_models_url(name, provider, route)
+        next unless models_url
 
-      api_key = resolve_api_key(name, provider)
-      next unless api_key
+        credential = resolve_api_key(name, provider)
+        next unless credential
+      elsif codex_route
+        models_url = resolve_codex_models_url(name, route)
+        next unless models_url
+
+        credential = resolve_oauth_token(name, provider)
+        next unless credential
+      else
+        next
+      end
 
       cache_key = "#{name}|#{models_url}"
       cached = force_refresh ? nil : @cache.fetch(cache_key)
       if !cached.nil?
-        results[name] = cached
+        results[name] = cached unless cached.empty? && codex_route
       else
-        targets << {name: name, provider: provider, models_url: models_url, api_key: api_key, cache_key: cache_key}
+        targets << {name: name, provider: provider, models_url: models_url, api_key: credential, codex: codex_route, cache_key: cache_key}
       end
     end
 
@@ -249,14 +262,17 @@ class ModelDiscovery
     http.write_timeout = READ_TIMEOUT_SECONDS if http.respond_to?(:write_timeout=)
 
     request = Net::HTTP::Get.new(uri.request_uri)
-    build_headers(target[:provider], target[:api_key]).each { |k, v| request[k] = v }
+    build_headers(target[:provider], target[:api_key], codex: target[:codex]).each { |k, v| request[k] = v }
 
     body = +"".b
     status = nil
     http.start do |conn|
       conn.request(request) do |response|
         status = response.code.to_i
-        return nil unless status == 200
+        unless status == 200
+          Rails.logger.warn("model discovery rejected route=#{target[:name]} provider=#{target[:provider]} status=#{status}") if defined?(Rails) && Rails.respond_to?(:logger) && Rails.logger
+          return nil
+        end
 
         response.read_body do |chunk|
           return nil if body.bytesize + chunk.bytesize > MAX_RESPONSE_BYTES
@@ -268,14 +284,20 @@ class ModelDiscovery
     return nil unless body.force_encoding(Encoding::UTF_8).valid_encoding?
 
     parsed = JSON.parse(body, allow_comments: false, max_nesting: 16)
-    extract_model_ids(parsed, target[:provider])
+    extract_model_ids(parsed, target[:provider], codex: target[:codex])
   rescue StandardError => error
     Rails.logger.warn("model discovery failed route=#{target[:name]} provider=#{target[:provider]} error=#{error.class}")
     nil
   end
 
-  def build_headers(provider, api_key)
-    if ANTHROPIC_PROVIDERS.include?(provider)
+  def build_headers(provider, api_key, codex: false)
+    if codex
+      {
+        "Authorization" => "Bearer #{api_key}",
+        "Accept" => "application/json",
+        "User-Agent" => CODEX_USER_AGENT
+      }
+    elsif ANTHROPIC_PROVIDERS.include?(provider)
       {
         "x-api-key" => api_key,
         "anthropic-version" => ANTHROPIC_VERSION,
@@ -294,7 +316,7 @@ class ModelDiscovery
     end
   end
 
-  def extract_model_ids(parsed, provider)
+  def extract_model_ids(parsed, provider, codex: false)
     return nil unless parsed.is_a?(Hash)
 
     raw_ids = if GOOGLE_PROVIDERS.include?(provider)
@@ -311,6 +333,20 @@ class ModelDiscovery
         next unless raw_name.is_a?(String)
 
         raw_name.delete_prefix("models/")
+      end
+    elsif codex
+      list = parsed["models"] || parsed["data"]
+      return nil unless list.is_a?(Array)
+
+      list.filter_map do |item|
+        if item.is_a?(Hash)
+          next if item["supported_in_api"] == false
+          next if item["visibility"] == "hide"
+
+          item["slug"] || item["id"] || item["name"]
+        elsif item.is_a?(String)
+          item
+        end
       end
     else
       list = parsed["data"] || parsed["models"]
@@ -489,6 +525,43 @@ class ModelDiscovery
       provider_keys.map { |candidate| "BROKER_#{env_slug(candidate)}_API_KEY_FILE" }
     value_keys = ["BROKER_ROUTE_#{env_slug(name)}_API_KEY"] +
       provider_keys.map { |candidate| "BROKER_#{env_slug(candidate)}_API_KEY" }
+
+    file_keys.each do |key|
+      path = non_empty(@env[key])
+      next unless path && File.file?(path)
+      value = File.read(path).strip
+      return value unless value.empty?
+    end
+
+    value_keys.each do |key|
+      value = non_empty(@env[key])
+      return value if value
+    end
+
+    nil
+  end
+
+  def resolve_codex_models_url(name, route)
+    explicit = non_empty(route["models_url"])
+    return explicit if explicit
+
+    env_route_url = non_empty(@env["BROKER_ROUTE_#{env_slug(name)}_MODELS_URL"])
+    return env_route_url if env_route_url
+
+    env_chatgpt_url = non_empty(@env["BROKER_CHATGPT_MODELS_URL"])
+    return env_chatgpt_url if env_chatgpt_url
+
+    return nil if defined?(Rails) && Rails.respond_to?(:env) && Rails.env.test?
+
+    CODEX_MODELS_URL
+  end
+
+  def resolve_oauth_token(name, provider)
+    provider_keys = [provider, *Array(PROVIDER_ENV_ALIASES[provider])].compact
+    file_keys = ["BROKER_ROUTE_#{env_slug(name)}_OAUTH_TOKEN_FILE"] +
+      provider_keys.map { |candidate| "BROKER_#{env_slug(candidate)}_OAUTH_TOKEN_FILE" }
+    value_keys = ["BROKER_ROUTE_#{env_slug(name)}_OAUTH_TOKEN"] +
+      provider_keys.map { |candidate| "BROKER_#{env_slug(candidate)}_OAUTH_TOKEN" }
 
     file_keys.each do |key|
       path = non_empty(@env[key])

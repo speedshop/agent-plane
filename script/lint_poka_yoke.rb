@@ -159,6 +159,18 @@ end
   end
 end
 
+# 11. InferenceStream must handle HTTPX::HTTPError around stream.each and log both upstream_rejected and upstream_error_detail.
+inference_stream_file = "apps/broker/app/services/inference_stream.rb"
+if File.file?(inference_stream_file)
+  content = File.read(inference_stream_file)
+  unless content.include?("rescue HTTPX::HTTPError")
+    errors << "#{inference_stream_file}: must rescue HTTPX::HTTPError around stream.each so non-200 error bodies are logged instead of silently swallowed"
+  end
+  unless content.include?("inference upstream_rejected") && content.include?("inference upstream_error_detail")
+    errors << "#{inference_stream_file}: must log both `inference upstream_rejected` and `inference upstream_error_detail` so upstream_error outcomes are never opaque"
+  end
+end
+
 unless errors.empty?
   errors.each { |e| warn "poka-yoke error: #{e}" }
   exit 1

@@ -418,6 +418,7 @@ class InferenceStream
   def receive(data)
     retry_policy = RateLimitRetry.new(env: @settings.route_env || ENV)
     attempt = 0
+    rejected_status = nil
 
     begin
       headers = {"Accept" => "text/event-stream", "Accept-Encoding" => "identity", "Connection" => "close"}
@@ -447,28 +448,34 @@ class InferenceStream
           rejected_ct = ct
         end
       end
-      stream.each do |chunk|
-        @last_activity = monotonic_now
-        if rejected_status
-          remaining = 512 - rejected_body.bytesize
-          rejected_body << chunk.to_s.byteslice(0, remaining) if remaining > 0
-          break if rejected_body.bytesize >= 512
-          next
+      begin
+        stream.each do |chunk|
+          @last_activity = monotonic_now
+          if rejected_status
+            remaining = 512 - rejected_body.bytesize
+            rejected_body << chunk.to_s.byteslice(0, remaining) if remaining > 0
+            break if rejected_body.bytesize >= 512
+            next
+          end
+          @parser.feed(chunk) do |event|
+            active_lease!
+            raise Revoked if @outcome == "revoked"
+            raise Interrupted if @provider.disclosed_in?(event)
+            @events_emitted = true
+            raise Interrupted unless @events.push(event, timeout: 2)
+          end
         end
-        @parser.feed(chunk) do |event|
-          active_lease!
-          raise Revoked if @outcome == "revoked"
-          raise Interrupted if @provider.disclosed_in?(event)
-          @events_emitted = true
-          raise Interrupted unless @events.push(event, timeout: 2)
-        end
+      rescue HTTPX::HTTPError => err
+        rejected_status ||= err.response&.status
+        rejected_ct ||= err.response&.headers&.[]("content-type").to_s.split(";").first.to_s.strip
+        raise unless rejected_status
       end
       if rejected_status
         safe_body = @provider.disclosed_in?(rejected_body) ? "[redacted]" : rejected_body.encode(Encoding::UTF_8, invalid: :replace, undef: :replace).gsub(/\s+/, " ").strip
         Rails.logger.warn("inference upstream_rejected session_id=#{@call.session_id} request=#{@call.id} status=#{rejected_status} content_type=#{rejected_ct.inspect} url=#{@provider.url.inspect} model=#{@provider.model.inspect} body=#{safe_body.inspect}")
         raise Interrupted
       end
-      raise Interrupted unless @parser.complete?
+      raise Interrupted, "incomplete upstream stream" unless @parser.complete?
     rescue RateLimited => err
       if !@events_emitted && retry_policy.retryable?(attempt)
         delay = retry_policy.compute_delay(attempt: attempt, retry_after: err.retry_after)
@@ -484,8 +491,14 @@ class InferenceStream
     end
   rescue Revoked
     @outcome = "revoked"
-  rescue HTTPX::Error, SocketError, SystemCallError, IOError, OpenSSL::SSL::SSLError, Interrupted, JSON::ParserError
-    @outcome = "upstream_error" unless @events.closed?
+  rescue HTTPX::Error, SocketError, SystemCallError, IOError, OpenSSL::SSL::SSLError, Interrupted, JSON::ParserError => err
+    unless @events.closed?
+      @outcome = "upstream_error"
+      unless rejected_status
+        safe_msg = @provider.disclosed_in?(err.message.to_s) ? "[redacted]" : err.message.to_s.encode(Encoding::UTF_8, invalid: :replace, undef: :replace).gsub(/\s+/, " ").strip.byteslice(0, 256)
+        Rails.logger.warn("inference upstream_error_detail session_id=#{@call.session_id} request=#{@call.id} error_class=#{err.class} url=#{@provider.url.inspect} model=#{@provider.model.inspect} message=#{safe_msg.inspect}")
+      end
+    end
   ensure
     @events.close
   end
