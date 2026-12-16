@@ -690,14 +690,21 @@ impl Guest {
         }
     }
 
-    async fn refresh(&self, lease: &Lease) -> Result<String> {
+    async fn refresh(&self, lease: &Lease, prefetched: Option<(String, String)>) -> Result<String> {
+        let (pre_branch, pre_sha) = prefetched.unwrap_or_default();
         let result = self
             .exec(
                 REPO,
                 &[
                     "/bin/sh",
                     "-ec",
-                    r#"head=$(git ls-remote --symref "$1" HEAD)
+                    r#"pre_branch="$2"
+pre_sha="$3"
+if test -n "$pre_branch" && test -n "$pre_sha" && test "$(git branch --show-current 2>/dev/null || true)" = "$pre_branch" && test "$(git rev-parse HEAD 2>/dev/null || true)" = "$pre_sha"; then
+    printf '%s\n' "$pre_sha"
+    exit 0
+fi
+head=$(git ls-remote --symref "$1" HEAD)
 branch=$(printf '%s\n' "$head" | awk '$1 == "ref:" && $3 == "HEAD" && sub("^refs/heads/", "", $2) { print $2 }')
 remote_sha=$(printf '%s\n' "$head" | awk '$2 == "HEAD" { print $1; exit }')
 git check-ref-format --branch "$branch" >/dev/null
@@ -723,6 +730,8 @@ git branch --set-upstream-to="$tracking" "$branch" >/dev/null
 printf '%s\n' "$new""#,
                     "sh",
                     &format!("https://github.com/{}.git", lease.repository),
+                    &pre_branch,
+                    &pre_sha,
                 ],
                 vec![],
             )
@@ -745,10 +754,20 @@ printf '%s\n' "$new""#,
         } else {
             None
         };
-        self.manage("start", &[]).await?;
+        let prefetched = if fresh && base.is_some() {
+            let (start_res, ls_res) = tokio::join!(
+                self.manage("start", &[]),
+                host_ls_remote(&lease.repository),
+            );
+            start_res?;
+            ls_res
+        } else {
+            self.manage("start", &[]).await?;
+            None
+        };
         if fresh {
             let changed = if let Some(commit) = base {
-                let target = self.refresh(lease).await?;
+                let target = self.refresh(lease, prefetched).await?;
                 crate::scripts::should_rerun_setup(Some(&commit), Some(&target))
             } else {
                 self.checkout(config, lease, Some(space)).await?;
@@ -1277,6 +1296,48 @@ fn checked_commit(output: Output) -> Result<String> {
     Ok(commit.to_owned())
 }
 
+/// Runs `git ls-remote --symref` on the host in parallel with `smolvm machine start`
+/// for public GitHub repositories. Falls back silently to `None` on private repos or errors.
+async fn host_ls_remote(repository: &str) -> Option<(String, String)> {
+    if !repository.contains('/') {
+        return None;
+    }
+    let url = format!("https://github.com/{repository}.git");
+    let mut cmd = Command::new("git");
+    cmd.env("GIT_TERMINAL_PROMPT", "0")
+        .args(["ls-remote", "--symref", &url, "HEAD"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(Duration::from_secs(5), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8(output.stdout).ok()?;
+    let mut branch = None;
+    let mut sha = None;
+    for line in stdout.lines() {
+        let mut cols = line.split_whitespace();
+        let first = cols.next()?;
+        let second = cols.next()?;
+        if first == "ref:" && cols.next() == Some("HEAD") {
+            if let Some(b) = second.strip_prefix("refs/heads/") {
+                branch = Some(b.to_owned());
+            }
+        } else if second == "HEAD" && crate::snapshot::valid_commit(first) {
+            sha = Some(first.to_owned());
+        }
+    }
+    match (branch, sha) {
+        (Some(b), Some(s)) if !b.is_empty() => Some((b, s)),
+        _ => None,
+    }
+}
+
 pub async fn build_base(job: &Path, config: &crate::Config, digest: &str, exp: u64) -> Result<()> {
     let deadline = UNIX_EPOCH + Duration::from_secs(exp);
     let guest = Guest::temporary(job, config, deadline);
@@ -1341,7 +1402,7 @@ pub async fn standalone(
         guest.manage("start", &[]).await?;
         let work = async {
             let commit = if base.is_some() {
-                Some(guest.refresh(lease).await?)
+                Some(guest.refresh(lease, None).await?)
             } else {
                 guest.checkout(config, lease, None).await?;
                 if lease.command.is_some() {

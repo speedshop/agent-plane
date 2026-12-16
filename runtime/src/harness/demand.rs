@@ -290,6 +290,7 @@ pub(super) struct Workspace {
     demand: Option<Demand>,
     initial: Option<(String, String)>,
     handoff_key: String,
+    prewarmed: std::sync::atomic::AtomicBool,
 }
 
 impl Workspace {
@@ -324,7 +325,24 @@ impl Workspace {
                 .handoff_key
                 .clone()
                 .context("missing workspace handoff")?,
+            prewarmed: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    pub(super) fn prewarm(self: &std::sync::Arc<Self>) {
+        if self.demand.is_none() {
+            return;
+        }
+        if self
+            .prewarmed
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            return;
+        }
+        let ws = std::sync::Arc::clone(self);
+        tokio::spawn(async move {
+            let _ = ws.destination().await;
+        });
     }
 
     fn endpoint(&self, id: &str, binding: &workspace::Binding) -> Result<(PathBuf, String)> {

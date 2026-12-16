@@ -150,9 +150,10 @@ enum Target {
         routes: Vec<&'static str>,
         model: String,
         secret: String,
+        prewarm_workspace: Option<Arc<Workspace>>,
     },
     Tools {
-        workspace: Box<Workspace>,
+        workspace: Arc<Workspace>,
         incoming: String,
     },
 }
@@ -185,7 +186,11 @@ impl Target {
                 routes,
                 model,
                 secret,
+                prewarm_workspace,
             } => {
+                if let Some(ws) = prewarm_workspace {
+                    ws.prewarm();
+                }
                 let route = matched_route.unwrap_or_else(|| routes[0]);
                 let active_model = override_model
                     .filter(|m| !m.is_empty() && m.len() <= 200 && m.bytes().all(|b| b.is_ascii_graphic()))
@@ -456,7 +461,13 @@ fn listen(socket: &Path, path: &str, route: Route, limit: usize) -> Result<Liste
     ))))
 }
 
-pub fn model(socket: &Path, job: &Path, grant: &Grant, token: String) -> Result<Listener> {
+pub fn model(
+    socket: &Path,
+    job: &Path,
+    grant: &Grant,
+    token: String,
+    prewarm_workspace: Option<Arc<Workspace>>,
+) -> Result<Listener> {
     let routes: Vec<&'static str> = match grant.harness.as_str() {
         "pi" => vec!["chat/completions", "messages"],
         "agy" => vec!["chat/completions", "messages"],
@@ -471,6 +482,7 @@ pub fn model(socket: &Path, job: &Path, grant: &Grant, token: String) -> Result<
             routes,
             model: grant.model_id.clone(),
             secret: token,
+            prewarm_workspace,
         },
         path: format!("/v1/harnesses/{}/{primary}", grant.sub),
         permits: Semaphore::new(16),
@@ -482,12 +494,12 @@ pub fn model(socket: &Path, job: &Path, grant: &Grant, token: String) -> Result<
 pub fn tools(
     socket: &Path,
     job: &Path,
-    workspace: Workspace,
+    workspace: Arc<Workspace>,
     incoming: String,
 ) -> Result<Listener> {
     let route = Route {
         target: Target::Tools {
-            workspace: Box::new(workspace),
+            workspace,
             incoming,
         },
         path: "/v1/tools".into(),
@@ -800,6 +812,7 @@ mod tests {
                 routes: vec!["messages"],
                 model: "fixture".into(),
                 secret: "upstream-token".into(),
+                prewarm_workspace: None,
             },
             path: "/target".into(),
             permits: Semaphore::new(1),
