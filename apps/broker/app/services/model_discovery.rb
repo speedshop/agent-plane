@@ -53,6 +53,8 @@ class ModelDiscovery
       @failure_ttl = failure_ttl
       @mutex = Mutex.new
       @entries = {}
+      @generation = 0
+      @discovered = {}
     end
 
     def fetch(key, now: Time.now.to_f)
@@ -66,17 +68,41 @@ class ModelDiscovery
     def store(key, models, now: Time.now.to_f)
       @mutex.synchronize do
         @entries[key] = {models: models.dup.freeze, expires_at: now + @ttl}
+        @generation += 1
+        @discovered.clear
       end
     end
 
     def store_failure(key, now: Time.now.to_f)
       @mutex.synchronize do
         @entries[key] = {models: [].freeze, expires_at: now + @failure_ttl}
+        @generation += 1
+        @discovered.clear
+      end
+    end
+
+    def fetch_discovered(key, now: Time.now.to_f)
+      @mutex.synchronize do
+        entry = @discovered[key]
+        return entry[:value] if entry && now < entry[:expires_at] && entry[:generation] == @generation
+      end
+      nil
+    end
+
+    def store_discovered(key, value, ttl: 15, now: Time.now.to_f)
+      @mutex.synchronize do
+        max_exp = now + [ttl, @ttl, @failure_ttl].min
+        @entries.each_value { |e| max_exp = e[:expires_at] if e[:expires_at] < max_exp }
+        @discovered[key] = {value: value, expires_at: max_exp, generation: @generation}
       end
     end
 
     def clear!
-      @mutex.synchronize { @entries.clear }
+      @mutex.synchronize do
+        @entries.clear
+        @generation += 1
+        @discovered.clear
+      end
     end
   end
 
@@ -92,14 +118,23 @@ class ModelDiscovery
     routes_map = build_routes_map(target_compartment)
     active_routes = routes_map.select { |_name, route| route_active?(route) }
 
+    memo_key = nil
+    unless force_refresh
+      memo_key = [target_compartment, routes_map.hash, @env.hash]
+      cached_result = @cache.fetch_discovered(memo_key)
+      return cached_result if cached_result
+    end
+
     live_by_route = fetch_live_models_for_routes(active_routes, force_refresh: force_refresh)
     derived_by_route = discover_non_api_key_routes(active_routes, live_by_route)
     merged_models = merge_models(active_routes, live_by_route, derived_by_route)
 
-    {
+    result = {
       "routes" => sanitize_routes(routes_map),
       "models" => merged_models
     }
+    @cache.store_discovered(memo_key, result) if memo_key
+    result
   end
 
   def discovered_route_names_for(model_id, compartment: nil)

@@ -708,7 +708,8 @@ pub async fn prewarm_image_seeds(smolvm: PathBuf) {
         .collect();
     images.sort();
     for image in images {
-        let Ok(tmp) = TempDir::new() else {
+        let jobs_dir = root.join("jobs");
+        let Ok(tmp) = TempDir::new_in(&jobs_dir) else {
             continue;
         };
         if engine::link_image_cache(tmp.path()).is_err() {

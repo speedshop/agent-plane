@@ -118,7 +118,7 @@ if (session.project || session.repository) {
   if (session.repository) ctx.push(`Repository: ${session.repository}`);
   ctx.push('Repository files live under /workspace/repo in the remote sandbox.');
   ctx.push(
-    'Local shell and file tools (run_command, read_file, write_file) are disabled on this harness host. Always use the sandbox MCP server tools (sandbox/*) to run commands and inspect or edit files in /workspace/repo.',
+    'Local shell and file tools (run_command, read_file, write_file) are disabled on this harness host. Always use the sandbox MCP server tools (sandbox/*) to run commands and inspect or edit files in /workspace/repo. Pre-configured git and gh CLI are available via sandbox/bash for repository and GitHub queries (prefer sandbox/bash over search_web for repository issues, PRs, milestones, and code).',
   );
   ctx.push('</workspace_context>');
   agyAgentsParts.push(ctx.join('\n'));
