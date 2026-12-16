@@ -181,8 +181,12 @@ const model = modelIdx >= 0 ? args[modelIdx + 1] : '';
 const effort = effortIdx >= 0 ? args[effortIdx + 1] : null;
 
 if (model === 'gemini-3.8-flash' && effort !== null) {
-  process.stderr.write(\`invalid model selection (--model "\${model}" --effort "\${effort}"): --effort is not supported for model "\${model}"\\n\`);
-  process.exit(1);
+  process.stdout.write(JSON.stringify({
+    event: 'error',
+    message: \`invalid model selection (--model "\${model}" --effort "\${effort}"): --effort is not supported for model "\${model}"\`,
+  }) + '\\n');
+  process.stdout.write(JSON.stringify({ event: 'result', result: {} }) + '\\n');
+  process.exit(0);
 }
 
 process.stdin.resume();

@@ -633,8 +633,21 @@ if (mode === 'tui') {
               if (event?.event === 'step_update' && typeof event?.step_update?.text_delta === 'string' && event.step_update.text_delta.length > 0) {
                 sawTextDelta = true;
               }
+              if (event?.event === 'error') {
+                const errMsg = String(event.message ?? event.error?.message ?? event.error ?? '');
+                if (passEffort && isUnsupportedEffortError(errMsg)) {
+                  unsupportedEffortDetected = true;
+                  continue;
+                }
+                sawErrorEvent = true;
+                writeEvent(event);
+                continue;
+              }
               if (event?.event === 'result' && event.result && typeof event.result === 'object') {
                 const res = event.result;
+                if (unsupportedEffortDetected) {
+                  continue;
+                }
                 if (res.status === 'ERROR' || res.error) {
                   const errMsg = String(res.error || 'agy turn failed');
                   if (passEffort && isUnsupportedEffortError(errMsg)) {
@@ -657,10 +670,14 @@ if (mode === 'tui') {
                 continue;
               }
               if (event?.type === 'invocation_complete' || event?.type === 'turn_complete' || event?.type === 'done') {
+                if (unsupportedEffortDetected) {
+                  continue;
+                }
                 sawTerminalEvent = true;
               }
               if (event?.type === 'error') {
-                if (passEffort && isUnsupportedEffortError(event.message)) {
+                const errMsg = String(event.message ?? event.error?.message ?? event.error ?? '');
+                if (passEffort && isUnsupportedEffortError(errMsg)) {
                   unsupportedEffortDetected = true;
                   continue;
                 }
