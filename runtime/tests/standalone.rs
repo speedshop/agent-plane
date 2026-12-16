@@ -2313,6 +2313,111 @@ exec "$events/smolvm" "$@"
 }
 
 #[test]
+fn harness_wake_succeeds_after_mid_session_model_switch() {
+    let (_dir, engine) = fake_harness();
+    let server = harness_server(engine.clone(), 4);
+    let session_id = "dddddddddddddddddddddddddddddddd";
+
+    let build_body = |id: &str, generation: u64, model_id: &str, jti: u32| -> String {
+        let identity = json!({
+            "generation": generation,
+            "pane_token": URL_SAFE_NO_PAD.encode([1; 64]),
+            "model_token": URL_SAFE_NO_PAD.encode([2; 64]),
+            "tool_token": Value::Null,
+            "workspace_token": Value::Null,
+            "handoff_key": Value::Null
+        });
+        let nonce = [generation as u8; 12];
+        let encrypted = Aes256Gcm::new(&[0x23; 32].into())
+            .encrypt(
+                Nonce::from_slice(&nonce),
+                Payload {
+                    msg: &serde_json::to_vec(&identity).unwrap(),
+                    aad: format!("ap-harness-v1:lab:{id}").as_bytes(),
+                },
+            )
+            .unwrap();
+        let now = claims()["iat"].as_u64().unwrap();
+        let grant = server.sign_as(
+            "ap-harness+jwt",
+            &json!({
+                "aud": "lab",
+                "sub": id,
+                "jti": format!("{jti:032x}"),
+                "iat": now,
+                "exp": now + 60,
+                "session_id": session_id,
+                "project": "example",
+                "compartment": "lab",
+                "harness": "pi",
+                "interface": "rpc",
+                "model_id": model_id,
+                "sandbox_id": Value::Null,
+                "cpus": 1,
+                "memory_mib": 1536,
+                "sealed": URL_SAFE_NO_PAD.encode([nonce.as_slice(), &encrypted].concat())
+            }),
+        );
+        json!({"lease": grant}).to_string()
+    };
+
+    let first_id = "11111111111111111111111111111111";
+    let second_id = "22222222222222222222222222222222";
+
+    let first_job = job(&server).with_file_name(first_id);
+    server.http(
+        "runtime.sock",
+        TOKEN,
+        "POST",
+        "/v1/harnesses",
+        &build_body(first_id, 1, "claude-haiku-5-5", 301),
+        200,
+    );
+    wait_for_file(&server.events.join(format!("control-{first_id}")));
+    let mut vmm1 = boot_fake_harness(&first_job, &engine);
+    let control1 = fs::read_to_string(server.events.join(format!("control-{first_id}"))).unwrap();
+    let mut guest1 = UnixStream::connect(control1.trim_end()).unwrap();
+    guest1.write_all(&[1]).unwrap();
+    wait_for_file(&first_job.join("ready"));
+    assert_eq!(harness_status(&server, first_id)["status"], "running");
+
+    harness_suspend(&server, first_id, "ap-harness-suspend+jwt", &[200]);
+    drop(guest1);
+    let _ = vmm1.kill();
+    let _ = vmm1.wait();
+    let mut suspended = false;
+    for _ in 0..100 {
+        if harness_status(&server, first_id)["status"] == "suspended" {
+            suspended = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(suspended, "first harness never reached suspended");
+
+    let second_job = job(&server).with_file_name(second_id);
+    server.http(
+        "runtime.sock",
+        TOKEN,
+        "POST",
+        "/v1/harnesses",
+        &build_body(second_id, 2, "claude-sonnet-5-5", 302),
+        200,
+    );
+    wait_for_file(&server.events.join(format!("control-{second_id}")));
+    let mut vmm2 = boot_fake_harness(&second_job, &engine);
+    let control2 = fs::read_to_string(server.events.join(format!("control-{second_id}"))).unwrap();
+    let mut guest2 = UnixStream::connect(control2.trim_end()).unwrap();
+    guest2.write_all(&[1]).unwrap();
+    wait_for_file(&second_job.join("ready"));
+    assert_eq!(harness_status(&server, second_id)["status"], "running");
+    harness_suspend(&server, second_id, "ap-harness-suspend+jwt", &[200]);
+    drop(guest2);
+    let _ = vmm2.kill();
+    let _ = vmm2.wait();
+}
+
+#[test]
 #[ignore = "requires AP_SMOLVM and outbound HTTPS"]
 fn standalone_public_repository_survives_runtime_restart() {
     let mut server = Server::new(real_engine());

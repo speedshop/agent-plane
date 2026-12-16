@@ -1,4 +1,5 @@
 require "digest"
+require "ipaddr"
 require "json"
 require "securerandom"
 require "uri"
@@ -290,13 +291,25 @@ class McpToken < ActiveRecord::Base
     end
   end
 
+  TAILSCALE_CGNAT = IPAddr.new("100.64.0.0/10").freeze
+
   def validate_upstream_url
     return if upstream_url.blank?
 
     uri = URI.parse(upstream_url)
-    valid = (uri.is_a?(URI::HTTPS) || (uri.is_a?(URI::HTTP) && %w[127.0.0.1 ::1 localhost].include?(uri.hostname))) &&
+    host_allowed_http = if uri.is_a?(URI::HTTP) && uri.hostname.present?
+      %w[127.0.0.1 ::1 localhost].include?(uri.hostname) ||
+        (begin
+          TAILSCALE_CGNAT.include?(IPAddr.new(uri.hostname))
+        rescue IPAddr::InvalidAddressError
+          false
+        end)
+    else
+      false
+    end
+    valid = (uri.is_a?(URI::HTTPS) || host_allowed_http) &&
       uri.host.present? && !uri.userinfo && !uri.fragment
-    errors.add(:upstream_url, "must be an HTTPS or loopback HTTP URL") unless valid
+    errors.add(:upstream_url, "must be an HTTPS or loopback/tailnet HTTP URL") unless valid
   rescue URI::InvalidURIError
     errors.add(:upstream_url, "is invalid")
   end

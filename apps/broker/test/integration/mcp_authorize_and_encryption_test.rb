@@ -386,6 +386,48 @@ class McpAuthorizeAndEncryptionTest < PlacementsTest
     assert_error 403, "mcp_token_revoked"
   end
 
+  test "accepts Tailscale CGNAT HTTP upstream URLs for internal MCP services while rejecting public plain HTTP" do
+    post "/v1/connections",
+      params: JSON.generate(
+        name: "acme-ynab",
+        service: "ynab",
+        kind: "static_token",
+        compartment: "acme",
+        token: "ynab-secret-123"
+      ),
+      headers: headers
+    assert_response :created
+
+    post "/v1/mcp/tokens",
+      params: JSON.generate(
+        session_id: "sess-tailnet-1",
+        toolkit: "ynab",
+        connection_name: "acme-ynab",
+        upstream_url: "http://100.69.122.122:20984/mcp",
+        allowed_tools: ["*"]
+      ),
+      headers: headers
+    assert_response :created
+    tailnet_token = response.parsed_body.fetch("token")
+
+    post "/v1/mcp/authorize",
+      params: JSON.generate(mcp_token: tailnet_token, toolkit: "ynab", method: "tools/list"),
+      headers: headers(@gateway_token)
+    assert_response :ok
+    assert_equal "http://100.69.122.122:20984/mcp", response.parsed_body["upstream_url"]
+
+    post "/v1/mcp/tokens",
+      params: JSON.generate(
+        session_id: "sess-tailnet-1",
+        toolkit: "ynab",
+        connection_name: "acme-ynab",
+        upstream_url: "http://example.com/mcp",
+        allowed_tools: ["*"]
+      ),
+      headers: headers
+    assert_response :bad_request
+  end
+
   private
 
   def start_mock_oauth_server(captured_requests, replies)

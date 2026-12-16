@@ -5,6 +5,11 @@ class InferenceController < ActionController::API
   before_action :authenticate_gateway_or_dispatcher, only: :resolve
 
   rescue_from InferenceCall::Forbidden do
+    lease = @harness ? HarnessLease.find_by(harness_id: @harness) : nil
+    Rails.logger.warn(
+      "inference refused harness_id=#{@harness || "unknown"} requested_model=#{@requested_model || "unknown"} " \
+      "lease_model=#{lease&.model_id || "none"} lease_status=#{lease&.status || "none"} error=inference_not_authorized"
+    )
     refuse("inference_not_authorized", 403)
   end
 
@@ -44,6 +49,7 @@ class InferenceController < ActionController::API
   def exchange
     data = read_json(4096)
     @harness = data["harness_id"] if data["harness_id"].is_a?(String) && LaunchAuthorization::OPERATION_ID.match?(data["harness_id"])
+    @requested_model = data["model"] if data["model"].is_a?(String)
     result = InferenceCall.exchange!(@settings, data)
     AuditLog.record!(
       event_type: "request",

@@ -308,6 +308,16 @@ struct Owner {
     sandbox: bool,
 }
 
+impl Owner {
+    fn same_session(&self, other: &Self) -> bool {
+        self.session_id == other.session_id
+            && self.project == other.project
+            && self.compartment == other.compartment
+            && self.harness == other.harness
+            && self.sandbox == other.sandbox
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct Transcript {
     owner: Owner,
@@ -346,7 +356,7 @@ async fn acquire(job: &Path, grant: &Grant, identity: &Bootstrap) -> Result<Path
         Ok(lock) => {
             let mut record: Transcript = serde_json::from_slice(&fs::read(dir.join("placement"))?)?;
             ensure!(
-                record.owner == owner
+                record.owner.same_session(&owner)
                     && record.generation < generation
                     && valid_id(&record.placement)
                     && read_result(&job.with_file_name(&record.placement))?.is_some(),
@@ -355,6 +365,7 @@ async fn acquire(job: &Path, grant: &Grant, identity: &Bootstrap) -> Result<Path
             let volume = record.data.open(&data)?;
             volume.set_permissions(fs::Permissions::from_mode(0o700))?;
             durable(&volume)?;
+            record.owner.model_id = owner.model_id;
             record.generation = generation;
             record.placement.clone_from(&grant.sub);
             let mut file = NamedTempFile::new_in(&dir)?;
