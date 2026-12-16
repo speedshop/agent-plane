@@ -33,7 +33,7 @@ use tokio::{
     io::AsyncWriteExt,
     net::UnixListener,
     process::{Child, Command},
-    sync::Mutex,
+    sync::RwLock,
     time::sleep,
 };
 
@@ -170,7 +170,7 @@ struct Guest {
     token: Option<String>,
     env: Vec<(String, String)>,
     deadline: SystemTime,
-    busy: Mutex<()>,
+    busy: RwLock<()>,
 }
 
 pub async fn suspend(
@@ -320,7 +320,7 @@ impl Guest {
             token: None,
             env: Vec::new(),
             deadline,
-            busy: Mutex::new(()),
+            busy: RwLock::new(()),
         }
     }
 
@@ -691,7 +691,7 @@ async fn tool(
     if values.next().is_some() || !bool::from(hash.as_bytes().ct_eq(expected.as_bytes())) {
         return Err(StatusCode::UNAUTHORIZED);
     }
-    let _lock = guest.busy.try_lock().map_err(|_| StatusCode::CONFLICT)?;
+    let _lock = guest.busy.try_read().map_err(|_| StatusCode::CONFLICT)?;
     if SystemTime::now() >= guest.deadline
         || guest.job.join("suspend").try_exists().map_err(internal)?
     {
@@ -1194,7 +1194,7 @@ pub async fn run(
         token: Some(space.token_sha256.clone()),
         env: guest_env,
         deadline,
-        busy: Mutex::new(()),
+        busy: RwLock::new(()),
     });
     let serve = async {
         guest.prepare(config, lease, space, scope).await?;
@@ -1242,7 +1242,7 @@ async fn wait_for_suspend(guest: &Guest) -> Result<()> {
             "workspace VM stopped unexpectedly"
         );
         if guest.job.join("suspend").try_exists()? {
-            let _idle = guest.busy.lock().await;
+            let _idle = guest.busy.write().await;
             return Ok(());
         }
     }
