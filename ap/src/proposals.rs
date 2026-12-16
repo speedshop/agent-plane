@@ -110,7 +110,58 @@ pub fn run(home: &Path, uid: u32, command: ProposalsCommand<'_>) -> Result<ExitC
 
             let mut output = String::new();
             if listed.proposals.is_empty() {
-                output.push_str("No catalog proposals.\n");
+                if crate::ui::stdout_is_pretty() {
+                    output.push_str(&format!(
+                        "{}\n",
+                        crate::ui::paint("No catalog proposals.", crate::ui::style_dim(), crate::ui::stdout_color())
+                    ));
+                } else {
+                    output.push_str("No catalog proposals.\n");
+                }
+            } else if crate::ui::stdout_is_pretty() {
+                let color = crate::ui::stdout_color();
+                for prop in listed.proposals {
+                    let badge = crate::ui::Cell::status(&prop.status);
+                    let status_str = match badge.style {
+                        Some(s) => crate::ui::paint(&badge.text, s, color),
+                        None => badge.text,
+                    };
+                    let prop_id = crate::ui::sanitize(&prop.proposal_id);
+                    let target_path = crate::ui::sanitize(&prop.target_path);
+                    let meta = crate::ui::sanitize(&format!(
+                        "project={} template={} session={}",
+                        prop.project, prop.template, prop.session_id
+                    ));
+                    output.push_str(&format!(
+                        "{}  {}  {}  {}\n",
+                        crate::ui::paint(&prop_id, crate::ui::style_cyan_bold(), color),
+                        status_str,
+                        crate::ui::paint(&target_path, crate::ui::style_bold(), color),
+                        crate::ui::paint(&meta, crate::ui::style_dim(), color),
+                    ));
+                    if !prop.reason.is_empty() {
+                        output.push_str(&format!(
+                            "  {} {}\n",
+                            crate::ui::paint("reason:", crate::ui::style_dim(), color),
+                            crate::ui::sanitize(&prop.reason)
+                        ));
+                    }
+                    if !prop.diff_preview.is_empty() {
+                        for line in prop.diff_preview.lines() {
+                            let safe = crate::ui::sanitize(line);
+                            let styled_line = if safe.starts_with('+') && !safe.starts_with("+++") {
+                                crate::ui::paint(&safe, crate::ui::style_green(), color)
+                            } else if safe.starts_with('-') && !safe.starts_with("---") {
+                                crate::ui::paint(&safe, crate::ui::style_red(), color)
+                            } else if safe.starts_with("@@") {
+                                crate::ui::paint(&safe, crate::ui::style_cyan(), color)
+                            } else {
+                                crate::ui::paint(&safe, crate::ui::style_dim(), color)
+                            };
+                            output.push_str(&format!("  {styled_line}\n"));
+                        }
+                    }
+                }
             } else {
                 for prop in listed.proposals {
                     output.push_str(&format!(
@@ -132,7 +183,11 @@ pub fn run(home: &Path, uid: u32, command: ProposalsCommand<'_>) -> Result<ExitC
                     }
                 }
             }
-            write_output(io::stdout().lock(), &output)?;
+            if crate::ui::stdout_is_pretty() {
+                crate::ui::write_styled(&output)?;
+            } else {
+                write_output(io::stdout().lock(), &output)?;
+            }
             Ok(ExitCode::SUCCESS)
         }
         ProposalsCommand::Approve(id) => {

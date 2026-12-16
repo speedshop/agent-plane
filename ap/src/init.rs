@@ -75,87 +75,12 @@ pub struct InitOptions {
     pub no_register: bool,
 }
 
-impl InitOptions {
-    pub fn parse(args: &[String]) -> Result<Self> {
-        let mut opts = Self::default();
-        let mut idx = 0;
-        while idx < args.len() {
-            match args[idx].as_str() {
-                "--skip-download" => {
-                    opts.skip_download = true;
-                    idx += 1;
-                }
-                "--no-register" => {
-                    opts.no_register = true;
-                    idx += 1;
-                }
-                "--bundle" => {
-                    let path = args
-                        .get(idx + 1)
-                        .context("--bundle requires a directory path")?;
-                    opts.bundle = Some(PathBuf::from(path));
-                    idx += 2;
-                }
-                other => bail!("unknown init flag: {other}"),
-            }
-        }
-        Ok(opts)
-    }
-}
-
 #[derive(Debug, Default)]
 pub struct UpgradeOptions {
     pub bundle: Option<PathBuf>,
     pub manifest: Option<PathBuf>,
     pub service: Option<String>,
     pub timeout_ms: Option<u64>,
-}
-
-impl UpgradeOptions {
-    pub fn parse(args: &[String]) -> Result<Self> {
-        let mut opts = Self::default();
-        let mut idx = 0;
-        while idx < args.len() {
-            match args[idx].as_str() {
-                "--bundle" => {
-                    let path = args
-                        .get(idx + 1)
-                        .context("--bundle requires a directory path")?;
-                    opts.bundle = Some(PathBuf::from(path));
-                    idx += 2;
-                }
-                "--manifest" => {
-                    let path = args
-                        .get(idx + 1)
-                        .context("--manifest requires a JSON file path")?;
-                    opts.manifest = Some(PathBuf::from(path));
-                    idx += 2;
-                }
-                "--service" => {
-                    let name = args
-                        .get(idx + 1)
-                        .context("--service requires a service name")?;
-                    opts.service = Some(name.clone());
-                    idx += 2;
-                }
-                "--timeout-ms" => {
-                    let raw = args
-                        .get(idx + 1)
-                        .context("--timeout-ms requires a millisecond value")?;
-                    let ms: u64 = raw.parse().context("invalid --timeout-ms value")?;
-                    ensure!(ms > 0, "--timeout-ms must be greater than zero");
-                    opts.timeout_ms = Some(ms);
-                    idx += 2;
-                }
-                other => bail!("unknown upgrade flag: {other}"),
-            }
-        }
-        ensure!(
-            opts.bundle.is_some() ^ opts.manifest.is_some(),
-            "single-machine upgrade requires exactly one of --bundle <DIR> or --manifest <JSON>"
-        );
-        Ok(opts)
-    }
 }
 
 pub fn run_init(home: &Path, uid: u32, opts: InitOptions) -> Result<()> {

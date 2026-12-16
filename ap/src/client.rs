@@ -654,7 +654,7 @@ fn read_json<T: DeserializeOwned>(
     serde_json::from_slice(&body).map_err(|_| DispatcherError::InvalidJson)
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     id.len() == 32
         && id
             .bytes()

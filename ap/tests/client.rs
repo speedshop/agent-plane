@@ -478,12 +478,12 @@ fn snapshot_requires_the_exact_nonblank_configured_project() {
     let lab = Lab::new();
     lab.signing_key();
     let help = Command::new(env!("CARGO_BIN_EXE_ap"))
-        .arg("--help")
+        .args(["snapshot", "--help"])
         .output()
         .unwrap();
     assert!(help.status.success());
     let help = String::from_utf8(help.stdout).unwrap();
-    assert!(help.contains("snapshot PROJECT"));
+    assert!(help.contains("<PROJECT>"));
     assert!(help.contains("from its default branch with setup only"));
     assert!(help.contains("repository code that runs in the guest, not on the host"));
     for project in ["", " ", "Example", "example ", REPO] {
@@ -650,14 +650,14 @@ fn snapshot_sigint_does_not_request_cancellation() {
 fn cancel_usage_limits_cancellation_to_standalone_runs() {
     let lab = Lab::new();
     let help = Command::new(env!("CARGO_BIN_EXE_ap"))
-        .arg("--help")
+        .args(["cancel", "--help"])
         .output()
         .unwrap();
     assert!(help.status.success());
     let help = String::from_utf8(help.stdout).unwrap();
-    assert!(help.contains("cancel SANDBOX_ID"));
-    assert!(help.contains("only for a standalone ap run command"));
-    assert!(help.contains("ap sandbox SANDBOX_ID to check final status and output"));
+    assert!(help.contains("<SANDBOX_ID>"));
+    assert!(help.contains("only for a standalone `ap run` command"));
+    assert!(help.contains("ap sandbox SANDBOX_ID` to check final status and output"));
     for args in [vec!["cancel"], vec!["cancel", SESSION, ID]] {
         let child = lab
             .ap(&args)
@@ -667,7 +667,7 @@ fn cancel_usage_limits_cancellation_to_standalone_runs() {
             .unwrap();
         failure(
             lab.finish_without_another_request(child),
-            "cancel SANDBOX_ID",
+            "Usage: ap cancel",
         );
     }
 }

@@ -56,15 +56,6 @@ pub enum PolicyCommand {
     EvalStarlark,
 }
 
-impl PolicyCommand {
-    pub fn parse(args: &[String]) -> Result<Self> {
-        match args {
-            [sub] if sub == "eval-starlark" => Ok(Self::EvalStarlark),
-            _ => bail!("Usage: ap policy eval-starlark"),
-        }
-    }
-}
-
 #[derive(Debug, Deserialize)]
 struct EvalRequest {
     mode: String,

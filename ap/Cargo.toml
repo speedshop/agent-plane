@@ -6,8 +6,11 @@ rust-version = "1.89"
 publish = false
 
 [dependencies]
+anstyle = "1"
 anyhow = "1"
 base64 = "0.22"
+clap = { version = "4", features = ["derive", "wrap_help"] }
+clap_complete = "4"
 ed25519-dalek = { version = "2.2", features = ["pem"] }
 http = "1"
 libc = "0.2"

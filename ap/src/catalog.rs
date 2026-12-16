@@ -25,55 +25,6 @@ pub enum CatalogCommand {
     Check { dir: PathBuf, json: bool },
 }
 
-impl CatalogCommand {
-    pub fn parse(args: &[String]) -> Result<Self> {
-        match args {
-            [sub] if sub == "validate" => Ok(Self::Validate {
-                dir: PathBuf::from("."),
-            }),
-            [sub, dir] if sub == "validate" && !dir.starts_with('-') => Ok(Self::Validate {
-                dir: PathBuf::from(dir),
-            }),
-            [sub, rest @ ..] if sub == "check" => parse_check_args(rest),
-            _ => bail!(
-                "Usage: ap catalog validate [DIR]\n       ap catalog check [--catalog PATH] [--json]"
-            ),
-        }
-    }
-}
-
-fn parse_check_args(args: &[String]) -> Result<CatalogCommand> {
-    let mut dir: Option<PathBuf> = None;
-    let mut json = false;
-    let mut idx = 0;
-    while idx < args.len() {
-        match args[idx].as_str() {
-            "--json" => {
-                json = true;
-                idx += 1;
-            }
-            "--catalog" => {
-                let Some(path) = args.get(idx + 1) else {
-                    bail!("--catalog requires a directory path");
-                };
-                dir = Some(PathBuf::from(path));
-                idx += 2;
-            }
-            arg if !arg.starts_with('-') && dir.is_none() => {
-                dir = Some(PathBuf::from(arg));
-                idx += 1;
-            }
-            other => {
-                bail!("unexpected argument to ap catalog check: {other}");
-            }
-        }
-    }
-    Ok(CatalogCommand::Check {
-        dir: dir.unwrap_or_else(|| PathBuf::from(".")),
-        json,
-    })
-}
-
 pub fn run(command: CatalogCommand) -> Result<ExitCode> {
     match command {
         CatalogCommand::Validate { dir } => run_validate(&dir),

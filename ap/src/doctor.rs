@@ -21,80 +21,6 @@ pub struct DoctorOptions<'a> {
     pub json: bool,
 }
 
-impl<'a> DoctorOptions<'a> {
-    pub fn parse(args: &'a [String]) -> Result<Self> {
-        let mut catalog: Option<&'a Path> = None;
-        let mut mcp_url: Option<&'a str> = None;
-        let mut mcp_token: Option<&'a str> = None;
-        let mut broker_url: Option<&'a str> = None;
-        let mut broker_token: Option<&'a str> = None;
-        let mut json = false;
-
-        let mut i = 0;
-        while i < args.len() {
-            match args[i].as_str() {
-                "--catalog" => {
-                    ensure!(catalog.is_none(), "duplicate --catalog flag");
-                    let value = args
-                        .get(i + 1)
-                        .context("--catalog requires a directory path")?;
-                    catalog = Some(Path::new(value));
-                    i += 2;
-                }
-                "--mcp-url" => {
-                    ensure!(mcp_url.is_none(), "duplicate --mcp-url flag");
-                    let value = args.get(i + 1).context("--mcp-url requires a URL")?;
-                    ensure!(
-                        value.starts_with("http://") || value.starts_with("https://"),
-                        "--mcp-url must start with http:// or https://"
-                    );
-                    mcp_url = Some(value.as_str());
-                    i += 2;
-                }
-                "--mcp-token" => {
-                    ensure!(mcp_token.is_none(), "duplicate --mcp-token flag");
-                    let value = args.get(i + 1).context("--mcp-token requires a token")?;
-                    ensure!(!value.trim().is_empty(), "--mcp-token cannot be empty");
-                    mcp_token = Some(value.as_str());
-                    i += 2;
-                }
-                "--broker-url" => {
-                    ensure!(broker_url.is_none(), "duplicate --broker-url flag");
-                    let value = args.get(i + 1).context("--broker-url requires a URL")?;
-                    ensure!(
-                        value.starts_with("http://") || value.starts_with("https://"),
-                        "--broker-url must start with http:// or https://"
-                    );
-                    broker_url = Some(value.as_str());
-                    i += 2;
-                }
-                "--broker-token" => {
-                    ensure!(broker_token.is_none(), "duplicate --broker-token flag");
-                    let value = args.get(i + 1).context("--broker-token requires a token")?;
-                    ensure!(!value.trim().is_empty(), "--broker-token cannot be empty");
-                    broker_token = Some(value.as_str());
-                    i += 2;
-                }
-                "--json" => {
-                    ensure!(!json, "duplicate --json flag");
-                    json = true;
-                    i += 1;
-                }
-                other => bail!("unknown doctor option: {other}"),
-            }
-        }
-
-        Ok(Self {
-            catalog,
-            mcp_url,
-            mcp_token,
-            broker_url,
-            broker_token,
-            json,
-        })
-    }
-}
-
 pub enum PlanFormat {
     Json,
     Yaml,
@@ -408,35 +334,71 @@ pub fn run_doctor(opts: DoctorOptions<'_>) -> Result<ExitCode> {
         });
     }
 
+    let pretty = crate::ui::stdout_is_pretty();
+    let color = crate::ui::stdout_color();
     let mut out = String::new();
-    out.push_str(&format!(
-        "Checked {} templates, {} projects, {} routes",
-        report.templates_checked, report.projects_checked, report.routes_checked
-    ));
-    if let Some(count) = report.live_mcp_tools {
-        out.push_str(&format!(", {count} live MCP tools"));
+    let summary = format!(
+        "Checked {} templates, {} projects, {} routes{}{}",
+        report.templates_checked,
+        report.projects_checked,
+        report.routes_checked,
+        report
+            .live_mcp_tools
+            .map(|c| format!(", {c} live MCP tools"))
+            .unwrap_or_default(),
+        report
+            .credentials_checked
+            .map(|c| format!(", {c} broker credentials"))
+            .unwrap_or_default(),
+    );
+    if pretty {
+        out.push_str(&format!("{}\n", crate::ui::paint(&summary, crate::ui::style_dim(), color)));
+    } else {
+        out.push_str(&format!("{summary}\n"));
     }
-    if let Some(count) = report.credentials_checked {
-        out.push_str(&format!(", {count} broker credentials"));
-    }
-    out.push('\n');
 
     for warning in &report.warnings {
-        out.push_str(&format!("WARN: {warning}\n"));
+        if pretty {
+            out.push_str(&format!(
+                "{} {warning}\n",
+                crate::ui::paint("⚠ WARN:", crate::ui::style_yellow(), color)
+            ));
+        } else {
+            out.push_str(&format!("WARN: {warning}\n"));
+        }
     }
     for error in &report.errors {
-        out.push_str(&format!("ERROR: {error}\n"));
+        if pretty {
+            out.push_str(&format!(
+                "{} {error}\n",
+                crate::ui::paint("✖ ERROR:", crate::ui::style_red_bold(), color)
+            ));
+        } else {
+            out.push_str(&format!("ERROR: {error}\n"));
+        }
     }
 
     if report.errors.is_empty() {
-        out.push_str("Doctor OK\n");
+        if pretty {
+            out.push_str(&format!(
+                "{}\n",
+                crate::ui::paint("✓ Doctor OK", crate::ui::style_green_bold(), color)
+            ));
+        } else {
+            out.push_str("Doctor OK\n");
+        }
         write_stdout(&out)?;
         Ok(ExitCode::SUCCESS)
     } else {
-        out.push_str(&format!(
-            "Doctor failed with {} error(s)\n",
-            report.errors.len()
-        ));
+        let failed = format!("Doctor failed with {} error(s)", report.errors.len());
+        if pretty {
+            out.push_str(&format!(
+                "{}\n",
+                crate::ui::paint(&failed, crate::ui::style_red_bold(), color)
+            ));
+        } else {
+            out.push_str(&format!("{failed}\n"));
+        }
         write_stdout(&out)?;
         Ok(ExitCode::FAILURE)
     }

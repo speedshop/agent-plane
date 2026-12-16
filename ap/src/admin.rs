@@ -357,7 +357,35 @@ pub fn list_routes(home: &Path, uid: u32) -> Result<ExitCode> {
 
     let mut output = String::new();
     if listed.routes.is_empty() {
-        output.push_str("No active model routes.\n");
+        if crate::ui::stdout_is_pretty() {
+            output.push_str(&format!(
+                "{}\n",
+                crate::ui::paint("No active model routes.", crate::ui::style_dim(), crate::ui::stdout_color())
+            ));
+        } else {
+            output.push_str("No active model routes.\n");
+        }
+    } else if crate::ui::stdout_is_pretty() {
+        let color = crate::ui::stdout_color();
+        let mut table =
+            crate::ui::Table::new(&["NAME", "BILLING", "PROVIDER", "PRIORITY", "POLICIES", "HARNESSES"]);
+        for route in listed.routes {
+            let policies = format_list(&route.inference_policies);
+            let harnesses = if route.allowed_harnesses.is_empty() {
+                "-".to_owned()
+            } else {
+                route.allowed_harnesses.join(",")
+            };
+            table.push(vec![
+                crate::ui::Cell::styled(route.name, crate::ui::style_bold()),
+                crate::ui::Cell::plain(route.billing),
+                crate::ui::Cell::plain(route.provider),
+                crate::ui::Cell::dim(route.priority.to_string()),
+                crate::ui::Cell::plain(policies),
+                crate::ui::Cell::dim(harnesses),
+            ]);
+        }
+        output.push_str(&table.render(color));
     } else {
         for route in listed.routes {
             let policies = format_list(&route.inference_policies);
@@ -372,7 +400,11 @@ pub fn list_routes(home: &Path, uid: u32) -> Result<ExitCode> {
         }
     }
 
-    write_output(io::stdout().lock(), &output)?;
+    if crate::ui::stdout_is_pretty() {
+        crate::ui::write_styled(&output)?;
+    } else {
+        write_output(io::stdout().lock(), &output)?;
+    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -440,7 +472,33 @@ pub fn list_credentials(home: &Path, uid: u32) -> Result<ExitCode> {
 
     let mut output = String::new();
     if listed.connections.is_empty() {
-        output.push_str("No registered credentials.\n");
+        if crate::ui::stdout_is_pretty() {
+            output.push_str(&format!(
+                "{}\n",
+                crate::ui::paint("No registered credentials.", crate::ui::style_dim(), crate::ui::stdout_color())
+            ));
+        } else {
+            output.push_str("No registered credentials.\n");
+        }
+    } else if crate::ui::stdout_is_pretty() {
+        let color = crate::ui::stdout_color();
+        let mut table = crate::ui::Table::new(&["NAME", "CAPABILITY", "KIND", "STATUS", "SCOPE"]);
+        for conn in listed.connections {
+            let status = if conn.status.is_empty() {
+                "active"
+            } else {
+                conn.status.as_str()
+            };
+            let scope = format_scope(&conn.metadata);
+            table.push(vec![
+                crate::ui::Cell::styled(conn.name, crate::ui::style_bold()),
+                crate::ui::Cell::plain(conn.service),
+                crate::ui::Cell::dim(conn.kind),
+                crate::ui::Cell::status(status),
+                crate::ui::Cell::plain(scope),
+            ]);
+        }
+        output.push_str(&table.render(color));
     } else {
         for conn in listed.connections {
             let status = if conn.status.is_empty() {
@@ -456,7 +514,11 @@ pub fn list_credentials(home: &Path, uid: u32) -> Result<ExitCode> {
         }
     }
 
-    write_output(io::stdout().lock(), &output)?;
+    if crate::ui::stdout_is_pretty() {
+        crate::ui::write_styled(&output)?;
+    } else {
+        write_output(io::stdout().lock(), &output)?;
+    }
     Ok(ExitCode::SUCCESS)
 }
 

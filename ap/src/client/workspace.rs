@@ -189,27 +189,6 @@ pub enum Workspace<'a> {
     Archive(&'a str, &'a str),
 }
 
-impl<'a> Workspace<'a> {
-    pub fn parse(args: &'a [String]) -> Option<Self> {
-        match args {
-            [verb] => match verb.as_str() {
-                "list" => Some(Self::List),
-                "recover" => Some(Self::Recover),
-                "abandon" => Some(Self::Abandon),
-                _ => None,
-            },
-            [verb, opt, repo] if verb == "start" && opt == "--github" => Some(Self::Start(repo)),
-            [verb, session, id] if valid_id(session) && valid_id(id) => match verb.as_str() {
-                "wake" => Some(Self::Wake(session, id)),
-                "suspend" => Some(Self::Suspend(session, id)),
-                "archive" => Some(Self::Archive(session, id)),
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-}
-
 #[derive(Deserialize)]
 struct Entry {
     sandbox_id: String,
@@ -262,6 +241,31 @@ fn visit_workspaces(
 
 fn list_workspaces(dispatcher: &Dispatcher) -> Result<ExitCode> {
     let mut stdout = io::stdout().lock();
+    if crate::ui::stdout_is_pretty() {
+        let color = crate::ui::stdout_color();
+        let mut table = crate::ui::Table::new(&["SESSION", "SANDBOX", "STATUS", "RESUME FROM"]);
+        let mut count = 0usize;
+        visit_workspaces(dispatcher, |record| {
+            table.push(vec![
+                crate::ui::Cell::styled(record.placement.session_id, crate::ui::style_bold()),
+                crate::ui::Cell::plain(record.sandbox_id),
+                crate::ui::Cell::status(&record.status),
+                crate::ui::Cell::dim(record.placement.resume_from.as_deref().unwrap_or("-")),
+            ]);
+            count += 1;
+            Ok(())
+        })?;
+        if count == 0 {
+            writeln!(
+                stdout,
+                "{}",
+                crate::ui::paint("No recorded workspaces.", crate::ui::style_dim(), color)
+            )?;
+        } else {
+            write!(stdout, "{}", table.render(color))?;
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
     visit_workspaces(dispatcher, |record| {
         writeln!(
             stdout,

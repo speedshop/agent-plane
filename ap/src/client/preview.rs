@@ -24,39 +24,6 @@ pub enum Preview<'a> {
     Login(&'a str, &'a str),
 }
 
-impl<'a> Preview<'a> {
-    pub fn parse(args: &'a [String]) -> Option<Self> {
-        match args {
-            [verb, session, sandbox, port]
-                if verb == "start" && valid_id(session) && valid_id(sandbox) =>
-            {
-                let port = port.parse::<u16>().ok()?;
-                (port >= 1024).then_some(Self::Start(session, sandbox, port))
-            }
-            [verb, session, sandbox]
-                if verb == "list" && valid_id(session) && valid_id(sandbox) =>
-            {
-                Some(Self::List(session, sandbox))
-            }
-            [verb, session, id] if verb == "revoke" && valid_id(session) && valid_id(id) => {
-                Some(Self::Revoke(session, id))
-            }
-            [verb, id, nonce]
-                if verb == "login"
-                    && valid_id(id)
-                    && nonce.len() == 64
-                    && nonce
-                        .as_bytes()
-                        .iter()
-                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) =>
-            {
-                Some(Self::Login(id, nonce))
-            }
-            _ => None,
-        }
-    }
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Connected {

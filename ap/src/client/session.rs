@@ -7,6 +7,7 @@ use super::{
         required_option, save_pending,
     },
 };
+use crate::ui;
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::Signature;
@@ -283,130 +284,6 @@ pub enum SessionCommand<'a> {
     Abandon(&'a str),
     Suspend(&'a str),
     Discard(&'a str),
-}
-
-impl<'a> SessionCommand<'a> {
-    pub fn parse(args: &'a [String]) -> Option<Self> {
-        match args {
-            [verb] if verb == "sessions" => Some(Self::List { json: false }),
-            [verb, flag] if verb == "sessions" && flag == "--json" => Some(Self::List { json: true }),
-            [verb, id, rest @ ..] if verb == "prompt" && valid_id(id) => {
-                parse_prompt_flags(id, rest)
-            }
-            [verb, sub, id, rest @ ..]
-                if verb == "sessions" && sub == "prompt" && valid_id(id) =>
-            {
-                parse_prompt_flags(id, rest)
-            }
-            [verb, id] if matches!(verb.as_str(), "inspect" | "session") && valid_id(id) => {
-                Some(Self::Inspect { id, json: false })
-            }
-            [verb, id, flag]
-                if matches!(verb.as_str(), "inspect" | "session")
-                    && valid_id(id)
-                    && flag == "--json" =>
-            {
-                Some(Self::Inspect { id, json: true })
-            }
-            [verb, sub, id] if verb == "sessions" && sub == "inspect" && valid_id(id) => {
-                Some(Self::Inspect { id, json: false })
-            }
-            [verb, sub, id, flag]
-                if verb == "sessions" && sub == "inspect" && valid_id(id) && flag == "--json" =>
-            {
-                Some(Self::Inspect { id, json: true })
-            }
-            [verb, id] if verb == "transcript" && valid_id(id) => {
-                Some(Self::Transcript { id, json: false })
-            }
-            [verb, id, flag] if verb == "transcript" && valid_id(id) && flag == "--json" => {
-                Some(Self::Transcript { id, json: true })
-            }
-            [verb, sub, id] if verb == "sessions" && sub == "transcript" && valid_id(id) => {
-                Some(Self::Transcript { id, json: false })
-            }
-            [verb, sub, id, flag]
-                if verb == "sessions"
-                    && sub == "transcript"
-                    && valid_id(id)
-                    && flag == "--json" =>
-            {
-                Some(Self::Transcript { id, json: true })
-            }
-            [verb, id, rest @ ..] if verb == "end" && valid_id(id) => parse_end_flags(id, rest),
-            [verb, sub, id, rest @ ..] if verb == "sessions" && sub == "end" && valid_id(id) => {
-                parse_end_flags(id, rest)
-            }
-            [verb] if verb == "resume" => Some(Self::PickResume),
-            [verb, id] if verb == "resume" && valid_id(id) => Some(Self::Resume(id, None)),
-            [verb, id, flag, interface]
-                if verb == "resume" && valid_id(id) && flag == "--interface" =>
-            {
-                Some(Self::Resume(id, Some(interface)))
-            }
-            [verb, id, flag, interface, tail]
-                if verb == "resume"
-                    && valid_id(id)
-                    && flag == "--interface"
-                    && interface == "rpc"
-                    && tail == "--tail" =>
-            {
-                Some(Self::ResumeRpcTail(id))
-            }
-            [verb, id, flag] if verb == "resume" && valid_id(id) && flag == "--abandon" => {
-                Some(Self::Abandon(id))
-            }
-            [verb, id] if verb == "suspend" && valid_id(id) => Some(Self::Suspend(id)),
-            [verb, id] if verb == "discard" && valid_id(id) => Some(Self::Discard(id)),
-            [verb, rest @ ..] if verb == "new" => {
-                let mut options = rest.iter();
-                let (mut repository, mut harness, mut interface) = (None, None, None);
-                let mut defer = false;
-                while let Some(flag) = options.next() {
-                    let slot = match flag.as_str() {
-                        "--github" => &mut repository,
-                        "--harness" => &mut harness,
-                        "--interface" => &mut interface,
-                        "--defer" if !defer => {
-                            defer = true;
-                            continue;
-                        }
-                        _ => return None,
-                    };
-                    if slot.replace(options.next()?.as_str()).is_some() {
-                        return None;
-                    }
-                }
-                Some(Self::New {
-                    repository: repository?,
-                    harness: harness?,
-                    interface: interface.unwrap_or("tui"),
-                    defer,
-                })
-            }
-            _ => None,
-        }
-    }
-}
-
-fn parse_end_flags<'a>(id: &'a str, rest: &'a [String]) -> Option<SessionCommand<'a>> {
-    let mut options = rest.iter();
-    let mut reason = None;
-    let mut json = false;
-    while let Some(flag) = options.next() {
-        match flag.as_str() {
-            "--json" if !json => json = true,
-            "--reason" if reason.is_none() => {
-                let value = options.next()?.as_str();
-                if value.trim().is_empty() {
-                    return None;
-                }
-                reason = Some(value);
-            }
-            _ => return None,
-        }
-    }
-    Some(SessionCommand::End { id, reason, json })
 }
 
 #[derive(Deserialize, Serialize)]
@@ -727,29 +604,6 @@ fn visit_sessions(
     }
 }
 
-fn parse_prompt_flags<'a>(id: &'a str, rest: &'a [String]) -> Option<SessionCommand<'a>> {
-    let mut prompt: Option<&'a str> = None;
-    let mut stdin = false;
-    let mut json = false;
-    for arg in rest {
-        match arg.as_str() {
-            "--stdin" if !stdin => stdin = true,
-            "--json" if !json => json = true,
-            other if !other.starts_with("--") && prompt.is_none() => prompt = Some(other),
-            _ => return None,
-        }
-    }
-    if stdin == prompt.is_some() {
-        return None;
-    }
-    Some(SessionCommand::Prompt {
-        id,
-        prompt,
-        stdin,
-        json,
-    })
-}
-
 fn list(dispatcher: &Dispatcher, as_json: bool) -> Result<()> {
     let mut stdout = io::stdout().lock();
     if as_json {
@@ -768,6 +622,30 @@ fn list(dispatcher: &Dispatcher, as_json: bool) -> Result<()> {
             Ok(())
         })?;
         writeln!(stdout, "{}", serde_json::to_string_pretty(&json!({ "sessions": sessions }))?)?;
+        return Ok(());
+    }
+    if ui::stdout_is_pretty() {
+        let color = ui::stdout_color();
+        let mut table = ui::Table::new(&["SESSION", "STATUS", "HARNESS", "INTERFACE", "MODEL", "SANDBOX"]);
+        let mut count = 0usize;
+        visit_sessions(dispatcher, |record| {
+            let choice = record.placement.selection;
+            table.push(vec![
+                ui::Cell::styled(record.placement.session_id, ui::style_bold()),
+                ui::Cell::status(record.status.name()),
+                ui::Cell::plain(choice.harness.name()),
+                ui::Cell::dim(choice.interface.name()),
+                ui::Cell::plain(choice.model_id),
+                ui::Cell::dim(record.placement.sandbox_id.as_deref().unwrap_or("-")),
+            ]);
+            count += 1;
+            Ok(())
+        })?;
+        if count == 0 {
+            writeln!(stdout, "{}", ui::paint("No active sessions.", ui::style_dim(), color))?;
+        } else {
+            write!(stdout, "{}", table.render(color))?;
+        }
         return Ok(());
     }
     visit_sessions(dispatcher, |record| {
@@ -853,6 +731,39 @@ fn inspect_session(dispatcher: &Dispatcher, id: &str, as_json: bool) -> Result<(
             .and_then(serde_json::Value::as_str)
             .unwrap_or("-")
     };
+    if ui::stdout_is_pretty() {
+        let color = ui::stdout_color();
+        let row = |label: &str, value: &str| {
+            format!(
+                "  {}  {}\n",
+                ui::paint(&format!("{label:<11}"), ui::style_dim(), color),
+                value
+            )
+        };
+        let status_cell = ui::Cell::status(field("status"));
+        let status_str = match status_cell.style {
+            Some(s) => ui::paint(&status_cell.text, s, color),
+            None => status_cell.text,
+        };
+        writeln!(
+            stdout,
+            "{}",
+            ui::paint(field("session_id"), ui::style_cyan_bold(), color)
+        )?;
+        write!(stdout, "{}", row("Status", &status_str))?;
+        write!(stdout, "{}", row("Harness", field("harness")))?;
+        write!(stdout, "{}", row("Harness ID", field("harness_id")))?;
+        write!(stdout, "{}", row("Interface", field("interface")))?;
+        write!(stdout, "{}", row("Model", field("model_id")))?;
+        write!(stdout, "{}", row("Sandbox", field("sandbox_id")))?;
+        if let Some(project) = raw.get("project").and_then(serde_json::Value::as_str) {
+            write!(stdout, "{}", row("Project", project))?;
+        }
+        if let Some(state) = raw.get("state").and_then(serde_json::Value::as_str) {
+            write!(stdout, "{}", row("State", state))?;
+        }
+        return Ok(());
+    }
     writeln!(stdout, "Session: {}", field("session_id"))?;
     writeln!(stdout, "Harness ID: {}", field("harness_id"))?;
     writeln!(stdout, "Status: {}", field("status"))?;
