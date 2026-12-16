@@ -92,7 +92,12 @@ const agyCliDir = join(agyHome, '.gemini', 'antigravity-cli');
 const agyConfigDir = join(runtime, 'antigravity');
 const authTokenSrc = join(agyAuthRoot, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
 const authTokenDst = join(agyCliDir, 'antigravity-oauth-token');
-if (existsSync(authTokenSrc)) {
+if (existsSync(agyAuthRoot)) {
+  if (!existsSync(authTokenSrc)) {
+    console.error('agy host_auth mount /agy-auth is missing .gemini/antigravity-cli/antigravity-oauth-token');
+    rmSync(runtime, { recursive: true, force: true });
+    process.exit(1);
+  }
   mkdirSync(agyCliDir, { recursive: true, mode: 0o700 });
   copyFileSync(authTokenSrc, authTokenDst);
   const installIdSrc = join(agyAuthRoot, '.gemini', 'antigravity-cli', 'installation_id');
@@ -104,11 +109,6 @@ if (existsSync(authTokenSrc)) {
     mkdirSync(agyConfigDir, { recursive: true, mode: 0o700 });
     copyFileSync(credScopeSrc, join(agyConfigDir, 'credential-user-scope'));
   }
-}
-if (!existsSync(authTokenDst)) {
-  console.error('agy host_auth credentials not configured on this host (missing antigravity-oauth-token)');
-  rmSync(runtime, { recursive: true, force: true });
-  process.exit(1);
 }
 
 const agyAgentsParts = [];
