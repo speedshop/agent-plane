@@ -355,9 +355,11 @@ export function createAdapter(harness) {
   const streamedItemIds = new Set();
   const streamedReasoningIds = new Set();
   const emittedPiErrors = new Set();
+  const agySteps = new Map();
   let sawPiThinkingDelta = false;
   let sawClaudeStreamDelta = false;
   let sawClaudeThinkingDelta = false;
+  let sawAgyTextDelta = false;
   let syntheticCallCounter = 0;
 
   function extractPiMessageErrors(messages) {
@@ -884,8 +886,78 @@ export function createAdapter(harness) {
 
   function handleAgyEvent(ev) {
     const events = [];
+    if (ev.event === 'init') {
+      agySteps.clear();
+      sawAgyTextDelta = false;
+      events.push({ type: 'state_change', state: 'running' });
+      return events;
+    }
+    if (ev.event === 'step_update' && ev.step_update && typeof ev.step_update === 'object') {
+      const su = ev.step_update;
+      const thought = su.thinking_delta ?? su.thought_delta;
+      if (typeof thought === 'string' && thought.length > 0) {
+        events.push({ type: 'thinking_delta', text: thought });
+      }
+      if (typeof su.text_delta === 'string' && su.text_delta.length > 0) {
+        sawAgyTextDelta = true;
+        events.push({ type: 'text_delta', text: su.text_delta });
+      }
+      const toolInfo = su.tool_info && typeof su.tool_info === 'object' ? su.tool_info : null;
+      const rawTool = toolInfo?.name ?? su.tool_name;
+      if (typeof rawTool === 'string' && rawTool.length > 0) {
+        const stepKey = su.step_index !== undefined && su.step_index !== null
+          ? `step:${su.step_index}`
+          : `tool:${rawTool}:${agySteps.size}`;
+        let step = agySteps.get(stepKey);
+        if (!step) {
+          const callId = su.step_index !== undefined && su.step_index !== null
+            ? `agy-step-${su.step_index}`
+            : nextCallId();
+          step = { callId, rawTool, started: false, ended: false };
+          agySteps.set(stepKey, step);
+        }
+        if (!step.started) {
+          step.started = true;
+          events.push(recordToolCall({
+            callId: step.callId,
+            rawTool,
+            rawArgs: toolInfo?.parameters ?? su.parameters ?? su.args,
+          }));
+        }
+        const stateStr = typeof su.state === 'string' ? su.state.trim().toUpperCase() : '';
+        const isErrorState = stateStr === 'ERROR'
+          || stateStr === 'FAILED'
+          || stateStr === 'CANCELED'
+          || stateStr === 'CANCELLED'
+          || stateStr === 'DENIED'
+          || stateStr === 'REJECTED';
+        const isTerminalState = isErrorState || stateStr === 'DONE' || stateStr === 'COMPLETED';
+        const hasOutput = toolInfo && (toolInfo.output !== undefined || toolInfo.error !== undefined);
+        if (!step.ended && (isTerminalState || hasOutput)) {
+          step.ended = true;
+          const errObj = toolInfo?.error;
+          const errMsg = typeof errObj === 'string'
+            ? errObj
+            : (errObj && typeof errObj === 'object' ? (errObj.message ?? JSON.stringify(errObj)) : '');
+          const isError = Boolean(errObj) || isErrorState;
+          const output = toolInfo?.output !== undefined && toolInfo?.output !== null
+            ? toolInfo.output
+            : errMsg;
+          events.push(buildToolResult({
+            callId: step.callId,
+            rawTool,
+            output,
+            isError,
+          }));
+        }
+      }
+      return events;
+    }
     if (ev.event === 'result' && ev.result && typeof ev.result === 'object') {
       const res = ev.result;
+      const alreadyStreamed = sawAgyTextDelta;
+      sawAgyTextDelta = false;
+      agySteps.clear();
       if (res.status === 'ERROR' || res.error) {
         events.push({
           type: 'error',
@@ -893,7 +965,7 @@ export function createAdapter(harness) {
         });
         events.push({ type: 'state_change', state: 'failed' });
       } else {
-        if (typeof res.response === 'string' && res.response.length > 0) {
+        if (!alreadyStreamed && typeof res.response === 'string' && res.response.length > 0) {
           events.push({ type: 'text_delta', text: res.response });
         }
         const usage = normalizeUsage(res.usage);

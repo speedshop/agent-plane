@@ -345,3 +345,146 @@ sandbox_grants:
     assert_eq!(plan["providers"]["github"]["permissions"]["issues"], "write");
     assert_eq!(plan["mcp"]["sentry"]["granted"], json!(["read_*"]));
 }
+
+#[test]
+fn doctor_fails_on_empty_dir_without_client_json_instead_of_false_ok() {
+    let empty_dir = tempfile::tempdir().unwrap();
+    let empty_home = tempfile::tempdir().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_ap"))
+        .current_dir(empty_dir.path())
+        .args(["--home", empty_home.path().to_str().unwrap(), "doctor"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success(),
+        "doctor must not report OK when zero catalog items and zero remote checks ran; stdout: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("no catalog files found"), "stdout: {stdout}");
+}
+
+#[test]
+fn doctor_flags_invalid_dispatcher_url_in_client_json() {
+    use std::os::unix::fs::PermissionsExt;
+    let empty_dir = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let client_json = json!({
+        "dispatcher_url": "http://100.69.122.122:4040",
+        "broker_id": "homelab-broker",
+        "project": "scratch",
+        "compartment": "personal",
+        "repository": "scratch",
+        "policy_revision": "HEAD"
+    });
+    fs::write(home.path().join("client.json"), client_json.to_string()).unwrap();
+    fs::set_permissions(home.path().join("client.json"), fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(home.path().join("operator.token"), "a".repeat(64)).unwrap();
+    fs::set_permissions(home.path().join("operator.token"), fs::Permissions::from_mode(0o600)).unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_ap"))
+        .current_dir(empty_dir.path())
+        .args(["--home", home.path().to_str().unwrap(), "doctor"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success(),
+        "doctor must fail when client.json has non-HTTPS non-loopback dispatcher_url"
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("dispatcher_url must be an HTTPS or literal loopback HTTP origin"),
+        "stdout: {stdout}"
+    );
+}
+
+#[test]
+fn session_singular_alias_supports_list_and_broker_commands_use_broker_dispatcher_token() {
+    use std::os::unix::fs::PermissionsExt;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let origin = format!("http://{addr}");
+
+    let expected_broker_tok = "b".repeat(64);
+    let expected_op_tok = "o".repeat(64);
+
+    let home = tempfile::tempdir().unwrap();
+    fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let client_json = json!({
+        "dispatcher_url": origin,
+        "broker_url": origin,
+        "broker_id": "homelab-broker",
+        "project": "scratch",
+        "compartment": "personal",
+        "repository": "scratch",
+        "policy_revision": "HEAD"
+    });
+    fs::write(home.path().join("client.json"), client_json.to_string()).unwrap();
+    fs::set_permissions(home.path().join("client.json"), fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(home.path().join("operator.token"), &expected_op_tok).unwrap();
+    fs::set_permissions(home.path().join("operator.token"), fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(home.path().join("broker-dispatcher.token"), &expected_broker_tok).unwrap();
+    fs::set_permissions(home.path().join("broker-dispatcher.token"), fs::Permissions::from_mode(0o600)).unwrap();
+
+    let handle = thread::spawn(move || {
+        let mut seen = Vec::new();
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut req_line = String::new();
+            reader.read_line(&mut req_line).unwrap();
+            let mut auth = String::new();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line.trim().is_empty() {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':') {
+                    if k.eq_ignore_ascii_case("authorization") {
+                        auth = v.trim().to_owned();
+                    }
+                }
+            }
+            let body = if req_line.contains("/v1/routes") {
+                r#"{"routes":[]}"#
+            } else {
+                r#"{"sessions":[],"next_after":null}"#
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(resp.as_bytes()).unwrap();
+            seen.push((req_line, auth));
+        }
+        seen
+    });
+
+    let out_sessions = run_ap(&["--home", home.path().to_str().unwrap(), "session", "list"]);
+    assert!(
+        out_sessions.status.success(),
+        "ap session list failed: {}",
+        String::from_utf8_lossy(&out_sessions.stderr)
+    );
+
+    let out_routes = run_ap(&["--home", home.path().to_str().unwrap(), "route", "list"]);
+    assert!(
+        out_routes.status.success(),
+        "ap route list failed: {}",
+        String::from_utf8_lossy(&out_routes.stderr)
+    );
+
+    let seen = handle.join().unwrap();
+    assert!(seen[0].0.starts_with("GET /v1/sessions"), "req0: {}", seen[0].0);
+    assert_eq!(seen[0].1, format!("Bearer {expected_op_tok}"));
+    assert!(seen[1].0.starts_with("GET /v1/routes"), "req1: {}", seen[1].0);
+    assert_eq!(seen[1].1, format!("Bearer {expected_broker_tok}"));
+}

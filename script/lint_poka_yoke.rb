@@ -122,6 +122,26 @@ Dir.glob("apps/dispatcher/app/**/*.rb").sort.each do |file|
   end
 end
 
+# 8. Keep vendored apps/dispatcher/lib/adapter/index.mjs in sync with harnesses/adapter/index.mjs.
+canonical_adapter = "harnesses/adapter/index.mjs"
+vendored_adapter = "apps/dispatcher/lib/adapter/index.mjs"
+if File.file?(canonical_adapter) && File.file?(vendored_adapter) && File.read(canonical_adapter) != File.read(vendored_adapter)
+  errors << "#{vendored_adapter}: drifted out of sync with #{canonical_adapter} (copy canonical adapter)"
+end
+
+# 9. Ban loading catalog-root AGENTS.md (catalog repo contributor docs) into runtime harness context.
+resolver_file = "apps/broker/app/services/harness_context_resolver.rb"
+if File.file?(resolver_file)
+  File.readlines(resolver_file, chomp: true).each_with_index do |line, idx|
+    lineno = idx + 1
+    next if line.lstrip.start_with?("#")
+
+    if line.match?(/File\.join\(\s*catalog_root\s*,\s*["']AGENTS\.md["']\s*\)/)
+      errors << "#{resolver_file}:#{lineno}: loading catalog-root AGENTS.md leaks catalog contributor docs into unrelated projects"
+    end
+  end
+end
+
 unless errors.empty?
   errors.each { |e| warn "poka-yoke error: #{e}" }
   exit 1

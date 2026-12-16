@@ -92,11 +92,7 @@ struct ProposalListResponse {
 pub fn run(home: &Path, uid: u32, command: ProposalsCommand<'_>) -> Result<ExitCode> {
     let home = ClientHome::open(home, uid)?;
     let config = home.config()?;
-    let api_url = config
-        .broker_url
-        .as_deref()
-        .unwrap_or(&config.dispatcher_url);
-    let api = Dispatcher::open_url(&home, api_url)?;
+    let api = Dispatcher::open_broker(&home, &config)?;
 
     match command {
         ProposalsCommand::List { status } => {

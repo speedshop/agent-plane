@@ -62,12 +62,23 @@ class T3McpTest < ActionDispatch::IntegrationTest
       params: JSON.generate(jsonrpc: "2.0", id: 2, method: "tools/list", params: {}),
       headers: {"CONTENT_TYPE" => "application/json", "HTTP_AUTHORIZATION" => "Bearer #{cap}"}
     assert_response :ok
-    names = response.parsed_body.dig("result", "tools").map { |t| t["name"] }
+    tools = response.parsed_body.dig("result", "tools")
+    names = tools.map { |t| t["name"] }
     assert_includes names, "html_preview"
     assert_includes names, "html_render"
     assert_includes names, "send_to_user"
     assert_includes names, "link_pull_request"
     assert_includes names, "t3_thread_update"
+
+    html_render = tools.find { |t| t["name"] == "html_render" }
+    assert_equal %w[html title height], html_render.dig("inputSchema", "required")
+    assert_equal "integer", html_render.dig("inputSchema", "properties", "height", "type")
+    assert_equal 80, html_render.dig("inputSchema", "properties", "height", "minimum")
+    assert_equal "string", html_render.dig("inputSchema", "properties", "title", "type")
+
+    html_preview = tools.find { |t| t["name"] == "html_preview" }
+    assert_equal "integer", html_preview.dig("inputSchema", "properties", "width", "type")
+    assert_equal %w[dark light], html_preview.dig("inputSchema", "properties", "appearance", "enum")
   end
 
   test "POST /mcp/t3 tools/call emits client_tool_request event and returns result from POST /v1/sessions/:id/client_tools/:call_id" do

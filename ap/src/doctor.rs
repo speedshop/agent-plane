@@ -14,6 +14,8 @@ const MCP_HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub struct DoctorOptions<'a> {
     pub catalog: Option<&'a Path>,
+    pub home: Option<&'a Path>,
+    pub uid: u32,
     pub mcp_url: Option<&'a str>,
     pub mcp_token: Option<&'a str>,
     pub broker_url: Option<&'a str>,
@@ -260,13 +262,74 @@ pub fn run_doctor(opts: DoctorOptions<'_>) -> Result<ExitCode> {
         }
     }
 
+    // 5.5 Optional operator client.json connectivity & config check when --home has client.json
+    let mut home_broker_url: Option<String> = None;
+    let mut home_broker_token: Option<String> = None;
+    let mut remote_checked = opts.mcp_url.is_some();
+
+    if let Some(home_dir) = opts.home {
+        if home_dir.join("client.json").exists() {
+            remote_checked = true;
+            match crate::client::ClientHome::open(home_dir, opts.uid)
+                .and_then(|h| h.config().map(|c| (h, c)))
+            {
+                Ok((client_home, config)) => {
+                    match crate::client::Dispatcher::open(&client_home, &config) {
+                        Ok(dispatcher) => match dispatcher.get("/health", Duration::from_secs(5)) {
+                            Ok(resp) if resp.status().is_success() => {}
+                            Ok(resp) => {
+                                report.errors.push(format!(
+                                    "dispatcher health check at {} returned HTTP {}",
+                                    config.dispatcher_url,
+                                    resp.status().as_u16()
+                                ));
+                            }
+                            Err(err) => {
+                                report.errors.push(format!(
+                                    "dispatcher health check failed for {}: {err}",
+                                    config.dispatcher_url
+                                ));
+                            }
+                        },
+                        Err(err) => {
+                            report.errors.push(format!(
+                                "invalid dispatcher configuration in {}: {err}",
+                                home_dir.join("client.json").display()
+                            ));
+                        }
+                    }
+
+                    if let Some(broker_url) = config.broker_url.clone() {
+                        home_broker_url = Some(broker_url);
+                        home_broker_token = client_home.read_broker_token();
+                    }
+                }
+                Err(err) => {
+                    report.errors.push(format!(
+                        "failed to load operator home {}: {err}",
+                        home_dir.display()
+                    ));
+                }
+            }
+        }
+    }
+
     // 6. Optional broker credential introspection (expired, missing, over-privileged scopes)
     let env_broker_url = env::var("AP_BROKER_URL").ok().filter(|v| !v.trim().is_empty());
     let env_broker_token = env::var("AP_BROKER_TOKEN")
         .ok()
         .filter(|v| !v.trim().is_empty());
-    let effective_broker_url = opts.broker_url.or(env_broker_url.as_deref());
-    let effective_broker_token = opts.broker_token.or(env_broker_token.as_deref());
+    let effective_broker_url = opts
+        .broker_url
+        .or(env_broker_url.as_deref())
+        .or(home_broker_url.as_deref());
+    let effective_broker_token = opts
+        .broker_token
+        .or(env_broker_token.as_deref())
+        .or(home_broker_token.as_deref());
+    if effective_broker_url.is_some() {
+        remote_checked = true;
+    }
 
     if let Some(broker_url) = effective_broker_url {
         match introspect_broker_credentials(broker_url, effective_broker_token) {
@@ -312,6 +375,18 @@ pub fn run_doctor(opts: DoctorOptions<'_>) -> Result<ExitCode> {
                 ));
             }
         }
+    }
+
+    if report.templates_checked == 0
+        && report.projects_checked == 0
+        && report.routes_checked == 0
+        && !remote_checked
+        && report.errors.is_empty()
+    {
+        report.errors.push(format!(
+            "no catalog files found in {} and no client.json configured (pass --catalog or --home)",
+            catalog_dir.display()
+        ));
     }
 
     if opts.json {

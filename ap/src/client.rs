@@ -168,6 +168,18 @@ impl ClientHome {
         Ok(Self { path, uid })
     }
 
+    pub(crate) fn read_broker_token(&self) -> Option<String> {
+        let token_file = if self.path.join("broker-dispatcher.token").exists() {
+            "broker-dispatcher.token"
+        } else {
+            "operator.token"
+        };
+        self.read(token_file, true)
+            .ok()
+            .map(|t| t.trim().to_owned())
+            .filter(|t| !t.is_empty())
+    }
+
     fn read(&self, name: &str, secret: bool) -> Result<String> {
         let file = OpenOptions::new()
             .read(true)
@@ -324,12 +336,29 @@ impl SandboxStatus {
 
 impl Dispatcher {
     pub(crate) fn open(home: &ClientHome, config: &ClientConfig) -> Result<Self> {
-        Self::open_url(home, &config.dispatcher_url)
+        Self::open_url_with_token(home, &config.dispatcher_url, "operator.token")
+    }
+
+    pub(crate) fn open_broker(home: &ClientHome, config: &ClientConfig) -> Result<Self> {
+        if let Some(broker_url) = config.broker_url.as_deref() {
+            let token_file = if home.path.join("broker-dispatcher.token").exists() {
+                "broker-dispatcher.token"
+            } else {
+                "operator.token"
+            };
+            Self::open_url_with_token(home, broker_url, token_file)
+        } else {
+            Self::open_url_with_token(home, &config.dispatcher_url, "operator.token")
+        }
     }
 
     pub(crate) fn open_url(home: &ClientHome, url: &str) -> Result<Self> {
+        Self::open_url_with_token(home, url, "operator.token")
+    }
+
+    fn open_url_with_token(home: &ClientHome, url: &str, token_file: &str) -> Result<Self> {
         let (origin, client) = dispatcher_client(url)?;
-        let token = home.read("operator.token", true)?;
+        let token = home.read(token_file, true)?;
         let token = token
             .strip_suffix("\r\n")
             .or_else(|| token.strip_suffix('\n'))
@@ -342,7 +371,7 @@ impl Dispatcher {
                 && bare
                     .bytes()
                     .all(|ch| ch.is_ascii_alphanumeric() || b"._~+/-".contains(&ch)),
-            "operator.token must contain a bearer token of at least 32 characters"
+            "{token_file} must contain a bearer token of at least 32 characters"
         );
         let mut authorization = HeaderValue::from_str(&format!("Bearer {token}"))?;
         authorization.set_sensitive(true);

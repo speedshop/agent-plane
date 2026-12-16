@@ -884,3 +884,78 @@ test('CLI: normalizes thinking/reasoning deltas and deduplicates final thinking 
     ['Plan A. ', 'Plan B.'],
   );
 });
+
+test('P3-BUG-001 & P3-BUG-006: agy stream-json init/step_update/result emit tool_call, tool_result, diffs, htmlRender, and non-duplicated text', () => {
+  const frames = [
+    { event: 'init', conversation_id: 'conv-1', init: { model: 'gemini-4-carbon' } },
+    {
+      event: 'step_update',
+      step_update: {
+        step_index: 1,
+        state: 'RUNNING',
+        tool_name: 'sandbox:write',
+        tool_info: { name: 'sandbox:write', parameters: { path: '/workspace/repo/demo.txt', content: 'hello\n' } },
+      },
+    },
+    {
+      event: 'step_update',
+      step_update: {
+        step_index: 1,
+        state: 'DONE',
+        tool_name: 'sandbox:write',
+        tool_info: { name: 'sandbox:write', parameters: { path: '/workspace/repo/demo.txt', content: 'hello\n' }, output: 'wrote 6 bytes' },
+      },
+    },
+    {
+      event: 'step_update',
+      step_update: {
+        step_index: 2,
+        state: 'DONE',
+        tool_name: 't3:html_render',
+        tool_info: {
+          name: 't3:html_render',
+          parameters: { title: 'AGY Render', html: '<h1>OK</h1>', height: 200 },
+          output: JSON.stringify({ htmlRender: { attachmentId: 'att-1', title: 'AGY Render', height: 200 } }),
+        },
+      },
+    },
+    {
+      event: 'step_update',
+      step_update: {
+        step_index: 3,
+        state: 'ERROR',
+        tool_name: 'sandbox:bash',
+        tool_info: { name: 'sandbox:bash', parameters: { command: 'cat /missing' }, error: { type: 'ToolError', message: 'No such file' } },
+      },
+    },
+    { event: 'step_update', step_update: { step_index: 4, state: 'RUNNING', text_delta: 'All done.' } },
+    { event: 'result', result: { status: 'OK', response: 'All done.', usage: { input_tokens: 10, output_tokens: 5 } } },
+  ];
+
+  const out = runAdapterCli('agy', frames);
+
+  const calls = out.filter(e => e.type === 'tool_call');
+  assert.deepEqual(
+    calls.map(c => ({ tool: c.tool, toolkit: c.toolkit ?? null })),
+    [
+      { tool: 'write', toolkit: null },
+      { tool: 'html_render', toolkit: 't3' },
+      { tool: 'bash', toolkit: null },
+    ],
+  );
+
+  const results = out.filter(e => e.type === 'tool_result');
+  assert.equal(results.length, 3);
+  assert.equal(results[0].tool, 'write');
+  assert.ok(results[0].diff, 'expected diff metadata for sandbox:write');
+  assert.equal(results[1].tool, 'html_render');
+  assert.match(results[1].output, /"htmlRender"/);
+  assert.equal(results[2].tool, 'bash');
+  assert.equal(results[2].is_error, true);
+  assert.match(results[2].output, /No such file/);
+
+  // Streaming text_delta must not be duplicated by result.response
+  const texts = out.filter(e => e.type === 'text_delta').map(e => e.text);
+  assert.deepEqual(texts, ['All done.']);
+  assert.equal(out.filter(e => e.type === 'invocation_complete').length, 1);
+});

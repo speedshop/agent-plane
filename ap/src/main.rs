@@ -176,6 +176,9 @@ fn run_main(raw_args: Vec<String>) -> Result<ExitCode> {
         Commands::Sessions(args) => {
             let cmd = match &args.subcommand {
                 None => client::SessionCommand::List { json: args.json },
+                Some(SessionsSubcommand::List { json }) => {
+                    client::SessionCommand::List { json: args.json || *json }
+                }
                 Some(SessionsSubcommand::Inspect(a)) => parse_inspect(a),
                 Some(SessionsSubcommand::Transcript(a)) => parse_transcript(a),
                 Some(SessionsSubcommand::Prompt(a)) => parse_prompt(a),
@@ -293,6 +296,8 @@ fn run_main(raw_args: Vec<String>) -> Result<ExitCode> {
             }
             let opts = doctor::DoctorOptions {
                 catalog: args.catalog.as_deref(),
+                home: Some(home.as_path()),
+                uid,
                 mcp_url: args.mcp_url.as_deref(),
                 mcp_token: args.mcp_token.as_deref(),
                 broker_url: args.broker_url.as_deref(),

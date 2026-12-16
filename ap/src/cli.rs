@@ -58,6 +58,7 @@ pub enum Commands {
 
     // ── Sessions ───────────────────────────────────────────────────────
     /// List sessions (or manage a session via subcommands)
+    #[command(visible_alias = "session")]
     Sessions(SessionsArgs),
 
     /// Start a hosted session with explicit flags
@@ -73,7 +74,6 @@ pub enum Commands {
     Resume(ResumeArgs),
 
     /// Show session metadata and status
-    #[command(visible_alias = "session")]
     Inspect(InspectArgs),
 
     /// Read a session's transcript
@@ -280,6 +280,12 @@ pub struct SessionsArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum SessionsSubcommand {
+    /// List sessions
+    List {
+        /// Output sessions as JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Show session metadata and status
     Inspect(InspectArgs),
     /// Read a session's transcript

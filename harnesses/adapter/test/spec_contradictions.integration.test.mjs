@@ -30,3 +30,18 @@ test("codex harness launcher does not run with --dangerously-bypass-approvals-an
     "harnesses/codex/launch.mjs must not bypass approvals/sandbox while local non-shell tools remain enabled on the harness host"
   );
 });
+
+// P3-BUG-005: every harness in ap-pane-bridge must forward image attachments
+test("P3-BUG-005: ap-pane-bridge forwards inline images for all 4 harnesses (pi, claude, codex, agy) and agy launcher handles image blocks", async () => {
+  const bridgeSrc = fs.readFileSync(path.join(repoRoot, "apps/dispatcher/bin/ap-pane-bridge"), "utf8");
+  for (const harness of ["pi", "claude", "codex", "agy"]) {
+    const caseRe = new RegExp(`case '${harness}':[\\s\\S]*?(?=case '|default:)`);
+    const match = bridgeSrc.match(caseRe);
+    assert.ok(match, `missing case '${harness}' in ap-pane-bridge`);
+    assert.match(match[0], /\bimages\b/, `ap-pane-bridge case '${harness}' must forward image attachments`);
+  }
+
+  const agyLaunchSrc = fs.readFileSync(path.join(repoRoot, "harnesses/agy/launch.mjs"), "utf8");
+  assert.match(agyLaunchSrc, /extractImages/, "harnesses/agy/launch.mjs must extract inline images");
+  assert.match(agyLaunchSrc, /type:\s*'image'/, "harnesses/agy/launch.mjs must send ACP image content blocks");
+});

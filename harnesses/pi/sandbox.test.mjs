@@ -301,3 +301,30 @@ test('sandbox unified MCP mode retries transient 502, 503, and dropped connectio
   });
   assert.equal(calls.length, 4);
 });
+
+test('P3-BUG-013: slow initial cold-start 503 exceeding retryWindowMs still retries and succeeds', async t => {
+  const { call, calls } = await mcpFixture(t, (res, req, idx) => {
+    if (idx === 1) {
+      setTimeout(() => res.writeHead(503).end('warming up'), 180);
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      jsonrpc: '2.0',
+      id: req.body.id,
+      result: {
+        content: [{
+          type: 'text',
+          text: JSON.stringify({ stdout: 'cold-start-ok', stderr: '', exit_code: 0 }),
+        }],
+      },
+    }));
+  }, { timeoutMs: 5_000, retryWindowMs: 100, retryBaseDelayMs: 20 });
+
+  assert.deepEqual(await call('bash', { command: 'git status' }), {
+    stdout: 'cold-start-ok',
+    stderr: '',
+    exit_code: 0,
+  });
+  assert.equal(calls.length, 2);
+});

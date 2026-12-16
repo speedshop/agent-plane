@@ -215,13 +215,32 @@ class InferenceCall < ActiveRecord::Base
   end
   def self.switch_model_authorized?(settings, lease, model_id)
     resolved_binding = authorize_model_binding!(settings, lease, model_id)
-    ALLOWED_ROUTES.fetch(lease.harness, []).any? do |route|
-      resolve_dynamic_provider!(settings, lease, route, model_id, resolved_binding)
-      true
-    rescue Forbidden
-      false
+    return true if resolved_binding.nil?
+
+    policy = settings.catalog.effective_policy_for(resolved_binding)
+    resolver = ModelRouteResolver.new(settings)
+    excluded = []
+
+    loop do
+      resolved_route = resolver.resolve!(
+        harness: lease.harness,
+        model_id: model_id,
+        inference_policy: policy,
+        compartment: lease.compartment,
+        exclude_routes: excluded,
+        template: lease.template,
+        allowed_routes: resolved_binding.template.allowed_routes
+      )
+      auth_mode = resolved_route["auth_mode"].to_s
+      if auth_mode == "host_auth" || auth_mode == "first_party_passthrough"
+        return true
+      end
+      if resolved_route["upstream_url"].present? && resolved_route["auth_header"].present?
+        return ALLOWED_ROUTES.fetch(lease.harness, []).any?
+      end
+      excluded << resolved_route.fetch("route_name")
     end
-  rescue Forbidden
+  rescue Forbidden, ModelRouteResolver::InvalidRequest, ModelRouteResolver::RouteNotAllowed, ModelRouteResolver::RoutesExhausted, ArgumentError
     false
   end
 

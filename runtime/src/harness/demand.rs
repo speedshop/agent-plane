@@ -234,8 +234,23 @@ impl Demand {
     async fn bind(&self) -> Result<(String, workspace::Binding)> {
         let mut after = None;
         let mut pending = None;
+        let mut consecutive_errors: u32 = 0;
         loop {
-            let receipt = self.request(after.as_deref().unwrap_or("new")).await?;
+            let receipt = match self.request(after.as_deref().unwrap_or("new")).await {
+                Ok(receipt) => {
+                    consecutive_errors = 0;
+                    receipt
+                }
+                Err(err) => {
+                    consecutive_errors += 1;
+                    if consecutive_errors >= 15 {
+                        return Err(err);
+                    }
+                    let backoff_ms = (250u64 << (consecutive_errors - 1).min(3)).min(2000);
+                    sleep(Duration::from_millis(backoff_ms)).await;
+                    continue;
+                }
+            };
             let id = receipt.sandbox_id;
             ensure!(
                 pending.as_ref().is_none_or(|expected| expected == &id),
@@ -334,7 +349,7 @@ impl Workspace {
             }
         }
         let demand = self.demand.as_ref().context("no workspace grant")?;
-        let (id, binding) = timeout(Duration::from_secs(180), demand.bind())
+        let (id, binding) = timeout(Duration::from_secs(360), demand.bind())
             .await
             .context("waiting for workspace")??;
         let result = self.endpoint(&id, &binding)?;

@@ -45,6 +45,8 @@ class DispatcherConfiguration
     @catalog_lock = Mutex.new
     @catalog_state = {
       catalog: loaded_catalog,
+      fingerprint: catalog_fingerprint(@catalog_path),
+      checked_at: Process.clock_gettime(Process::CLOCK_MONOTONIC),
       launch_bindings: if loaded_catalog
         @launch_bindings.merge("policy_revision" => loaded_catalog.resolved_revision).freeze
       else
@@ -60,29 +62,67 @@ class DispatcherConfiguration
   end
 
   def catalog
+    refresh_catalog_if_changed!
     @catalog_state[:catalog]
   end
 
   def launch_bindings
+    refresh_catalog_if_changed!
     @catalog_state[:launch_bindings]
   end
 
   def reload_catalog!(revision: nil)
     raise TemplateCatalog::InvalidCatalog, "Catalog path is not configured" unless @catalog_path
 
-    current = catalog
+    current = @catalog_state[:catalog]
     target = if revision.nil? || revision.to_s.strip.empty?
-      current&.git? ? "HEAD" : launch_bindings.fetch("policy_revision")
+      current&.git? ? "HEAD" : @catalog_state[:launch_bindings].fetch("policy_revision")
     else
       revision.to_s.strip
     end
 
     loaded = TemplateCatalog.load(@catalog_path, revision: target)
+    fp = catalog_fingerprint(@catalog_path)
+    now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     @catalog_lock.synchronize do
       @catalog_state[:catalog] = loaded
+      @catalog_state[:fingerprint] = fp
+      @catalog_state[:checked_at] = now
       @catalog_state[:launch_bindings] = @launch_bindings.merge("policy_revision" => loaded.resolved_revision).freeze
     end
     loaded
+  end
+
+  def refresh_catalog_if_changed!(force: false)
+    return unless @catalog_path && File.directory?(@catalog_path)
+
+    now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    last_checked = @catalog_state[:checked_at]
+    return if !force && last_checked && (now - last_checked) < 2.0
+
+    fp = catalog_fingerprint(@catalog_path)
+    if fp == @catalog_state[:fingerprint]
+      @catalog_lock.synchronize { @catalog_state[:checked_at] = now }
+      return
+    end
+
+    reload_catalog!
+  rescue TemplateCatalog::Error => e
+    Rails.logger.warn("dispatcher catalog auto-reload failed: #{e.class}: #{e.message}") if defined?(Rails) && Rails.logger
+    @catalog_lock.synchronize { @catalog_state[:checked_at] = now }
+  end
+
+  def catalog_fingerprint(path)
+    return nil unless path && File.directory?(path)
+
+    Dir.glob(File.join(path, "**/*")).sort.filter_map do |entry|
+      next if entry.include?("/.git/") || File.basename(entry) == ".git"
+
+      st = File.lstat(entry)
+      "#{entry}:#{st.mtime.to_r}:#{st.size}"
+    rescue Errno::ENOENT
+      nil
+    end.join("\n")
   end
 
   def broker_id = launch_bindings.fetch("aud")

@@ -16,7 +16,9 @@ class T3McpController < ActionController::API
         "type" => "object",
         "properties" => {
           "html" => {"type" => "string", "description" => "Self-contained inline HTML markup to preview"},
-          "title" => {"type" => "string", "description" => "Optional short title for the preview"}
+          "title" => {"type" => "string", "description" => "Optional short title for the preview"},
+          "width" => {"type" => "integer", "minimum" => 240, "maximum" => 1600, "description" => "Optional viewport width in CSS pixels (240-1600)"},
+          "appearance" => {"type" => "string", "enum" => ["dark", "light"], "description" => "Optional color scheme for preview rendering"}
         },
         "required" => ["html"]
       }
@@ -28,9 +30,10 @@ class T3McpController < ActionController::API
         "type" => "object",
         "properties" => {
           "html" => {"type" => "string", "description" => "Self-contained inline HTML markup to render"},
-          "title" => {"type" => "string", "description" => "Optional short title"}
+          "title" => {"type" => "string", "minLength" => 1, "maxLength" => 200, "description" => "Short title for the rendered HTML"},
+          "height" => {"type" => "integer", "minimum" => 80, "description" => "Frame height in CSS pixels (at least 80). Use contentHeight from html_preview when available."}
         },
-        "required" => ["html"]
+        "required" => ["html", "title", "height"]
       }
     },
     {

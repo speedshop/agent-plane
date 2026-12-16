@@ -252,71 +252,88 @@ async fn post_sandbox_tool(
     }
 
     let exchange = async {
-        let mut stream = UnixStream::connect(&config.socket_path)
-            .await
-            .map_err(|_| "Sandbox endpoint failed".to_string())?;
-        let head = format!(
-            "POST /v1/tools HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            config.token,
-            body.len()
-        );
-        stream
-            .write_all(head.as_bytes())
-            .await
-            .map_err(|_| "Sandbox endpoint failed".to_string())?;
-        stream
-            .write_all(&body)
-            .await
-            .map_err(|_| "Sandbox endpoint failed".to_string())?;
-        stream
-            .flush()
-            .await
-            .map_err(|_| "Sandbox endpoint failed".to_string())?;
-
-        let (status, resp_body) = read_http_response(&mut stream, MAX_MESSAGE_BYTES)
-            .await
-            .map_err(|e| {
-                let msg = e.to_string();
-                if msg.contains("size limit") {
-                    "Sandbox response exceeds the size limit".to_string()
-                } else {
-                    "Sandbox connection failed".to_string()
+        let max_attempts = 4usize;
+        let mut backoff_ms = 1000u64;
+        for attempt in 1..=max_attempts {
+            let mut stream = match UnixStream::connect(&config.socket_path).await {
+                Ok(s) => s,
+                Err(_) if attempt < max_attempts => {
+                    tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                    backoff_ms = (backoff_ms * 2).min(4000);
+                    continue;
                 }
-            })?;
-
-        if status != 200 {
-            let detail = format_error_detail(&resp_body, &config.token);
-            let msg = if detail.is_empty() {
-                format!("Sandbox endpoint rejected the request (HTTP {status})")
-            } else {
-                format!("Sandbox endpoint rejected the request (HTTP {status}): {detail}")
+                Err(_) => return Err("Sandbox endpoint failed".to_string()),
             };
-            return Err(msg);
+            let head = format!(
+                "POST /v1/tools HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                config.token,
+                body.len()
+            );
+            stream
+                .write_all(head.as_bytes())
+                .await
+                .map_err(|_| "Sandbox endpoint failed".to_string())?;
+            stream
+                .write_all(&body)
+                .await
+                .map_err(|_| "Sandbox endpoint failed".to_string())?;
+            stream
+                .flush()
+                .await
+                .map_err(|_| "Sandbox endpoint failed".to_string())?;
+
+            let (status, resp_body) = read_http_response(&mut stream, MAX_MESSAGE_BYTES)
+                .await
+                .map_err(|e| {
+                    let msg = e.to_string();
+                    if msg.contains("size limit") {
+                        "Sandbox response exceeds the size limit".to_string()
+                    } else {
+                        "Sandbox connection failed".to_string()
+                    }
+                })?;
+
+            if status == 503 && attempt < max_attempts {
+                tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                backoff_ms = (backoff_ms * 2).min(4000);
+                continue;
+            }
+
+            if status != 200 {
+                let detail = format_error_detail(&resp_body, &config.token);
+                let msg = if detail.is_empty() {
+                    format!("Sandbox endpoint rejected the request (HTTP {status})")
+                } else {
+                    format!("Sandbox endpoint rejected the request (HTTP {status}): {detail}")
+                };
+                return Err(msg);
+            }
+
+            let parsed: Value = serde_json::from_slice(&resp_body)
+                .map_err(|_| "Invalid sandbox response".to_string())?;
+            let obj = parsed
+                .as_object()
+                .ok_or_else(|| "Invalid sandbox response".to_string())?;
+            let stdout = obj
+                .get("stdout")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "Invalid sandbox response".to_string())?;
+            let stderr = obj
+                .get("stderr")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "Invalid sandbox response".to_string())?;
+            let exit_code = obj
+                .get("exit_code")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| "Invalid sandbox response".to_string())?;
+
+            return Ok(json!({
+                "stdout": cap_output(stdout, &config.token),
+                "stderr": cap_output(stderr, &config.token),
+                "exit_code": exit_code
+            }));
         }
-
-        let parsed: Value = serde_json::from_slice(&resp_body)
-            .map_err(|_| "Invalid sandbox response".to_string())?;
-        let obj = parsed
-            .as_object()
-            .ok_or_else(|| "Invalid sandbox response".to_string())?;
-        let stdout = obj
-            .get("stdout")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "Invalid sandbox response".to_string())?;
-        let stderr = obj
-            .get("stderr")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "Invalid sandbox response".to_string())?;
-        let exit_code = obj
-            .get("exit_code")
-            .and_then(Value::as_i64)
-            .ok_or_else(|| "Invalid sandbox response".to_string())?;
-
-        Ok(json!({
-            "stdout": cap_output(stdout, &config.token),
-            "stderr": cap_output(stderr, &config.token),
-            "exit_code": exit_code
-        }))
+        Err("Sandbox endpoint rejected the request (HTTP 503)".to_string())
     };
 
     timeout(REQUEST_TIMEOUT, exchange)

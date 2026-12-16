@@ -162,11 +162,6 @@ class HarnessContextResolver
 
       if catalog&.path
         catalog_root = File.expand_path(catalog.path.to_s)
-        global_path = File.join(catalog_root, "AGENTS.md")
-        if File.file?(global_path)
-          text = File.read(global_path, encoding: "UTF-8").strip
-          parts << text unless text.empty?
-        end
 
         seen_agent_paths = {}
         template_agents = template.respond_to?(:agents_md) ? template.agents_md : nil

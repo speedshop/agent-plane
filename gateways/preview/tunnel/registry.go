@@ -146,8 +146,10 @@ func (r *Registry) Lookup(id string) (context.Context, func(context.Context) (ne
 }
 
 func (r *Registry) Serve(listener net.Listener) error {
-	if listener.Addr().Network() != "unix" {
-		return errors.New("preview tunnel requires a Unix stream listener")
+	switch listener.Addr().Network() {
+	case "unix", "tcp", "tcp4", "tcp6":
+	default:
+		return errors.New("preview tunnel requires a Unix or TCP stream listener")
 	}
 	r.mu.Lock()
 	if r.ctx.Err() != nil {

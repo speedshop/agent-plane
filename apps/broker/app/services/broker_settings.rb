@@ -101,7 +101,9 @@ class BrokerSettings
     @catalog_lock = Mutex.new
     @catalog_state = {
       catalog: loaded_catalog,
-      policy_revision: loaded_catalog ? loaded_catalog.resolved_revision : @policy_revision
+      policy_revision: loaded_catalog ? loaded_catalog.resolved_revision : @policy_revision,
+      fingerprint: catalog_fingerprint(@catalog_path),
+      checked_at: Process.clock_gettime(Process::CLOCK_MONOTONIC)
     }
     @model_discovery_cache = ModelDiscovery::Cache.new
     @route_env = env.each_with_object({}) do |(key, value), acc|
@@ -116,30 +118,68 @@ class BrokerSettings
   end
 
   def catalog
+    refresh_catalog_if_changed!
     @catalog_state[:catalog]
   end
 
   def policy_revision
+    refresh_catalog_if_changed!
     @catalog_state[:policy_revision]
   end
 
   def reload_catalog!(revision: nil)
     raise TemplateCatalog::InvalidCatalog, "Catalog path is not configured" unless @catalog_path
 
-    current = catalog
+    current = @catalog_state[:catalog]
     target = if revision.nil? || revision.to_s.strip.empty?
-      current&.git? ? "HEAD" : policy_revision
+      current&.git? ? "HEAD" : @catalog_state[:policy_revision]
     else
       revision.to_s.strip
     end
 
     loaded = TemplateCatalog.load(@catalog_path, revision: target)
+    fp = catalog_fingerprint(@catalog_path)
+    now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     @catalog_lock.synchronize do
       @catalog_state[:catalog] = loaded
       @catalog_state[:policy_revision] = loaded.resolved_revision
+      @catalog_state[:fingerprint] = fp
+      @catalog_state[:checked_at] = now
     end
     @model_discovery_cache.clear!
     loaded
+  end
+
+  def refresh_catalog_if_changed!(force: false)
+    return unless @catalog_path && File.directory?(@catalog_path)
+
+    now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    last_checked = @catalog_state[:checked_at]
+    return if !force && last_checked && (now - last_checked) < 2.0
+
+    fp = catalog_fingerprint(@catalog_path)
+    if fp == @catalog_state[:fingerprint]
+      @catalog_lock.synchronize { @catalog_state[:checked_at] = now }
+      return
+    end
+
+    reload_catalog!
+  rescue TemplateCatalog::Error => e
+    Rails.logger.warn("broker catalog auto-reload failed: #{e.class}: #{e.message}") if defined?(Rails) && Rails.logger
+    @catalog_lock.synchronize { @catalog_state[:checked_at] = now }
+  end
+
+  def catalog_fingerprint(path)
+    return nil unless path && File.directory?(path)
+
+    Dir.glob(File.join(path, "**/*")).sort.filter_map do |entry|
+      next if entry.include?("/.git/") || File.basename(entry) == ".git"
+
+      st = File.lstat(entry)
+      "#{entry}:#{st.mtime.to_r}:#{st.size}"
+    rescue Errno::ENOENT
+      nil
+    end.join("\n")
   end
 
   def authorize_catalog_binding!(project:, compartment:, policy_revision:, repository:, template: nil, harness: nil, model_id: nil, thinking_level: nil)

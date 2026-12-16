@@ -339,11 +339,22 @@ impl Guest {
     }
 
     async fn exec(&self, dir: &str, args: &[&str], data: Vec<u8>) -> Result<Output> {
+        let cap = if self.token.is_some() { 600 } else { 3600 };
+        self.exec_with_timeout(dir, args, data, cap).await
+    }
+
+    async fn exec_with_timeout(
+        &self,
+        dir: &str,
+        args: &[&str],
+        data: Vec<u8>,
+        max_secs: u64,
+    ) -> Result<Output> {
         let left = self
             .deadline
             .duration_since(SystemTime::now())?
             .as_secs()
-            .min(if self.token.is_some() { 120 } else { 3600 });
+            .min(max_secs);
         ensure!(left > 0, "workspace lease expiring");
         let mut cmd = self.command("exec");
         cmd.args(["-i", "-w", dir, "--timeout", &format!("{left}s")]);
@@ -709,7 +720,7 @@ async fn tool(
     }
     let data = serde_json::to_vec(&request).map_err(internal)?;
     let output = guest
-        .exec(REPO, &["python3", "-I", "-S", "-c", SCRIPT], data)
+        .exec_with_timeout(REPO, &["python3", "-I", "-S", "-c", SCRIPT], data, 120)
         .await
         .map_err(internal)?;
     Ok(Json(output))

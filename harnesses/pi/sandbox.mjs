@@ -375,7 +375,7 @@ export function createSandboxClient(token, options = {}) {
     }
 
     const effectiveRetryWindowMs = Math.min(resolveRetryWindowMs(retryWindowMs), timeoutMs);
-    const retryDeadline = Date.now() + effectiveRetryWindowMs;
+    let retryDeadline = null;
     let delayMs = retryBaseDelayMs;
 
     while (true) {
@@ -384,6 +384,9 @@ export function createSandboxClient(token, options = {}) {
       } catch (err) {
         if (deadline.aborted || signal?.aborted || !isRetryableSandboxError(err)) {
           throw err;
+        }
+        if (retryDeadline === null) {
+          retryDeadline = Date.now() + effectiveRetryWindowMs;
         }
         const remainingMs = retryDeadline - Date.now();
         if (remainingMs <= 0) {

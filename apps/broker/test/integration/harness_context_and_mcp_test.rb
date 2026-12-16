@@ -335,6 +335,190 @@ class HarnessContextAndMcpTest < PlacementsTest
     end
   end
 
+  test "P3-BUG-012: catalog root AGENTS.md never leaks into project harness context" do
+    write_catalog_file("AGENTS.md", "Catalog repo contributor rules: crates/ap-catalog and removing models.yml")
+    write_catalog_file("projects/beehiiv/AGENTS.md", "Beehiiv client-only rules.")
+    write_catalog_file("projects/beehiiv/project.yml", <<~YAML)
+      name: beehiiv
+      compartment: beehiiv
+      inference_policy: unrestricted
+      default_template: beehiiv
+      repositories: []
+    YAML
+    write_catalog_file("templates/beehiiv.yml", <<~YAML)
+      name: beehiiv
+      scope: project-pinned
+      project: beehiiv
+      compartment: beehiiv
+      harnesses: [claude]
+      grants:
+        inference:
+          policy: unrestricted
+          models: [claude-haiku-5-5]
+          default:
+            model: claude-haiku-5-5
+            thinking: low
+    YAML
+
+    @env.merge!(
+      "BROKER_CATALOG_PATH" => @catalog_dir,
+      "BROKER_HOST_KEY_FILE" => @host_key_file
+    )
+    configure
+
+    settings = BrokerSettings.current
+    resolved = settings.catalog.resolve_project(project: "beehiiv")
+    ctx = HarnessContextResolver.resolve(
+      settings: settings,
+      template: resolved.template,
+      compartment: "beehiiv",
+      repository: "beehiiv"
+    )
+
+    assert_includes ctx[:agents_md].to_s, "Beehiiv client-only rules."
+    refute_includes ctx[:agents_md].to_s, "crates/ap-catalog"
+    refute_includes ctx[:agents_md].to_s, "removing models.yml"
+  end
+
+  test "P3-BUG-009: POST /v1/harnesses/:id/model authorizes mid-session model switches on host_auth (agy) routes" do
+    write_catalog_file("routes.yml", <<~YAML)
+      agy-host-auth:
+        provider: google
+        inference_provider: google
+        auth_mode: host_auth
+        priority: 10
+        allowed_harnesses: [agy]
+        inference_policies:
+          - unrestricted
+    YAML
+    write_catalog_file("projects.yml", <<~YAML)
+      default_template: scratch
+      projects:
+        - name: scratch
+          compartment: personal
+          inference_policy: unrestricted
+          default_template: scratch
+          repositories: []
+    YAML
+    write_catalog_file("templates/scratch.yml", <<~YAML)
+      name: scratch
+      scope: project-pinned
+      project: scratch
+      compartment: personal
+      harnesses: [agy]
+      grants:
+        inference:
+          policy: unrestricted
+          models:
+            - gemini-4-carbon
+            - gemini-4-neon
+          default:
+            model: gemini-4-carbon
+            thinking: low
+    YAML
+
+    @env.merge!(
+      "BROKER_CATALOG_PATH" => @catalog_dir,
+      "BROKER_HOST_KEY_FILE" => @host_key_file
+    )
+    configure
+
+    settings = BrokerSettings.current
+    lease = HarnessLease.create!(
+      session_id: SecureRandom.hex(16),
+      harness_id: SecureRandom.hex(16),
+      operation_id: SecureRandom.hex(16),
+      launch_digest: SecureRandom.hex(32),
+      runtime_id: settings.runtime_id,
+      provisioner_url: settings.provisioner_uri.to_s,
+      project: "scratch",
+      compartment: "personal",
+      repository: "scratch",
+      policy_revision: settings.catalog.resolved_revision,
+      template: "scratch",
+      harness: "agy",
+      interface: "rpc",
+      model_id: "gemini-4-carbon",
+      status: "running",
+      request_limit: 100,
+      cpus: 1,
+      memory_mib: 1536,
+      expires_at: Time.now.to_i + 600
+    )
+
+    post "/v1/harnesses/#{lease.harness_id}/model",
+      params: JSON.generate(model_id: "gemini-4-neon"),
+      headers: {"CONTENT_TYPE" => "application/json", "HTTP_AUTHORIZATION" => "Bearer #{settings.dispatcher_token}"}
+    assert_response :ok
+    assert_equal "gemini-4-neon", response.parsed_body["model_id"]
+    assert_equal "gemini-4-neon", lease.reload.model_id
+
+    post "/v1/harnesses/#{lease.harness_id}/model",
+      params: JSON.generate(model_id: "claude-opus-4-6"),
+      headers: {"CONTENT_TYPE" => "application/json", "HTTP_AUTHORIZATION" => "Bearer #{settings.dispatcher_token}"}
+    assert_response :forbidden
+    assert_equal "model_not_allowed", response.parsed_body["error"]
+  end
+
+  test "P4-BUG-001: Broker auto-reloads catalog when files change on disk so propose_catalog_change takes effect without restart" do
+    write_catalog_file("projects/scratch/project.yml", <<~YAML)
+      name: scratch
+      compartment: personal
+      inference_policy: unrestricted
+      default_template: scratch
+      repositories: []
+      template:
+        name: scratch
+        scope: project-pinned
+        project: scratch
+        compartment: personal
+        harnesses: [claude]
+        grants:
+          inference:
+            policy: unrestricted
+            models: [claude-haiku-5-5]
+            default:
+              model: claude-haiku-5-5
+              thinking: low
+    YAML
+
+    @env.merge!(
+      "BROKER_CATALOG_PATH" => @catalog_dir,
+      "BROKER_HOST_KEY_FILE" => @host_key_file
+    )
+    configure
+
+    settings = BrokerSettings.current
+    assert_equal false, settings.catalog.resolve_project(project: "scratch").template.propose_catalog_change_granted?
+
+    # Simulate catalog-gitops rsync updating project.yml on disk
+    write_catalog_file("projects/scratch/project.yml", <<~YAML)
+      name: scratch
+      compartment: personal
+      inference_policy: unrestricted
+      default_template: scratch
+      repositories: []
+      template:
+        name: scratch
+        scope: project-pinned
+        project: scratch
+        compartment: personal
+        harnesses: [claude]
+        grants:
+          propose_catalog_change: true
+          inference:
+            policy: unrestricted
+            models: [claude-haiku-5-5]
+            default:
+              model: claude-haiku-5-5
+              thinking: low
+    YAML
+
+    settings.refresh_catalog_if_changed!(force: true)
+    resolved = settings.catalog.resolve_project(project: "scratch")
+    assert_equal true, resolved.template.propose_catalog_change_granted?
+  end
+
   private
 
   def write_catalog_file(rel_path, content)

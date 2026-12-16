@@ -7,6 +7,7 @@ COPY tunnel/ tunnel/
 RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -o /gateway . && mkdir -m 700 /sockets
 
 FROM scratch
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /gateway /gateway
 COPY --from=build --chown=1000:1000 /sockets /tmp
 USER 1000:1000

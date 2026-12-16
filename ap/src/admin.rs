@@ -272,11 +272,7 @@ struct ConnectionListResponse {
 pub fn run_route(home: &Path, uid: u32, command: RouteCommand<'_>) -> Result<ExitCode> {
     let home = ClientHome::open(home, uid)?;
     let config = home.config()?;
-    let api_url = config
-        .broker_url
-        .as_deref()
-        .unwrap_or(&config.dispatcher_url);
-    let api = Dispatcher::open_url(&home, api_url)?;
+    let api = Dispatcher::open_broker(&home, &config)?;
 
     match command {
         RouteCommand::Add(route) => {
@@ -345,11 +341,7 @@ pub fn run_route(home: &Path, uid: u32, command: RouteCommand<'_>) -> Result<Exi
 pub fn list_routes(home: &Path, uid: u32) -> Result<ExitCode> {
     let home = ClientHome::open(home, uid)?;
     let config = home.config()?;
-    let api_url = config
-        .broker_url
-        .as_deref()
-        .unwrap_or(&config.dispatcher_url);
-    let api = Dispatcher::open_url(&home, api_url)?;
+    let api = Dispatcher::open_broker(&home, &config)?;
 
     let response = api.get(ROUTES_PATH, REQUEST_LIMIT);
     let listed: RouteListResponse =
@@ -418,11 +410,7 @@ pub fn run_credential(home: &Path, uid: u32, command: CredentialCommand<'_>) -> 
 
     let home = ClientHome::open(home, uid)?;
     let config = home.config()?;
-    let api_url = config
-        .broker_url
-        .as_deref()
-        .unwrap_or(&config.dispatcher_url);
-    let api = Dispatcher::open_url(&home, api_url)?;
+    let api = Dispatcher::open_broker(&home, &config)?;
 
     match command {
         CredentialCommand::Plan(_) | CredentialCommand::Login(_) => unreachable!(),
@@ -460,11 +448,7 @@ pub fn run_credential(home: &Path, uid: u32, command: CredentialCommand<'_>) -> 
 pub fn list_credentials(home: &Path, uid: u32) -> Result<ExitCode> {
     let home = ClientHome::open(home, uid)?;
     let config = home.config()?;
-    let api_url = config
-        .broker_url
-        .as_deref()
-        .unwrap_or(&config.dispatcher_url);
-    let api = Dispatcher::open_url(&home, api_url)?;
+    let api = Dispatcher::open_broker(&home, &config)?;
 
     let response = api.get(CONNECTIONS_PATH, REQUEST_LIMIT);
     let listed: ConnectionListResponse =

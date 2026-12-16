@@ -176,6 +176,10 @@ const settings = {
 };
 const settingsPath = join(runtime, 'settings.json');
 writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 });
+// Mirror settings into ~/.gemini/antigravity-cli/settings.json so `agy acp` (used for
+// multimodal image turns) enforces the exact same deny/allow policy as `--settings`.
+mkdirSync(agyCliDir, { recursive: true, mode: 0o700 });
+writeFileSync(join(agyCliDir, 'settings.json'), `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 });
 
 const agyBaseEnv = {
   HOME: agyHome,
@@ -251,18 +255,291 @@ if (mode === 'tui') {
     );
   }
 
-  function runTurn(rawLine, parsed) {
-    return new Promise(resolve => {
-      if (parsed && typeof parsed === 'object') {
-        if (typeof parsed.model === 'string' && MODEL_ID_RE.test(parsed.model)) {
-          activeModel = parsed.model;
-        }
-        const effort = parsed.thinking_level ?? parsed.thinkingLevel;
-        if (typeof effort === 'string' && VALID_EFFORTS.has(effort.trim().toLowerCase())) {
-          activeThinking = effort.trim().toLowerCase();
+  function extractImages(parsed) {
+    if (!parsed || typeof parsed !== 'object') return [];
+    const out = [];
+    if (Array.isArray(parsed.images)) {
+      for (const img of parsed.images) {
+        if (img && typeof img.data === 'string' && img.data.length > 0) {
+          out.push({
+            data: img.data,
+            mimeType: typeof img.mimeType === 'string' && img.mimeType ? img.mimeType : (img.media_type || 'image/png'),
+          });
         }
       }
-      const invocationId = parsed && typeof parsed === 'object' ? (parsed.ap_invocation_id ?? parsed.invocation_id ?? null) : null;
+    }
+    const content = parsed.message?.content;
+    if (Array.isArray(content)) {
+      for (const block of content) {
+        if (block?.type === 'image') {
+          const data = block.data ?? block.source?.data;
+          const mimeType = block.mimeType ?? block.source?.media_type ?? 'image/png';
+          if (typeof data === 'string' && data.length > 0) {
+            out.push({ data, mimeType });
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  function extractPromptText(parsed, rawLine) {
+    const content = parsed?.message?.content;
+    if (typeof content === 'string') return content;
+    if (Array.isArray(content)) {
+      return content
+        .filter(b => b && b.type === 'text' && typeof b.text === 'string')
+        .map(b => b.text)
+        .join('\n');
+    }
+    if (typeof parsed?.prompt === 'string') return parsed.prompt;
+    if (typeof parsed?.message === 'string') return parsed.message;
+    return rawLine;
+  }
+
+  function runAcpTurn(promptText, images, invocationId) {
+    return new Promise(resolve => {
+      const child = spawn(
+        '/usr/bin/flock',
+        [
+          '--exclusive', '--nonblock', '--conflict-exit-code', '75', '--no-fork', '/data/.agy.lock',
+          '/usr/local/bin/agy',
+          'acp', '--stdio', '--dangerously-skip-permissions',
+        ],
+        {
+          cwd: workDir,
+          env: agyBaseEnv,
+          stdio: ['pipe', 'pipe', 'pipe'],
+        },
+      );
+      activeChild = child;
+      activeCancelled = false;
+
+      let lineBuf = '';
+      let stderrTail = '';
+      let sawTerminalEvent = false;
+      let sawErrorEvent = false;
+      let rpcId = 0;
+      const pending = new Map();
+
+      const writeEvent = obj => {
+        if (activeCancelled) return;
+        const out = invocationId && typeof obj === 'object' && obj !== null
+          ? { ...obj, ap_invocation_id: invocationId }
+          : obj;
+        process.stdout.write(`${JSON.stringify(out)}\n`);
+      };
+
+      const emitFailure = message => {
+        if (activeCancelled) return;
+        if (!sawErrorEvent) {
+          sawErrorEvent = true;
+          writeEvent({ type: 'error', message });
+        }
+        if (!sawTerminalEvent) {
+          sawTerminalEvent = true;
+          writeEvent({ type: 'invocation_complete', status: 'failed' });
+        }
+      };
+
+      const sendRpc = (method, params) => new Promise((res, rej) => {
+        rpcId += 1;
+        const id = rpcId;
+        pending.set(id, { res, rej });
+        child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+      });
+
+      const handleUpdate = update => {
+        if (!update || typeof update !== 'object') return;
+        const kind = update.sessionUpdate;
+        if (kind === 'agent_message_chunk' && typeof update.content?.text === 'string') {
+          writeEvent({ type: 'text_delta', text: update.content.text });
+        } else if (kind === 'agent_thought_chunk' && typeof update.content?.text === 'string') {
+          writeEvent({ type: 'thinking_delta', text: update.content.text });
+        } else if (kind === 'tool_call') {
+          writeEvent({
+            type: 'tool_call',
+            call_id: update.toolCallId,
+            tool: update.title || update.name || 'tool',
+            args: update.rawInput ?? {},
+          });
+        } else if (kind === 'tool_call_update' && (update.status === 'completed' || update.status === 'failed')) {
+          const textParts = Array.isArray(update.content)
+            ? update.content.map(c => c?.content?.text ?? c?.text ?? '').filter(Boolean).join('\n')
+            : '';
+          writeEvent({
+            type: 'tool_result',
+            call_id: update.toolCallId,
+            tool: update.title || 'tool_result',
+            output: textParts || (update.rawOutput !== undefined ? JSON.stringify(update.rawOutput) : ''),
+            is_error: update.status === 'failed',
+          });
+        }
+      };
+
+      child.stdout.on('data', chunk => {
+        if (activeCancelled) return;
+        lineBuf += chunk.toString('utf8');
+        let nl;
+        while ((nl = lineBuf.indexOf('\n')) !== -1) {
+          const line = lineBuf.slice(0, nl).trim();
+          lineBuf = lineBuf.slice(nl + 1);
+          if (!line) continue;
+          let msg;
+          try {
+            msg = JSON.parse(line);
+          } catch {
+            continue;
+          }
+          if (msg.id !== undefined && pending.has(msg.id)) {
+            const { res, rej } = pending.get(msg.id);
+            pending.delete(msg.id);
+            if (msg.error) {
+              rej(new Error(msg.error.message || JSON.stringify(msg.error)));
+            } else {
+              res(msg.result);
+            }
+          } else if (msg.method === 'session/update') {
+            handleUpdate(msg.params?.update);
+          }
+        }
+      });
+
+      child.stderr.on('data', chunk => {
+        process.stderr.write(chunk);
+        stderrTail = (stderrTail + chunk.toString('utf8')).slice(-4096);
+      });
+
+      child.on('error', error => {
+        for (const { rej } of pending.values()) rej(error);
+        pending.clear();
+        emitFailure(`Cannot start hosted agy acp: ${error.message}`);
+      });
+
+      child.on('close', (code, signal) => {
+        activeChild = null;
+        for (const { rej } of pending.values()) rej(new Error(`agy acp exited (${code ?? signal})`));
+        pending.clear();
+        if (!terminating && !activeCancelled && !sawTerminalEvent) {
+          const reason = code === 75
+            ? 'Hosted agy data directory already has an active writer'
+            : `Hosted agy acp exited with ${signal ? `signal ${signal}` : `code ${code}`}`;
+          const detail = stderrTail.trim();
+          emitFailure(detail ? `${reason}: ${detail}` : reason);
+        }
+        resolve(code ?? 0);
+      });
+
+      child.stdin.on('error', () => {});
+
+      (async () => {
+        try {
+          await sendRpc('initialize', {
+            protocolVersion: 1,
+            clientCapabilities: {},
+            clientInfo: { name: 'agent-plane-agy', version: '0.1.0' },
+          });
+
+          const acpMcpServers = [];
+          for (const [name, cfg] of Object.entries(mcpServers)) {
+            if (cfg.command) {
+              acpMcpServers.push({ name, command: cfg.command, args: cfg.args || [], env: [] });
+            } else if (cfg.serverUrl) {
+              acpMcpServers.push({ name, type: 'http', url: cfg.serverUrl, headers: [] });
+            }
+          }
+
+          let acpSessionId = conversationId;
+          let sessionResult = null;
+          if (acpSessionId) {
+            try {
+              sessionResult = await sendRpc('session/resume', {
+                sessionId: acpSessionId,
+                cwd: workDir,
+                mcpServers: acpMcpServers,
+              });
+            } catch {
+              acpSessionId = null;
+            }
+          }
+          if (!acpSessionId) {
+            sessionResult = await sendRpc('session/new', {
+              cwd: workDir,
+              mcpServers: acpMcpServers,
+            });
+            acpSessionId = sessionResult?.sessionId || null;
+          }
+          if (acpSessionId) {
+            conversationId = acpSessionId;
+          }
+
+          if (acpSessionId && activeModel) {
+            try {
+              await sendRpc('session/set_config_option', {
+                sessionId: acpSessionId,
+                configId: 'model',
+                value: activeModel,
+              });
+            } catch {}
+          }
+          if (acpSessionId && activeThinking && VALID_EFFORTS.has(activeThinking)) {
+            try {
+              await sendRpc('session/set_config_option', {
+                sessionId: acpSessionId,
+                configId: 'thought_level',
+                value: activeThinking,
+              });
+            } catch {}
+          }
+
+          const promptBlocks = [];
+          if (promptText) {
+            promptBlocks.push({ type: 'text', text: promptText });
+          }
+          for (const img of images) {
+            promptBlocks.push({ type: 'image', data: img.data, mimeType: img.mimeType });
+          }
+
+          const promptRes = await sendRpc('session/prompt', {
+            sessionId: acpSessionId,
+            prompt: promptBlocks,
+          });
+          if (!sawTerminalEvent) {
+            sawTerminalEvent = true;
+            const usage = promptRes?.usage ?? promptRes?._meta?.antigravity?.turnUsage;
+            writeEvent({
+              type: 'invocation_complete',
+              ...(usage ? { usage } : {}),
+            });
+          }
+          child.stdin.end();
+        } catch (err) {
+          emitFailure(err.message || 'agy acp turn failed');
+          try {
+            child.kill('SIGTERM');
+          } catch {}
+        }
+      })();
+    });
+  }
+
+  function runTurn(rawLine, parsed) {
+    if (parsed && typeof parsed === 'object') {
+      if (typeof parsed.model === 'string' && MODEL_ID_RE.test(parsed.model)) {
+        activeModel = parsed.model;
+      }
+      const effort = parsed.thinking_level ?? parsed.thinkingLevel;
+      if (typeof effort === 'string' && VALID_EFFORTS.has(effort.trim().toLowerCase())) {
+        activeThinking = effort.trim().toLowerCase();
+      }
+    }
+    const invocationId = parsed && typeof parsed === 'object' ? (parsed.ap_invocation_id ?? parsed.invocation_id ?? null) : null;
+    const images = extractImages(parsed);
+    if (images.length > 0) {
+      return runAcpTurn(extractPromptText(parsed, rawLine), images, invocationId);
+    }
+
+    return new Promise(resolve => {
       const agyArgs = [
         '--dangerously-skip-permissions',
         '--settings', settingsPath,
@@ -300,6 +577,7 @@ if (mode === 'tui') {
       let stderrTail = '';
       let sawTerminalEvent = false;
       let sawErrorEvent = false;
+      let sawTextDelta = false;
 
       const writeEvent = obj => {
         if (activeCancelled) return;
@@ -335,12 +613,15 @@ if (mode === 'tui') {
             if (typeof convId === 'string' && convId.length > 0) {
               conversationId = convId;
             }
+            if (event?.event === 'step_update' && typeof event?.step_update?.text_delta === 'string' && event.step_update.text_delta.length > 0) {
+              sawTextDelta = true;
+            }
             if (event?.event === 'result' && event.result && typeof event.result === 'object') {
               const res = event.result;
               if (res.status === 'ERROR' || res.error) {
                 emitFailure(String(res.error || 'agy turn failed'));
               } else {
-                if (typeof res.response === 'string' && res.response.length > 0) {
+                if (!sawTextDelta && typeof res.response === 'string' && res.response.length > 0) {
                   writeEvent({ type: 'text_delta', text: res.response });
                 }
                 if (!sawTerminalEvent) {
