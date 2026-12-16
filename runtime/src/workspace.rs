@@ -698,13 +698,14 @@ impl Guest {
                 &[
                     "/bin/sh",
                     "-ec",
-                    r#"pre_branch="$2"
-pre_sha="$3"
+                    r#"pre_branch="$1"
+pre_sha="$2"
+repo_url="$3"
 if test -n "$pre_branch" && test -n "$pre_sha" && test "$(git branch --show-current 2>/dev/null || true)" = "$pre_branch" && test "$(git rev-parse HEAD 2>/dev/null || true)" = "$pre_sha"; then
     printf '%s\n' "$pre_sha"
     exit 0
 fi
-head=$(git ls-remote --symref "$1" HEAD)
+head=$(git ls-remote --symref "$repo_url" HEAD)
 branch=$(printf '%s\n' "$head" | awk '$1 == "ref:" && $3 == "HEAD" && sub("^refs/heads/", "", $2) { print $2 }')
 remote_sha=$(printf '%s\n' "$head" | awk '$2 == "HEAD" { print $1; exit }')
 git check-ref-format --branch "$branch" >/dev/null
@@ -719,7 +720,7 @@ if test -n "$previous" && test "$previous" != "$branch"; then
 fi
 tracking="refs/remotes/origin/$branch"
 refspec="+refs/heads/$branch:$tracking"
-git fetch --quiet --no-tags --depth 1 "$1" "$refspec"
+git fetch --quiet --no-tags --depth 1 "$repo_url" "$refspec"
 new=$(git rev-parse --verify "$tracking^{commit}")
 git config --replace-all remote.origin.fetch "$refspec"
 git symbolic-ref refs/remotes/origin/HEAD "$tracking"
@@ -729,9 +730,9 @@ fi
 git branch --set-upstream-to="$tracking" "$branch" >/dev/null
 printf '%s\n' "$new""#,
                     "sh",
-                    &format!("https://github.com/{}.git", lease.repository),
                     &pre_branch,
                     &pre_sha,
+                    &format!("https://github.com/{}.git", lease.repository),
                 ],
                 vec![],
             )
