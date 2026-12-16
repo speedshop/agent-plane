@@ -107,16 +107,11 @@ class HostedLaunch
 
   def self.verify_suspend!(token, configuration, placement, now: Time.now.to_i)
     claims = OperatorJws.verify_session!(token, configuration, "ap-host-suspend+jwt", SUSPEND_CLAIMS, 60)
-    scope_match = if configuration.catalog
-      claims["session_id"] == placement.session_id &&
-        claims["sub"] == placement.harness_id &&
-        configuration.catalog.current_revision?(claims["policy_revision"]) &&
-        %w[project compartment repository].all? { |key| claims[key].is_a?(String) && !claims[key].strip.empty? }
-    else
-      claims.values_at("session_id", "sub", "project", "compartment", "repository", "policy_revision") ==
-        [placement.session_id, placement.harness_id, placement.project, placement.compartment, placement.repository, placement.policy_revision]
-    end
-    unless scope_match && claims["iat"] <= now && now < claims["exp"]
+    revision_ok = claims["policy_revision"] == placement.policy_revision ||
+      (configuration.catalog && configuration.catalog.current_revision?(claims["policy_revision"]))
+    unless claims.values_at("session_id", "sub", "project", "compartment", "repository") ==
+        [placement.session_id, placement.harness_id, placement.project, placement.compartment, placement.repository] &&
+        revision_ok && claims["iat"] <= now && now < claims["exp"]
       raise OperatorJws::Invalid
     end
   end

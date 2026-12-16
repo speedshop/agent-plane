@@ -217,6 +217,10 @@ struct HostedSession {
     status: Status,
     #[serde(default)]
     project: Option<String>,
+    #[serde(default)]
+    compartment: Option<String>,
+    #[serde(default)]
+    repositories: Option<Vec<String>>,
 }
 
 impl HostedSession {
@@ -1110,6 +1114,31 @@ fn suspend(
     );
     let id = &current.placement.session_id;
     let mut claims = config.bindings(60)?;
+    if let Some(project) = current
+        .project
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        claims["project"] = json!(project);
+    }
+    if let Some(compartment) = current
+        .compartment
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        claims["compartment"] = json!(compartment);
+    }
+    if let Some(repo) = current
+        .repositories
+        .as_deref()
+        .and_then(|repos| repos.first())
+        .map(|s| s.trim())
+        .filter(|value| !value.is_empty())
+    {
+        claims["repository"] = json!(repo);
+    }
     claims["session_id"] = json!(id);
     claims["sub"] = json!(current.harness_id);
     let token = home.sign(claims, "ap-host-suspend+jwt")?;
