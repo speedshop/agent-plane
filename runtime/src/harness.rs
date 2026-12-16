@@ -584,6 +584,12 @@ async fn run(
                 "-v",
                 &format!("{}:/data:rw", data.display()),
             ]);
+        if grant.harness == "agy" {
+            vm.arg("--net");
+            if let Some(agy_home) = &config.agy_home {
+                vm.args(["-v", &format!("{}:/agy-auth:ro", agy_home.display())]);
+            }
+        }
         if grant.interface == "tui" {
             vm.arg("-t");
         }

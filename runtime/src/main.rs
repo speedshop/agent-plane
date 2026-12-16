@@ -64,6 +64,8 @@ struct Config {
     broker_url: Option<String>,
     #[serde(default)]
     egress_gateway_url: Option<String>,
+    #[serde(default)]
+    agy_home: Option<PathBuf>,
 }
 
 impl Config {
@@ -391,7 +393,11 @@ async fn serve(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()>
             && config
                 .egress_gateway_url
                 .as_deref()
-                .is_none_or(|url| url.starts_with("http://") || url.starts_with("https://")),
+                .is_none_or(|url| url.starts_with("http://") || url.starts_with("https://"))
+            && config
+                .agy_home
+                .as_ref()
+                .is_none_or(|path| path.is_absolute() && path.is_dir()),
         "invalid runtime configuration"
     );
     let mode = args.next();

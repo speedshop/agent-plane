@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 
@@ -84,6 +84,32 @@ const runtime = mkdtempSync('/tmp/hosted-agy-');
 const workDir = join(runtime, 'work');
 const agentsDir = join(workDir, '.agents');
 mkdirSync(agentsDir, { recursive: true, mode: 0o700 });
+
+// Stage host-authenticated agy OAuth credentials from read-only /agy-auth mount
+// into session-private /data/agy and XDG_CONFIG_HOME without writing back to /agy-auth.
+const agyAuthRoot = '/agy-auth';
+const agyCliDir = join(agyHome, '.gemini', 'antigravity-cli');
+const agyConfigDir = join(runtime, 'antigravity');
+const authTokenSrc = join(agyAuthRoot, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
+const authTokenDst = join(agyCliDir, 'antigravity-oauth-token');
+if (existsSync(authTokenSrc)) {
+  mkdirSync(agyCliDir, { recursive: true, mode: 0o700 });
+  copyFileSync(authTokenSrc, authTokenDst);
+  const installIdSrc = join(agyAuthRoot, '.gemini', 'antigravity-cli', 'installation_id');
+  if (existsSync(installIdSrc)) {
+    copyFileSync(installIdSrc, join(agyCliDir, 'installation_id'));
+  }
+  const credScopeSrc = join(agyAuthRoot, '.config', 'antigravity', 'credential-user-scope');
+  if (existsSync(credScopeSrc)) {
+    mkdirSync(agyConfigDir, { recursive: true, mode: 0o700 });
+    copyFileSync(credScopeSrc, join(agyConfigDir, 'credential-user-scope'));
+  }
+}
+if (!existsSync(authTokenDst)) {
+  console.error('agy host_auth credentials not configured on this host (missing antigravity-oauth-token)');
+  rmSync(runtime, { recursive: true, force: true });
+  process.exit(1);
+}
 
 const agyAgentsParts = [];
 if (session.project || session.repository) {
