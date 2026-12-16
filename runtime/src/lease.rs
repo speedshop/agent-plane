@@ -182,6 +182,7 @@ pub fn network_args(
     policy: Option<&SandboxNetworkPolicy>,
     egress_gateway_url: Option<&str>,
 ) -> Vec<String> {
+    const TAILSCALE_DENY_CIDRS: [&str; 2] = ["100.64.0.0/10", "fd7a:115c:a1e0::/48"];
     let gw_host = egress_gateway_url.and_then(egress_gateway_host);
     match policy.map(|p| p.mode.as_str()) {
         Some("public") => {
@@ -190,6 +191,14 @@ pub fn network_args(
             for cidr in &policy.allow_private {
                 args.push("--allow-private".to_owned());
                 args.push(cidr.clone());
+            }
+            for cidr in TAILSCALE_DENY_CIDRS {
+                if !policy.allow_private.iter().any(|c| c == cidr)
+                    && !policy.deny_cidrs.iter().any(|c| c == cidr)
+                {
+                    args.push("--deny-cidr".to_owned());
+                    args.push(cidr.to_owned());
+                }
             }
             for cidr in &policy.deny_cidrs {
                 args.push("--deny-cidr".to_owned());
@@ -220,6 +229,14 @@ pub fn network_args(
                 args.push(cidr.clone());
                 args.push("--allow-cidr".to_owned());
                 args.push(cidr.clone());
+            }
+            for cidr in TAILSCALE_DENY_CIDRS {
+                if !policy.allow_private.iter().any(|c| c == cidr)
+                    && !policy.deny_cidrs.iter().any(|c| c == cidr)
+                {
+                    args.push("--deny-cidr".to_owned());
+                    args.push(cidr.to_owned());
+                }
             }
             for cidr in &policy.deny_cidrs {
                 args.push("--deny-cidr".to_owned());

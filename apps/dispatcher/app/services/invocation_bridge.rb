@@ -408,6 +408,13 @@ class InvocationBridge
           end
           return token
         rescue HostedPlacement::Conflict => error
+          if HostedPlacement::TERMINAL_STATUSES.include?(error.status)
+            with_db_connection do
+              HostedPlacement.where(id: placement.id)
+                .update_all(status: error.status, updated_at: Time.current)
+              placement.reload
+            end
+          end
           raise unless error.status == "starting"
 
           unless emitted_starting
@@ -429,6 +436,11 @@ class InvocationBridge
               status: "starting"
             )
           end
+
+          sleep([pane_ready_poll_interval_seconds, remaining].min)
+        rescue BrokerClient::Unconfirmed
+          remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          raise if remaining <= 0
 
           sleep([pane_ready_poll_interval_seconds, remaining].min)
         end

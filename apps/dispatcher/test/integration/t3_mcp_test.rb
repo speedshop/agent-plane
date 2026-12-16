@@ -44,9 +44,9 @@ class T3McpTest < ActionDispatch::IntegrationTest
       "exp" => Time.now.to_i + 300
     }
     payload_b64 = Base64.urlsafe_encode64(JSON.generate(payload), padding: false)
-    key = OpenSSL::Digest::SHA256.digest("ap-sandbox-capability-v1:#{@cap_secret}")
-    sig_b64 = Base64.urlsafe_encode64(OpenSSL::HMAC.digest("SHA256", key, payload_b64), padding: false)
-    "ap_cap_#{payload_b64}.#{sig_b64}"
+    signing_input = "v1.#{payload_b64}"
+    sig = OpenSSL::HMAC.hexdigest("SHA256", Rails.configuration.x.dispatcher.broker_token, signing_input)
+    "#{signing_input}.#{sig}"
   end
 
   test "POST /mcp/t3 serves initialize and tools/list with T3 UI tools" do

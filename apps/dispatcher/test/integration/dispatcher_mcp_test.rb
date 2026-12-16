@@ -220,10 +220,10 @@ class DispatcherMcpTest < ActionDispatch::IntegrationTest
       "iat" => Time.now.to_i,
       "exp" => Time.now.to_i + 300
     }
-    key = OpenSSL::Digest::SHA256.digest("ap-sandbox-capability-v1:#{@broker_token}")
     b64 = Base64.urlsafe_encode64(JSON.generate(payload), padding: false)
-    sig = Base64.urlsafe_encode64(OpenSSL::HMAC.digest("SHA256", key, b64), padding: false)
-    "ap_cap_#{b64}.#{sig}"
+    signing_input = "v1.#{b64}"
+    sig = OpenSSL::HMAC.hexdigest("SHA256", @broker_token, signing_input)
+    "#{signing_input}.#{sig}"
   end
 
   def init_catalog(dir)

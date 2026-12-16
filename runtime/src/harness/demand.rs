@@ -243,9 +243,14 @@ impl Demand {
             );
             match receipt.status.as_str() {
                 "running" => {
-                    let binding =
-                        workspace::bind(&id, &self.session, &self.project, &self.compartment)?;
-                    return Ok((id, binding));
+                    match workspace::bind(&id, &self.session, &self.project, &self.compartment) {
+                        Ok(binding) => return Ok((id, binding)),
+                        Err(_) if after.is_none() && pending.is_none() => {
+                            after = Some(id);
+                            continue;
+                        }
+                        Err(err) => return Err(err),
+                    }
                 }
                 "starting" => {
                     pending = Some(id);
@@ -329,7 +334,7 @@ impl Workspace {
             }
         }
         let demand = self.demand.as_ref().context("no workspace grant")?;
-        let (id, binding) = timeout(Duration::from_secs(55), demand.bind())
+        let (id, binding) = timeout(Duration::from_secs(180), demand.bind())
             .await
             .context("waiting for workspace")??;
         let result = self.endpoint(&id, &binding)?;

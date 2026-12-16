@@ -222,44 +222,12 @@ class T3McpController < ActionController::API
     false
   end
 
-  def capability_signing_key
-    raw = ENV["BROKER_SANDBOX_CAPABILITY_KEY"].to_s.strip
-    raw = configuration.broker_token.to_s.strip if raw.empty?
-    return nil if raw.empty?
-
-    OpenSSL::Digest::SHA256.digest("ap-sandbox-capability-v1:#{raw}")
-  end
-
   def verify_capability_token(token)
-    return nil unless token.is_a?(String) && token.start_with?("ap_cap_")
-
-    payload_b64, sig_b64 = token.delete_prefix("ap_cap_").split(".", 2)
-    return nil if payload_b64.blank? || sig_b64.blank?
-
-    key = capability_signing_key
-    return nil unless key
-
-    expected = Base64.urlsafe_encode64(OpenSSL::HMAC.digest("SHA256", key, payload_b64), padding: false)
-    return nil unless sig_b64.bytesize == expected.bytesize && ActiveSupport::SecurityUtils.secure_compare(sig_b64, expected)
-
-    claims = JSON.parse(Base64.urlsafe_decode64(payload_b64))
-    return nil unless claims.is_a?(Hash) && claims["exp"].is_a?(Integer) && claims["exp"] > Time.now.to_i
-
-    claims
-  rescue ArgumentError, JSON::ParserError
-    nil
+    CapabilityTokenVerifier.verify(token, configuration: configuration)
   end
 
   def decode_capability_claims_unverified(token)
-    return nil unless token.is_a?(String) && token.start_with?("ap_cap_")
-
-    payload_b64, _sig = token.delete_prefix("ap_cap_").split(".", 2)
-    return nil if payload_b64.blank?
-
-    parsed = JSON.parse(Base64.urlsafe_decode64(payload_b64))
-    parsed.is_a?(Hash) ? parsed : nil
-  rescue ArgumentError, JSON::ParserError
-    nil
+    CapabilityTokenVerifier.decode_unverified(token)
   end
 
   def dispatch_client_tool(id, tool_name, arguments)

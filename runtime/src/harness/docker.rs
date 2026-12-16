@@ -24,7 +24,7 @@ use tokio::{
 };
 
 const RECEIPT: &str = "container";
-pub(super) const LIMIT: Duration = Duration::from_secs(12);
+pub(super) const LIMIT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

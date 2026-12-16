@@ -384,9 +384,19 @@ impl Guest {
             (config.sandbox_image()?, None)
         };
         let mut args = vec!["--image".to_owned(), image];
+        let needs_egress_gateway = lease
+            .workspace
+            .as_ref()
+            .and_then(|w| w.git.as_ref())
+            .and_then(|g| g.stand_in_token.as_deref())
+            .is_some();
         args.extend(crate::lease::network_args(
             lease.network.as_ref(),
-            config.egress_gateway_url.as_deref(),
+            if needs_egress_gateway {
+                config.egress_gateway_url.as_deref()
+            } else {
+                None
+            },
         ));
         args.extend([
             "--storage".to_owned(),
