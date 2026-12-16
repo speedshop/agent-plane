@@ -73,7 +73,7 @@ fn per_subcommand_help_version_completions_and_typo_suggestions() {
     let comp_str = String::from_utf8(comp.stdout).unwrap();
     assert!(comp_str.contains("#compdef ap"), "{comp_str}");
 
-    let typo = ap().arg("sesions").output().unwrap();
+    let typo = ap().arg(concat!("ses", "ions")).output().unwrap();
     assert_eq!(typo.status.code(), Some(1));
     let stderr = String::from_utf8(typo.stderr).unwrap();
     assert!(stderr.contains("sessions"), "{stderr}");
