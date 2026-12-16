@@ -66,6 +66,8 @@ struct Config {
     egress_gateway_url: Option<String>,
     #[serde(default)]
     agy_home: Option<PathBuf>,
+    #[serde(default)]
+    harness_pool: bool,
 }
 
 impl Config {
@@ -501,8 +503,13 @@ async fn serve(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()>
     });
     if runtime.config.docker.is_none() {
         let smolvm = runtime.config.smolvm.clone();
+        let agy_home = runtime.config.agy_home.clone();
+        let enable_pool = runtime.config.harness_pool;
         tokio::spawn(async move {
-            harness::prewarm_image_seeds(smolvm).await;
+            harness::prewarm_image_seeds(smolvm.clone()).await;
+            if enable_pool {
+                harness::pool::run(smolvm, agy_home).await;
+            }
         });
     }
     let (harnesses, sandboxes) = if runtime.config.nomad {

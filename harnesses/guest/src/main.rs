@@ -6,7 +6,7 @@ use std::{
     env, io,
     net::UdpSocket,
     os::fd::AsRawFd,
-    process::ExitCode,
+    process::{ExitCode, Stdio},
     ptr,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -150,6 +150,89 @@ async fn serve(mut command: Command, wait_for_editor: bool) -> Result<ExitCode> 
     }
 }
 
+async fn serve_pool(mut command: Command) -> Result<ExitCode> {
+    let mut pool_control = UnixStream::connect("/run/agent-plane/control.sock").await?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    // Signal host pool manager that this blank microVM is isolated and ready for binding.
+    pool_control.write_u8(2).await?;
+    let wake = tokio::select! {
+        msg = pool_control.read_u8() => msg,
+        _ = terminate.recv() => return Ok(ExitCode::SUCCESS),
+    };
+    if !matches!(wake, Ok(3)) {
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:18267").await?;
+    let mcp_listener = TcpListener::bind("127.0.0.1:18268").await?;
+    let mut connections = JoinSet::new();
+    let mut mcp_connections = JoinSet::new();
+    let mut control = UnixStream::connect("/run/agent-plane/session-control.sock").await?;
+    let pane = UnixStream::connect("/run/agent-plane/pane.sock").await?;
+    let (mut pane_rx, mut pane_tx) = pane.into_split();
+
+    let mut harness = command
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .kill_on_drop(true)
+        .spawn()
+        .context("starting pooled hosted harness")?;
+    let mut child_stdin = harness.stdin.take().context("missing pooled harness stdin")?;
+    let mut child_stdout = harness
+        .stdout
+        .take()
+        .context("missing pooled harness stdout")?;
+    let in_task = tokio::spawn(async move {
+        let _ = tokio::io::copy(&mut pane_rx, &mut child_stdin).await;
+    });
+    let out_task = tokio::spawn(async move {
+        let _ = tokio::io::copy(&mut child_stdout, &mut pane_tx).await;
+        let _ = pane_tx.shutdown().await;
+    });
+
+    control.write_u8(1).await?;
+    let result = loop {
+        tokio::select! {
+            stop = control.read_u8() => {
+                ensure!(stop? == 0, "invalid control message");
+                harness.kill().await?;
+                break Ok(ExitCode::SUCCESS);
+            }
+            status = harness.wait() => {
+                let code = status?.code().context("harness terminated by signal")?;
+                break Ok(ExitCode::from(u8::try_from(code)?));
+            }
+            _ = terminate.recv() => {
+                harness.kill().await?;
+                break Err(anyhow::anyhow!("guest terminated"));
+            }
+            result = listener.accept(), if connections.len() < 16 => {
+                let (client, _) = result?;
+                connections.spawn(proxy(client, "/run/agent-plane/model.sock"));
+            }
+            Some(outcome) = connections.join_next() => {
+                if let Err(error) = outcome? {
+                    eprintln!("model connection: {error}");
+                }
+            }
+            result = mcp_listener.accept(), if mcp_connections.len() < 16 => {
+                let (client, _) = result?;
+                mcp_connections.spawn(proxy(client, "/run/agent-plane/mcp.sock"));
+            }
+            Some(outcome) = mcp_connections.join_next() => {
+                if let Err(error) = outcome? {
+                    eprintln!("mcp connection: {error}");
+                }
+            }
+        }
+    };
+    in_task.abort();
+    let _ = timeout(Duration::from_secs(2), out_task).await;
+    result
+}
+
 async fn expiry(deadline: Option<SystemTime>) {
     let Some(deadline) = deadline else {
         return std::future::pending().await;
@@ -165,15 +248,16 @@ fn main() -> Result<ExitCode> {
     if let Some((&"sandbox-mcp", rest)) = args.split_first() {
         return sandbox_mcp::run(rest);
     }
-    let (deadline, harness, interface) = match args.as_slice() {
+    let (deadline, pooled, harness, interface) = match args.as_slice() {
         ["container", harness, interface, expires] => {
             let deadline = UNIX_EPOCH
                 .checked_add(Duration::from_secs(expires.parse()?))
                 .context("invalid lease expiry")?;
-            (Some(deadline), *harness, *interface)
+            (Some(deadline), false, *harness, *interface)
         }
-        ["vm", harness, interface] | [harness, interface] => (None, *harness, *interface),
-        _ => bail!("expected [vm] harness interface or container harness interface expiry"),
+        ["pool", harness, interface] => (None, true, *harness, *interface),
+        ["vm", harness, interface] | [harness, interface] => (None, false, *harness, *interface),
+        _ => bail!("expected [vm|pool] harness interface or container harness interface expiry"),
     };
     let (vm_uid, binary, argv): (_, _, &[&str]) = match (harness, interface) {
         ("pi", "tui" | "rpc") => (1000, "/usr/local/bin/node", &["/app/launch.mjs"]),
@@ -203,10 +287,14 @@ fn main() -> Result<ExitCode> {
         .enable_all()
         .build()?
         .block_on(async {
-            tokio::select! {
-                biased;
-                _ = expiry(deadline) => bail!("harness lease expired"),
-                result = serve(command, harness == "pi" && interface == "tui") => result,
+            if pooled {
+                serve_pool(command).await
+            } else {
+                tokio::select! {
+                    biased;
+                    _ = expiry(deadline) => bail!("harness lease expired"),
+                    result = serve(command, harness == "pi" && interface == "tui") => result,
+                }
             }
         })
 }

@@ -1,6 +1,7 @@
 mod demand;
 pub(crate) mod docker;
 pub(crate) mod pane;
+pub mod pool;
 mod relay;
 
 use crate::{
@@ -487,6 +488,15 @@ async fn run(
         identity.thinking_level.as_deref(),
     );
     let session = adapter_spec.session_config_json();
+    if job.join("suspend").try_exists()? {
+        return Ok(Completion::suspended());
+    }
+    if config.harness_pool
+        && config.docker.is_none()
+        && let Some(slot) = pool::try_claim(&root, &grant.harness, &grant.interface, &grant.sub)
+    {
+        return run_pooled(job, config, grant, identity, &data, &session, slot).await;
+    }
     fs::write(settings.join("session.json"), serde_json::to_vec(&session)?)?;
     if let Some(agents_md) = identity.agents_md.as_deref().filter(|s| !s.trim().is_empty()) {
         let agents_path = settings.join("AGENTS.md");
@@ -700,6 +710,187 @@ async fn run(
         Err(_) => eprintln!("harness cooperative shutdown timed out"),
     }
     Ok(Completion::suspended())
+}
+
+fn copy_dir_contents(src: &Path, dst: &Path) -> Result<()> {
+    if !src.is_dir() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let path = entry.path();
+        let target = dst.join(entry.file_name());
+        let ty = entry.file_type()?;
+        if ty.is_dir() {
+            fs::create_dir_all(&target)?;
+            copy_dir_contents(&path, &target)?;
+        } else if ty.is_file() {
+            let _ = fs::copy(&path, &target);
+        }
+    }
+    Ok(())
+}
+
+async fn run_pooled(
+    job: &Path,
+    config: &Config,
+    grant: &Grant,
+    identity: Bootstrap,
+    data: &Path,
+    session: &serde_json::Value,
+    slot: pool::ClaimedSlot,
+) -> Result<Completion> {
+    fs::write(
+        slot.config_dir.join("session.json"),
+        serde_json::to_vec(session)?,
+    )?;
+    if let Some(agents_md) = identity.agents_md.as_deref().filter(|s| !s.trim().is_empty()) {
+        let agents_path = slot.config_dir.join("AGENTS.md");
+        fs::write(&agents_path, agents_md)?;
+        fs::set_permissions(&agents_path, fs::Permissions::from_mode(0o444))?;
+    }
+    if !identity.skills.is_empty() {
+        let skills_root = slot.config_dir.join("skills");
+        fs::create_dir_all(&skills_root)?;
+        for (name, content) in &identity.skills {
+            if !valid_mcp_slug(name) || name.contains("..") {
+                continue;
+            }
+            let skill_dir = skills_root.join(name);
+            fs::create_dir_all(&skill_dir)?;
+            let skill_file = skill_dir.join("SKILL.md");
+            fs::write(&skill_file, content)?;
+            fs::set_permissions(&skill_file, fs::Permissions::from_mode(0o444))?;
+            fs::set_permissions(&skill_dir, fs::Permissions::from_mode(0o555))?;
+        }
+        fs::set_permissions(&skills_root, fs::Permissions::from_mode(0o555))?;
+    }
+    let _ = copy_dir_contents(data, &slot.data_dir);
+
+    let relative = Path::new("jobs").join(&grant.sub);
+    let sock = |name: &str| slot.sockets_dir.join(name);
+    let session_control = UnixListener::bind(sock("session-control"))?;
+    let pane_listener = UnixListener::bind(sock("pane"))?;
+
+    let (tools, workspace_prewarm) = if let Some(token) = &identity.tool_token {
+        let workspace = Arc::new(demand::Workspace::new(
+            grant,
+            &identity,
+            config.broker_url.as_deref(),
+        )?);
+        fs::write(slot.config_dir.join("session.token"), token)?;
+        let listener = relay::tools(
+            &sock("sandbox"),
+            job,
+            Arc::clone(&workspace),
+            token.clone(),
+        )?;
+        (Some(listener), Some(workspace))
+    } else {
+        (None, None)
+    };
+    let model = relay::model(
+        &sock("model"),
+        job,
+        grant,
+        identity.model_token,
+        workspace_prewarm.clone(),
+    )?;
+    let mcp = if let Some(gateway_url) = config.mcp_gateway_url.as_deref()
+        && (!identity.mcp_tokens.is_empty() || identity.mcp_token.is_some())
+    {
+        Some(relay::mcp(
+            &sock("mcp"),
+            job,
+            gateway_url,
+            identity.mcp_tokens,
+            identity.mcp_token,
+        )?)
+    } else {
+        None
+    };
+
+    if job.join("suspend").try_exists()? {
+        return Ok(Completion::suspended());
+    }
+
+    // Wake the pre-warmed blank VM via the pool manager's claim socket.
+    let mut claim = tokio::net::UnixStream::connect(&slot.claim_sock)
+        .await
+        .context("waking pooled blank harness VM")?;
+    claim
+        .write_u8(1)
+        .await
+        .context("signaling pooled blank harness VM")?;
+    drop(claim);
+
+    let handshake = timeout(Duration::from_secs(30), async {
+        let ((mut guest, _), (pane_stream, _)) =
+            tokio::try_join!(session_control.accept(), pane_listener.accept())?;
+        ensure!(guest.read_u8().await? == 1, "pooled guest readiness failed");
+        Ok::<_, anyhow::Error>((guest, pane_stream))
+    });
+
+    let (mut guest, pane_stream) = tokio::select! {
+        biased;
+        result = wait_for_suspend(job) => {
+            result?;
+            return Ok(Completion::suspended());
+        }
+        result = handshake => result.context("pooled harness handshake timeout")??,
+    };
+
+    let (pane_rx, pane_tx) = pane_stream.into_split();
+    let mut pane = pane::Pane::open(pane_tx, pane_rx, &relative, identity.pane_token)?;
+
+    {
+        let _gate = engine::try_gate(job)?.context("placement finalizing")?;
+        if job.join("suspend").try_exists()? {
+            return Ok(Completion::suspended());
+        }
+        ensure!(!ending(job)?, "guest stopped");
+        durable(&File::create_new(job.join("ready"))?)?;
+    }
+    if grant.harness == "agy"
+        && let Some(ws) = &workspace_prewarm
+    {
+        ws.prewarm();
+    }
+
+    let exited = async {
+        let mut buf = [0u8; 1];
+        let _ = guest.read(&mut buf).await;
+    };
+    tokio::select! {
+        biased;
+        result = wait_for_suspend(job) => {
+            result?;
+            drop(mcp);
+            drop(model);
+            drop(tools);
+            let shutdown = async {
+                guest.write_u8(0).await?;
+                let mut buf = [0u8; 1];
+                let _ = guest.read(&mut buf).await;
+                Ok::<_, anyhow::Error>(())
+            };
+            let _ = timeout(GUEST_SHUTDOWN_GRACE, shutdown).await;
+            let _ = copy_dir_contents(&slot.data_dir, data);
+            return Ok(Completion::suspended());
+        }
+        () = exited => {
+            drop(mcp);
+            drop(model);
+            drop(tools);
+            let _ = copy_dir_contents(&slot.data_dir, data);
+            pane.finish().await?;
+            return Ok(Completion::exited(Output {
+                exit_code: 0,
+                stdout: String::new(),
+                stderr: String::new(),
+            }));
+        }
+    }
 }
 
 /// Pre-builds smolvm image seeds for local harness tarballs in `harnesses/*.tar`
