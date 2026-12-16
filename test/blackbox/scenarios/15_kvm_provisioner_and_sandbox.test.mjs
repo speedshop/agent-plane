@@ -461,8 +461,17 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
         // Also verify real Dispatcher -> Broker hosted harness creation succeeds with sandbox_id: null.
         const hosted = await createHostedSession(target, { template: "scratch", harness: "pi", model_id: "gpt-5.4" });
         assert.equal(hosted.res.status, 200, `createHostedSession failed: ${hosted.res.text}`);
-        assert.equal(hosted.res.json.status, "running");
+        assert.ok(
+          ["starting", "running"].includes(hosted.res.json.status),
+          `expected starting or running harness status, got: ${hosted.res.text}`
+        );
         assert.equal(hosted.res.json.sandbox_id, null);
+        // Cleanly suspend the real hosted harness so its microVM reservation is released.
+        await httpRequest(`${target.urls.dispatcher}/v1/sessions/${hosted.sessionId}/harness/suspend`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${target.tokens.operator}` },
+          body: { reason: "test_cleanup" },
+        });
 
         // 4. Hard requirement filtering & compartment surface pinning reject non-qualifying requests with 503.
         const badFeature = await httpRequest(`${target.urls.provisioner}/v1/surfaces/place`, {
@@ -770,16 +779,40 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
         });
         assert.equal(noWsRes.status, 200, `launch no-workspace harness failed: ${noWsRes.text}`);
         const noWsHarnessId = noWsRes.json.harness_id;
-        const noWsProof = computeDemandProof(target.keys.lease_private_pem, noWsSessionId, noWsHarnessId, "new");
-        const deniedDemand = await httpRequest(`${target.urls.broker}/v1/harnesses/${noWsHarnessId}/workspace`, {
-          method: "POST",
-          headers: dispAuth,
-          body: { launch: noWsProof },
-        });
-        assert.ok(
-          deniedDemand.status === 401 || deniedDemand.status === 403 || deniedDemand.status === 409,
-          `harness without workspace_seconds must not materialize workspace, got ${deniedDemand.status}: ${deniedDemand.text}`
-        );
+        try {
+          const noWsProof = computeDemandProof(target.keys.lease_private_pem, noWsSessionId, noWsHarnessId, "new");
+          const deniedDemand = await httpRequest(`${target.urls.broker}/v1/harnesses/${noWsHarnessId}/workspace`, {
+            method: "POST",
+            headers: dispAuth,
+            body: { launch: noWsProof },
+          });
+          assert.ok(
+            deniedDemand.status === 401 || deniedDemand.status === 403 || deniedDemand.status === 409,
+            `harness without workspace_seconds must not materialize workspace, got ${deniedDemand.status}: ${deniedDemand.text}`
+          );
+        } finally {
+          const suspNow = Math.floor(Date.now() / 1000);
+          const suspToken = signEd25519Jws(
+            target.keys.operator_private_pem,
+            {
+              aud: target.broker_id,
+              sub: noWsHarnessId,
+              session_id: noWsSessionId,
+              project,
+              compartment: target.compartment,
+              policy_revision: target.policy_revision,
+              repository: target.repository,
+              iat: suspNow,
+              exp: suspNow + 60,
+            },
+            "ap-host-suspend+jwt"
+          );
+          await httpRequest(`${target.urls.broker}/v1/harnesses/${noWsHarnessId}/suspend`, {
+            method: "POST",
+            headers: dispAuth,
+            body: { launch: suspToken },
+          });
+        }
 
         // 2. Hosted harness WITH deferred workspace (workspace_seconds: 240, sandbox_id: null) starts running
         // BEFORE any sandbox exists!
@@ -814,8 +847,22 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
           body: { launch: deferredLaunch },
         });
         assert.equal(harnessRes.status, 200, `launch deferred-workspace harness failed: ${harnessRes.text}`);
-        assert.equal(harnessRes.json.status, "running");
+        assert.ok(
+          ["starting", "running"].includes(harnessRes.json.status),
+          `expected starting or running harness status, got: ${harnessRes.text}`
+        );
         const harnessId = harnessRes.json.harness_id;
+        // Wait for real smolvm harness microVM to finish booting before verifying running state later.
+        {
+          const hDeadline = Date.now() + 90_000;
+          let hLast = harnessRes;
+          while (Date.now() < hDeadline) {
+            if (hLast.status === 200 && hLast.json?.status === "running") break;
+            await new Promise((r) => setTimeout(r, 400));
+            hLast = await httpRequest(`${target.urls.broker}/v1/harnesses/${harnessId}`, { headers: dispAuth });
+          }
+          assert.equal(hLast.json?.status, "running", `real smolvm harness failed to reach running: ${hLast.text}`);
+        }
 
         // 3. Demand workspace on first tool call -> Broker places a real smolvm microVM on demand!
         const demandProof = computeDemandProof(target.keys.lease_private_pem, sessionId, harnessId, "new");

@@ -7,6 +7,8 @@ import https from "node:https";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { hasScriptedDirective, writeScriptedInferenceResponse } from "./scripted.mjs";
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const PROXY_PREFIXES = [
@@ -255,6 +257,7 @@ export function createVcrServer(options = {}) {
   const mode = (options.mode || process.env.VCR_MODE || "replay").toLowerCase();
   const cassettesDir = options.cassettesDir || process.env.VCR_CASSETTES_DIR || path.resolve(__dirname, "../cassettes");
   const chunkDelayMs = Number(options.chunkDelayMs ?? process.env.VCR_CHUNK_DELAY_MS ?? 1);
+  const scriptedInference = Boolean(options.scriptedInference ?? process.env.VCR_SCRIPTED_INFERENCE === "1");
   const upstreamOverrides = options.upstreams || {};
 
   const sessions = new Map();
@@ -431,6 +434,23 @@ export function createVcrServer(options = {}) {
 
       // Replay path.
       if (effectiveMode === "replay" || effectiveMode === "auto") {
+        const isInferencePost =
+          req.method === "POST" &&
+          (subPath === "/v1/messages" || subPath === "/v1/chat/completions" || subPath === "/v1/responses");
+        const parsedBody = isInferencePost ? parseJsonSafe(bodyBuf) : null;
+        if (isInferencePost && parsedBody && (scriptedInference || hasScriptedDirective(parsedBody))) {
+          stats.hits += 1;
+          session.hits += 1;
+          await writeScriptedInferenceResponse({
+            res,
+            provider: route.provider,
+            subPath,
+            parsed: parsedBody,
+            chunkDelayMs,
+          });
+          return;
+        }
+
         const matched = matchInteraction(cassetteCache, sig, sessionCassette, session.usedKeys);
         if (matched) {
           stats.hits += 1;

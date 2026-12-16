@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
-import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,35 +22,6 @@ function sha256File(filePath) {
     fs.closeSync(fd);
   }
   return hash.digest("hex");
-}
-
-function decodeJwtPayload(compact) {
-  const parts = String(compact || "").split(".");
-  if (parts.length !== 3) return null;
-  try {
-    return JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
-  } catch {
-    return null;
-  }
-}
-
-function readStream(req) {
-  return new Promise((resolve, reject) => {
-    const chunks = [];
-    req.on("data", (c) => chunks.push(c));
-    req.on("end", () => resolve(Buffer.concat(chunks)));
-    req.on("error", reject);
-  });
-}
-
-function sendJson(res, status, obj) {
-  const payload = JSON.stringify(obj);
-  res.writeHead(status, {
-    "content-type": "application/json",
-    "content-length": String(Buffer.byteLength(payload)),
-    connection: "close",
-  });
-  res.end(payload);
 }
 
 export function ensureRuntimeBinary() {
@@ -87,89 +58,35 @@ export function findSmolvmBinary() {
   throw new Error("smolvm binary not found; set AP_SMOLVM_BIN or add smolvm to PATH");
 }
 
-function startSocketBridge({ bridgeSocket, realRuntimeSocket, provisionerToken }) {
+function findHarnessGuestBinary() {
+  const candidates = [
+    process.env.AP_HARNESS_GUEST_BIN,
+    path.join(REPO_ROOT, "harnesses", "guest", "target", "x86_64-unknown-linux-musl", "release", "ap-harness-guest"),
+    path.join(REPO_ROOT, "harnesses", "guest", "target", "aarch64-unknown-linux-musl", "release", "ap-harness-guest"),
+    path.join(REPO_ROOT, "harnesses", "guest", "target", "release", "ap-harness-guest"),
+    path.join(REPO_ROOT, "harnesses", "guest", "target", "debug", "ap-harness-guest"),
+  ].filter(Boolean);
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return fs.realpathSync(c);
+  }
+  return null;
+}
+
+/**
+ * Pure raw Unix-socket byte-stream pass-through bridging container-readable
+ * `bridgeSocket` (0666) to host-owned `realRuntimeSocket` inside 0700 `runtimeDir`.
+ * Zero HTTP interception and zero in-memory stubs: every request (/v1/sandboxes,
+ * /v1/harnesses, /v1/harnesses/:id/pane, /v1/previews) hits real ap-runtime.
+ */
+function startRawSocketProxy({ bridgeSocket, realRuntimeSocket }) {
   if (fs.existsSync(bridgeSocket)) fs.unlinkSync(bridgeSocket);
-  const harnesses = new Map();
-  const expectedAuth = `Bearer ${provisionerToken}`;
 
-  const server = http.createServer(async (req, res) => {
-    try {
-      const urlPath = (req.url || "/").split("?")[0];
-
-      // Forward all real sandbox and preview endpoints directly to ap-runtime!
-      if (urlPath.startsWith("/v1/sandboxes") || urlPath.startsWith("/v1/previews")) {
-        const body = await readStream(req);
-        const headers = { ...req.headers };
-        headers["content-length"] = String(body.length);
-        delete headers["transfer-encoding"];
-
-        const upstream = http.request(
-          {
-            socketPath: realRuntimeSocket,
-            method: req.method,
-            path: req.url,
-            headers,
-          },
-          (upRes) => {
-            res.writeHead(upRes.statusCode || 502, upRes.headers);
-            upRes.pipe(res);
-          }
-        );
-        upstream.on("error", (err) => {
-          console.error(`[blackbox-kvm] bridge upstream error on ${req.method} ${req.url}: ${err.message}`);
-          if (!res.headersSent) {
-            sendJson(res, 502, { error: "runtime_unavailable" });
-          } else {
-            res.destroy();
-          }
-        });
-        if (body.length > 0) upstream.write(body);
-        upstream.end();
-        return;
-      }
-
-      // Harness endpoints are stubbed in-memory so non-KVM scenarios (03/04/06/07)
-      // can create hosted sessions without requiring harness guest images.
-      if (req.headers.authorization !== expectedAuth) {
-        return sendJson(res, 401, { error: "unauthorized" });
-      }
-      const body = await readStream(req);
-      let parsed = {};
-      if (body.length > 0) {
-        try {
-          parsed = JSON.parse(body.toString("utf8"));
-        } catch {
-          return sendJson(res, 400, { error: "invalid_json" });
-        }
-      }
-
-      if (req.method === "POST" && urlPath === "/v1/harnesses") {
-        const claims = decodeJwtPayload(parsed.lease);
-        if (!claims || !claims.sub) return sendJson(res, 400, { error: "invalid_lease" });
-        harnesses.set(claims.sub, { harness_id: claims.sub, status: "running" });
-        return sendJson(res, 200, { harness_id: claims.sub, status: "running" });
-      }
-
-      const showMatch = urlPath.match(/^\/v1\/harnesses\/([0-9a-f]{32})$/);
-      if (req.method === "GET" && showMatch) {
-        const rec = harnesses.get(showMatch[1]);
-        if (!rec) return sendJson(res, 404, { error: "unknown_harness" });
-        return sendJson(res, 200, rec);
-      }
-
-      const suspendMatch = urlPath.match(/^\/v1\/harnesses\/([0-9a-f]{32})\/suspend$/);
-      if (req.method === "POST" && suspendMatch) {
-        const rec = harnesses.get(suspendMatch[1]);
-        if (!rec) return sendJson(res, 404, { error: "unknown_harness" });
-        rec.status = "suspended";
-        return sendJson(res, 200, rec);
-      }
-
-      return sendJson(res, 404, { error: "unknown_route" });
-    } catch (err) {
-      console.error(`[blackbox-kvm] bridge handler error: ${err.message}`);
-      if (!res.headersSent) sendJson(res, 500, { error: "bridge_error" });
-    }
+  const server = net.createServer((client) => {
+    const upstream = net.connect(realRuntimeSocket);
+    client.pipe(upstream);
+    upstream.pipe(client);
+    client.on("error", () => upstream.destroy());
+    upstream.on("error", () => client.destroy());
   });
 
   return new Promise((resolve, reject) => {
@@ -179,6 +96,43 @@ function startSocketBridge({ bridgeSocket, realRuntimeSocket, provisionerToken }
       resolve(server);
     });
   });
+}
+
+function stageHarnessBundles(runtimeDir, stack) {
+  const harnessesDir = path.join(runtimeDir, "harnesses");
+  const bootDir = path.join(harnessesDir, "boot");
+  fs.mkdirSync(bootDir, { recursive: true, mode: 0o700 });
+
+  const hostKeySrc = path.join(stack.keys_dir, "host.key");
+  if (!fs.existsSync(hostKeySrc)) {
+    throw new Error(`Missing host.key for real ap-runtime harnesses: ${hostKeySrc}`);
+  }
+  const hostKeyDest = path.join(harnessesDir, "host.key");
+  fs.copyFileSync(hostKeySrc, hostKeyDest);
+  fs.chmodSync(hostKeyDest, 0o600);
+
+  const guestBin = findHarnessGuestBinary();
+  const stagedHarnesses = [];
+  if (guestBin) {
+    const guestDest = path.join(bootDir, "ap-harness-guest");
+    fs.copyFileSync(guestBin, guestDest);
+    fs.chmodSync(guestDest, 0o755);
+
+    const tarsDir = process.env.AP_HARNESS_TARS_DIR?.trim();
+    if (tarsDir && fs.existsSync(tarsDir)) {
+      for (const name of ["pi", "claude", "codex"]) {
+        const src = path.join(tarsDir, `${name}.tar`);
+        if (fs.existsSync(src)) {
+          const dest = path.join(harnessesDir, `${name}.tar`);
+          fs.copyFileSync(src, dest);
+          fs.chmodSync(dest, 0o444);
+          stagedHarnesses.push(name);
+        }
+      }
+    }
+  }
+
+  return { guestBin, stagedHarnesses };
 }
 
 export async function startKvmRuntime({ stateDir, stack }) {
@@ -195,15 +149,32 @@ export async function startKvmRuntime({ stateDir, stack }) {
   fs.chmodSync(path.join(runtimeDir, "broker.pem"), 0o600);
   fs.writeFileSync(path.join(runtimeDir, "provisioner.token"), `${stack.tokens.provisioner}\n`, { mode: 0o600 });
 
-  // Parallel blackbox scenarios (concurrency=4) launch multiple sandboxes concurrently,
-  // and ap-runtime retains reservations until smolvm finishes VM shutdown/cleanup.
-  // Give the test runtime headroom above 4 CPUs / 4 GiB so parallel scenarios don't
-  // spuriously trip ap-runtime's 503 capacity guard (-> 502 provisioner_unconfirmed).
+  const kvmSocketsDir = path.join(stateDir, "kvm-sockets");
+  fs.mkdirSync(kvmSocketsDir, { recursive: true, mode: 0o755 });
+  fs.chmodSync(kvmSocketsDir, 0o755);
+
+  // Symlink runtimeDir/gateway.sock -> kvmSocketsDir/gateway.sock so real model-gateway
+  // binds /run/ap-kvm/gateway.sock and ap-runtime relay::model connects directly to it.
+  const sharedGatewaySock = path.join(kvmSocketsDir, "gateway.sock");
+  if (fs.existsSync(sharedGatewaySock)) fs.unlinkSync(sharedGatewaySock);
+  fs.symlinkSync(sharedGatewaySock, path.join(runtimeDir, "gateway.sock"));
+
+  const { guestBin, stagedHarnesses } = stageHarnessBundles(runtimeDir, stack);
+  if (stagedHarnesses.length > 0) {
+    console.log(
+      `[blackbox-kvm] staged real harness bundles (${stagedHarnesses.join(", ")}) with guest=${guestBin}`
+    );
+  }
+
+  // Note: ap-runtime's `broker_url` serves POST /v1/harnesses/:id/workspace (WorkspaceDemandsController
+  // on Dispatcher, which verifies the runtime's HMAC proof and forwards authenticated to Broker).
   const config = {
     host_id: stack.runtime_id,
     smolvm: smolvmBin,
     max_cpus: 16,
     max_memory_mib: 16384,
+    broker_url: stack.urls.dispatcher,
+    mcp_gateway_url: stack.urls.mcp_gateway,
   };
 
   const sandboxTarSrc = process.env.AP_SANDBOX_TAR;
@@ -255,7 +226,9 @@ export async function startKvmRuntime({ stateDir, stack }) {
     }
 
     if (!sealedFromCache) {
-      console.log(`[blackbox-kvm] preparing & sealing sandbox base from ${sandboxTarSrc} (sha256=${digest.slice(0, 12)}...)...`);
+      console.log(
+        `[blackbox-kvm] preparing & sealing sandbox base from ${sandboxTarSrc} (sha256=${digest.slice(0, 12)}...)...`
+      );
       const prep = spawnSync(runtimeBin, [runtimeDir, "prepare-sandbox-base"], {
         cwd: REPO_ROOT,
         stdio: "inherit",
@@ -315,17 +288,15 @@ export async function startKvmRuntime({ stateDir, stack }) {
     throw new Error(`Timed out waiting for ap-runtime socket at ${realRuntimeSocket}:\n${log}`);
   }
 
-  const kvmSocketsDir = path.join(stateDir, "kvm-sockets");
-  fs.mkdirSync(kvmSocketsDir, { recursive: true, mode: 0o755 });
-  fs.chmodSync(kvmSocketsDir, 0o755);
   const bridgeSocket = path.join(kvmSocketsDir, "runtime.sock");
-  const bridge = await startSocketBridge({
+  const bridge = await startRawSocketProxy({
     bridgeSocket,
     realRuntimeSocket,
-    provisionerToken: stack.tokens.provisioner,
   });
 
-  console.log(`[blackbox-kvm] ap-runtime ready at ${realRuntimeSocket} (bridged at ${bridgeSocket})`);
+  console.log(
+    `[blackbox-kvm] real ap-runtime ready at ${realRuntimeSocket} (raw socket pass-through at ${bridgeSocket}, zero stubs)`
+  );
 
   return {
     runtimeDir,
@@ -333,6 +304,7 @@ export async function startKvmRuntime({ stateDir, stack }) {
     realRuntimeSocket,
     bridgeSocket,
     logFile,
+    stagedHarnesses,
     async stop() {
       await new Promise((resolve) => bridge.close(() => resolve()));
       if (child.exitCode === null) {

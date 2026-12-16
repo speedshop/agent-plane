@@ -82,6 +82,8 @@ async function main() {
 
   const scenarios = listScenarioFiles();
   const kvmEnabled = process.env.AP_E2E_KVM === "1";
+  const kvmOnly = process.env.AP_E2E_KVM_ONLY === "1";
+  const skipTests = process.env.AP_BLACKBOX_SKIP_TESTS === "1";
   const concurrency = String(process.env.AP_E2E_CONCURRENCY || (kvmEnabled ? 4 : 8));
 
   if (targetMode === "live") {
@@ -126,8 +128,22 @@ async function main() {
 
       if (kvmEnabled) {
         kvmRuntime = await startKvmRuntime({ stateDir, stack });
-        fs.appendFileSync(envFile, `AP_BLACKBOX_KVM_SOCKETS_DIR=${kvmRuntime.kvmSocketsDir}\n`, "utf8");
+        const hostUid = typeof process.getuid === "function" ? process.getuid() : 1000;
+        const hostGid = typeof process.getgid === "function" ? process.getgid() : 1000;
+        fs.appendFileSync(
+          envFile,
+          [
+            `AP_BLACKBOX_KVM_SOCKETS_DIR=${kvmRuntime.kvmSocketsDir}`,
+            `AP_BLACKBOX_HOST_UID=${hostUid}`,
+            `AP_BLACKBOX_HOST_GID=${hostGid}`,
+          ].join("\n") + "\n",
+          "utf8"
+        );
         extraEnv.AP_BLACKBOX_RUNTIME_DIR = kvmRuntime.runtimeDir;
+        if (kvmRuntime.stagedHarnesses.length > 0) {
+          extraEnv.AP_E2E_REAL_HARNESS = "1";
+          extraEnv.AP_E2E_STAGED_HARNESSES = kvmRuntime.stagedHarnesses.join(",");
+        }
       }
 
       composeArgs = [
@@ -193,26 +209,33 @@ async function main() {
       console.log("[blackbox] local stack healthy! Running parallel black-box scenarios...");
     }
 
+    if (skipTests) {
+      console.log("[blackbox] AP_BLACKBOX_SKIP_TESTS=1 set; stack is booted and healthy.");
+      return;
+    }
+
     const isKvmScenario = (s) => path.basename(s).includes("_kvm_");
-    const parallelScenarios = scenarios.filter(
-      (s) => !path.basename(s).startsWith("07_") && !isKvmScenario(s)
-    );
+    const parallelScenarios = kvmOnly
+      ? []
+      : scenarios.filter((s) => !path.basename(s).startsWith("07_") && !isKvmScenario(s));
     const kvmScenarios = scenarios.filter(isKvmScenario);
-    const chaosScenarios = scenarios.filter((s) => path.basename(s).startsWith("07_"));
+    const chaosScenarios = kvmOnly ? [] : scenarios.filter((s) => path.basename(s).startsWith("07_"));
 
-    const testRun = await runAsync(
-      process.execPath,
-      ["--test", `--test-concurrency=${concurrency}`, ...parallelScenarios],
-      {
-        cwd: REPO_ROOT,
-        env: { ...process.env, ...extraEnv },
-      }
-    );
-
-    let finalStatus = testRun.status ?? 1;
+    let finalStatus = 0;
+    if (parallelScenarios.length > 0) {
+      const testRun = await runAsync(
+        process.execPath,
+        ["--test", `--test-concurrency=${concurrency}`, ...parallelScenarios],
+        {
+          cwd: REPO_ROOT,
+          env: { ...process.env, ...extraEnv },
+        }
+      );
+      finalStatus = testRun.status ?? 1;
+    }
     if (finalStatus === 0 && kvmScenarios.length > 0) {
       console.log(
-        `[blackbox] parallel scenarios passed; running KVM/smolvm scenario${kvmEnabled ? " (real microVMs)" : " (skipping - AP_E2E_KVM!=1)"}...`
+        `[blackbox] running KVM/smolvm scenarios${kvmEnabled ? " (real microVMs + real harnesses)" : " (skipping - AP_E2E_KVM!=1)"}...`
       );
       const kvmRun = await runAsync(
         process.execPath,

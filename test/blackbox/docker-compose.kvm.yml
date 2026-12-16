@@ -1,6 +1,27 @@
 services:
+  vcr:
+    environment:
+      VCR_FAKE_RUNTIME_SOCKET: ""
+      VCR_SCRIPTED_INFERENCE: "1"
+
   provisioner:
     environment:
       PROVISIONER_RUNTIME_SOCKET: "/run/ap-kvm/runtime.sock"
+    volumes:
+      - "${AP_BLACKBOX_KVM_SOCKETS_DIR}:/run/ap-kvm"
+
+  broker:
+    environment:
+      BROKER_UI_MCP_URL: "http://127.0.0.1:3000/mcp/t3"
+
+  dispatcher:
+    environment:
+      DISPATCHER_HARNESS_BRIDGE_CMD: "/app/bin/ap-pane-bridge"
+      DISPATCHER_PANE_URL: "http://127.0.0.1:3001"
+
+  model-gateway:
+    user: "${AP_BLACKBOX_HOST_UID:-1000}:${AP_BLACKBOX_HOST_GID:-1000}"
+    environment:
+      GATEWAY_SOCKET: "/run/ap-kvm/gateway.sock"
     volumes:
       - "${AP_BLACKBOX_KVM_SOCKETS_DIR}:/run/ap-kvm"

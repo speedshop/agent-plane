@@ -112,16 +112,19 @@ jobs:
                 h_pi=true
                 h_agy=true
                 blackbox_e2e=true
+                blackbox_kvm=true
                 ;;
               apps/broker/*)
                 rails_broker=true
                 e2e=true
                 blackbox_e2e=true
+                blackbox_kvm=true
                 ;;
               apps/dispatcher/*)
                 rails_dispatcher=true
                 e2e=true
                 blackbox_e2e=true
+                blackbox_kvm=true
                 ;;
               apps/provisioner/*)
                 rails_provisioner=true
@@ -133,23 +136,28 @@ jobs:
                 go=true
                 e2e=true
                 blackbox_e2e=true
+                blackbox_kvm=true
                 ;;
               harnesses/pi/*)
                 pi=true
                 h_pi=true
                 blackbox_e2e=true
+                blackbox_kvm=true
                 ;;
               harnesses/adapter/*)
                 adapter=true
                 blackbox_e2e=true
+                blackbox_kvm=true
                 ;;
               harnesses/codex/*)
                 h_codex=true
                 blackbox_e2e=true
+                blackbox_kvm=true
                 ;;
               harnesses/claude/*)
                 h_claude=true
                 blackbox_e2e=true
+                blackbox_kvm=true
                 ;;
               harnesses/agy/*)
                 h_agy=true
@@ -250,12 +258,15 @@ jobs:
           apt: false
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
             crates/ap-catalog -> target
             ap -> target
             runtime -> target
+            harnesses/guest -> target
             harnesses/guest -> target
       - run: (cd crates/ap-catalog && cargo test)
       - run: (cd ap && cargo test)
@@ -560,12 +571,15 @@ jobs:
         with:
           node-version: "22"
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
             crates/ap-catalog -> target
             ap -> target
             runtime -> target
+            harnesses/guest -> target
       - uses: docker/setup-buildx-action@v3
       - name: Enable nested /dev/kvm access
         run: |
@@ -623,24 +637,45 @@ jobs:
         run: |
           bundle config set --global path "$HOME/.cache/ap-bundle"
           bundle install --jobs 4 --retry 3
-      - run: |
+      - name: Install musl-tools for static ap-harness-guest build
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends musl-tools
+      - name: Build Rust binaries (ap-catalog, ap, ap-runtime, static ap-harness-guest)
+        run: |
           (cd crates/ap-catalog && cargo build)
           (cd ap && cargo build)
           (cd runtime && cargo build)
+          (cd harnesses/guest && cargo build --release --target x86_64-unknown-linux-musl --bin ap-harness-guest)
+      - name: Cache harness OCI image archives (pi, claude, codex)
+        id: cache-harness-tars
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ap-kvm/harnesses
+          key: ap-kvm-harnesses-v1-${{ hashFiles('harnesses/pi/**', 'harnesses/claude/**', 'harnesses/codex/**') }}
+      - name: Build and export harness OCI image archives (pi, claude, codex)
+        if: steps.cache-harness-tars.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$HOME/.cache/ap-kvm/harnesses"
+          for h in pi claude codex; do
+            docker build -t "ap-kvm-harness-${h}:ci" "harnesses/${h}"
+            docker save "ap-kvm-harness-${h}:ci" -o "$HOME/.cache/ap-kvm/harnesses/${h}.tar"
+          done
       - name: Build black-box Compose images
         uses: docker/bake-action@v6
         with:
           files: test/blackbox/docker-bake.hcl
           load: true
-      - name: Run full-stack KVM + smolvm black-box E2E suite (VCR replay)
+      - name: Run full-stack KVM + smolvm + real-harness E2E suite (zero fake peers)
         env:
           VCR_MODE: replay
           AP_E2E_KVM: "1"
+          AP_E2E_KVM_ONLY: "1"
           AP_BLACKBOX_SKIP_BUILD: "1"
         run: |
           export AP_SMOLVM_BIN="/tmp/smolvm-1.41.0/smolvm"
           export AP_SANDBOX_TAR="$HOME/.cache/ap-kvm/sandbox-v1.tar"
           export AP_SANDBOX_BASE_ARCHIVE="$HOME/.cache/ap-kvm/sandbox-base-v1.tar.zst"
+          export AP_HARNESS_GUEST_BIN="$PWD/harnesses/guest/target/x86_64-unknown-linux-musl/release/ap-harness-guest"
+          export AP_HARNESS_TARS_DIR="$HOME/.cache/ap-kvm/harnesses"
           node test/blackbox/run.mjs
       - name: Verify Varar oaths against KVM black-box results
         env:

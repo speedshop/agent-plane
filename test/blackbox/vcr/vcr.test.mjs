@@ -222,4 +222,90 @@ describe("Roach-style VCR proxy", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  test("serves deterministic scripted inference for Anthropic (SSE + non-streaming probe), OpenAI Chat, and OpenAI Responses", async () => {
+    // 1. Anthropic non-streaming probe (used by Claude CLI set_model)
+    const probeRes = await fetch(`${baseUrl}/anthropic/v1/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "claude-sonnet-4-5",
+        stream: false,
+        messages: [{ role: "user", content: "SCRIPT_REPLY:PROBE_OK" }],
+      }),
+    });
+    assert.equal(probeRes.status, 200);
+    const probeJson = await probeRes.json();
+    assert.equal(probeJson.type, "message");
+    assert.equal(probeJson.content[0].text, "PROBE_OK");
+
+    // 2. Anthropic SSE tool call -> tool result roundtrip
+    const claudeTool1 = await fetch(`${baseUrl}/anthropic/v1/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "claude-sonnet-4-5",
+        stream: true,
+        tools: [{ name: "mcp__sandbox__bash", input_schema: {} }],
+        messages: [{ role: "user", content: "SCRIPT_SANDBOX_BASH:echo HELLO_SBX" }],
+      }),
+    });
+    assert.equal(claudeTool1.status, 200);
+    const claudeTool1Text = await claudeTool1.text();
+    assert.match(claudeTool1Text, /mcp__sandbox__bash/);
+    assert.match(claudeTool1Text, /echo HELLO_SBX/);
+
+    const claudeTool2 = await fetch(`${baseUrl}/anthropic/v1/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "claude-sonnet-4-5",
+        stream: true,
+        tools: [{ name: "mcp__sandbox__bash", input_schema: {} }],
+        messages: [
+          { role: "user", content: "SCRIPT_SANDBOX_BASH:echo HELLO_SBX" },
+          { role: "assistant", content: [{ type: "tool_use", id: "toolu_1", name: "mcp__sandbox__bash", input: { command: "echo HELLO_SBX" } }] },
+          { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content: "HELLO_SBX" }] },
+        ],
+      }),
+    });
+    assert.equal(claudeTool2.status, 200);
+    assert.match(await claudeTool2.text(), /SANDBOX_RESULT:HELLO_SBX/);
+
+    // 3. OpenAI Responses SSE for Codex (reply + namespace tool call)
+    const codexRes = await fetch(`${baseUrl}/openai/v1/responses`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "gpt-5.4",
+        stream: true,
+        tools: [{ type: "namespace", name: "mcp__sandbox", tools: [{ type: "function", name: "bash" }] }],
+        input: [{ role: "user", content: [{ type: "input_text", text: "SCRIPT_SANDBOX_BASH:uname -s" }] }],
+      }),
+    });
+    assert.equal(codexRes.status, 200);
+    const codexText = await codexRes.text();
+    assert.match(codexText, /event: response\.output_item\.done/);
+    assert.match(codexText, /"namespace":"mcp__sandbox"/);
+    assert.match(codexText, /uname -s/);
+
+    // 4. Multi-turn isolation: a second user message after an earlier tool turn must not reuse turn 1 tool results
+    const turn2 = await fetch(`${baseUrl}/openai/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "gpt-5.4",
+        stream: true,
+        tools: [{ type: "function", function: { name: "bash" } }],
+        messages: [
+          { role: "user", content: "SCRIPT_SANDBOX_BASH:echo OLD" },
+          { role: "tool", tool_call_id: "call_old", content: "OLD" },
+          { role: "assistant", content: "SANDBOX_RESULT:OLD" },
+          { role: "user", content: "SCRIPT_ECHO_MODEL" },
+        ],
+      }),
+    });
+    assert.equal(turn2.status, 200);
+    assert.match(await turn2.text(), /SCRIPTED_MODEL:gpt-5\.4/);
+  });
 });
