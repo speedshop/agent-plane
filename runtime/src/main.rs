@@ -65,6 +65,8 @@ struct Config {
     #[serde(default)]
     egress_gateway_url: Option<String>,
     #[serde(default)]
+    preview_tunnel_addr: Option<String>,
+    #[serde(default)]
     agy_home: Option<PathBuf>,
     #[serde(default)]
     harness_pool: bool,
@@ -396,6 +398,10 @@ async fn serve(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()>
                 .egress_gateway_url
                 .as_deref()
                 .is_none_or(|url| url.starts_with("http://") || url.starts_with("https://"))
+            && config
+                .preview_tunnel_addr
+                .as_deref()
+                .is_none_or(|addr| !addr.trim().is_empty())
             && config
                 .agy_home
                 .as_ref()

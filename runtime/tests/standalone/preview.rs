@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::UnixListener,
+    net::{TcpListener, UnixListener},
     task::{JoinHandle, spawn_blocking},
     time::{sleep as delay, timeout},
 };
@@ -585,4 +585,100 @@ async fn preview_authentication_transport_and_lifecycle() {
     })
     .await
     .expect("preview transport fixture timed out");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn preview_tunnel_connects_over_tcp_mtls_when_addr_is_configured() {
+    timeout(Duration::from_secs(60), async {
+        let (_fixture, vm) = fake_workspace();
+        let dir = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+        let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = tcp.local_addr().unwrap().to_string();
+
+        // Provision CA + server (SAN=DNS:preview.internal) + client certs in dir/preview,
+        // then remove preview.sock so only the TCP listener exists.
+        let gateway = Gateway::new(dir.path());
+        drop(gateway.listener);
+        let _ = fs::remove_file(dir.path().join("preview.sock"));
+        let tls = gateway.tls;
+
+        let addr_env = addr.clone();
+        let server = Arc::new(Server::with_start(
+            json!({"host_id": "lab", "smolvm": vm}),
+            dir,
+            move |d| {
+                let mut command = Command::new(env!("CARGO_BIN_EXE_ap-runtime"));
+                command.arg(d.path()).env("AP_PREVIEW_TUNNEL_ADDR", &addr_env);
+                let mut child = command.spawn().unwrap();
+                for _ in 0..500 {
+                    assert!(child.try_wait().unwrap().is_none());
+                    if std::os::unix::net::UnixStream::connect(d.path().join("runtime.sock"))
+                        .is_ok()
+                    {
+                        return child;
+                    }
+                    sleep(Duration::from_millis(10));
+                }
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("runtime did not start");
+            },
+        ));
+
+        let workspace = workspace_lease(ID, None, 40);
+        server.request(TOKEN, Some(&server.sign(&workspace)), 200);
+        wait_status(&server, ID, "running");
+        let lease = server.sign_as("ap-preview+jwt", &preview_claims(&workspace));
+        let digest = format!("{:x}", Sha256::digest(lease.as_bytes()));
+        let pulse = preview_pulse(&server, &digest, 15);
+
+        let accept = async {
+            let (io, _) = tcp.accept().await.unwrap();
+            let mut io = tls.accept(io).await.unwrap();
+            let conn = io.get_ref().1;
+            assert_eq!(conn.server_name(), Some("preview.internal"));
+            assert_eq!(conn.alpn_protocol(), Some(&b"ap-preview/1"[..]));
+            assert_eq!(
+                conn.protocol_version(),
+                Some(tokio_rustls::rustls::ProtocolVersion::TLSv1_3)
+            );
+            assert_eq!(io.read_u32().await.unwrap() as usize, lease.len());
+            let mut body = vec![0; lease.len()];
+            io.read_exact(&mut body).await.unwrap();
+            assert_eq!(body, lease.as_bytes());
+            io.write_u32(pulse.len().try_into().unwrap()).await.unwrap();
+            io.write_all(pulse.as_bytes()).await.unwrap();
+            io.flush().await.unwrap();
+            let (send, connection) = client::Builder::new().handshake(io).await.unwrap();
+            (
+                send,
+                tokio::spawn(async move {
+                    let _ = connection.await;
+                }),
+            )
+        };
+
+        let (connected, (send, connection)) = tokio::join!(register(&server, &lease, 200), accept);
+        assert_eq!(connected["status"], "connected");
+
+        let (response, mut input) = post(&send, "/v1/stream", None).await;
+        assert_eq!(response.status(), 200);
+        let payload = Bytes::from_static(b"GET /health HTTP/1.1\r\nHost: preview\r\n\r\n");
+        input.send_data(payload.clone(), true).unwrap();
+        let mut output = response.into_body();
+        let mut received = Vec::new();
+        while let Some(bytes) = output.data().await {
+            let bytes = bytes.unwrap();
+            output.flow_control().release_capacity(bytes.len()).unwrap();
+            received.extend_from_slice(&bytes);
+        }
+        assert_eq!(received, payload);
+
+        connection.abort();
+        let _ = connection.await;
+        no_preview_guards(&server).await;
+        suspend(&server, ID);
+    })
+    .await
+    .expect("TCP preview tunnel test timed out");
 }

@@ -12,15 +12,20 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
-    fs,
+    env, fs,
     future::poll_fn,
+    io,
+    net::SocketAddr,
     os::unix::fs::FileTypeExt,
+    path::PathBuf,
+    pin::Pin,
     sync::{Arc, Mutex},
+    task::{Context as TaskContext, Poll},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    net::UnixStream,
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf},
+    net::{TcpStream, UnixStream},
     sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore},
     task::JoinHandle,
     time::{Instant, interval, sleep_until, timeout},
@@ -312,7 +317,100 @@ async fn framed_read(io: &mut (impl AsyncRead + Unpin), limit: usize) -> Result<
     Ok(body)
 }
 
-type Connection = h2::server::Connection<TlsStream<UnixStream>, Bytes>;
+enum TunnelStream {
+    Unix(UnixStream),
+    Tcp(TcpStream),
+}
+
+impl AsyncRead for TunnelStream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Unix(stream) => Pin::new(stream).poll_read(cx, buf),
+            Self::Tcp(stream) => Pin::new(stream).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for TunnelStream {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match self.get_mut() {
+            Self::Unix(stream) => Pin::new(stream).poll_write(cx, buf),
+            Self::Tcp(stream) => Pin::new(stream).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Unix(stream) => Pin::new(stream).poll_flush(cx),
+            Self::Tcp(stream) => Pin::new(stream).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Unix(stream) => Pin::new(stream).poll_shutdown(cx),
+            Self::Tcp(stream) => Pin::new(stream).poll_shutdown(cx),
+        }
+    }
+}
+
+enum TunnelEndpoint {
+    Unix(PathBuf),
+    Tcp(String),
+}
+
+fn valid_tcp_host_port(addr: &str) -> bool {
+    if addr.parse::<SocketAddr>().is_ok() {
+        return true;
+    }
+    let Some((host, port)) = addr.rsplit_once(':') else {
+        return false;
+    };
+    !host.is_empty()
+        && !host.contains('/')
+        && !host.bytes().any(|b| b.is_ascii_whitespace())
+        && port.parse::<u16>().is_ok_and(|p| p > 0)
+}
+
+fn tunnel_endpoint(config: &crate::Config) -> Result<TunnelEndpoint> {
+    let raw = env::var("AP_PREVIEW_TUNNEL_ADDR")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            config
+                .preview_tunnel_addr
+                .as_deref()
+                .filter(|value| !value.trim().is_empty())
+                .map(str::to_owned)
+        });
+    let Some(raw) = raw else {
+        return Ok(TunnelEndpoint::Unix(PathBuf::from("preview.sock")));
+    };
+    let trimmed = raw.trim();
+    if let Some(path) = trimmed.strip_prefix("unix://") {
+        ensure!(!path.is_empty(), "invalid preview unix socket path");
+        return Ok(TunnelEndpoint::Unix(PathBuf::from(path)));
+    }
+    if let Some(addr) = trimmed.strip_prefix("tcp://") {
+        ensure!(valid_tcp_host_port(addr), "invalid preview TCP address");
+        return Ok(TunnelEndpoint::Tcp(addr.to_owned()));
+    }
+    if trimmed.contains(':') && !trimmed.contains('/') {
+        ensure!(valid_tcp_host_port(trimmed), "invalid preview TCP address");
+        return Ok(TunnelEndpoint::Tcp(trimmed.to_owned()));
+    }
+    Ok(TunnelEndpoint::Unix(PathBuf::from(trimmed)))
+}
+
+type Connection = h2::server::Connection<TlsStream<TunnelStream>, Bytes>;
 
 async fn connect(
     runtime: &Runtime,
@@ -320,18 +418,24 @@ async fn connect(
     token: &str,
     digest: &str,
 ) -> Result<(Connection, Deadline)> {
-    ensure!(
-        fs::symlink_metadata("preview.sock")?
-            .file_type()
-            .is_socket(),
-        "invalid preview socket"
-    );
+    let stream = match tunnel_endpoint(&runtime.config)? {
+        TunnelEndpoint::Unix(path) => {
+            ensure!(
+                fs::symlink_metadata(&path)?.file_type().is_socket(),
+                "invalid preview socket"
+            );
+            TunnelStream::Unix(UnixStream::connect(&path).await?)
+        }
+        TunnelEndpoint::Tcp(addr) => {
+            let tcp = TcpStream::connect(&addr).await?;
+            let _ = tcp.set_nodelay(true);
+            TunnelStream::Tcp(tcp)
+        }
+    };
     let connector = TlsConnector::from(Arc::new(tls_config()?));
+    // preview-gateway requires SNI == "preview.internal" for both Unix and TCP mTLS tunnels.
     let mut io = connector
-        .connect(
-            ServerName::try_from("preview.internal")?,
-            UnixStream::connect("preview.sock").await?,
-        )
+        .connect(ServerName::try_from("preview.internal")?, stream)
         .await?;
     ensure!(
         io.get_ref().1.alpn_protocol() == Some(ALPN),

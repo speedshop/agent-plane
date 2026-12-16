@@ -89,7 +89,7 @@ impl Server {
         Self::with_start(config, dir, start)
     }
 
-    fn with_start(config: Value, dir: TempDir, start: fn(&TempDir) -> Child) -> Self {
+    fn with_start(config: Value, dir: TempDir, start: impl FnOnce(&TempDir) -> Child) -> Self {
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let signer = SigningKey::from_bytes(&[12; 32]);
         let pem = signer

@@ -185,6 +185,19 @@ Dir.glob("runtime/src/**/*.rs").sort.each do |file|
   end
 end
 
+# 13. Ban hardcoded preview.sock UnixStream::connect in runtime/src/preview.rs (must resolve via tunnel_endpoint).
+preview_file = "runtime/src/preview.rs"
+if File.file?(preview_file)
+  File.readlines(preview_file, chomp: true).each_with_index do |line, idx|
+    lineno = idx + 1
+    next if line.lstrip.start_with?("//")
+
+    if line.match?(/UnixStream::connect\(\s*"preview\.sock"\s*\)/)
+      errors << "#{preview_file}:#{lineno}: hardcoded UnixStream::connect(\"preview.sock\") is forbidden (resolve via tunnel_endpoint so AP_PREVIEW_TUNNEL_ADDR TCP mTLS works)"
+    end
+  end
+end
+
 unless errors.empty?
   errors.each { |e| warn "poka-yoke error: #{e}" }
   exit 1
