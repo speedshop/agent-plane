@@ -98,6 +98,8 @@ class HostedPlacement < ActiveRecord::Base
     ended_at.present? || harness_state == "ended"
   end
 
+  validate :ended_placement_status_invariant
+
   def sandbox_suspended?
     sandbox_state == "suspended"
   end
@@ -210,6 +212,7 @@ class HostedPlacement < ActiveRecord::Base
     result["ended_at"] = ended_at.iso8601 unless ended_at.nil?
     result["end_reason"] = end_reason unless end_reason.nil?
     result["ended_by"] = ended_by unless ended_by.nil?
+    result["status"] = "exited" if ended? && !archived?
     result
   end
 
@@ -355,6 +358,12 @@ class HostedPlacement < ActiveRecord::Base
   end
 
   private
+
+  def ended_placement_status_invariant
+    return unless ended? && !%w[exited archived].include?(status)
+
+    errors.add(:status, "cannot be #{status.inspect} once placement has ended")
+  end
 
   def latest_confirmed
     self.class.confirmed.where(broker_id: broker_id, session_id: session_id).order(:id).last

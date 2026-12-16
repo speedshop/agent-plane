@@ -410,7 +410,7 @@ class InvocationBridge
         rescue HostedPlacement::Conflict => error
           if HostedPlacement::TERMINAL_STATUSES.include?(error.status)
             with_db_connection do
-              HostedPlacement.where(id: placement.id)
+              HostedPlacement.where(id: placement.id, ended_at: nil)
                 .update_all(status: error.status, updated_at: Time.current)
               placement.reload
             end

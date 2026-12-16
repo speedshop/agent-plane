@@ -607,7 +607,12 @@ class SessionLifecycleService
         end
       end
 
-      return build_end_response(placement, closure_confirmed: true, closed_sandbox_ids: []) if placement.ended?
+      if placement.ended?
+        if !placement.archived? && (placement.status != "exited" || placement.harness_state != "ended")
+          placement.update!(status: "exited", harness_state: "ended")
+        end
+        return build_end_response(placement, closure_confirmed: true, closed_sandbox_ids: [])
+      end
 
       # Cancel any active invocations
       SessionInvocation.where(

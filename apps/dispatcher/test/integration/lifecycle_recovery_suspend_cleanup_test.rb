@@ -469,6 +469,26 @@ class LifecycleRecoverySuspendCleanupTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "end_session heals an ended placement whose status drifted to suspended and GET /v1/sessions/:id reports exited (SWARM-008)" do
+    with_broker do
+      placement = create_running_session
+      placement.update_columns(
+        status: "suspended",
+        ended_at: Time.current,
+        ended_by: "client",
+        end_reason: "session_ended"
+      )
+
+      post "/v1/sessions/#{SESSION_ID}/end", params: {}, headers: AUTH, as: :json
+      assert_response :ok
+      assert_equal "exited", placement.reload.status
+
+      get "/v1/sessions/#{SESSION_ID}", headers: AUTH
+      assert_response :ok
+      assert_equal "exited", response.parsed_body["status"]
+    end
+  end
+
   private
 
   def cleanup_records!
