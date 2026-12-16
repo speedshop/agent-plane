@@ -412,7 +412,7 @@ class NomadDispatchTest < PlacementsTest
       assert_equal id, job.fetch("Meta").fetch("placement")
       resources = job.fetch("TaskGroups").first.fetch("Tasks").first.fetch("Resources")
       expected_min_mem = [memory_mib, NomadDispatch::SANDBOX_MIN_MEMORY_MIB].min
-      expected_max_mem = memory_mib > expected_min_mem ? memory_mib : 0
+      expected_max_mem = memory_mib + NomadDispatch::SANDBOX_VMM_OVERHEAD_MIB
       assert_equal({"CPU" => NomadDispatch::SANDBOX_MIN_CPU_MHZ, "MemoryMB" => expected_min_mem, "MemoryMaxMB" => expected_max_mem}, resources)
     else
       request = @nomad.requests.pop(true)

@@ -14,6 +14,7 @@ class NomadDispatch
   SANDBOX_PROFILE = [1, 512].freeze
   SANDBOX_MIN_CPU_MHZ = 100
   SANDBOX_MIN_MEMORY_MIB = 256
+  SANDBOX_VMM_OVERHEAD_MIB = 512
   MAX_REPLY_BYTES = 4096
   MAX_JOB_BYTES = 65_536
   STRIPPED_JOB_FIELDS = %w[
@@ -233,7 +234,7 @@ class NomadDispatch
     # to bin-pack and allow overcommit across I/O-bound agent workloads.
     cpu_mhz = SANDBOX_MIN_CPU_MHZ
     memory_min_mib = [lease.memory_mib, SANDBOX_MIN_MEMORY_MIB].min
-    memory_max_mib = lease.memory_mib > memory_min_mib ? lease.memory_mib : 0
+    memory_max_mib = lease.memory_mib + SANDBOX_VMM_OVERHEAD_MIB
     task_groups = job["TaskGroups"]
     raise ProvisionerClient::Unconfirmed unless task_groups.is_a?(Array) && !task_groups.empty?
     task_groups.each do |group|

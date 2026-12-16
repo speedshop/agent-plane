@@ -214,6 +214,16 @@ if File.file?(broker_client_file) && File.file?(model_discovery_file)
   end
 end
 
+# 15. NomadDispatch sandbox MemoryMaxMB must include VMM overhead headroom on top of lease.memory_mib so libkrun VMs are not cgroup OOM-killed.
+nomad_dispatch_file = "apps/broker/app/services/nomad_dispatch.rb"
+if File.file?(nomad_dispatch_file)
+  nd = File.read(nomad_dispatch_file)
+  overhead = nd[/\bSANDBOX_VMM_OVERHEAD_MIB\s*=\s*(\d+)/, 1]&.to_i
+  if overhead.nil? || overhead < 256 || !nd.include?("lease.memory_mib + SANDBOX_VMM_OVERHEAD_MIB")
+    errors << "#{nomad_dispatch_file}: sandbox MemoryMaxMB must include SANDBOX_VMM_OVERHEAD_MIB (>= 256 MiB) on top of lease.memory_mib so libkrun VMs are not OOM-killed inside Nomad cgroups"
+  end
+end
+
 unless errors.empty?
   errors.each { |e| warn "poka-yoke error: #{e}" }
   exit 1

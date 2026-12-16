@@ -153,7 +153,7 @@ class ProvisionerNomadContractTest < PlacementsTest
     assert_equal "ap-sandbox-#{verified_claims.fetch("sub")}", job.fetch("ID")
     assert_nil job["ParameterizedJob"]
     resources = job.fetch("TaskGroups").first.fetch("Tasks").first.fetch("Resources")
-    assert_equal({"CPU" => 100, "MemoryMB" => 256, "MemoryMaxMB" => 16_384}, resources)
+    assert_equal({"CPU" => 100, "MemoryMB" => 256, "MemoryMaxMB" => 16_384 + NomadDispatch::SANDBOX_VMM_OVERHEAD_MIB}, resources)
   end
 
   private
