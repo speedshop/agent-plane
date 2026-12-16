@@ -262,7 +262,7 @@ def run_stream_json_supervisor(args, env, ports):
                 req_id = item.get("request_id") or "ap-set-model"
                 state["awaiting_control_id"] = req_id
                 write_child(item)
-                timer = threading.Timer(3.0, clear_control_wait, args=(req_id,))
+                timer = threading.Timer(15.0, clear_control_wait, args=(req_id,))
                 timer.daemon = True
                 control_timer[0] = timer
                 timer.start()
@@ -304,6 +304,9 @@ def run_stream_json_supervisor(args, env, ports):
                 if isinstance(ev, dict) and ev.get("type") == "control_response":
                     resp = ev.get("response") if isinstance(ev.get("response"), dict) else {}
                     resp_id = resp.get("request_id") or ev.get("request_id")
+                    if resp.get("subtype") == "error":
+                        sys.stderr.write(f"claude launcher: control_response error: {resp.get('error')}\n")
+                        sys.stderr.flush()
                     if state["awaiting_control_id"] is not None and (
                         resp_id is None or resp_id == state["awaiting_control_id"]
                     ):

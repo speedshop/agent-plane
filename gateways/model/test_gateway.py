@@ -199,6 +199,23 @@ if __name__ == "__main__":
                     print(route, model, status, calls, flush=True)
                     assert status == 200 and b"AP_READY" in data and terminal in data
                     assert calls == ["/v1/inference/exchange", "/v1/inference/" + route]
+                if route == "messages":
+                    # BUG-022: Claude CLI sends a non-streaming max_tokens=1 probe during
+                    # mid-session set_model. Gateway must upgrade it to stream:true for
+                    # agentgateway/Broker and reassemble a JSON Message response.
+                    for probe_body in [
+                        {"model": bare_model, "max_tokens": 1, "messages": [{"role": "user", "content": "quota"}]},
+                        {"model": bare_model, "stream": False, "max_tokens": 1, "messages": [{"role": "user", "content": "quota"}]},
+                    ]:
+                        ticket = secrets.token_hex(32)
+                        signed = model_proof(placement, route, bare_model)
+                        calls.clear()
+                        status, data = request(path, signed, probe_body)
+                        assert status == 200, f"expected 200 for non-streaming messages probe, got {status}: {data}"
+                        assert calls == ["/v1/inference/exchange", "/v1/inference/messages"]
+                        parsed = json.loads(data)
+                        assert parsed["type"] == "message" and parsed["role"] == "assistant"
+                        assert parsed["content"][0]["text"] == "AP_READY"
         finally:
             server.shutdown()
             server.server_close()

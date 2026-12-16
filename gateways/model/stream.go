@@ -181,3 +181,193 @@ func stream(w http.ResponseWriter, response *http.Response, err error, p protoco
 		write([]byte("data: {\"error\":{\"type\":\"upstream_error\",\"message\":\"inference stream failed\"}}\n\n"))
 	}
 }
+
+// collectMessagesJSON consumes a validated Anthropic Messages SSE stream and
+// writes a single non-streaming JSON Message response. Used when a client
+// (such as Claude CLI's set_model validation probe) posts to /v1/messages
+// without stream:true; the upstream call still runs over the audited SSE
+// pipeline in agentgateway and Broker.
+func collectMessagesJSON(w http.ResponseWriter, response *http.Response, err error, p protocol, confirmCompletion func() bool) {
+	if err != nil {
+		log.Printf("stream upstream error route=%s err=%v", p.route, err)
+		refuse(w, 502)
+		return
+	}
+	defer response.Body.Close()
+	if response.StatusCode != 200 || strings.TrimSpace(strings.SplitN(response.Header.Get("Content-Type"), ";", 2)[0]) != "text/event-stream" {
+		log.Printf("stream upstream rejected route=%s status=%d content_type=%q", p.route, response.StatusCode, response.Header.Get("Content-Type"))
+		refuse(w, 502)
+		return
+	}
+	idleTimer := time.AfterFunc(streamIdleTimeout, func() {
+		_ = response.Body.Close()
+	})
+	defer idleTimer.Stop()
+
+	reader := bufio.NewReaderSize(response.Body, maxEvent+1)
+	var event streamEvent
+	var terminalFrame []byte
+	seenContent := false
+	var msg map[string]any
+	var blocks []map[string]any
+	partialJSON := map[int]*strings.Builder{}
+
+	applyEvent := func(rawData []byte) {
+		var ev map[string]any
+		dec := json.NewDecoder(bytes.NewReader(rawData))
+		dec.UseNumber()
+		if dec.Decode(&ev) != nil {
+			return
+		}
+		kind, _ := ev["type"].(string)
+		switch kind {
+		case "message_start":
+			if m, ok := ev["message"].(map[string]any); ok {
+				msg = m
+				if _, ok := msg["content"]; !ok {
+					msg["content"] = []any{}
+				}
+			}
+		case "content_block_start":
+			idxNum, ok := ev["index"].(json.Number)
+			if !ok {
+				return
+			}
+			idx, err := idxNum.Int64()
+			if err != nil || idx < 0 || idx > 1024 {
+				return
+			}
+			for len(blocks) <= int(idx) {
+				blocks = append(blocks, nil)
+			}
+			if cb, ok := ev["content_block"].(map[string]any); ok {
+				blocks[int(idx)] = cb
+			}
+		case "content_block_delta":
+			idxNum, ok := ev["index"].(json.Number)
+			if !ok {
+				return
+			}
+			idx, err := idxNum.Int64()
+			if err != nil || idx < 0 || int(idx) >= len(blocks) || blocks[int(idx)] == nil {
+				return
+			}
+			delta, _ := ev["delta"].(map[string]any)
+			deltaType, _ := delta["type"].(string)
+			block := blocks[int(idx)]
+			switch deltaType {
+			case "text_delta":
+				if t, ok := delta["text"].(string); ok {
+					prev, _ := block["text"].(string)
+					block["text"] = prev + t
+				}
+			case "thinking_delta":
+				if t, ok := delta["thinking"].(string); ok {
+					prev, _ := block["thinking"].(string)
+					block["thinking"] = prev + t
+				}
+			case "input_json_delta":
+				if part, ok := delta["partial_json"].(string); ok {
+					buf, exists := partialJSON[int(idx)]
+					if !exists {
+						buf = &strings.Builder{}
+						partialJSON[int(idx)] = buf
+					}
+					buf.WriteString(part)
+				}
+			}
+		case "content_block_stop":
+			idxNum, ok := ev["index"].(json.Number)
+			if !ok {
+				return
+			}
+			idx, err := idxNum.Int64()
+			if err != nil || idx < 0 || int(idx) >= len(blocks) || blocks[int(idx)] == nil {
+				return
+			}
+			if buf, exists := partialJSON[int(idx)]; exists {
+				var parsed any
+				if json.Unmarshal([]byte(buf.String()), &parsed) == nil {
+					blocks[int(idx)]["input"] = parsed
+				}
+				delete(partialJSON, int(idx))
+			}
+		case "message_delta":
+			if msg == nil {
+				return
+			}
+			if delta, ok := ev["delta"].(map[string]any); ok {
+				if sr, ok := delta["stop_reason"]; ok {
+					msg["stop_reason"] = sr
+				}
+				if ss, ok := delta["stop_sequence"]; ok {
+					msg["stop_sequence"] = ss
+				}
+			}
+			if deltaUsage, ok := ev["usage"].(map[string]any); ok {
+				usage, _ := msg["usage"].(map[string]any)
+				if usage == nil {
+					usage = map[string]any{}
+					msg["usage"] = usage
+				}
+				for k, v := range deltaUsage {
+					usage[k] = v
+				}
+			}
+		}
+	}
+
+	for total := 0; ; {
+		line, err := reader.ReadSlice('\n')
+		if err != nil {
+			if err == io.EOF && len(line) == 0 && event.size == 0 && terminalFrame != nil && confirmCompletion() && msg != nil {
+				content := make([]any, 0, len(blocks))
+				for _, b := range blocks {
+					if b != nil {
+						content = append(content, b)
+					}
+				}
+				msg["content"] = content
+				out, marshalErr := json.Marshal(msg)
+				if marshalErr != nil {
+					refuse(w, 502)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Cache-Control", "no-store")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(out)
+				return
+			}
+			break
+		}
+		idleTimer.Reset(streamIdleTimeout)
+		total += len(line)
+		if total > maxStream {
+			break
+		}
+		if !bytes.Equal(line, []byte("\n")) && !bytes.Equal(line, []byte("\r\n")) {
+			if !event.add(line) {
+				break
+			}
+			continue
+		}
+		if event.lines == 0 && event.name == "" {
+			event = streamEvent{}
+			continue
+		}
+		rawData := append([]byte(nil), bytes.TrimSpace(event.data.Bytes())...)
+		frame, terminal, content := event.frame(p)
+		event = streamEvent{}
+		if frame == nil || terminalFrame != nil || (terminal && !seenContent) {
+			break
+		}
+		if terminal {
+			terminalFrame = frame
+			continue
+		}
+		seenContent = seenContent || content
+		applyEvent(rawData)
+	}
+	refuse(w, 502)
+}

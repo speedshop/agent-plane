@@ -146,24 +146,39 @@ func refuse(w http.ResponseWriter, status int) {
 	http.Error(w, http.StatusText(status), status)
 }
 
-func readRequest(w http.ResponseWriter, r *http.Request) (map[string]any, string, bool) {
+func readRequest(w http.ResponseWriter, r *http.Request, allowNonStream bool) (map[string]any, string, bool, bool) {
 	if r.URL.RawQuery != "" || r.URL.RawPath != "" || r.URL.ForceQuery {
 		refuse(w, 400)
-		return nil, "", false
+		return nil, "", false, false
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequest))
 	decoder.UseNumber()
 	var request map[string]any
 	if decoder.Decode(&request) != nil || decoder.Decode(new(any)) != io.EOF {
 		refuse(w, 400)
-		return nil, "", false
+		return nil, "", false, false
 	}
 	model, _ := request["model"].(string)
-	if !modelID.MatchString(model) || request["stream"] != true {
+	if !modelID.MatchString(model) {
 		refuse(w, 400)
-		return nil, "", false
+		return nil, "", false, false
 	}
-	return request, model, true
+	streamVal, hasStream := request["stream"]
+	nonStream := false
+	if hasStream && streamVal == true {
+		// Standard streaming request.
+	} else if allowNonStream && (!hasStream || streamVal == false) {
+		// Non-streaming /v1/messages requests (e.g. Claude CLI's set_model
+		// max_tokens=1 validation probe) are upgraded to stream:true on the
+		// wire so agentgateway and Broker still enforce the single audited SSE
+		// pipeline, then reassembled into a JSON Message response at ingress.
+		nonStream = true
+		request["stream"] = true
+	} else {
+		refuse(w, 400)
+		return nil, "", false, false
+	}
+	return request, model, nonStream, true
 }
 
 func encodeRequest(w http.ResponseWriter, request map[string]any, model string) ([]byte, bool) {
@@ -283,7 +298,7 @@ func (g *gateway) ingress(p protocol) http.HandlerFunc {
 			refuse(w, 429)
 			return
 		}
-		request, model, ok := readRequest(w, r)
+		request, model, nonStream, ok := readRequest(w, r, p.route == "messages")
 		if !ok {
 			return
 		}
@@ -344,7 +359,11 @@ func (g *gateway) ingress(p protocol) http.HandlerFunc {
 			case <-time.After(time.Duration(100*(attempt+1)) * time.Millisecond):
 			}
 		}
-		stream(w, response, err, p, call.completed.Load)
+		if nonStream {
+			collectMessagesJSON(w, response, err, p, call.completed.Load)
+		} else {
+			stream(w, response, err, p, call.completed.Load)
+		}
 	}
 }
 
@@ -364,7 +383,7 @@ func (g *gateway) egress(p protocol) http.HandlerFunc {
 			return
 		}
 		call := entry.(*inferenceCall)
-		request, model, ok := readRequest(w, r)
+		request, model, _, ok := readRequest(w, r, false)
 		if !ok {
 			return
 		}
