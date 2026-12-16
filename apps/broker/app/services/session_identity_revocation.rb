@@ -116,8 +116,26 @@ class SessionIdentityRevocation
     scope = HarnessLease.where(session_id: session_id, status: HarnessLease::ACTIVE)
     scope = scope.where(compartment: compartment) if compartment.present?
 
-    harness_ids = scope.pluck(:harness_id)
-    return [] if harness_ids.empty?
+    leases = scope.to_a
+    return [] if leases.empty?
+
+    harness_ids = leases.map(&:harness_id)
+    now_i = now.to_i
+    if @settings
+      client = ProvisionerClient.new(@settings)
+      leases.each do |lease|
+        next unless lease.runtime_id == @settings.runtime_id && lease.provisioner_url == @settings.provisioner_uri.to_s
+
+        grant = CompactJws.sign(
+          {"aud" => lease.runtime_id, "sub" => lease.harness_id, "iat" => now_i, "exp" => now_i + 60},
+          @settings.lease_key,
+          type: "ap-harness-suspend+jwt"
+        )
+        client.suspend_harness(lease, grant)
+      rescue ProvisionerClient::Unconfirmed, ProvisionerClient::Rejected => error
+        Rails.logger.warn("session_identity stop_harness skipped session_id=#{session_id} harness_id=#{lease.harness_id} error=#{error.class}")
+      end
+    end
 
     HarnessLease.where(harness_id: harness_ids, status: HarnessLease::ACTIVE)
       .update_all(status: "suspended", signed_lease: nil, updated_at: now)

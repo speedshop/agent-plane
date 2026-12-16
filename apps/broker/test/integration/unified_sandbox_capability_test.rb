@@ -343,6 +343,53 @@ class UnifiedSandboxCapabilityTest < PlacementsTest
     assert_error 403, "session_not_authorized"
   end
 
+  test "HL-BUG-006: POST /v1/sessions/:session_id/revoke suspends active harness leases on Provisioner to reclaim Nomad slots" do
+    session_id = SecureRandom.hex(16)
+    now = Time.now.to_i
+
+    harness_token = CompactJws.sign(
+      {
+        "aud" => "lab-broker",
+        "jti" => SecureRandom.hex(16),
+        "project" => "example",
+        "compartment" => "lab",
+        "policy_revision" => "revision-1",
+        "repository" => "git/git",
+        "session_id" => session_id,
+        "harness" => "pi",
+        "interface" => "rpc",
+        "model_id" => "claude-opus-5-5",
+        "sandbox_id" => nil,
+        "resume_from" => nil,
+        "iat" => now,
+        "exp" => now + 120,
+        "lease_seconds" => 300
+      },
+      @operator,
+      type: "ap-host+jwt"
+    )
+    @provider.replies << lambda do |request|
+      id = payload(request.body.fetch("lease")).fetch("sub")
+      ["200 OK", JSON.generate(harness_id: id, status: "running")]
+    end
+    post "/v1/harnesses", params: JSON.generate(launch: harness_token), headers: headers
+    assert_response :ok
+    harness_id = response.parsed_body.fetch("harness_id")
+    @provider.requests.clear
+
+    # Expect suspend_harness + revoke_session calls to Provisioner
+    @provider.replies << ->(_req) { ["200 OK", JSON.generate(harness_id: harness_id, status: "suspended")] }
+    @provider.replies << ->(_req) { ["200 OK", JSON.generate(status: "revoked")] }
+    post "/v1/sessions/#{session_id}/revoke", headers: headers
+    assert_response :ok
+
+    paths = []
+    paths << @provider.requests.pop(true).path until @provider.requests.empty?
+    assert_includes paths, "/v1/harnesses/#{harness_id}/suspend", "expected Broker revoke to suspend harness on Provisioner, got #{paths.inspect}"
+    assert_includes paths, "/v1/sessions/#{session_id}/revoke"
+    assert_equal "suspended", HarnessLease.find_by!(harness_id: harness_id).status
+  end
+
   test "suspending a harness automatically invalidates all child sandbox leases, stand-ins, and MCP tokens" do
     session_id = SecureRandom.hex(16)
     now = Time.now.to_i

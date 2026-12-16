@@ -57,10 +57,15 @@ class HarnessLaunch
   def suspend(lease, token, suspend_workspace: false)
     claims = verify(token, "ap-host-suspend+jwt", [SUSPEND], 60)
     now = Time.now.to_i
+    scope_match = if @settings.catalog
+      @settings.catalog.current_revision?(claims["policy_revision"]) &&
+        %w[project compartment repository].all? { |key| claims[key].is_a?(String) && !claims[key].strip.empty? }
+    else
+      claims.values_at("project", "compartment", "repository", "policy_revision") ==
+        [lease.project, lease.compartment, lease.repository, lease.policy_revision]
+    end
     unless claims["sub"] == lease.harness_id && claims["session_id"] == lease.session_id &&
-        claims.values_at("project", "compartment", "repository", "policy_revision") ==
-          [lease.project, lease.compartment, lease.repository, lease.policy_revision] &&
-        claims["iat"] <= now && now < claims["exp"]
+        scope_match && claims["iat"] <= now && now < claims["exp"]
       raise LaunchAuthorization::Invalid
     end
     return lease if lease.status == "suspended"

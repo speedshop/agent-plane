@@ -236,7 +236,7 @@ class SessionsController < ActionController::API
     result = SessionIdentityRevocation.revoke!(
       session_id: session_id,
       settings: @settings,
-      compartment: @settings.compartment,
+      compartment: @settings.catalog ? nil : @settings.compartment,
       stop_harnesses: true,
       notify_provisioner: true
     )
