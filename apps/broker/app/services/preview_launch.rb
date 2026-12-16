@@ -9,7 +9,7 @@ class PreviewLaunch
     type = revoke ? "ap-preview-revoke+jwt" : "ap-preview-request+jwt"
     @claims = CompactJws.verify(token, settings.operator_key, type: type)
     unless @claims.is_a?(Hash) && @claims.keys.sort == (revoke ? REVOKE : CREATE) &&
-        @claims["aud"] == settings.broker_id && @claims.values_at(*SCOPE) == SCOPE.map { |key| settings.public_send(key) } &&
+        @claims["aud"] == settings.broker_id && scope_authorized?(settings) &&
         valid_id?(@claims["session_id"]) && valid_id?(@claims["sub"])
       raise LaunchAuthorization::Invalid
     end
@@ -55,6 +55,15 @@ class PreviewLaunch
   end
 
   private
+
+  def scope_authorized?(settings)
+    if settings.catalog
+      settings.catalog.current_revision?(@claims["policy_revision"]) &&
+        %w[project compartment repository].all? { |key| @claims[key].is_a?(String) && !@claims[key].strip.empty? }
+    else
+      @claims.values_at(*SCOPE) == SCOPE.map { |key| settings.public_send(key) }
+    end
+  end
 
   def valid_id?(value)
     value.is_a?(String) && LaunchAuthorization::OPERATION_ID.match?(value)

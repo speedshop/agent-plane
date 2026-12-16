@@ -659,6 +659,78 @@ class DynamicInferenceForwardingTest < PlacementsTest
     assert_response :ok
   end
 
+  test "sanitizes OpenAI-API-only fields on codex /v1/responses requests to ChatGPT backend" do
+    codex_sse = [
+      "event: response.output_text.delta\ndata: #{JSON.generate({type: "response.output_text.delta", output_index: 0, content_index: 0, delta: "OK"})}\n\n",
+      "event: response.completed\ndata: #{JSON.generate({type: "response.completed", response: {id: "resp_mini_1", model: "gpt-5.4-mini", status: "completed", usage: {input_tokens: 5, output_tokens: 2, total_tokens: 7}}})}\n\n"
+    ].join
+
+    with_stub_upstream(
+      codex_sse,
+      expected_path: "/backend-api/codex/responses",
+      expected_headers: {"authorization" => "Bearer #{@chatgpt_oauth}"}
+    ) do |base_url, peer|
+      configure_dynamic_catalog(
+        default_model: "gpt-5.4-mini",
+        routes_yaml: <<~YAML,
+          chatgpt:
+            provider: openai
+            billing: subscription
+            priority: 10
+            inference_policies: [zero_data_retention, unrestricted]
+            allowed_harnesses: [pi, codex]
+        YAML
+        models_yaml: <<~YAML,
+          models:
+            - id: gpt-5.4-mini
+              route: chatgpt
+              harnesses: [pi, codex]
+        YAML
+        extra_env: {
+          "BROKER_ROUTE_CHATGPT_OAUTH_TOKEN" => @chatgpt_oauth,
+          "BROKER_ROUTE_CHATGPT_BASE_URL" => base_url
+        }
+      )
+
+      lease = launch_harness(
+        project: "acme/app",
+        compartment: "acme",
+        repository: "acme/app",
+        harness: "codex",
+        interface: "rpc",
+        model_id: "gpt-5.4-mini"
+      )
+
+      ticket = exchange_ticket(lease, route: "responses", model: "gpt-5.4-mini")
+      post "/v1/inference/responses",
+        params: JSON.generate(
+          model: "gpt-5.4-mini",
+          stream: true,
+          store: true,
+          max_output_tokens: 4096,
+          service_tier: "auto",
+          prompt_cache_retention: "24h",
+          previous_response_id: "resp_prev",
+          temperature: 0.2,
+          top_p: 0.9,
+          metadata: {trace: "x"},
+          user: "u1",
+          input: [{"role" => "user", "content" => "hi"}]
+        ),
+        headers: headers(@gateway_token).merge("X-Agent-Plane-Ticket" => ticket)
+
+      assert_response :ok
+      upstream_body = peer.value.is_a?(String) ? JSON.parse(peer.value) : peer.value
+      assert_equal "gpt-5.4-mini", upstream_body["model"]
+      assert_equal false, upstream_body["store"]
+      assert_equal true, upstream_body["stream"]
+      assert_equal "You are a helpful assistant.", upstream_body["instructions"]
+      %w[max_output_tokens service_tier prompt_cache_retention previous_response_id temperature top_p metadata user].each do |field|
+        refute upstream_body.key?(field), "expected #{field} to be stripped for ChatGPT codex responses backend"
+      end
+    end
+  end
+
   private
 
   def configure_dynamic_catalog(default_model:, routes_yaml:, models_yaml:, default_harness: "pi", template_policy: "unrestricted", template_budgets_yaml: "", extra_env: {})

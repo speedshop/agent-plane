@@ -14,7 +14,7 @@ class SandboxesController < OperatorController
     unless operation
       raise OperatorJws::Invalid unless launch.fresh?
 
-      placement = configuration.launch_bindings.slice(*SandboxOperation::PLACEMENT_BINDINGS)
+      placement = launch.placement
       if launch.resume_from && !operations.confirmed.exists?(placement.merge(sandbox_id: launch.resume_from, session_id: launch.session_id))
         raise OperatorJws::Invalid
       end

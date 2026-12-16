@@ -414,6 +414,13 @@ if (mode === 'tui') {
             if (event && event.type === 'thread.started' && typeof event.thread_id === 'string') {
               threadId = event.thread_id;
             }
+            if (event && event.type === 'error') {
+              const errMsg = String(event.message ?? event.error?.message ?? event.error ?? '');
+              if (/^Reconnecting\.\.\.\s*\d+\/\d+/i.test(errMsg.trim())) {
+                process.stderr.write(`[codex] transient reconnect: ${errMsg}\n`);
+                continue;
+              }
+            }
             if (event && (event.type === 'turn.completed' || event.type === 'turn.failed' || event.type === 'error')) {
               sawTerminalEvent = true;
             }

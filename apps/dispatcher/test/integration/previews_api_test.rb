@@ -230,6 +230,66 @@ class PreviewsApiTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "catalog mode lists, creates, and revokes previews for non-default catalog projects" do
+    catalog_dir = Dir.mktmpdir("ap-disp-preview-catalog-")
+    begin
+      rev = init_catalog_git_repo(catalog_dir)
+      with_broker do
+        configure(@broker_url,
+          "DISPATCHER_CATALOG_PATH" => catalog_dir,
+          "DISPATCHER_POLICY_REVISION" => rev)
+        other_session = "a" * 32
+        other_sandbox = "b" * 32
+        other_workspace = SandboxOperation.create!(
+          owner: "operator",
+          broker_id: "test-broker",
+          project: "acme/web",
+          compartment: "acme",
+          repository: "acme/web",
+          policy_revision: rev,
+          operation_id: "c" * 32,
+          sandbox_id: other_sandbox,
+          session_id: other_session,
+          launch_digest: "digest-other",
+          status: "running"
+        )
+
+        get discovery_path(other_session, other_sandbox), headers: AUTH
+        assert_response :ok
+        assert_equal({"session_id" => other_session, "sandbox_id" => other_sandbox, "previews" => []}, response.parsed_body)
+
+        catalog_claims = @claims.merge(
+          "session_id" => other_session,
+          "sub" => other_sandbox,
+          "project" => "scratch",
+          "compartment" => "personal",
+          "repository" => "scratch",
+          "policy_revision" => rev
+        )
+        catalog_result = @result.merge("sandbox_id" => other_sandbox)
+        reply 200, catalog_result
+        submit(sign(catalog_claims, header: {alg: "EdDSA", typ: "ap-preview-request+jwt"}))
+        assert_response :ok
+        assert_equal catalog_result, response.parsed_body
+
+        get discovery_path(other_session, other_sandbox), headers: AUTH
+        assert_response :ok
+        assert_equal 1, response.parsed_body.fetch("previews").size
+
+        reply 200, preview_id: ID, status: "revoked"
+        revoke(sign(
+          @scope.merge("sub" => ID, "session_id" => other_session, "project" => "scratch",
+            "compartment" => "personal", "repository" => "scratch", "policy_revision" => rev),
+          header: {alg: "EdDSA", typ: "ap-preview-revoke+jwt"}
+        ))
+        assert_response :ok
+        assert other_workspace.reload
+      end
+    ensure
+      FileUtils.rm_rf(catalog_dir)
+    end
+  end
+
   private
 
   def discovery_path(session_id = SESSION, sandbox_id = SANDBOX_ID)
@@ -267,5 +327,30 @@ class PreviewsApiTest < ActionDispatch::IntegrationTest
     assert_equal ["POST", path], [method, target]
     assert_equal "Bearer #{BROKER_TOKEN}", headers.fetch("authorization")
     assert_equal({"launch" => launch}, JSON.parse(body))
+  end
+
+  def init_catalog_git_repo(dir)
+    FileUtils.mkdir_p(File.join(dir, "templates"))
+    File.write(File.join(dir, "routes.yml"), "claude-code:\n  provider: anthropic\n  billing: subscription\n  priority: 1\n  inference_policies: [unrestricted, usa-no-train]\n  allowed_harnesses: [pi]\n")
+    File.write(File.join(dir, "models.yml"), "models:\n  - id: claude-opus-5-5\n    route: claude-code\n    harnesses: [pi]\n")
+    File.write(File.join(dir, "templates/github.yml"), "name: github\nscope: reusable\ninference_policy: usa-no-train\nharness: pi\nmodel: claude-opus-5-5\nmodel_set: [claude-opus-5-5]\nmodel_route: claude-code\n")
+    File.write(File.join(dir, "projects.yml"), <<~YAML)
+      default_template: github
+      projects:
+        - name: acme/web
+          title: Acme
+          compartment: acme
+          inference_policy: usa-no-train
+          repositories:
+            - url: https://github.com/acme/web.git
+              path: /work/web
+          default_template: github
+    YAML
+    raise "git init failed" unless system("git", "-C", dir, "init", "-b", "main", out: File::NULL, err: File::NULL)
+    system("git", "-C", dir, "config", "user.name", "Test")
+    system("git", "-C", dir, "config", "user.email", "test@example.com")
+    system("git", "-C", dir, "add", ".")
+    raise "git commit failed" unless system("git", "-C", dir, "commit", "-m", "init", out: File::NULL, err: File::NULL)
+    `git -C #{Shellwords.escape(dir)} rev-parse HEAD`.strip
   end
 end

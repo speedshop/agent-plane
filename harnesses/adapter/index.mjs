@@ -871,12 +871,17 @@ export function createAdapter(harness) {
         events.push({ type: 'state_change', state: 'failed' });
         break;
 
-      case 'error':
+      case 'error': {
+        const msg = String(ev.message ?? ev.error?.message ?? ev.error ?? 'Unknown Codex error');
+        if (/^Reconnecting\.\.\.\s*\d+\/\d+/i.test(msg.trim())) {
+          break;
+        }
         events.push({
           type: 'error',
-          message: String(ev.message ?? ev.error?.message ?? ev.error ?? 'Unknown Codex error'),
+          message: msg,
         });
         break;
+      }
 
       default:
         break;

@@ -190,6 +190,63 @@ class DispatcherMcpTest < ActionDispatch::IntegrationTest
     assert_equal "forbidden", err["error"]
   end
 
+  test "list_sessions returns newest sessions first, defaults to 20 with total/truncated, and supports status/limit filters" do
+    created_ids = 25.times.map do |i|
+      sid = format("%032x", i + 1)
+      HostedPlacement.create!(
+        owner: "operator",
+        broker_id: "broker-test-1",
+        operation_id: SecureRandom.hex(16),
+        launch_digest: "launch:list:#{i}",
+        session_id: sid,
+        harness_id: SecureRandom.hex(16),
+        project: "puma/puma",
+        compartment: "personal",
+        policy_revision: @rev,
+        repository: "puma/puma",
+        harness: "agy",
+        interface: "rpc",
+        model_id: "gemini-4-neon",
+        template_name: "puma",
+        status: i >= 22 ? "running" : "exited"
+      )
+      sid
+    end
+
+    cap_token = mint_cap_token(
+      session_id: "sess-cos-2",
+      compartment: "personal",
+      project: "agent-plane",
+      template: "setup",
+      allowed_tools: %w[list_sessions]
+    )
+    headers = {"Authorization" => "Bearer #{cap_token}", "Content-Type" => "application/json"}
+
+    # Default limit = 20, newest first
+    post "/mcp/dispatcher", params: JSON.generate(
+      jsonrpc: "2.0", id: 1, method: "tools/call",
+      params: {name: "list_sessions", arguments: {}}
+    ), headers: headers
+    assert_response :ok
+    payload = JSON.parse(response.parsed_body.dig("result", "content", 0, "text"))
+    assert_equal 25, payload["total"]
+    assert_equal true, payload["truncated"]
+    assert_equal 20, payload["sessions"].length
+    assert_equal created_ids.last, payload["sessions"].first["session_id"]
+    assert_equal created_ids[5], payload["sessions"].last["session_id"]
+
+    # Explicit status filter + custom limit
+    post "/mcp/dispatcher", params: JSON.generate(
+      jsonrpc: "2.0", id: 2, method: "tools/call",
+      params: {name: "list_sessions", arguments: {status: "running", limit: 2}}
+    ), headers: headers
+    assert_response :ok
+    filtered = JSON.parse(response.parsed_body.dig("result", "content", 0, "text"))
+    assert_equal 3, filtered["total"]
+    assert_equal true, filtered["truncated"]
+    assert_equal created_ids.last(2).reverse, filtered["sessions"].map { |s| s["session_id"] }
+  end
+
   private
 
   def call_tool(headers, name, arguments)

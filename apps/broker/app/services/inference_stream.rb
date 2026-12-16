@@ -83,11 +83,28 @@ class InferenceStream
   def rate_limited? = @rate_limited
   def retry_after = @retry_after
 
+  CODEX_RESPONSES_DISALLOWED_FIELDS = %w[
+    max_output_tokens
+    service_tier
+    prompt_cache_retention
+    previous_response_id
+    temperature
+    top_p
+    metadata
+    user
+    safety_identifier
+    background
+    truncation
+  ].freeze
+
   def open(data)
     if @call.route == "responses"
       data["model"] = @provider.model
       data["stream"] = true
-      data["store"] = false if @provider.codex_responses_upstream?
+      if @provider.codex_responses_upstream?
+        data["store"] = false
+        sanitize_codex_responses_payload!(data)
+      end
     elsif @provider.wire_protocol == :codex_responses
       data = translate_codex_responses_request(data)
     else
@@ -218,6 +235,14 @@ class InferenceStream
 
   def monotonic_now
     Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  end
+
+  def sanitize_codex_responses_payload!(data)
+    CODEX_RESPONSES_DISALLOWED_FIELDS.each { |field| data.delete(field) }
+    if !data["instructions"].is_a?(String) || data["instructions"].strip.empty?
+      data["instructions"] = "You are a helpful assistant."
+    end
+    data
   end
 
   def translate_codex_responses_request(data)
@@ -402,6 +427,9 @@ class InferenceStream
         timeout: {connect_timeout: CONNECT_TIMEOUT, write_timeout: 30, read_timeout: Float::INFINITY, total_request_timeout: Float::INFINITY},
         max_response_body_size: MAX_RESPONSE, decompress_response_body: false)
       session.guard = method(:guard)
+      rejected_status = nil
+      rejected_ct = nil
+      rejected_body = +""
       stream = session.post(@provider.url, json: data, stream: true)
       stream.request.on(:response_started) do |response|
         next if response.is_a?(HTTPX::ErrorResponse)
@@ -415,12 +443,18 @@ class InferenceStream
         valid_ct = ct == "text/event-stream" ||
           ((@provider.codex_responses_upstream? || @provider.wire_protocol == :codex_responses) && ct.empty?)
         unless response.status == 200 && valid_ct
-          Rails.logger.warn("inference upstream_rejected session_id=#{@call.session_id} request=#{@call.id} status=#{response.status} content_type=#{ct.inspect} url=#{@provider.url.inspect} model=#{@provider.model.inspect}")
-          raise Interrupted
+          rejected_status = response.status
+          rejected_ct = ct
         end
       end
       stream.each do |chunk|
         @last_activity = monotonic_now
+        if rejected_status
+          remaining = 512 - rejected_body.bytesize
+          rejected_body << chunk.to_s.byteslice(0, remaining) if remaining > 0
+          break if rejected_body.bytesize >= 512
+          next
+        end
         @parser.feed(chunk) do |event|
           active_lease!
           raise Revoked if @outcome == "revoked"
@@ -428,6 +462,11 @@ class InferenceStream
           @events_emitted = true
           raise Interrupted unless @events.push(event, timeout: 2)
         end
+      end
+      if rejected_status
+        safe_body = @provider.disclosed_in?(rejected_body) ? "[redacted]" : rejected_body.encode(Encoding::UTF_8, invalid: :replace, undef: :replace).gsub(/\s+/, " ").strip
+        Rails.logger.warn("inference upstream_rejected session_id=#{@call.session_id} request=#{@call.id} status=#{rejected_status} content_type=#{rejected_ct.inspect} url=#{@provider.url.inspect} model=#{@provider.model.inspect} body=#{safe_body.inspect}")
+        raise Interrupted
       end
       raise Interrupted unless @parser.complete?
     rescue RateLimited => err

@@ -236,18 +236,30 @@ class DispatcherMcpController < ActionController::API
     {"compartment" => @grant["compartment"], "projects" => projects.sort_by { |p| p["name"] }}
   end
 
+  DEFAULT_LIST_SESSIONS_LIMIT = 20
+  MAX_LIST_SESSIONS_LIMIT = 100
+
   def handle_list_sessions(arguments)
-    scope = compartment_placements.order(:id)
+    scope = compartment_placements.order(id: :desc)
     if arguments["project"].is_a?(String) && !arguments["project"].strip.empty?
       scope = scope.where(project: arguments["project"].strip)
     end
 
     by_session = {}
-    scope.each { |p| by_session[p.session_id] = p }
+    scope.each { |p| by_session[p.session_id] ||= p }
 
+    states_by_session = if by_session.empty?
+      {}
+    else
+      SessionState.where(session_id: by_session.keys, broker_id: configuration.broker_id).index_by(&:session_id)
+    end
+
+    status_filter = arguments["status"].is_a?(String) && !arguments["status"].strip.empty? ? arguments["status"].strip : nil
     state_filter = arguments["state"].is_a?(String) && !arguments["state"].strip.empty? ? arguments["state"].strip : nil
-    sessions = by_session.values.filter_map do |p|
-      state_record = SessionState.find_by(session_id: p.session_id, broker_id: configuration.broker_id)
+    matched = by_session.values.filter_map do |p|
+      next if status_filter && p.status != status_filter
+
+      state_record = states_by_session[p.session_id]
       effective_state = state_record&.state || p.status
       next if state_filter && effective_state != state_filter
 
@@ -265,7 +277,20 @@ class DispatcherMcpController < ActionController::API
       }
     end
 
-    {"compartment" => @grant["compartment"], "sessions" => sessions}
+    raw_limit = arguments["limit"]
+    limit = if raw_limit.is_a?(Integer) && raw_limit > 0
+      raw_limit.clamp(1, MAX_LIST_SESSIONS_LIMIT)
+    else
+      DEFAULT_LIST_SESSIONS_LIMIT
+    end
+    page = matched.first(limit)
+
+    {
+      "compartment" => @grant["compartment"],
+      "sessions" => page,
+      "total" => matched.length,
+      "truncated" => matched.length > page.length
+    }
   end
 
   def handle_get_session(arguments)
@@ -529,12 +554,14 @@ class DispatcherMcpController < ActionController::API
       },
       {
         "name" => "list_sessions",
-        "description" => "List sessions in this compartment, optionally filtered by project or state.",
+        "description" => "List sessions in this compartment (newest first), optionally filtered by project, status, or state.",
         "inputSchema" => {
           "type" => "object",
           "properties" => {
             "project" => {"type" => "string"},
-            "state" => {"type" => "string"}
+            "status" => {"type" => "string"},
+            "state" => {"type" => "string"},
+            "limit" => {"type" => "integer", "minimum" => 1, "maximum" => MAX_LIST_SESSIONS_LIMIT, "default" => DEFAULT_LIST_SESSIONS_LIMIT}
           }
         }
       },

@@ -33,6 +33,7 @@ pub use session::{SessionCommand, launch_ergonomic, session};
 pub use workspace::{Workspace, workspace};
 
 const SANDBOXES: &str = "/v1/sandboxes";
+const PROJECTS_RESOLVE: &str = "/v1/projects/resolve";
 const LEASE_SECONDS: u64 = 300;
 const WAIT_LIMIT: Duration = Duration::from_secs(LEASE_SECONDS + 10);
 pub(crate) const REQUEST_LIMIT: Duration = Duration::from_secs(30);
@@ -752,11 +753,14 @@ pub fn run(home: &Path, uid: u32, repository: &str, command: &str) -> Result<Exi
     );
     let home = ClientHome::open(home, uid)?;
     let config = home.config()?;
-    ensure!(
-        repository == config.repository,
-        "--github must match the repository in client.json"
-    );
-    launch_standalone(&home, &config, StandaloneLaunch::Command(command))
+    launch_standalone(
+        &home,
+        &config,
+        StandaloneLaunch::Command {
+            repository,
+            command,
+        },
+    )
 }
 
 pub fn snapshot(home: &Path, uid: u32, project: &str) -> Result<ExitCode> {
@@ -773,8 +777,23 @@ pub fn snapshot(home: &Path, uid: u32, project: &str) -> Result<ExitCode> {
     launch_standalone(&home, &config, StandaloneLaunch::Snapshot)
 }
 
+#[derive(Deserialize)]
+struct ResolvedProjectRecord {
+    name: String,
+    compartment: String,
+}
+
+#[derive(Deserialize)]
+struct ResolvedProjectPayload {
+    project: ResolvedProjectRecord,
+    policy_revision: String,
+}
+
 enum StandaloneLaunch<'a> {
-    Command(&'a str),
+    Command {
+        repository: &'a str,
+        command: &'a str,
+    },
     Snapshot,
 }
 
@@ -786,12 +805,45 @@ fn launch_standalone(
     let dispatcher = Dispatcher::open(home, config)?;
     let mut claims = config.allocation()?;
     match launch {
-        StandaloneLaunch::Command(command) => claims["command"] = json!(command),
+        StandaloneLaunch::Command {
+            repository,
+            command,
+        } => {
+            if repository != config.repository {
+                let response = dispatcher.post(
+                    PROJECTS_RESOLVE,
+                    json!({ "repository": repository }).to_string(),
+                );
+                let resolved: ResolvedProjectPayload = match read_ok_object(response) {
+                    Ok(payload) => payload,
+                    Err(DispatcherError::Status(StatusCode::SERVICE_UNAVAILABLE)) => {
+                        bail!(
+                            "--github must match the repository in client.json (dispatcher has no project catalog configured)"
+                        );
+                    }
+                    Err(DispatcherError::Status(StatusCode::FORBIDDEN)) => {
+                        bail!("repository {repository} is not allowed by the project catalog");
+                    }
+                    Err(error) => return Err(error.for_operation("project resolution")),
+                };
+                ensure!(
+                    !resolved.project.name.trim().is_empty()
+                        && !resolved.project.compartment.trim().is_empty()
+                        && !resolved.policy_revision.trim().is_empty(),
+                    "Dispatcher project resolution returned blank launch bindings"
+                );
+                claims["project"] = json!(resolved.project.name);
+                claims["compartment"] = json!(resolved.project.compartment);
+                claims["policy_revision"] = json!(resolved.policy_revision);
+                claims["repository"] = json!(repository);
+            }
+            claims["command"] = json!(command);
+        }
         StandaloneLaunch::Snapshot => claims["snapshot"] = json!("build"),
     }
     let id = dispatcher.submit(SANDBOXES, &home.sign(claims, "JWT")?, "launch")?;
     match launch {
-        StandaloneLaunch::Command(_) => writeln!(io::stderr().lock(), "Sandbox: {id}")?,
+        StandaloneLaunch::Command { .. } => writeln!(io::stderr().lock(), "Sandbox: {id}")?,
         StandaloneLaunch::Snapshot => writeln!(
             io::stderr().lock(),
             "Sandbox: {id}; use ap sandbox {id} to check status and output"
@@ -811,7 +863,10 @@ fn launch_standalone(
         (StandaloneLaunch::Snapshot, SandboxStatus::Expired) => {
             bail!("snapshot build sandbox {id} expired without a result");
         }
-        (StandaloneLaunch::Command(_), SandboxStatus::Exited { .. } | SandboxStatus::Expired) => (),
+        (
+            StandaloneLaunch::Command { .. },
+            SandboxStatus::Exited { .. } | SandboxStatus::Expired,
+        ) => (),
         _ => bail!("unexpected standalone sandbox status"),
     }
     report(&id, status)

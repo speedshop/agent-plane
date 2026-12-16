@@ -5,10 +5,18 @@ class SandboxLifecycle
   def self.verify_cancel!(token, configuration, operation, now: Time.now.to_i)
     claims = OperatorJws.verify(token, configuration.operator_public_key, type: "ap-cancel+jwt", allow_comments: false)
     issued_at, expires_at = claims.values_at("iat", "exp")
-    bindings = configuration.launch_bindings.merge("sub" => operation.sandbox_id)
-    placement = bindings.slice(*SandboxOperation::PLACEMENT_BINDINGS)
-    unless !operation.workspace? && !operation.snapshot_build? && operation.slice(*placement.keys) == placement &&
-        claims.keys.sort == CANCEL_CLAIMS && claims.slice(*bindings.keys) == bindings &&
+    bindings_valid = if configuration.catalog
+      claims["aud"] == configuration.broker_id &&
+        claims["sub"] == operation.sandbox_id &&
+        configuration.catalog.current_revision?(claims["policy_revision"]) &&
+        %w[project compartment repository].all? { |key| claims[key].is_a?(String) && !claims[key].strip.empty? }
+    else
+      bindings = configuration.launch_bindings.merge("sub" => operation.sandbox_id)
+      placement = bindings.slice(*SandboxOperation::PLACEMENT_BINDINGS)
+      operation.slice(*placement.keys) == placement && claims.slice(*bindings.keys) == bindings
+    end
+    unless !operation.workspace? && !operation.snapshot_build? && bindings_valid &&
+        claims.keys.sort == CANCEL_CLAIMS &&
         OperatorJws.valid_window?(issued_at, expires_at, max_seconds: 60) && issued_at <= now && now < expires_at
       raise OperatorJws::Invalid
     end

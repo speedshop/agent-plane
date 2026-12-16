@@ -174,6 +174,76 @@ class PreviewsTest < PlacementsTest
     assert_raises(ArgumentError) { configure }
   end
 
+  test "catalog mode authorizes previews for workspaces belonging to non-default catalog projects" do
+    catalog_dir = Dir.mktmpdir("ap-broker-preview-catalog-")
+    begin
+      rev = init_catalog_git_repo(catalog_dir)
+      @env["BROKER_CATALOG_PATH"] = catalog_dir
+      @env["BROKER_POLICY_REVISION"] = rev
+      configure
+
+      session_id = SecureRandom.hex(16)
+      now = Time.now.to_i
+      ws_token = CompactJws.sign({
+        "aud" => @env.fetch("BROKER_ID"),
+        "jti" => SecureRandom.hex(16),
+        "project" => "acme/web",
+        "compartment" => "acme",
+        "policy_revision" => rev,
+        "iat" => now,
+        "exp" => now + 60,
+        "repository" => "acme/web",
+        "cpus" => 1,
+        "memory_mib" => 512,
+        "lease_seconds" => 600,
+        "workspace" => {"session_id" => session_id, "resume_from" => nil}
+      }, @operator)
+      submit(ws_token)
+      assert_response :ok
+      sandbox_id = response.parsed_body.fetch("sandbox_id")
+      @provider.requests.pop
+
+      preview_id = SecureRandom.hex(16)
+      req = CompactJws.sign({
+        "aud" => @env.fetch("BROKER_ID"),
+        "jti" => preview_id,
+        "sub" => sandbox_id,
+        "session_id" => session_id,
+        "project" => "scratch",
+        "compartment" => "personal",
+        "repository" => "scratch",
+        "policy_revision" => rev,
+        "iat" => now,
+        "exp" => now + 60,
+        "port" => 3000,
+        "audience" => "operator",
+        "lease_seconds" => 300
+      }, @operator, type: "ap-preview-request+jwt")
+      @provider.replies << ->(_) { ["200 OK", JSON.generate(preview_id: preview_id, status: "connected")] }
+      create_preview(req)
+      assert_response :ok
+      assert_equal preview_id, response.parsed_body.fetch("preview_id")
+      @provider.requests.pop
+
+      rev_token = CompactJws.sign({
+        "aud" => @env.fetch("BROKER_ID"),
+        "sub" => preview_id,
+        "session_id" => session_id,
+        "project" => "scratch",
+        "compartment" => "personal",
+        "repository" => "scratch",
+        "policy_revision" => rev,
+        "iat" => now,
+        "exp" => now + 60
+      }, @operator, type: "ap-preview-revoke+jwt")
+      post "/v1/previews/#{preview_id}/revoke", params: JSON.generate(launch: rev_token), headers: headers
+      assert_response :ok
+      assert_equal({"preview_id" => preview_id, "status" => "revoked"}, response.parsed_body)
+    ensure
+      FileUtils.rm_rf(catalog_dir)
+    end
+  end
+
   private
 
   def preview_request(changes = {})
@@ -203,5 +273,30 @@ class PreviewsTest < PlacementsTest
     assert_equal "Bearer #{@env.fetch("BROKER_PROVISIONER_TOKEN")}", forwarded.headers.fetch("authorization")
     assert_equal ["lease"], forwarded.body.keys
     forwarded.body.fetch("lease")
+  end
+
+  def init_catalog_git_repo(dir)
+    FileUtils.mkdir_p(File.join(dir, "templates"))
+    File.write(File.join(dir, "routes.yml"), "claude-code:\n  provider: anthropic\n  billing: subscription\n  priority: 1\n  inference_policies: [unrestricted, usa-no-train]\n  allowed_harnesses: [pi]\n")
+    File.write(File.join(dir, "models.yml"), "models:\n  - id: claude-opus-5-5\n    route: claude-code\n    harnesses: [pi]\n")
+    File.write(File.join(dir, "templates/github.yml"), "name: github\nscope: reusable\ninference_policy: usa-no-train\nharness: pi\nmodel: claude-opus-5-5\nmodel_set: [claude-opus-5-5]\nmodel_route: claude-code\n")
+    File.write(File.join(dir, "projects.yml"), <<~YAML)
+      default_template: github
+      projects:
+        - name: acme/web
+          title: Acme
+          compartment: acme
+          inference_policy: usa-no-train
+          repositories:
+            - url: https://github.com/acme/web.git
+              path: /work/web
+          default_template: github
+    YAML
+    raise "git init failed" unless system("git", "-C", dir, "init", "-b", "main", out: File::NULL, err: File::NULL)
+    system("git", "-C", dir, "config", "user.name", "Test")
+    system("git", "-C", dir, "config", "user.email", "test@example.com")
+    system("git", "-C", dir, "add", ".")
+    raise "git commit failed" unless system("git", "-C", dir, "commit", "-m", "init", out: File::NULL, err: File::NULL)
+    `git -C #{Shellwords.escape(dir)} rev-parse HEAD`.strip
   end
 end

@@ -355,6 +355,84 @@ fn run_signs_broker_claims_polls_without_home_lock_and_relays_the_command_result
 }
 
 #[test]
+fn run_resolves_non_default_github_repository_via_catalog() {
+    let lab = Lab::new();
+    let key = SigningKey::from_bytes(&[42; 32]);
+    let key_path = lab.home.path().join("operator-private.pem");
+    write_private(&key_path, &key.to_pkcs8_pem(Default::default()).unwrap());
+    let child = lab
+        .ap(&["run", "--github", "other/repository", "--", "echo AP_RUN_OK"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let (resolve_req, resolve_body) = lab.request("POST /v1/projects/resolve");
+    assert_eq!(
+        serde_json::from_str::<Value>(&resolve_body).unwrap(),
+        json!({"repository": "other/repository"})
+    );
+    respond(
+        resolve_req,
+        "200 OK",
+        "",
+        json!({
+            "project": {"name": "other-project", "compartment": "personal"},
+            "template": "default",
+            "policy_revision": "rev-catalog-2"
+        }),
+    );
+
+    let (launch_req, launch_body) = lab.request("POST /v1/sandboxes");
+    let token = serde_json::from_str::<Value>(&launch_body).unwrap()["launch"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let payload = token.split('.').nth(1).unwrap();
+    let claims: Value =
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).unwrap()).unwrap();
+    assert_eq!(claims["project"], "other-project");
+    assert_eq!(claims["compartment"], "personal");
+    assert_eq!(claims["policy_revision"], "rev-catalog-2");
+    assert_eq!(claims["repository"], "other/repository");
+    assert_eq!(claims["command"], "echo AP_RUN_OK");
+    respond(
+        launch_req,
+        "200 OK",
+        "",
+        json!({"sandbox_id": ID, "status": "running"}),
+    );
+
+    let (status_req, _) = lab.request(&format!("GET /v1/sandboxes/{ID}"));
+    respond(
+        status_req,
+        "200 OK",
+        "",
+        json!({"sandbox_id": ID, "status": "exited", "exit_code": 0, "stdout": "AP_RUN_OK\n", "stderr": ""}),
+    );
+
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{:?}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "AP_RUN_OK\n");
+
+    // Non-catalog dispatcher returns 503 catalog_not_configured -> clear mismatch error.
+    let child = lab
+        .ap(&["run", "--github", "other/repository", "--", "echo hi"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (resolve_req, _) = lab.request("POST /v1/projects/resolve");
+    respond(
+        resolve_req,
+        "503 Service Unavailable",
+        "",
+        json!({"error": "catalog_not_configured"}),
+    );
+    failure(child.wait_with_output().unwrap(), "must match the repository");
+}
+
+#[test]
 fn run_recovers_from_interrupted_and_overloaded_status_lookups_without_relaunching() {
     let lab = Lab::new();
     let mut child = lab.start_run();
@@ -1680,10 +1758,10 @@ fn client_refuses_untrusted_origins_invalid_arguments_and_unsafe_files() {
         "command must be nonblank",
     );
     failure(
-        lab.ap(&["run", "--github", "other/repository", "--", "echo hi"])
+        lab.ap(&["run", "--github", "not-a-repo", "--", "echo hi"])
             .output()
             .unwrap(),
-        "must match the repository",
+        "--github requires a GitHub owner/repo",
     );
 
     let config = lab.home.path().join("client.json");

@@ -797,6 +797,39 @@ class SandboxesApiTest < ActionDispatch::IntegrationTest
     assert_equal "https://broker.example.test/v1/sandboxes", Rails.application.config.x.dispatcher.broker_uri.to_s
   end
 
+  test "catalog mode launches standalone sandboxes for non-default catalog projects" do
+    catalog_dir = Dir.mktmpdir("ap-disp-sandbox-catalog-")
+    begin
+      rev = init_catalog_git_repo(catalog_dir)
+      with_broker do
+        configure(@broker_url,
+          "DISPATCHER_CATALOG_PATH" => catalog_dir,
+          "DISPATCHER_POLICY_REVISION" => rev)
+        claims = launch_claims.merge(
+          "project" => "acme/web",
+          "compartment" => "acme",
+          "repository" => "acme/web",
+          "policy_revision" => rev,
+          "command" => "echo AP_RUN_OK"
+        )
+        token = sign(claims)
+        reply 200, sandbox("running")
+        submit(token)
+        assert_response :ok
+        assert_equal sandbox("running"), response.parsed_body
+        assert_forwarded(PATH, token)
+
+        op = SandboxOperation.sole
+        assert_equal "acme/web", op.project
+        assert_equal "acme", op.compartment
+        assert_equal "acme/web", op.repository
+        assert_equal rev, op.policy_revision
+      end
+    ensure
+      FileUtils.rm_rf(catalog_dir)
+    end
+  end
+
   private
 
   def submit(token)
@@ -847,5 +880,30 @@ class SandboxesApiTest < ActionDispatch::IntegrationTest
     assert_equal ["POST", path], [method, target]
     assert_equal "Bearer #{BROKER_TOKEN}", headers.fetch("authorization")
     assert_equal({"launch" => token}, JSON.parse(body))
+  end
+
+  def init_catalog_git_repo(dir)
+    FileUtils.mkdir_p(File.join(dir, "templates"))
+    File.write(File.join(dir, "routes.yml"), "claude-code:\n  provider: anthropic\n  billing: subscription\n  priority: 1\n  inference_policies: [unrestricted, usa-no-train]\n  allowed_harnesses: [pi]\n")
+    File.write(File.join(dir, "models.yml"), "models:\n  - id: claude-opus-5-5\n    route: claude-code\n    harnesses: [pi]\n")
+    File.write(File.join(dir, "templates/github.yml"), "name: github\nscope: reusable\ninference_policy: usa-no-train\nharness: pi\nmodel: claude-opus-5-5\nmodel_set: [claude-opus-5-5]\nmodel_route: claude-code\n")
+    File.write(File.join(dir, "projects.yml"), <<~YAML)
+      default_template: github
+      projects:
+        - name: acme/web
+          title: Acme
+          compartment: acme
+          inference_policy: usa-no-train
+          repositories:
+            - url: https://github.com/acme/web.git
+              path: /work/web
+          default_template: github
+    YAML
+    raise "git init failed" unless system("git", "-C", dir, "init", "-b", "main", out: File::NULL, err: File::NULL)
+    system("git", "-C", dir, "config", "user.name", "Test")
+    system("git", "-C", dir, "config", "user.email", "test@example.com")
+    system("git", "-C", dir, "add", ".")
+    raise "git commit failed" unless system("git", "-C", dir, "commit", "-m", "init", out: File::NULL, err: File::NULL)
+    `git -C #{Shellwords.escape(dir)} rev-parse HEAD`.strip
   end
 end

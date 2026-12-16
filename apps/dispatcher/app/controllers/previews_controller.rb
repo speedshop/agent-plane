@@ -59,7 +59,11 @@ class PreviewsController < OperatorController
   end
 
   def workspaces(session_id)
-    SandboxOperation.confirmed.where(owner: @owner, broker_id: configuration.broker_id, session_id: session_id)
-      .where(configuration.launch_bindings.except("aud"))
+    scope = SandboxOperation.confirmed.where(owner: @owner, broker_id: configuration.broker_id, session_id: session_id)
+    if configuration.catalog
+      scope.where(policy_revision: configuration.catalog.accepted_revisions)
+    else
+      scope.where(configuration.launch_bindings.except("aud"))
+    end
   end
 end

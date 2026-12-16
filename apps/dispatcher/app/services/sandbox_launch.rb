@@ -7,17 +7,25 @@ class SandboxLaunch
   WORKSPACE_CLAIMS = (COMMON_CLAIMS + %w[workspace]).sort.freeze
   WORKSPACE_FIELDS = %w[resume_from session_id].freeze
 
-  attr_reader :operation_id, :digest, :session_id, :resume_from, :snapshot_build
+  attr_reader :operation_id, :digest, :session_id, :resume_from, :snapshot_build, :placement
 
   def initialize(token, configuration)
     claims = OperatorJws.verify(token, configuration.operator_public_key, type: "JWT")
     @operation_id, @issued_at, @expires_at = claims.values_at("jti", "iat", "exp")
     cpus, memory, lifetime = claims.values_at("cpus", "memory_mib", "lease_seconds")
-    unless claims.slice(*configuration.launch_bindings.keys) == configuration.launch_bindings &&
+    bindings_valid = if configuration.catalog
+      claims["aud"] == configuration.launch_bindings.fetch("aud") &&
+        configuration.catalog.current_revision?(claims["policy_revision"]) &&
+        %w[project compartment repository].all? { |key| claims[key].is_a?(String) && !claims[key].strip.empty? }
+    else
+      claims.slice(*configuration.launch_bindings.keys) == configuration.launch_bindings
+    end
+    unless bindings_valid &&
         valid_id?(@operation_id) && OperatorJws.valid_window?(@issued_at, @expires_at, max_seconds: 300) &&
         integer_in?(cpus, 1..4) && integer_in?(memory, 256..4096) && integer_in?(lifetime, 1..3600)
       raise OperatorJws::Invalid
     end
+    @placement = claims.slice(*SandboxOperation::PLACEMENT_BINDINGS).freeze
 
     @snapshot_build = false
     case claims.keys.sort

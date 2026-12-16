@@ -959,3 +959,30 @@ test('P3-BUG-001 & P3-BUG-006: agy stream-json init/step_update/result emit tool
   assert.deepEqual(texts, ['All done.']);
   assert.equal(out.filter(e => e.type === 'invocation_complete').length, 1);
 });
+
+test('codex adapter suppresses transient Reconnecting... N/M errors while preserving fatal errors', () => {
+  const frames = [
+    { type: 'thread.started', thread_id: 'thr_reconnect' },
+    { type: 'turn.started' },
+    { type: 'error', message: 'Reconnecting... 1/5 (stream disconnected before completion: 502 Bad Gateway)' },
+    { type: 'error', message: 'Reconnecting... 2/5 (retrying)' },
+    { type: 'item.completed', item: { id: 'item_1', type: 'agent_message', text: 'Recovered cleanly.' } },
+    { type: 'turn.completed', usage: { input_tokens: 10, output_tokens: 4 } },
+  ];
+
+  const out = runAdapterCli('codex', frames);
+  assert.equal(out.filter(e => e.type === 'error').length, 0);
+  assert.deepEqual(
+    out.filter(e => e.type === 'text_delta').map(e => e.text),
+    ['Recovered cleanly.'],
+  );
+  assert.equal(out.filter(e => e.type === 'invocation_complete').length, 1);
+
+  const fatalOut = runAdapterCli('codex', [
+    { type: 'turn.started' },
+    { type: 'error', message: 'Quota exceeded' },
+  ]);
+  const fatalErrors = fatalOut.filter(e => e.type === 'error');
+  assert.equal(fatalErrors.length, 1);
+  assert.equal(fatalErrors[0].message, 'Quota exceeded');
+});

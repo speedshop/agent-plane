@@ -144,6 +144,18 @@ if File.file?(resolver_file)
   end
 end
 
+# 10. Catalog-aware authorization services/controllers must branch on catalog mode rather than static launch_bindings/SCOPE only.
+{
+  "apps/dispatcher/app/controllers/previews_controller.rb" => /configuration\.catalog/,
+  "apps/dispatcher/app/services/sandbox_launch.rb" => /configuration\.catalog/,
+  "apps/dispatcher/app/services/sandbox_lifecycle.rb" => /configuration\.catalog/,
+  "apps/broker/app/services/preview_launch.rb" => /settings\.catalog/
+}.each do |path, required_pattern|
+  if File.file?(path) && !File.read(path).match?(required_pattern)
+    errors << "#{path}: missing catalog-mode branch (#{required_pattern.inspect}); static launch_bindings/SCOPE breaks multi-project catalog mode"
+  end
+end
+
 unless errors.empty?
   errors.each { |e| warn "poka-yoke error: #{e}" }
   exit 1
