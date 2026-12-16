@@ -591,9 +591,77 @@ class DynamicInferenceForwardingTest < PlacementsTest
     assert_response :forbidden
   end
 
+  test "preserves template request_limit and budgets across harness suspend and resume" do
+    configure_dynamic_catalog(
+      default_model: "gpt-5",
+      routes_yaml: <<~YAML,
+        openai-zdr:
+          provider: openai
+          billing: api_key
+          priority: 10
+          inference_policies: [zero_data_retention, unrestricted]
+          allowed_harnesses: [pi]
+          upstream_url: http://127.0.0.1:4443/v1/chat/completions
+      YAML
+      models_yaml: <<~YAML,
+        models:
+          - id: gpt-5
+            route: openai-zdr
+            harnesses: [pi]
+      YAML
+      template_budgets_yaml: <<~YAML,
+        grants:
+          inference:
+            budgets:
+              request_limit: 50
+              token_budget: 25000
+              spend_budget_usd: 2.5
+      YAML
+      extra_env: {
+        "BROKER_ROUTE_OPENAI_ZDR_API_KEY" => "sk-resume-budget-secret",
+        "BROKER_SESSION_REQUEST_LIMIT" => "100"
+      }
+    )
+
+    session_id = SecureRandom.hex(16)
+    lease = launch_harness(
+      project: "acme/app",
+      compartment: "acme",
+      repository: "acme/app",
+      harness: "pi",
+      interface: "rpc",
+      model_id: "gpt-5",
+      session_id: session_id
+    )
+    assert_equal 50, lease.request_limit
+    assert_equal 25_000, lease.token_budget
+    assert_equal 2_500_000, lease.spend_budget_usd_micros
+
+    post_exchange(lease, route: "chat/completions", model: "gpt-5")
+    assert_response :ok
+
+    lease.update!(status: "suspended")
+    resumed = launch_harness(
+      project: "acme/app",
+      compartment: "acme",
+      repository: "acme/app",
+      harness: "pi",
+      interface: "rpc",
+      model_id: "gpt-5",
+      session_id: session_id,
+      resume_from: lease.harness_id
+    )
+    assert_equal 50, resumed.request_limit
+    assert_equal 25_000, resumed.token_budget
+    assert_equal 2_500_000, resumed.spend_budget_usd_micros
+
+    post_exchange(resumed, route: "chat/completions", model: "gpt-5")
+    assert_response :ok
+  end
+
   private
 
-  def configure_dynamic_catalog(default_model:, routes_yaml:, models_yaml:, default_harness: "pi", template_policy: "unrestricted", extra_env: {})
+  def configure_dynamic_catalog(default_model:, routes_yaml:, models_yaml:, default_harness: "pi", template_policy: "unrestricted", template_budgets_yaml: "", extra_env: {})
     FileUtils.rm_rf(@catalog_dir)
     @catalog_dir = Dir.mktmpdir("ap-broker-dyn-inf-catalog-")
     FileUtils.mkdir_p(File.join(@catalog_dir, "templates"))
@@ -606,6 +674,7 @@ class DynamicInferenceForwardingTest < PlacementsTest
       harness: #{default_harness}
       model: #{default_model}
       model_set: ["*"]
+      #{template_budgets_yaml}
     YAML
     File.write(File.join(@catalog_dir, "projects.yml"), <<~YAML)
       default_template: default

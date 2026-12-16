@@ -156,13 +156,19 @@ class HarnessLaunch
   end
 
   def reserve(claims, digest, resolved: nil, pinned: nil)
+    template = resolved&.template
+    if template.nil? && @settings.catalog
+      template_name = pinned&.template_name || claims["template"]
+      template = @settings.catalog.templates[template_name] if template_name.present?
+    end
+
     # Resolve harness context (skills/AGENTS.md, which may perform git/HTTP I/O)
     # before opening the SQLite write transaction so outbound I/O never holds
     # the database write lock.
     context = unless HarnessLease.exists?(operation_id: claims.fetch("jti"))
       HarnessContextResolver.resolve(
         settings: @settings,
-        template: resolved&.template,
+        template: template,
         compartment: claims["compartment"],
         repository: claims["repository"]
       )
@@ -179,7 +185,7 @@ class HarnessLaunch
       end
 
       raise LaunchAuthorization::Invalid unless claims["iat"] <= now && now < claims["exp"]
-      check_session!(claims, now, pinned: pinned)
+      previous = check_session!(claims, now, pinned: pinned)
       lease = HarnessLease.new(claims.slice("project", "compartment", "repository", "policy_revision", "template",
         "harness", "interface", "session_id", "model_id", "sandbox_id", "workspace_seconds"))
       lease.assign_attributes(operation_id: claims.fetch("jti"), harness_id: SecureRandom.hex(16),
@@ -199,14 +205,17 @@ class HarnessLaunch
       route_key = InferenceCall::ROUTES[lease.harness]
       route = route_key ? @settings.inference[route_key] : nil
       lease.inference_digest = route&.digest
-      effective_request_limit = [resolved&.template&.request_limit, @settings.request_limit].compact.min
+      base_request_limit = resolved ? resolved.template.request_limit : previous&.request_limit
+      base_token_budget = resolved ? resolved.template.token_budget : previous&.token_budget
+      base_spend_budget = resolved ? resolved.template.spend_budget_usd_micros : previous&.spend_budget_usd_micros
+      effective_request_limit = [base_request_limit, @settings.request_limit].compact.min
       lease.request_limit = effective_request_limit if route || (route_key && @settings.catalog && effective_request_limit)
-      lease.token_budget = [resolved&.template&.token_budget, @settings.token_budget].compact.min
-      lease.spend_budget_usd_micros = [resolved&.template&.spend_budget_usd_micros, @settings.spend_budget_usd_micros].compact.min
+      lease.token_budget = [base_token_budget, @settings.token_budget].compact.min
+      lease.spend_budget_usd_micros = [base_spend_budget, @settings.spend_budget_usd_micros].compact.min
       payload = lease.attributes.slice("session_id", "project", "compartment", "harness", "interface", "model_id",
         "sandbox_id", "cpus", "memory_mib").merge("aud" => lease.runtime_id, "sub" => lease.harness_id,
           "jti" => lease.operation_id, "iat" => now, "exp" => lease.expires_at,
-          "sealed" => lease.sealed_tokens(@settings, template: resolved&.template, pinned_policy: pinned, context: context))
+          "sealed" => lease.sealed_tokens(@settings, template: template, pinned_policy: pinned, context: context))
       lease.signed_lease = CompactJws.sign(payload, @settings.lease_key, type: "ap-harness+jwt")
       lease.save!
       lease
@@ -254,7 +263,7 @@ class HarnessLaunch
     elsif claims["resume_from"] || (claims["workspace_seconds"] && SandboxLease.exists?(session_id: session))
       raise LaunchAuthorization::Invalid
     end
-    return unless claims["sandbox_id"]
+    return previous unless claims["sandbox_id"]
 
     sandbox = SandboxLease.authorized(@settings).find_by(
       session_id: session,
@@ -265,5 +274,6 @@ class HarnessLaunch
     )
     raise LaunchAuthorization::Invalid unless sandbox&.placed_on?(@settings)
     raise SandboxLaunch::OperationConflict unless sandbox.status == "running" && sandbox.expires_at > now
+    previous
   end
 end

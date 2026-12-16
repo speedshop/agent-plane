@@ -98,7 +98,10 @@ async function waitForInvocationComplete(target, sessionId, invocationId, { afte
         }
         collected.push(ev);
         const type = ev.type || ev.event_type;
-        if (ev.invocation_id === invocationId && type === "invocation_complete") {
+        if (
+          ev.invocation_id === invocationId &&
+          (type === "invocation_complete" || (type === "state_change" && ev.payload?.state === "failed"))
+        ) {
           const text = collected
             .filter((e) => e.invocation_id === invocationId && (e.type || e.event_type) === "text_delta")
             .map((e) => e.payload?.text ?? e.payload?.delta ?? "")
@@ -106,6 +109,12 @@ async function waitForInvocationComplete(target, sessionId, invocationId, { afte
           const errors = collected
             .filter((e) => e.invocation_id === invocationId && (e.type || e.event_type) === "error")
             .map((e) => e.payload?.message || JSON.stringify(e.payload));
+          if (type === "state_change") {
+            throw new Error(
+              `Invocation failed on session=${sessionId} invocation=${invocationId}: ` +
+                `reason=${ev.payload?.reason || "unknown"} errors=${JSON.stringify(errors)} text=${JSON.stringify(text)}`
+            );
+          }
           return { event: ev, events: collected, cursor, text, errors };
         }
       }
