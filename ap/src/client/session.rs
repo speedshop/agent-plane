@@ -175,7 +175,7 @@ impl Placement {
                 && self
                     .workspace_seconds
                     .is_none_or(|seconds| self.sandbox_id.is_none()
-                        && (1..=LEASE_SECONDS).contains(&seconds))
+                        && (1..=3600).contains(&seconds))
                 && self.resume_from.as_deref().is_none_or(valid_id),
             "invalid hosted session lineage"
         );

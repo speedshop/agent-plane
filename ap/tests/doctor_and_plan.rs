@@ -456,7 +456,7 @@ fn session_singular_alias_supports_list_and_broker_commands_use_broker_dispatche
             let body = if req_line.contains("/v1/routes") {
                 r#"{"routes":[]}"#
             } else {
-                r#"{"sessions":[],"next_after":null}"#
+                r#"{"sessions":[{"session_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","harness_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","status":"starting","harness":"pi","interface":"rpc","model_id":"gemini-4-neon","sandbox_id":null,"resume_from":null,"workspace_seconds":3600,"project":"scratch","state":"finished"}],"next_after":null}"#
             };
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
