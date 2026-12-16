@@ -620,15 +620,23 @@ printf '%s\n' "$new""#,
                 .await?;
             }
         }
-        if let Some(git) = space
+        let git_cfg = space
             .git
             .as_ref()
-            .filter(|g| g.author.is_some() || g.co_author.is_some())
-        {
-            self.configure_git(git).await?;
-        }
-        self.start_services().await?;
-        self.start_gh_tls_proxy(config).await;
+            .filter(|g| g.author.is_some() || g.co_author.is_some());
+        let (git_res, svc_res, ()) = tokio::join!(
+            async {
+                if let Some(git) = git_cfg {
+                    self.configure_git(git).await
+                } else {
+                    Ok(())
+                }
+            },
+            self.start_services(),
+            self.start_gh_tls_proxy(config),
+        );
+        git_res?;
+        svc_res?;
         self.hook(
             crate::scripts::DEFAULT_RESUME_PATH,
             lease.resume_script.as_deref(),

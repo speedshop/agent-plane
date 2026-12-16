@@ -87,12 +87,12 @@ class ModelDiscovery
     @models_dev = models_dev || ModelsDevCatalog.default
   end
 
-  def discover(compartment: nil)
+  def discover(compartment: nil, force_refresh: false)
     target_compartment = compartment.nil? || compartment.empty? ? @settings.compartment : compartment
     routes_map = build_routes_map(target_compartment)
     active_routes = routes_map.select { |_name, route| route_active?(route) }
 
-    live_by_route = fetch_live_models_for_routes(active_routes)
+    live_by_route = fetch_live_models_for_routes(active_routes, force_refresh: force_refresh)
     derived_by_route = discover_non_api_key_routes(active_routes, live_by_route)
     merged_models = merge_models(active_routes, live_by_route, derived_by_route)
 
@@ -149,7 +149,7 @@ class ModelDiscovery
     end
   end
 
-  def fetch_live_models_for_routes(active_routes)
+  def fetch_live_models_for_routes(active_routes, force_refresh: false)
     targets = []
     results = {}
 
@@ -164,7 +164,7 @@ class ModelDiscovery
       next unless api_key
 
       cache_key = "#{name}|#{models_url}"
-      cached = @cache.fetch(cache_key)
+      cached = force_refresh ? nil : @cache.fetch(cache_key)
       if !cached.nil?
         results[name] = cached
       else

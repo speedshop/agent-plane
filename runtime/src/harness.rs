@@ -572,7 +572,8 @@ async fn run(
         (Process::Container(container), pane)
     } else {
         let mut vm = machine::command(job, &config.smolvm);
-        vm.args(["machine", "run", "--image"])
+        vm.env("SMOLVM_IMAGE_SEEDS", "1")
+            .args(["machine", "run", "--image"])
             .arg(image)
             .args([
                 "--cpus",

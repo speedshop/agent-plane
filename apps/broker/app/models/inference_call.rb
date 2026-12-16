@@ -27,7 +27,7 @@ class InferenceCall < ActiveRecord::Base
   }.freeze
   PROOF = /\Av1\.(\d{1,12})\.([a-f0-9]{32})\.([a-f0-9]{64})\z/
 
-  def self.active!(settings, harness_id, route, model_id, now, resolve_provider: true)
+  def self.active!(settings, harness_id, route, model_id, now, resolve_provider: true, resolved_binding: nil)
     lease = HarnessLease.authorized(settings).find_by(harness_id: harness_id, status: "running")
     unless lease && ALLOWED_ROUTES.fetch(lease.harness, []).include?(route) &&
         lease.model_id == model_id && lease.request_limit.present?
@@ -36,12 +36,12 @@ class InferenceCall < ActiveRecord::Base
 
     if settings.inference.key?(route)
       raise Forbidden unless lease.inference_digest == settings.inference.fetch(route).digest
-      resolved_binding = authorize_model_binding!(settings, lease, model_id)
+      resolved_binding ||= authorize_model_binding!(settings, lease, model_id)
       expected_limit = [resolved_binding&.template&.request_limit, settings.request_limit].compact.min
       raise Forbidden unless lease.request_limit == expected_limit
     elsif settings.catalog
       raise Forbidden unless lease.inference_digest.blank?
-      resolved_binding = authorize_model_binding!(settings, lease, model_id)
+      resolved_binding ||= authorize_model_binding!(settings, lease, model_id)
       expected_limit = [resolved_binding&.template&.request_limit, settings.request_limit].compact.min
       raise Forbidden unless lease.request_limit == expected_limit
       resolve_dynamic_provider!(settings, lease, route, model_id, resolved_binding) if resolve_provider
@@ -52,7 +52,7 @@ class InferenceCall < ActiveRecord::Base
     lease
   end
 
-  def self.provider_for!(settings, lease_or_harness_id, route, model_id)
+  def self.provider_for!(settings, lease_or_harness_id, route, model_id, resolved_binding: nil)
     return settings.inference.fetch(route) if settings.inference.key?(route)
     raise Forbidden unless settings.catalog
 
@@ -63,7 +63,7 @@ class InferenceCall < ActiveRecord::Base
     end
     raise Forbidden unless lease
 
-    resolved_binding = authorize_model_binding!(settings, lease, model_id)
+    resolved_binding ||= authorize_model_binding!(settings, lease, model_id)
     resolve_dynamic_provider!(settings, lease, route, model_id, resolved_binding)
   end
 
@@ -87,9 +87,10 @@ class InferenceCall < ActiveRecord::Base
     # OAuth2 token exchanges (e.g. Google Vertex ADC) never perform HTTP I/O
     # while holding the database write lock.
     pre_lease = active!(settings, id, route, model, Time.now.to_i, resolve_provider: false)
-    provider = provider_for!(settings, pre_lease, route, model)
+    binding = authorize_model_binding!(settings, pre_lease, model)
+    provider = provider_for!(settings, pre_lease, route, model, resolved_binding: binding)
     reservation do |now|
-      lease = active!(settings, id, route, model, now, resolve_provider: false)
+      lease = active!(settings, id, route, model, now, resolve_provider: false, resolved_binding: binding)
       message = ["ap-model-request-v1", id, route, model, issued, nonce].join("\n")
       expected = OpenSSL::HMAC.hexdigest("SHA256", lease.token(settings, "model"), message)
       raise Forbidden unless issued.to_i.between?(now - 25, now + 2) && ActiveSupport::SecurityUtils.secure_compare(signature, expected)
@@ -117,12 +118,13 @@ class InferenceCall < ActiveRecord::Base
       route: route, model_id: model, forwarded_at: nil)
     raise Forbidden unless pre_call && pre_call.expires_at > Time.now.to_i
     pre_lease = active!(settings, pre_call.harness_id, route, model, Time.now.to_i, resolve_provider: false)
-    provider = provider_for!(settings, pre_lease, route, model)
+    binding = authorize_model_binding!(settings, pre_lease, model)
+    provider = provider_for!(settings, pre_lease, route, model, resolved_binding: binding)
     reservation do |now|
       call = find_by(ticket_digest: Digest::SHA256.hexdigest(ticket), gateway_digest: Digest::SHA256.hexdigest(settings.gateway_token),
         route: route, model_id: model, forwarded_at: nil)
       raise Forbidden unless call && call.expires_at > now
-      lease = active!(settings, call.harness_id, route, model, now, resolve_provider: false)
+      lease = active!(settings, call.harness_id, route, model, now, resolve_provider: false, resolved_binding: binding)
       raise Forbidden unless call.number <= lease.request_limit
       check_budgets!(settings, lease)
       raise Forbidden unless call.provider_digest == provider.digest
