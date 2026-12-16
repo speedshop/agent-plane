@@ -25,15 +25,15 @@ const HARNESS_MATRIX = [
   },
 ];
 
-function signScratchLaunch(target, { sessionId, harnessId, harness, interfaceName, model_id, resume_from = null }) {
+function signScratchLaunch(target, { sessionId, operationId, harness, interfaceName, model_id, resume_from = null }) {
   const now = Math.floor(Date.now() / 1000);
   const claims = {
     aud: target.broker_id,
-    jti: harnessId,
+    jti: operationId,
     session_id: sessionId,
     project: "scratch",
     compartment: target.compartment,
-    repository: null,
+    repository: "scratch",
     template: "scratch",
     policy_revision: target.policy_revision,
     harness,
@@ -47,6 +47,37 @@ function signScratchLaunch(target, { sessionId, harnessId, harness, interfaceNam
     exp: now + 180,
   };
   return signEd25519Jws(target.keys.operator_private_pem, claims, "ap-host+jwt");
+}
+
+function signScratchSuspend(target, { sessionId, harnessId }) {
+  const now = Math.floor(Date.now() / 1000);
+  const claims = {
+    aud: target.broker_id,
+    sub: harnessId,
+    session_id: sessionId,
+    project: "scratch",
+    compartment: target.compartment,
+    repository: "scratch",
+    policy_revision: target.policy_revision,
+    iat: now,
+    exp: now + 60,
+  };
+  return signEd25519Jws(target.keys.operator_private_pem, claims, "ap-host-suspend+jwt");
+}
+
+async function pollDispatcherSession(target, sessionId, predicate, { timeoutMs = 60_000 } = {}) {
+  const opHeaders = { Authorization: `Bearer ${target.tokens.operator}` };
+  const deadline = Date.now() + timeoutMs;
+  let last = null;
+  while (Date.now() < deadline) {
+    const res = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}`, { headers: opHeaders });
+    last = res;
+    if (res.status === 200 && res.json && predicate(res.json)) {
+      return res.json;
+    }
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  throw new Error(`Timed out polling session ${sessionId}; last status=${last?.status} body=${last?.text}`);
 }
 
 async function waitForInvocationComplete(target, sessionId, invocationId, { after = 0, timeoutMs = 180_000 } = {}) {
@@ -125,12 +156,12 @@ describe("16: Full-stack real-harness E2E (zero fake peers: real ap-runtime + sm
         }
 
         const sessionId = crypto.randomBytes(16).toString("hex");
-        const initialHarnessId = crypto.randomBytes(16).toString("hex");
+        const initialOpId = crypto.randomBytes(16).toString("hex");
         let cursor = 0;
 
         const launch = signScratchLaunch(target, {
           sessionId,
-          harnessId: initialHarnessId,
+          operationId: initialOpId,
           harness: cfg.harness,
           interfaceName: cfg.interfaceName,
           model_id: cfg.initialModel,
@@ -146,6 +177,9 @@ describe("16: Full-stack real-harness E2E (zero fake peers: real ap-runtime + sm
           ["starting", "running"].includes(createRes.json.status),
           `unexpected launch status for ${cfg.harness}: ${createRes.text}`
         );
+        const initialHarnessId = createRes.json.harness_id;
+        assert.match(String(initialHarnessId || ""), /^[0-9a-f]{32}$/, `expected harness_id, got: ${createRes.text}`);
+        let activeHarnessId = initialHarnessId;
 
         try {
           // 1. Turn 1: real harness completion (also exercises real `ap prompt` CLI for Pi).
@@ -208,12 +242,14 @@ describe("16: Full-stack real-harness E2E (zero fake peers: real ap-runtime + sm
           );
 
           // Confirm a real workspace sandbox was materialized and bound to the session.
-          const sessAfterTool = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}`, {
+          const sbListRes = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/sandboxes`, {
             headers: opHeaders,
           });
-          assert.equal(sessAfterTool.status, 200);
-          const sandboxId = sessAfterTool.json?.sandbox_id;
-          assert.match(String(sandboxId || ""), /^[0-9a-f]{32}$/, `expected bound sandbox_id, got: ${sessAfterTool.text}`);
+          assert.equal(sbListRes.status, 200, `GET session sandboxes failed: ${sbListRes.text}`);
+          const sandboxes = Array.isArray(sbListRes.json?.sandboxes) ? sbListRes.json.sandboxes : [];
+          assert.ok(sandboxes.length >= 1, `expected materialized workspace sandbox, got: ${sbListRes.text}`);
+          const sandboxId = sandboxes[sandboxes.length - 1]?.sandbox_id;
+          assert.match(String(sandboxId || ""), /^[0-9a-f]{32}$/, `expected bound sandbox_id, got: ${sbListRes.text}`);
 
           // 3. Turn 3: real mid-session model switch (BUG-022 / #252 / #255 / #257).
           const inv3Res = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/invocations`, {
@@ -232,20 +268,26 @@ describe("16: Full-stack real-harness E2E (zero fake peers: real ap-runtime + sm
           );
 
           // 4. Suspend harness -> sandbox auto-suspends with zero orphans (P2-BUG-003).
-          const suspendRes = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/harness/suspend`, {
+          const suspendToken = signScratchSuspend(target, { sessionId, harnessId: activeHarnessId });
+          const suspendRes = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/suspend`, {
             method: "POST",
             headers: opHeaders,
-            body: { reason: "e2e_suspend_wake_check" },
+            body: { launch: suspendToken },
           });
           assert.equal(suspendRes.status, 200, `suspend (${cfg.harness}) failed: ${suspendRes.text}`);
+          assert.ok(
+            ["stopping", "suspended"].includes(suspendRes.json?.status),
+            `unexpected suspend status for ${cfg.harness}: ${suspendRes.text}`
+          );
+          await pollDispatcherSession(target, sessionId, (s) => s.status === "suspended");
           const suspendedSb = await pollBrokerSandbox(target, sandboxId, (s) => s.status === "suspended");
           assert.equal(suspendedSb.status, "suspended", "sandbox must auto-suspend when harness suspends (P2-BUG-003)");
 
           // 5. Wake after model switch + sandbox suspend (P2-BUG-006, P2-BUG-014).
-          const resumeHarnessId = crypto.randomBytes(16).toString("hex");
+          const resumeOpId = crypto.randomBytes(16).toString("hex");
           const resumeLaunch = signScratchLaunch(target, {
             sessionId,
-            harnessId: resumeHarnessId,
+            operationId: resumeOpId,
             harness: cfg.harness,
             interfaceName: cfg.interfaceName,
             model_id: cfg.switchedModel,
@@ -262,6 +304,12 @@ describe("16: Full-stack real-harness E2E (zero fake peers: real ap-runtime + sm
             },
           });
           assert.equal(inv4Res.status, 201, `Turn 4 wake (${cfg.harness}) failed: ${inv4Res.text}`);
+          const resumedSess = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}`, {
+            headers: opHeaders,
+          });
+          if (resumedSess.status === 200 && resumedSess.json?.harness_id) {
+            activeHarnessId = resumedSess.json.harness_id;
+          }
           const turn4 = await waitForInvocationComplete(target, sessionId, inv4Res.json.invocation_id, {
             after: cursor,
             timeoutMs: 240_000,
@@ -273,11 +321,18 @@ describe("16: Full-stack real-harness E2E (zero fake peers: real ap-runtime + sm
           );
         } finally {
           // Always suspend harness + workspace so subsequent harness tests have full KVM RAM headroom.
-          await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/harness/suspend`, {
-            method: "POST",
+          const cleanupSess = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}`, {
             headers: opHeaders,
-            body: { reason: "e2e_cleanup" },
           });
+          const harnessToSuspend = cleanupSess.json?.harness_id || activeHarnessId;
+          if (harnessToSuspend && !["suspended", "exited", "expired", "archived"].includes(cleanupSess.json?.status)) {
+            const cleanupSuspend = signScratchSuspend(target, { sessionId, harnessId: harnessToSuspend });
+            await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/suspend`, {
+              method: "POST",
+              headers: opHeaders,
+              body: { launch: cleanupSuspend },
+            });
+          }
         }
       }
     );
