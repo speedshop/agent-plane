@@ -267,6 +267,23 @@ pub fn run_doctor(opts: DoctorOptions<'_>) -> Result<ExitCode> {
     let mut home_broker_token: Option<String> = None;
     let mut remote_checked = opts.mcp_url.is_some();
 
+    if let Some(home_dir) = opts.home {
+        let runtime_dir = if home_dir.join("runtime").is_dir() {
+            Some(home_dir.join("runtime"))
+        } else if home_dir.join("runtime.json").is_file() {
+            Some(home_dir.to_path_buf())
+        } else {
+            None
+        };
+        if let Some(dir) = runtime_dir
+            && crate::install::supports_reflink(&dir) == Some(false)
+        {
+            report
+                .warnings
+                .push(crate::install::reflink_warning(&dir));
+        }
+    }
+
     if opts.catalog.is_none()
         && let Some(home_dir) = opts.home
     {
