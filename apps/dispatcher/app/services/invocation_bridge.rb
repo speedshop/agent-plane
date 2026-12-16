@@ -438,7 +438,9 @@ class InvocationBridge
           end
 
           sleep([pane_ready_poll_interval_seconds, remaining].min)
-        rescue BrokerClient::Unconfirmed
+        rescue BrokerClient::Unconfirmed => error
+          raise unless error.retryable
+
           remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
           raise if remaining <= 0
 

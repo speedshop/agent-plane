@@ -25,7 +25,8 @@ class HarnessesController < PlacementsController
   end
 
   def suspend
-    lease = HarnessLaunch.new(settings).suspend(@lease, @launch)
+    suspend_workspace = request.headers["X-Agent-Plane-Suspend-Workspace"].to_s == "1"
+    lease = HarnessLaunch.new(settings).suspend(@lease, @launch, suspend_workspace: suspend_workspace)
     AuditLog.record!(
       event_type: "revoke",
       session_id: lease.session_id,

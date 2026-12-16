@@ -54,7 +54,7 @@ class HarnessLaunch
     lease.confirm!(@client.start_harness(lease))
   end
 
-  def suspend(lease, token)
+  def suspend(lease, token, suspend_workspace: false)
     claims = verify(token, "ap-host-suspend+jwt", [SUSPEND], 60)
     now = Time.now.to_i
     unless claims["sub"] == lease.harness_id && claims["session_id"] == lease.session_id &&
@@ -72,7 +72,7 @@ class HarnessLaunch
     grant = CompactJws.sign({"aud" => lease.runtime_id, "sub" => lease.harness_id, "iat" => now, "exp" => claims["exp"]},
       @settings.lease_key, type: "ap-harness-suspend+jwt")
     confirmed = lease.confirm!(@client.suspend_harness(lease, grant))
-    suspend_session_workspace(lease, now)
+    suspend_session_workspace(lease, now) if suspend_workspace
     SessionIdentityRevocation.revoke!(
       session_id: lease.session_id,
       settings: @settings,

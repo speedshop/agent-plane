@@ -23,7 +23,14 @@ class BrokerClient
     503 => %w[capacity_exhausted]
   }.freeze
 
-  class Unconfirmed < StandardError; end
+  class Unconfirmed < StandardError
+    attr_reader :retryable
+
+    def initialize(message = nil, retryable: true)
+      super(message)
+      @retryable = retryable
+    end
+  end
 
   class RequestRejected < StandardError
     attr_reader :status, :detail
@@ -110,9 +117,10 @@ class BrokerClient
     token
   end
 
-  def suspend_harness(harness_id, token)
-    harness_result(*submit_launch("#{@harness_uri}/#{harness_id}/suspend", token), expected_id: harness_id,
-      allowed_statuses: HARNESS_SUSPEND_STATUSES)
+  def suspend_harness(harness_id, token, suspend_workspace: true)
+    extra_headers = suspend_workspace ? {"X-Agent-Plane-Suspend-Workspace" => "1"} : {}
+    harness_result(*submit_launch("#{@harness_uri}/#{harness_id}/suspend", token, extra_headers: extra_headers),
+      expected_id: harness_id, allowed_statuses: HARNESS_SUSPEND_STATUSES)
   end
 
   def switch_harness_model(harness_id, model_id:)
@@ -212,7 +220,7 @@ class BrokerClient
     harness_id, status = body.values_at("harness_id", "status")
     unless http_status == 200 && harness_id.is_a?(String) && OperatorJws::ID.match?(harness_id) &&
         (!expected_id || harness_id == expected_id) && allowed_statuses.include?(status)
-      raise Unconfirmed
+      raise Unconfirmed.new(nil, retryable: !http_status.between?(400, 499))
     end
 
     body.slice("harness_id", "status")
@@ -229,8 +237,8 @@ class BrokerClient
     sandbox_result(body, allowed_statuses)
   end
 
-  def submit_launch(uri, token)
-    status, body = exchange(:post, uri, json: {launch: token})
+  def submit_launch(uri, token, extra_headers: {})
+    status, body = exchange(:post, uri, json: {launch: token}, extra_headers: extra_headers)
     error = body["error"]
     raise RequestRejected.new(error, status) if POST_ERRORS.fetch(status, []).include?(error)
 
@@ -244,13 +252,13 @@ class BrokerClient
     body.slice("sandbox_id", "status")
   end
 
-  def exchange(method, uri, max_nesting: 4, timeout: nil, **options)
+  def exchange(method, uri, max_nesting: 4, timeout: nil, extra_headers: {}, **options)
     transport = @socket ? {transport: "unix", addresses: [@socket]} : {}
     session = HTTPX.plugin(:stream).with(
       **transport, debug_level: 1, debug_redact: true, decompress_response_body: false,
       http1_class: BoundedHttp1, max_response_body_size: MAX_REPLY_BYTES, ssl: {alpn_protocols: ["http/1.1"]},
       timeout: timeout || {connect_timeout: 3, total_request_timeout: 25},
-      headers: {"Authorization" => "Bearer #{@token}", "Accept" => "application/json", "Accept-Encoding" => "identity", "Connection" => "close"}
+      headers: {"Authorization" => "Bearer #{@token}", "Accept" => "application/json", "Accept-Encoding" => "identity", "Connection" => "close"}.merge(extra_headers)
     )
     stream = session.request(method, uri, stream: true, **options)
     bytes = +"".b
