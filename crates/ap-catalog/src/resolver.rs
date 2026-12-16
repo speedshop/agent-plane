@@ -227,23 +227,26 @@ pub fn build_active_routes_map(
     snapshot: &CatalogSnapshot,
     active_routes: Option<&JsonValue>,
 ) -> BTreeMap<String, JsonValue> {
+    let mut out = snapshot.routes.clone();
     let Some(active) = active_routes.filter(|v| !v.is_null()) else {
-        return snapshot.routes.clone();
+        return out;
     };
-    let mut out = BTreeMap::new();
     match active {
         JsonValue::Object(map) => {
             for (name, entry) in map {
                 let Some(entry_map) = entry.as_object() else {
                     continue;
                 };
-                if entry_map.get("enabled").and_then(JsonValue::as_bool) == Some(false) {
-                    continue;
+                let mut merged = snapshot
+                    .routes
+                    .get(name)
+                    .and_then(JsonValue::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                for (k, v) in entry_map {
+                    merged.insert(k.clone(), v.clone());
                 }
-                if entry_map.get("status").and_then(JsonValue::as_str) == Some("revoked") {
-                    continue;
-                }
-                out.insert(name.clone(), entry.clone());
+                out.insert(name.clone(), JsonValue::Object(merged));
             }
         }
         JsonValue::Array(arr) => {
@@ -251,13 +254,11 @@ pub fn build_active_routes_map(
                 let Some(entry_map) = entry.as_object() else {
                     continue;
                 };
-                if entry_map.get("enabled").and_then(JsonValue::as_bool) == Some(false) {
-                    continue;
-                }
-                if entry_map.get("status").and_then(JsonValue::as_str) == Some("revoked") {
-                    continue;
-                }
-                let Some(name) = entry_map.get("name").and_then(JsonValue::as_str) else {
+                let Some(name) = entry_map
+                    .get("name")
+                    .and_then(JsonValue::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                else {
                     continue;
                 };
                 let mut merged = snapshot
@@ -272,7 +273,7 @@ pub fn build_active_routes_map(
                 out.insert(name.to_owned(), JsonValue::Object(merged));
             }
         }
-        _ => return snapshot.routes.clone(),
+        _ => {}
     }
     out
 }
