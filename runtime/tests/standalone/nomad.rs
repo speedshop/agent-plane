@@ -186,3 +186,96 @@ fn nomad_queued_harness_suspends_without_a_sandbox_and_allocated_harness_stops_i
         0
     );
 }
+
+fn large_harness_body(server: &Server, n: u32) -> String {
+    let id = if n == 1 {
+        ID.to_owned()
+    } else {
+        format!("{n:032x}")
+    };
+    let identity = json!({
+        "generation": 1,
+        "pane_token": URL_SAFE_NO_PAD.encode([1; 64]),
+        "model_token": URL_SAFE_NO_PAD.encode([2; 64]),
+        "agents_md": "a".repeat(64 * 1024),
+    });
+    let nonce = [n as u8; 12];
+    let encrypted = Aes256Gcm::new(&[0x23; 32].into())
+        .encrypt(
+            Nonce::from_slice(&nonce),
+            Payload {
+                msg: &serde_json::to_vec(&identity).unwrap(),
+                aad: format!("ap-harness-v1:lab:{id}").as_bytes(),
+            },
+        )
+        .unwrap();
+    let now = claims()["iat"].as_u64().unwrap();
+    let grant = server.sign_as(
+        "ap-harness+jwt",
+        &json!({
+            "aud": "lab",
+            "sub": id,
+            "jti": format!("{:032x}", 200 + n),
+            "iat": now,
+            "exp": now + 60,
+            "session_id": format!("{:032x}", 100 + n),
+            "project": "example",
+            "compartment": "lab",
+            "harness": "pi",
+            "interface": "rpc",
+            "model_id": "fixture",
+            "sandbox_id": null,
+            "cpus": 1,
+            "memory_mib": 1536,
+            "sealed": URL_SAFE_NO_PAD.encode([nonce.as_slice(), &encrypted].concat()),
+        }),
+    );
+    assert!(
+        grant.len() > 65_537,
+        "test lease must exceed the legacy 64 KiB handoff limit"
+    );
+    json!({"lease": grant}).to_string()
+}
+
+#[test]
+fn large_harness_lease_over_64kib_succeeds_in_nomad_and_direct_supervise_modes() {
+    // 1. Nomad placement handoff over allocation.sock
+    {
+        let (_dir, vm) = fake_harness();
+        let server = configured_harness(vm, 1, true);
+        server.http(
+            "runtime.sock",
+            TOKEN,
+            "POST",
+            "/v1/nomad/harnesses",
+            &large_harness_body(&server, 1),
+            202,
+        );
+        let mut owner = allocate(&server, ID);
+        wait_for_pids(&server.events.join("clis"), 1);
+        assert_eq!(harness_status(&server, ID)["status"], "starting");
+        harness_suspend(&server, ID, "ap-harness-suspend+jwt", &[200, 503]);
+        wait_for_file(&job(&server).join("result"));
+        assert!(owner.wait().unwrap().success());
+        assert_eq!(harness_status(&server, ID)["status"], "suspended");
+    }
+
+    // 2. Direct supervise handoff over stdin
+    {
+        let (_dir, vm) = fake_harness();
+        let server = configured_harness(vm, 1, false);
+        server.http(
+            "runtime.sock",
+            TOKEN,
+            "POST",
+            "/v1/harnesses",
+            &large_harness_body(&server, 1),
+            200,
+        );
+        wait_for_pids(&server.events.join("clis"), 1);
+        assert_eq!(harness_status(&server, ID)["status"], "starting");
+        harness_suspend(&server, ID, "ap-harness-suspend+jwt", &[200, 503]);
+        wait_for_file(&job(&server).join("result"));
+        assert_eq!(harness_status(&server, ID)["status"], "suspended");
+    }
+}

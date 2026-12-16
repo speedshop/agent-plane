@@ -101,7 +101,9 @@ pub fn receive(id: &str, allocation: &str) -> Result<(File, String)> {
     let lock = File::from(fds.next().context("missing reservation lock")?);
     fcntl_setfd(&lock, FdFlags::CLOEXEC)?;
     let mut signed = String::new();
-    stream.take(65537).read_to_string(&mut signed)?;
+    stream
+        .take((crate::MAX_LEASE_BODY_BYTES + 1) as u64)
+        .read_to_string(&mut signed)?;
     ensure!(
         claim.matches(&signed) && claim.boot == engine::boot_id()?,
         "invalid placement handoff"

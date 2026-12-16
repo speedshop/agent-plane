@@ -43,6 +43,8 @@ use std::{
 use subtle::ConstantTimeEq;
 use tokio::{io::AsyncWriteExt, net::UnixListener, process::Command};
 
+pub(crate) const MAX_LEASE_BODY_BYTES: usize = 512 * 1024;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
@@ -426,7 +428,9 @@ async fn serve(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()>
             "unknown arguments"
         );
         let mut signed = String::new();
-        io::stdin().take(65537).read_to_string(&mut signed)?;
+        io::stdin()
+            .take((MAX_LEASE_BODY_BYTES + 1) as u64)
+            .read_to_string(&mut signed)?;
         return supervise(config, key, id, signed).await;
     }
     let lock = File::create("runtime.lock")?;
@@ -508,7 +512,7 @@ async fn serve(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()>
             authenticate,
         ))
         .route("/v1/harnesses/{id}/pane", post(harness::pane::forward))
-        .layer(DefaultBodyLimit::max(512 * 1024))
+        .layer(DefaultBodyLimit::max(MAX_LEASE_BODY_BYTES))
         .with_state(runtime);
     if fs::exists("runtime.sock")? {
         ensure!(
