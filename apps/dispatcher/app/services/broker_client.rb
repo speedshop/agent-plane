@@ -124,7 +124,7 @@ class BrokerClient
   end
 
   def switch_harness_model(harness_id, model_id:)
-    status, body = exchange(:post, "#{@harness_uri}/#{harness_id}/model", body: JSON.generate(model_id: model_id))
+    status, body = exchange(:post, "#{@harness_uri}/#{harness_id}/model", json: {model_id: model_id})
     return body if status == 200 && body.is_a?(Hash) && body["harness_id"] == harness_id
 
     if status == 403 || status == 400 || status == 409
