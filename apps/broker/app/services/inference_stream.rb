@@ -414,7 +414,7 @@ class InferenceStream
         valid_ct = ct == "text/event-stream" ||
           ((@provider.codex_responses_upstream? || @provider.wire_protocol == :codex_responses) && ct.empty?)
         unless response.status == 200 && valid_ct
-          Rails.logger.warn("inference upstream_rejected session_id=#{@call.session_id} request=#{@call.id} status=#{response.status} content_type=#{ct.inspect}")
+          Rails.logger.warn("inference upstream_rejected session_id=#{@call.session_id} request=#{@call.id} status=#{response.status} content_type=#{ct.inspect} url=#{@provider.url.inspect} model=#{@provider.model.inspect}")
           raise Interrupted
         end
       end

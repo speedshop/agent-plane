@@ -528,6 +528,69 @@ class DynamicInferenceForwardingTest < PlacementsTest
     end
   end
 
+  test "allows mid-session model switching via POST /v1/harnesses/:id/model while keeping SEC-P18 enforced" do
+    configure_dynamic_catalog(
+      default_model: "gpt-5",
+      routes_yaml: <<~YAML,
+        openai-zdr:
+          provider: openai
+          billing: api_key
+          priority: 10
+          inference_policies: [zero_data_retention, unrestricted]
+          allowed_harnesses: [pi]
+          upstream_url: http://127.0.0.1:4443/v1/chat/completions
+      YAML
+      models_yaml: <<~YAML,
+        models:
+          - id: gpt-5
+            route: openai-zdr
+            harnesses: [pi]
+          - id: gpt-5-mini
+            route: openai-zdr
+            harnesses: [pi]
+      YAML
+      extra_env: {"BROKER_ROUTE_OPENAI_ZDR_API_KEY" => "sk-switch-secret"}
+    )
+
+    lease = launch_harness(
+      project: "acme/app",
+      compartment: "acme",
+      repository: "acme/app",
+      harness: "pi",
+      interface: "rpc",
+      model_id: "gpt-5"
+    )
+
+    # Unbound model is rejected before Dispatcher switches the lease (SEC-P18)
+    post_exchange(lease, route: "chat/completions", model: "gpt-5-mini")
+    assert_response :forbidden
+
+    # Dispatcher switches lease model to another catalog-authorized model
+    post "/v1/harnesses/#{lease.harness_id}/model",
+      params: JSON.generate(model_id: "gpt-5-mini"),
+      headers: headers
+    assert_response :ok
+    assert_equal "gpt-5-mini", response.parsed_body["model_id"]
+
+    post_exchange(lease, route: "chat/completions", model: "gpt-5-mini")
+    assert_response :ok
+
+    # Switch back to the original model
+    post "/v1/harnesses/#{lease.harness_id}/model",
+      params: JSON.generate(model_id: "gpt-5"),
+      headers: headers
+    assert_response :ok
+
+    post_exchange(lease, route: "chat/completions", model: "gpt-5")
+    assert_response :ok
+
+    # Unauthorized model not in catalog/routes is rejected
+    post "/v1/harnesses/#{lease.harness_id}/model",
+      params: JSON.generate(model_id: "unlisted-model"),
+      headers: headers
+    assert_response :forbidden
+  end
+
   private
 
   def configure_dynamic_catalog(default_model:, routes_yaml:, models_yaml:, default_harness: "pi", template_policy: "unrestricted", extra_env: {})

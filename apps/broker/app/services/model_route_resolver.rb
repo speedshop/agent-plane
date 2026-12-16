@@ -238,27 +238,29 @@ class ModelRouteResolver
   end
 
   def gather_candidates(merged_routes, harness:, model_id:, compartment: nil)
-    if @settings.catalog && !@settings.catalog.models.empty?
+    if @settings.catalog
       seen = {}
-      from_catalog = @settings.catalog.models.filter_map do |entry|
-        next unless entry["id"] == model_id
-        if entry["harnesses"].is_a?(Array) && !entry["harnesses"].empty? && !entry["harnesses"].include?(harness)
-          next
+      unless @settings.catalog.models.empty?
+        from_catalog = @settings.catalog.models.filter_map do |entry|
+          next unless entry["id"] == model_id
+          if entry["harnesses"].is_a?(Array) && !entry["harnesses"].empty? && !entry["harnesses"].include?(harness)
+            next
+          end
+
+          route_name = entry["route"]
+          next if seen[route_name]
+
+          route = merged_routes[route_name]
+          next unless route
+
+          seen[route_name] = true
+          {name: route_name, route: route, upstream_model: non_empty(entry["upstream_model"])}
         end
-
-        route_name = entry["route"]
-        next if seen[route_name]
-
-        route = merged_routes[route_name]
-        next unless route
-
-        seen[route_name] = true
-        {name: route_name, route: route, upstream_model: non_empty(entry["upstream_model"])}
+        return from_catalog unless from_catalog.empty?
       end
-      return from_catalog unless from_catalog.empty?
 
       discovered_routes = ModelDiscovery.new(@settings, env: @env).discovered_route_names_for(model_id, compartment: compartment)
-      discovered_routes.filter_map do |route_name|
+      from_discovery = discovered_routes.filter_map do |route_name|
         next if seen[route_name]
 
         route = merged_routes[route_name]
@@ -267,9 +269,11 @@ class ModelRouteResolver
         seen[route_name] = true
         {name: route_name, route: route, upstream_model: non_empty(route["upstream_model"])}
       end
-    else
-      merged_routes.map { |name, route| {name: name, route: route} }
+      return from_discovery unless from_discovery.empty?
+      return [] unless @settings.catalog.models.empty?
     end
+
+    merged_routes.map { |name, route| {name: name, route: route} }
   end
 
   def evaluate_candidate(candidate, harness:, policy:)

@@ -1,4 +1,5 @@
 class HarnessesController < PlacementsController
+  skip_before_action :load_launch, only: :model
   before_action :load_lease, except: :create
 
   def create
@@ -71,6 +72,42 @@ class HarnessesController < PlacementsController
       @lease.confirm!(ProvisionerClient.new(settings).inspect_harness(@lease))
     end
     report(@lease)
+  end
+
+  def model
+    return refuse("invalid_request", 400) unless request.media_type == "application/json" && request.query_string.empty?
+
+    body = request.body.read(4096)
+    payload = JSON.parse(body.to_s)
+    model_id = payload.is_a?(Hash) && payload.keys == ["model_id"] ? payload["model_id"] : nil
+    unless model_id.is_a?(String) && ModelRouteResolver::MODEL_ID_PATTERN.match?(model_id)
+      return refuse("invalid_request", 400)
+    end
+    unless HarnessLease::ACTIVE.include?(@lease.status)
+      return refuse("operation_conflict", 409)
+    end
+    unless settings.catalog
+      return refuse("model_not_allowed", 403) unless @lease.model_id == model_id
+      return render json: {harness_id: @lease.harness_id, model_id: @lease.model_id}
+    end
+    unless InferenceCall.switch_model_authorized?(settings, @lease, model_id)
+      return refuse("model_not_allowed", 403)
+    end
+
+    previous_model = @lease.model_id
+    @lease.update!(model_id: model_id) if previous_model != model_id
+    AuditLog.record!(
+      event_type: "decision",
+      session_id: @lease.session_id,
+      actor: "dispatcher",
+      capability: "inference",
+      action: "switch_model",
+      outcome: "allowed",
+      details: {harness_id: @lease.harness_id, previous_model: previous_model, model_id: model_id}
+    )
+    render json: {harness_id: @lease.harness_id, model_id: @lease.model_id}
+  rescue JSON::ParserError
+    refuse("invalid_request", 400)
   end
 
   private

@@ -205,5 +205,17 @@ class InferenceCall < ActiveRecord::Base
   rescue ModelRouteResolver::InvalidRequest, ModelRouteResolver::RouteNotAllowed, ModelRouteResolver::RoutesExhausted, ArgumentError
     raise Forbidden
   end
+  def self.switch_model_authorized?(settings, lease, model_id)
+    resolved_binding = authorize_model_binding!(settings, lease, model_id)
+    ALLOWED_ROUTES.fetch(lease.harness, []).any? do |route|
+      resolve_dynamic_provider!(settings, lease, route, model_id, resolved_binding)
+      true
+    rescue Forbidden
+      false
+    end
+  rescue Forbidden
+    false
+  end
+
   private_class_method :authorize_model_binding!, :resolve_dynamic_provider!
 end

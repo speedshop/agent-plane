@@ -21,6 +21,7 @@ Rails.application.routes.draw do
     resources :harnesses, only: %i[create show], constraints: {id: /[a-f0-9]{32}/} do
       post :suspend, on: :member
       post :workspace, on: :member
+      post :model, on: :member
     end
     resources :connections, param: :name, only: %i[index create] do
       post :revoke, on: :member

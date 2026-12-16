@@ -81,6 +81,18 @@ class SessionInvocationsController < OperatorController
 
     @placement.touch_activity!(harness: true, sandbox: @placement.sandbox_id.present?)
 
+    if body["model"].present? && @placement.harness_id.present? && body["model"] != @placement.model_id
+      begin
+        broker.switch_harness_model(@placement.harness_id, model_id: body["model"])
+        @placement.update!(model_id: body["model"])
+      rescue BrokerClient::RequestRejected => error
+        return render json: {
+          error: error.message,
+          message: "Model '#{body["model"]}' is not allowed for this session."
+        }, status: error.status
+      end
+    end
+
     invocation = SessionInvocation.submit!(
       placement: @placement,
       prompt: body.fetch("prompt"),

@@ -432,7 +432,6 @@ async function main() {
   const attachments = Array.isArray(payload.attachments) ? payload.attachments : [];
   const requestedModel = typeof payload.model === 'string' ? payload.model.trim() : '';
   const sessionModel = (process.env.AP_SESSION_MODEL || '').trim();
-  const switchedModel = requestedModel && sessionModel && requestedModel !== sessionModel ? requestedModel : '';
   const thinkingLevel = (typeof payload.thinking_level === 'string' ? payload.thinking_level : process.env.AP_THINKING_LEVEL || '').trim();
   const harness = (process.env.AP_HARNESS || payload.harness || '').trim();
   const iface = (process.env.AP_INTERFACE || '').trim();
@@ -441,6 +440,9 @@ async function main() {
   const paneSocket = (process.env.AP_PANE_SOCKET || '').trim();
   const paneUrl = (process.env.AP_PANE_URL || '').trim();
   const drainHistory = (process.env.AP_PANE_DRAIN || '').trim() === '1';
+  const switchedModel = requestedModel && (drainHistory || (sessionModel && requestedModel !== sessionModel))
+    ? requestedModel
+    : '';
 
   if (!harnessId) {
     throw new Error('AP_HARNESS_ID is required');

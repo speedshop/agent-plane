@@ -307,6 +307,76 @@ class ModelRouteResolutionTest < PlacementsTest
     assert_error 400, "invalid_request"
   end
 
+  test "uses ModelDiscovery even when catalog has no models.yml so gpt models route to chatgpt not claude-code" do
+    FileUtils.rm_rf(@catalog_dir) if @catalog_dir
+    @catalog_dir = Dir.mktmpdir("ap-broker-nomodels-catalog-")
+    FileUtils.mkdir_p(File.join(@catalog_dir, "templates"))
+    File.write(File.join(@catalog_dir, "routes.yml"), <<~YAML)
+      claude-code:
+        provider: claude-code
+        inference_provider: anthropic
+        auth_mode: oauth_egress
+        priority: 10
+        inference_policies: [usa-no-train, unrestricted]
+        allowed_harnesses: [pi, claude]
+      chatgpt:
+        provider: openai
+        inference_provider: openai
+        auth_mode: oauth_egress
+        priority: 10
+        inference_policies: [usa-no-train, unrestricted]
+        allowed_harnesses: [pi, codex]
+    YAML
+    File.write(File.join(@catalog_dir, "templates/default.yml"), <<~YAML)
+      name: default
+      scope: reusable
+      inference_policy: unrestricted
+      harness: pi
+      model: gpt-6.3-astra
+      model_set: ["*"]
+    YAML
+    File.write(File.join(@catalog_dir, "projects.yml"), <<~YAML)
+      default_template: default
+      projects: []
+    YAML
+    git(@catalog_dir, "init", "-b", "main")
+    git(@catalog_dir, "config", "user.name", "Test")
+    git(@catalog_dir, "config", "user.email", "test@example.com")
+    git(@catalog_dir, "add", ".")
+    git(@catalog_dir, "commit", "-m", "catalog without models.yml")
+    @rev = git(@catalog_dir, "rev-parse", "HEAD").strip
+
+    @env.merge!(
+      "BROKER_CATALOG_PATH" => @catalog_dir,
+      "BROKER_POLICY_REVISION" => @rev,
+      "BROKER_ROUTE_CLAUDE_CODE_OAUTH_TOKEN" => "claude-oauth-secret",
+      "BROKER_ROUTE_CHATGPT_OAUTH_TOKEN" => "chatgpt-oauth-secret"
+    )
+    configure
+
+    stub_catalog = ModelsDevCatalog.new(
+      api_url: "disabled",
+      data: {
+        "anthropic" => {"models" => {"claude-haiku-5-5" => {"id" => "claude-haiku-5-5"}}},
+        "openai" => {"models" => {"gpt-6.3-astra" => {"id" => "gpt-6.3-astra"}}}
+      }
+    )
+    orig_default = ModelsDevCatalog.method(:default)
+    ModelsDevCatalog.define_singleton_method(:default) { stub_catalog }
+    begin
+      post_resolve(harness: "pi", model_id: "gpt-6.3-astra", inference_policy: "unrestricted")
+      assert_response :ok
+      assert_equal "chatgpt", response.parsed_body["route_name"]
+      assert_equal "https://chatgpt.com/backend-api/codex/responses", response.parsed_body["upstream_url"]
+
+      post_resolve(harness: "pi", model_id: "claude-haiku-5-5", inference_policy: "unrestricted")
+      assert_response :ok
+      assert_equal "claude-code", response.parsed_body["route_name"]
+    ensure
+      ModelsDevCatalog.define_singleton_method(:default, orig_default)
+    end
+  end
+
   private
 
   def post_resolve(payload_hash)
