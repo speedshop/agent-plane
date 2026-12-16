@@ -267,7 +267,9 @@ pub fn run_doctor(opts: DoctorOptions<'_>) -> Result<ExitCode> {
     let mut home_broker_token: Option<String> = None;
     let mut remote_checked = opts.mcp_url.is_some();
 
-    if let Some(home_dir) = opts.home {
+    if opts.catalog.is_none()
+        && let Some(home_dir) = opts.home
+    {
         if home_dir.join("client.json").exists() {
             remote_checked = true;
             match crate::client::ClientHome::open(home_dir, opts.uid)
