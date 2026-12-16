@@ -4,7 +4,6 @@ require "time"
 
 class AuditLog
   REDACTED = "[REDACTED]".freeze
-  APPEND_LOCK = Mutex.new
 
   SENSITIVE_KEY_PATTERN = /
     \b(?:
@@ -57,36 +56,39 @@ class AuditLog
     clean_action = action.nil? ? nil : scrub_string(action.to_s)
     clean_session = session_id.nil? ? nil : scrub_string(session_id.to_s).presence
 
-    APPEND_LOCK.synchronize do
-      retries = 0
-      begin
-        AuditEntry.transaction do
-          last = AuditEntry.order(sequence: :desc).first
-          seq = last ? last.sequence + 1 : 1
-          prev_hash = last ? last.entry_hash : AuditEntry::GENESIS_HASH
-          created_at = Time.now.utc.iso8601(6)
+    # Rely on SQLite's BEGIN IMMEDIATE write lock (via materialize_transactions)
+    # rather than an in-process Ruby Mutex. A separate Ruby Mutex outside the DB
+    # transaction creates an AB-BA deadlock whenever another thread calls
+    # AuditLog.record! from inside an active transaction (e.g. req.with_lock).
+    retries = 0
+    begin
+      AuditEntry.transaction do
+        AuditEntry.with_connection(&:materialize_transactions)
+        last = AuditEntry.order(sequence: :desc).first
+        seq = last ? last.sequence + 1 : 1
+        prev_hash = last ? last.entry_hash : AuditEntry::GENESIS_HASH
+        created_at = Time.now.utc.iso8601(6)
 
-          entry = AuditEntry.new(
-            sequence: seq,
-            event_type: event_type.to_s,
-            session_id: clean_session,
-            actor: clean_actor,
-            capability: clean_capability,
-            action: clean_action,
-            outcome: outcome.to_s,
-            details_json: details_json,
-            prev_hash: prev_hash,
-            created_at: created_at
-          )
-          entry.entry_hash = entry.compute_hash
-          entry.save!
-          entry
-        end
-      rescue ActiveRecord::RecordNotUnique
-        retries += 1
-        retry if retries < 3
-        raise
+        entry = AuditEntry.new(
+          sequence: seq,
+          event_type: event_type.to_s,
+          session_id: clean_session,
+          actor: clean_actor,
+          capability: clean_capability,
+          action: clean_action,
+          outcome: outcome.to_s,
+          details_json: details_json,
+          prev_hash: prev_hash,
+          created_at: created_at
+        )
+        entry.entry_hash = entry.compute_hash
+        entry.save!
+        entry
       end
+    rescue ActiveRecord::RecordNotUnique
+      retries += 1
+      retry if retries < 3
+      raise
     end
   end
 
