@@ -1,4 +1,5 @@
 require "httpx"
+require "socket"
 
 class InferenceStream
   class Interrupted < StandardError; end
@@ -424,6 +425,7 @@ class InferenceStream
       headers = {"Accept" => "text/event-stream", "Accept-Encoding" => "identity", "Connection" => "close"}
       headers.merge!(@provider.headers)
       session = Transport.new(headers: headers, connection_class: Connection, http1_class: BoundedHttp1, debug: Logger.new(nil),
+        ip_families: resolve_ip_families(@provider.url),
         ssl: {alpn_protocols: ["http/1.1"]},
         timeout: {connect_timeout: CONNECT_TIMEOUT, write_timeout: 30, read_timeout: Float::INFINITY, total_request_timeout: Float::INFINITY},
         max_response_body_size: MAX_RESPONSE, decompress_response_body: false)
@@ -501,6 +503,15 @@ class InferenceStream
     end
   ensure
     @events.close
+  end
+
+  def resolve_ip_families(url)
+    host = URI.parse(url).host.to_s
+    return [Socket::AF_INET6] if host.include?(":")
+
+    [Socket::AF_INET]
+  rescue URI::InvalidURIError
+    [Socket::AF_INET]
   end
 
   def sleep_with_guard(delay)
