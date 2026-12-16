@@ -165,11 +165,15 @@ test('agy harness forwards per-turn thinking_level, retries once without --effor
     });
 
     const stubAgyPath = path.join(dirs.root, 'stub-agy');
+    const invocationsPath = path.join(dirs.dataDir, 'agy-invocations.ndjson');
+    fs.writeFileSync(invocationsPath, '', { mode: 0o666 });
+    fs.chmodSync(invocationsPath, 0o666);
     const stubAgyScript = `#!/usr/bin/env node
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, chmodSync } from 'node:fs';
 
 const args = process.argv.slice(2);
 appendFileSync('/data/agy-invocations.ndjson', JSON.stringify(args) + '\\n');
+try { chmodSync('/data/agy-invocations.ndjson', 0o666); } catch {}
 
 const modelIdx = args.indexOf('--model');
 const effortIdx = args.indexOf('--effort');
