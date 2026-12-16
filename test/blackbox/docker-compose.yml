@@ -110,6 +110,7 @@ services:
       BROKER_REPOSITORY: "${BROKER_REPOSITORY}"
       BROKER_POLICY_REVISION: "${BROKER_POLICY_REVISION}"
       BROKER_CATALOG_PATH: "/catalog"
+      BROKER_SKILLS_FETCH: "0"
       BROKER_OPERATOR_PUBLIC_KEY_FILE: "/keys/operator.pem"
       BROKER_LEASE_PRIVATE_KEY_FILE: "/keys/signing.pem"
       BROKER_HOST_KEY_FILE: "/keys/host.key"

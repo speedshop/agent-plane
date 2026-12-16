@@ -42,7 +42,7 @@ class HarnessLease < ActiveRecord::Base
     Base64.urlsafe_encode64(settings.lease_key.sign(nil, "ap-#{purpose}-v1:#{session_id}:#{harness_id}"), padding: false)
   end
 
-  def sealed_tokens(settings, template: nil, pinned_policy: nil)
+  def sealed_tokens(settings, template: nil, pinned_policy: nil, context: nil)
     generation = HarnessLease.where(session_id: session_id).count + 1
     tokens = {generation: generation, pane_token: token(settings, "pane"), model_token: token(settings, "model")}
     if sandbox_id || workspace_seconds
@@ -74,7 +74,7 @@ class HarnessLease < ActiveRecord::Base
     tokens[:repository] = repository if repository.present?
     thinking_level = template&.default_thinking_level
     tokens[:thinking_level] = thinking_level if thinking_level.present?
-    context = HarnessContextResolver.resolve(
+    context ||= HarnessContextResolver.resolve(
       settings: settings,
       template: template,
       compartment: compartment,

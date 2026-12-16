@@ -35,6 +35,8 @@ class HarnessContextResolver
     private
 
     def network_fetch_enabled?
+      return false if ENV["BROKER_SKILLS_FETCH"] == "0"
+
       Rails.env.production? || ENV["BROKER_SKILLS_FETCH"] == "1"
     end
 

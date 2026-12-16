@@ -195,11 +195,15 @@ export async function startKvmRuntime({ stateDir, stack }) {
   fs.chmodSync(path.join(runtimeDir, "broker.pem"), 0o600);
   fs.writeFileSync(path.join(runtimeDir, "provisioner.token"), `${stack.tokens.provisioner}\n`, { mode: 0o600 });
 
+  // Parallel blackbox scenarios (concurrency=4) launch multiple sandboxes concurrently,
+  // and ap-runtime retains reservations until smolvm finishes VM shutdown/cleanup.
+  // Give the test runtime headroom above 4 CPUs / 4 GiB so parallel scenarios don't
+  // spuriously trip ap-runtime's 503 capacity guard (-> 502 provisioner_unconfirmed).
   const config = {
     host_id: stack.runtime_id,
     smolvm: smolvmBin,
-    max_cpus: 4,
-    max_memory_mib: 4096,
+    max_cpus: 16,
+    max_memory_mib: 16384,
   };
 
   const sandboxTarSrc = process.env.AP_SANDBOX_TAR;

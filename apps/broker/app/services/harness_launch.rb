@@ -133,6 +133,18 @@ class HarnessLaunch
   end
 
   def reserve(claims, digest, resolved: nil, pinned: nil)
+    # Resolve harness context (skills/AGENTS.md, which may perform git/HTTP I/O)
+    # before opening the SQLite write transaction so outbound I/O never holds
+    # the database write lock.
+    context = unless HarnessLease.exists?(operation_id: claims.fetch("jti"))
+      HarnessContextResolver.resolve(
+        settings: @settings,
+        template: resolved&.template,
+        compartment: claims["compartment"],
+        repository: claims["repository"]
+      )
+    end
+
     HarnessLease.transaction do
       now = Time.now.to_i
       HarnessLease.expire_due!(now)
@@ -171,7 +183,7 @@ class HarnessLaunch
       payload = lease.attributes.slice("session_id", "project", "compartment", "harness", "interface", "model_id",
         "sandbox_id", "cpus", "memory_mib").merge("aud" => lease.runtime_id, "sub" => lease.harness_id,
           "jti" => lease.operation_id, "iat" => now, "exp" => lease.expires_at,
-          "sealed" => lease.sealed_tokens(@settings, template: resolved&.template, pinned_policy: pinned))
+          "sealed" => lease.sealed_tokens(@settings, template: resolved&.template, pinned_policy: pinned, context: context))
       lease.signed_lease = CompactJws.sign(payload, @settings.lease_key, type: "ap-harness+jwt")
       lease.save!
       lease
