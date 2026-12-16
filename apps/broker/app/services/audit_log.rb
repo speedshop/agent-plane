@@ -58,7 +58,7 @@ class AuditLog
 
     # Rely on SQLite's BEGIN IMMEDIATE write lock (via materialize_transactions)
     # rather than an in-process Ruby Mutex. A separate Ruby Mutex outside the DB
-    # transaction creates an AB-BA deadlock whenever another thread calls
+    # transaction creates a lock-order deadlock whenever another thread calls
     # AuditLog.record! from inside an active transaction (e.g. req.with_lock).
     retries = 0
     begin
