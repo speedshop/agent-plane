@@ -196,8 +196,24 @@ class SessionsController < OperatorController
       .index_by(&:session_id)
     states = SessionState.where(owner: @owner, broker_id: configuration.broker_id, session_id: session_ids)
       .order(:id).each_with_object({}) { |st, acc| acc[st.session_id] = st }
+    pending_access_requests = if ActiveRecord::Base.connection.data_source_exists?("session_access_requests")
+      SessionAccessRequest.where(
+        owner: @owner,
+        broker_id: configuration.broker_id,
+        session_id: session_ids,
+        status: "pending"
+      ).order(:id).group_by(&:session_id)
+    else
+      {}
+    end
     render json: {
-      sessions: records.map { |rec| rec.metadata(usage_record: usages[rec.session_id], state_record: states[rec.session_id]) },
+      sessions: records.map do |rec|
+        rec.metadata(
+          usage_record: usages[rec.session_id],
+          state_record: states[rec.session_id],
+          pending_access_requests: pending_access_requests[rec.session_id] || []
+        )
+      end,
       next_after: next_after
     }
   end

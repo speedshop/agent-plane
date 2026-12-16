@@ -140,7 +140,7 @@ class HostedPlacement < ActiveRecord::Base
     end
   end
 
-  def metadata(usage_record: :lookup, state_record: :lookup)
+  def metadata(usage_record: :lookup, state_record: :lookup, pending_access_requests: :lookup)
     usage = if usage_record == :lookup
       SessionUsage.find_by(owner: owner, broker_id: broker_id, session_id: session_id)
     else
@@ -180,7 +180,13 @@ class HostedPlacement < ActiveRecord::Base
       "cost_usd" => usage_hash["cost_usd"]
     )
     result["state"] = latest_state.state if latest_state
-    if ActiveRecord::Base.connection.data_source_exists?("session_access_requests")
+    if pending_access_requests != :lookup
+      pending_reqs = Array(pending_access_requests)
+      unless pending_reqs.empty?
+        result["pending_access_requests"] = pending_reqs.map(&:as_api_json)
+        result["approval_url"] = pending_reqs.last.approval_url
+      end
+    elsif ActiveRecord::Base.connection.data_source_exists?("session_access_requests")
       pending_reqs = SessionAccessRequest.where(
         owner: owner,
         broker_id: broker_id,

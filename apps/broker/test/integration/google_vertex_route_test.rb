@@ -313,7 +313,11 @@ class GoogleVertexRouteTest < PlacementsTest
         socket = server.accept
         begin
           head = +""
-          head << socket.gets until head.end_with?("\r\n\r\n")
+          while (line = socket.gets)
+            head << line
+            break if head.end_with?("\r\n\r\n")
+          end
+          next unless head.end_with?("\r\n\r\n")
           length = Integer(head[/content-length: (\d+)/i, 1] || "0")
           body = length > 0 ? socket.read(length) : ""
           form = URI.decode_www_form(body).to_h
@@ -352,7 +356,11 @@ class GoogleVertexRouteTest < PlacementsTest
         socket = server.accept
         begin
           head = +""
-          head << socket.gets until head.end_with?("\r\n\r\n")
+          while (line = socket.gets)
+            head << line
+            break if head.end_with?("\r\n\r\n")
+          end
+          next unless head.end_with?("\r\n\r\n")
           request_line = head.lines.first.to_s.strip
           actual_path = request_line.split(" ")[1]
           raise "wrong path: #{actual_path.inspect} != #{spec[:expected_path].inspect}" unless actual_path == spec[:expected_path]

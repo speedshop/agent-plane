@@ -489,11 +489,13 @@ class SandboxMcpService
     wait_seconds = args["wait_seconds"]&.to_f
     if wait_seconds && wait_seconds > 0
       deadline = monotonic_now + [wait_seconds, MAX_TIMEOUT_SECONDS].min
-      loop do
-        ManagedSandbox.uncached { sandbox.reload }
-        break if sandbox.terminal?
-        break if monotonic_now >= deadline
-        sleep POLL_INTERVAL
+      poll_without_n_plus_one do
+        loop do
+          ManagedSandbox.uncached { sandbox.reload }
+          break if sandbox.terminal?
+          break if monotonic_now >= deadline
+          sleep POLL_INTERVAL
+        end
       end
     end
 
@@ -644,14 +646,16 @@ class SandboxMcpService
     deadline = monotonic_now + timeout
 
     ordered = nil
-    loop do
-      current = ManagedSandbox.uncached do
-        ManagedSandbox.where(session_id: @session_id, sandbox_id: ids).index_by(&:sandbox_id)
+    poll_without_n_plus_one do
+      loop do
+        current = ManagedSandbox.uncached do
+          ManagedSandbox.where(session_id: @session_id, sandbox_id: ids).index_by(&:sandbox_id)
+        end
+        ordered = ids.map { |id| current.fetch(id) }
+        break if ordered.all?(&:terminal?)
+        break if monotonic_now >= deadline
+        sleep POLL_INTERVAL
       end
-      ordered = ids.map { |id| current.fetch(id) }
-      break if ordered.all?(&:terminal?)
-      break if monotonic_now >= deadline
-      sleep POLL_INTERVAL
     end
 
     {
@@ -677,12 +681,14 @@ class SandboxMcpService
       timeout = clamp_timeout(args["timeout_seconds"], DEFAULT_WAIT_TIMEOUT)
       deadline = monotonic_now + timeout
 
-      loop do
-        ManagedSandbox.uncached { sandbox.reload }
-        log_text = sandbox.output_log.to_s
-        matched = matcher ? matcher.match?(log_text) : log_text.include?(until_pattern)
-        break if matched || sandbox.terminal? || monotonic_now >= deadline
-        sleep POLL_INTERVAL
+      poll_without_n_plus_one do
+        loop do
+          ManagedSandbox.uncached { sandbox.reload }
+          log_text = sandbox.output_log.to_s
+          matched = matcher ? matcher.match?(log_text) : log_text.include?(until_pattern)
+          break if matched || sandbox.terminal? || monotonic_now >= deadline
+          sleep POLL_INTERVAL
+        end
       end
     end
 
@@ -1020,5 +1026,9 @@ class SandboxMcpService
 
   def monotonic_now
     Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  end
+
+  def poll_without_n_plus_one(&block)
+    defined?(Prosopite) ? Prosopite.pause(&block) : yield
   end
 end

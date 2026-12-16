@@ -56,15 +56,29 @@ class SessionTranscript < ActiveRecord::Base
       owner: target_placement.owner,
       broker_id: target_placement.broker_id
     ).order(:sequence).to_a
+    return 0 if source_entries.empty?
 
-    source_entries.each do |entry|
-      append!(
-        placement: target_placement,
-        role: entry.role,
-        content: entry.decrypted_content,
-        invocation_id: entry.invocation_id,
-        harness: entry.harness
-      )
+    fingerprint = TranscriptCipher.key_fingerprint
+    encrypted_entries = source_entries.map do |entry|
+      [entry, TranscriptCipher.encrypt(JSON.generate({"content" => entry.decrypted_content}))]
+    end
+
+    transaction do
+      next_sequence = where(session_id: target_placement.session_id).maximum(:sequence).to_i
+      encrypted_entries.each do |entry, encrypted|
+        next_sequence += 1
+        create!(
+          session_id: target_placement.session_id,
+          broker_id: target_placement.broker_id,
+          owner: target_placement.owner,
+          sequence: next_sequence,
+          role: entry.role,
+          harness: entry.harness || target_placement.harness,
+          invocation_id: entry.invocation_id,
+          ciphertext: encrypted,
+          key_fingerprint: fingerprint
+        )
+      end
     end
 
     source_entries.size

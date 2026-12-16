@@ -27,7 +27,7 @@ class InferenceCall < ActiveRecord::Base
   }.freeze
   PROOF = /\Av1\.(\d{1,12})\.([a-f0-9]{32})\.([a-f0-9]{64})\z/
 
-  def self.active!(settings, harness_id, route, model_id, now)
+  def self.active!(settings, harness_id, route, model_id, now, resolve_provider: true)
     lease = HarnessLease.authorized(settings).find_by(harness_id: harness_id, status: "running")
     unless lease && ALLOWED_ROUTES.fetch(lease.harness, []).include?(route) &&
         lease.model_id == model_id && lease.request_limit.present?
@@ -44,7 +44,7 @@ class InferenceCall < ActiveRecord::Base
       resolved_binding = authorize_model_binding!(settings, lease, model_id)
       expected_limit = [resolved_binding&.template&.request_limit, settings.request_limit].compact.min
       raise Forbidden unless lease.request_limit == expected_limit
-      resolve_dynamic_provider!(settings, lease, route, model_id, resolved_binding)
+      resolve_dynamic_provider!(settings, lease, route, model_id, resolved_binding) if resolve_provider
     else
       raise Forbidden
     end
@@ -83,9 +83,13 @@ class InferenceCall < ActiveRecord::Base
     match = PROOF.match(proof)
     raise Forbidden unless match
     issued, nonce, signature = match.captures
+    # Resolve the inference provider outside the SQLite write transaction so
+    # OAuth2 token exchanges (e.g. Google Vertex ADC) never perform HTTP I/O
+    # while holding the database write lock.
+    pre_lease = active!(settings, id, route, model, Time.now.to_i, resolve_provider: false)
+    provider = provider_for!(settings, pre_lease, route, model)
     reservation do |now|
-      lease = active!(settings, id, route, model, now)
-      provider = provider_for!(settings, lease, route, model)
+      lease = active!(settings, id, route, model, now, resolve_provider: false)
       message = ["ap-model-request-v1", id, route, model, issued, nonce].join("\n")
       expected = OpenSSL::HMAC.hexdigest("SHA256", lease.token(settings, "model"), message)
       raise Forbidden unless issued.to_i.between?(now - 25, now + 2) && ActiveSupport::SecurityUtils.secure_compare(signature, expected)
@@ -109,14 +113,18 @@ class InferenceCall < ActiveRecord::Base
 
   def self.consume!(settings, route, ticket, model)
     raise Forbidden unless ticket.is_a?(String) && /\A[a-f0-9]{64}\z/.match?(ticket)
+    pre_call = find_by(ticket_digest: Digest::SHA256.hexdigest(ticket), gateway_digest: Digest::SHA256.hexdigest(settings.gateway_token),
+      route: route, model_id: model, forwarded_at: nil)
+    raise Forbidden unless pre_call && pre_call.expires_at > Time.now.to_i
+    pre_lease = active!(settings, pre_call.harness_id, route, model, Time.now.to_i, resolve_provider: false)
+    provider = provider_for!(settings, pre_lease, route, model)
     reservation do |now|
       call = find_by(ticket_digest: Digest::SHA256.hexdigest(ticket), gateway_digest: Digest::SHA256.hexdigest(settings.gateway_token),
         route: route, model_id: model, forwarded_at: nil)
       raise Forbidden unless call && call.expires_at > now
-      lease = active!(settings, call.harness_id, route, model, now)
+      lease = active!(settings, call.harness_id, route, model, now, resolve_provider: false)
       raise Forbidden unless call.number <= lease.request_limit
       check_budgets!(settings, lease)
-      provider = provider_for!(settings, lease, route, model)
       raise Forbidden unless call.provider_digest == provider.digest
       sent = Time.now
       raise Forbidden if sent.to_i >= lease.expires_at || sent.to_i >= call.expires_at

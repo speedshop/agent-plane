@@ -25,6 +25,17 @@ class SessionEvent < ActiveRecord::Base
     begin
       transaction do
         next_sequence = where(broker_id: placement.broker_id, session_id: placement.session_id).maximum(:sequence).to_i
+        invocation_ids = entries.filter_map { |entry| entry[:invocation_id] }.uniq
+        invocations_by_id = if invocation_ids.empty?
+          {}
+        else
+          SessionInvocation.where(
+            owner: placement.owner,
+            broker_id: placement.broker_id,
+            session_id: placement.session_id,
+            invocation_id: invocation_ids
+          ).index_by(&:invocation_id)
+        end
         entries.map do |entry|
           next_sequence += 1
           event = create!(
@@ -37,7 +48,7 @@ class SessionEvent < ActiveRecord::Base
             harness: placement.harness,
             payload_json: JSON.generate(entry[:payload] || {})
           )
-          sync_invocation!(placement, event, entry[:payload] || {})
+          sync_invocation!(placement, event, entry[:payload] || {}, invocations_by_id: invocations_by_id)
           event
         end
       end
@@ -49,19 +60,23 @@ class SessionEvent < ActiveRecord::Base
     end
   end
 
-  def self.sync_invocation!(placement, event, payload)
+  def self.sync_invocation!(placement, event, payload, invocations_by_id: nil)
     return unless event.invocation_id
 
-    invocation = SessionInvocation.find_by(
-      owner: placement.owner,
-      broker_id: placement.broker_id,
-      session_id: placement.session_id,
-      invocation_id: event.invocation_id
-    )
+    invocation = if invocations_by_id
+      invocations_by_id[event.invocation_id]
+    else
+      SessionInvocation.find_by(
+        owner: placement.owner,
+        broker_id: placement.broker_id,
+        session_id: placement.session_id,
+        invocation_id: event.invocation_id
+      )
+    end
     return unless invocation
 
     previous_status = invocation.status
-    invocation.apply_event!(event.event_type, payload)
+    invocation.apply_event!(event.event_type, payload, locked: !invocations_by_id.nil?)
 
     if SessionInvocation::ACTIVE_STATUSES.include?(previous_status) &&
         SessionInvocation::TERMINAL_STATUSES.include?(invocation.status)

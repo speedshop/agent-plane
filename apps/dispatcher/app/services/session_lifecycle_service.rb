@@ -530,9 +530,18 @@ class SessionLifecycleService
       suspended_harnesses = []
 
       latest_ids = scope.group(:session_id).pluck(Arel.sql("MAX(id)"))
-      scope.where(id: latest_ids).find_each do |placement|
+      placements = scope.where(id: latest_ids).to_a
+      active_keys = if placements.empty?
+        Set.new
+      else
+        SessionInvocation.where(
+          session_id: placements.map(&:session_id).uniq,
+          status: SessionInvocation::ACTIVE_STATUSES
+        ).pluck(:owner, :broker_id, :session_id).to_set
+      end
+      placements.each do |placement|
         next if placement.ended? || placement.archived?
-        next if active_invocations?(placement)
+        next if active_keys.include?([placement.owner, placement.broker_id, placement.session_id])
 
         thresholds = resolve_thresholds(placement, configuration)
 

@@ -36,8 +36,10 @@ class SessionInvocation < ActiveRecord::Base
     end
   end
 
-  def apply_event!(event_type, payload)
-    with_lock do
+  def apply_event!(event_type, payload, locked: false)
+    return self unless %w[invocation_complete state_change].include?(event_type)
+
+    apply = lambda do
       return self unless ACTIVE_STATUSES.include?(status)
 
       case event_type
@@ -58,6 +60,8 @@ class SessionInvocation < ActiveRecord::Base
       end
       self
     end
+
+    locked ? apply.call : with_lock(&apply)
   end
 
   def attachments

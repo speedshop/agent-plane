@@ -13,5 +13,7 @@ gem "railties", "~> 8.1.0"
 gem "sqlite3", "~> 2.9"
 
 group :test do
+  gem "isolator"
   gem "minitest", "~> 6.0"
+  gem "prosopite"
 end
