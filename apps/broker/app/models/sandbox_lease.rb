@@ -38,6 +38,9 @@ class SandboxLease < ActiveRecord::Base
     else
       claims["command"] = command if command
       claims["snapshot"] = {"project" => project, "compartment" => compartment, "build" => snapshot_build?}
+      if (stand_in_token = issue_git_stand_in(settings, now))
+        claims["git"] = {"stand_in_token" => stand_in_token}
+      end
     end
     self.signed_lease = CompactJws.sign(claims, settings.lease_key)
     save!

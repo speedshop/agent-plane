@@ -37,7 +37,7 @@ run = "ruby script/lint_test_hygiene.rb"
 
 [tasks."lint:poka-yoke"]
 description = "Enforce architectural poka-yoke invariants across control-plane services"
-sources = ["script/lint_poka_yoke.rb", "apps/*/app/**/*.rb"]
+sources = ["script/lint_poka_yoke.rb", "apps/*/app/**/*.rb", "runtime/src/**/*.rs"]
 run = "ruby script/lint_poka_yoke.rb"
 
 [tasks."spec:test"]

@@ -45,6 +45,8 @@ pub struct Lease {
     pub resume_script: Option<String>,
     #[serde(default)]
     pub skip_setup: Option<bool>,
+    #[serde(default)]
+    pub git: Option<GitConfig>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -632,9 +634,61 @@ impl Lease {
             lease.resume_script.as_deref().is_none_or(valid_script_body),
             "invalid resume script"
         );
+        ensure!(
+            lease.git.as_ref().is_none_or(GitConfig::validate),
+            "invalid git config"
+        );
         wait_for_issue(lease.iat).await?;
         Ok(lease)
     }
+
+    pub fn git_stand_in_token(&self) -> Option<&str> {
+        self.git
+            .as_ref()
+            .and_then(|g| g.stand_in_token.as_deref())
+            .or_else(|| {
+                self.workspace
+                    .as_ref()
+                    .and_then(|w| w.git.as_ref())
+                    .and_then(|g| g.stand_in_token.as_deref())
+            })
+    }
+
+    pub fn git_clone_urls(&self, egress_gateway_url: Option<&str>) -> Result<GitCloneUrls> {
+        let github_url = format!("https://github.com/{}.git", self.repository);
+        let auth_base = match (egress_gateway_url, self.git_stand_in_token()) {
+            (Some(gateway_url), Some(token)) => Some(egress_auth_base(gateway_url, token)?),
+            _ => None,
+        };
+        let clone_url = match &auth_base {
+            Some(base) => format!("{base}/{}.git", self.repository),
+            None => github_url.clone(),
+        };
+        Ok(GitCloneUrls {
+            clone_url,
+            github_url,
+            auth_base,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitCloneUrls {
+    pub clone_url: String,
+    pub github_url: String,
+    pub auth_base: Option<String>,
+}
+
+pub fn egress_auth_base(gateway_url: &str, token: &str) -> Result<String> {
+    let trimmed = gateway_url.trim_end_matches('/');
+    let (scheme, rest) = if let Some(rest) = trimmed.strip_prefix("https://") {
+        ("https://", rest)
+    } else if let Some(rest) = trimmed.strip_prefix("http://") {
+        ("http://", rest)
+    } else {
+        anyhow::bail!("invalid egress_gateway_url scheme");
+    };
+    Ok(format!("{scheme}x-access-token:{token}@{rest}"))
 }
 
 pub async fn wait_for_issue(iat: u64) -> Result<()> {

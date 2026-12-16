@@ -152,6 +152,21 @@ class SandboxLeaseTest < ActiveSupport::TestCase
     end
   end
 
+  test "validates optional top-level git stand_in_token on command leases" do
+    valid_git = {"stand_in_token" => "ap_si_#{"a" * 32}"}
+    payload = claims.merge("git" => valid_git)
+    assert_equal valid_git, verify(sign(payload)).fetch("git")
+
+    [
+      {},
+      {"stand_in_token" => "not-a-stand-in-token"},
+      {"stand_in_token" => "ap_si_short"},
+      {"stand_in_token" => "ap_si_#{"a" * 32}", "extra" => "nope"}
+    ].each do |bad_git|
+      assert_raises(SandboxLease::Invalid) { verify(sign(claims.merge("git" => bad_git))) }
+    end
+  end
+
   private
 
   def verify(lease)

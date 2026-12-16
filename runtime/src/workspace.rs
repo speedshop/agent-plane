@@ -454,12 +454,7 @@ impl Guest {
             (config.sandbox_image()?, None)
         };
         let mut args = vec!["--image".to_owned(), image];
-        let needs_egress_gateway = lease
-            .workspace
-            .as_ref()
-            .and_then(|w| w.git.as_ref())
-            .and_then(|g| g.stand_in_token.as_deref())
-            .is_some();
+        let needs_egress_gateway = lease.git_stand_in_token().is_some();
         args.extend(crate::lease::network_args(
             lease.network.as_ref(),
             if needs_egress_gateway {
@@ -490,21 +485,7 @@ impl Guest {
         Ok(())
     }
 
-    async fn checkout(
-        &self,
-        config: &crate::Config,
-        lease: &Lease,
-        space: Option<&Workspace>,
-    ) -> Result<()> {
-        let auth_base = match (
-            config.egress_gateway_url.as_deref(),
-            space
-                .and_then(|s| s.git.as_ref())
-                .and_then(|g| g.stand_in_token.as_deref()),
-        ) {
-            (Some(gateway_url), Some(token)) => Some(egress_auth_base(gateway_url, token)?),
-            _ => None,
-        };
+    async fn checkout(&self, config: &crate::Config, lease: &Lease) -> Result<()> {
         if !lease.repository.contains('/') {
             let init = self
                 .exec(
@@ -518,26 +499,28 @@ impl Guest {
             }
             return Ok(());
         }
-        let github_url = format!("https://github.com/{}.git", lease.repository);
-        let clone_url = match &auth_base {
-            Some(base) => format!("{base}/{}.git", lease.repository),
-            None => github_url.clone(),
-        };
+        let clone_urls = lease.git_clone_urls(config.egress_gateway_url.as_deref())?;
+        let redact_token = lease.git_stand_in_token();
         let checkout = self
             .exec(
                 "/",
-                &["git", "clone", "--quiet", "--depth", "1", &clone_url, REPO],
+                &[
+                    "git",
+                    "clone",
+                    "--quiet",
+                    "--depth",
+                    "1",
+                    &clone_urls.clone_url,
+                    REPO,
+                ],
                 vec![],
             )
             .await?;
-        let redact_token = space
-            .and_then(|s| s.git.as_ref())
-            .and_then(|g| g.stand_in_token.as_deref());
         if checkout.exit_code != 0 {
             return Err(PrepareFailure::from_output("checkout", &checkout, redact_token).into());
         }
 
-        if let Some(base) = auth_base {
+        if let Some(base) = clone_urls.auth_base {
             let instead_of_key = format!("url.{base}/.insteadOf");
             let cfg = self
                 .exec(
@@ -560,7 +543,15 @@ impl Guest {
             let remote = self
                 .exec(
                     REPO,
-                    &["git", "-C", REPO, "remote", "set-url", "origin", &github_url],
+                    &[
+                        "git",
+                        "-C",
+                        REPO,
+                        "remote",
+                        "set-url",
+                        "origin",
+                        &clone_urls.github_url,
+                    ],
                     vec![],
                 )
                 .await?;
@@ -690,8 +681,38 @@ impl Guest {
         }
     }
 
-    async fn refresh(&self, lease: &Lease, prefetched: Option<(String, String)>) -> Result<String> {
+    async fn refresh(
+        &self,
+        config: &crate::Config,
+        lease: &Lease,
+        prefetched: Option<(String, String)>,
+    ) -> Result<String> {
         let (pre_branch, pre_sha) = prefetched.unwrap_or_default();
+        let clone_urls = lease.git_clone_urls(config.egress_gateway_url.as_deref())?;
+        if let Some(base) = clone_urls.auth_base {
+            let instead_of_key = format!("url.{base}/.insteadOf");
+            let redact_token = lease.git_stand_in_token();
+            let cfg = self
+                .exec(
+                    REPO,
+                    &[
+                        "git",
+                        "-C",
+                        REPO,
+                        "config",
+                        &instead_of_key,
+                        "https://github.com/",
+                    ],
+                    vec![],
+                )
+                .await?;
+            if cfg.exit_code != 0 {
+                return Err(
+                    PrepareFailure::from_output("git insteadOf configuration", &cfg, redact_token)
+                        .into(),
+                );
+            }
+        }
         let result = self
             .exec(
                 REPO,
@@ -732,7 +753,7 @@ printf '%s\n' "$new""#,
                     "sh",
                     &pre_branch,
                     &pre_sha,
-                    &format!("https://github.com/{}.git", lease.repository),
+                    &clone_urls.clone_url,
                 ],
                 vec![],
             )
@@ -756,9 +777,13 @@ printf '%s\n' "$new""#,
             None
         };
         let prefetched = if fresh && base.is_some() {
+            let ls_url = lease
+                .git_clone_urls(config.egress_gateway_url.as_deref())
+                .ok()
+                .map(|urls| urls.clone_url);
             let (start_res, ls_res) = tokio::join!(
                 self.manage("start", &[]),
-                host_ls_remote(&lease.repository),
+                host_ls_remote(&lease.repository, ls_url.as_deref()),
             );
             start_res?;
             ls_res
@@ -768,10 +793,10 @@ printf '%s\n' "$new""#,
         };
         if fresh {
             let changed = if let Some(commit) = base {
-                let target = self.refresh(lease, prefetched).await?;
+                let target = self.refresh(config, lease, prefetched).await?;
                 crate::scripts::should_rerun_setup(Some(&commit), Some(&target))
             } else {
-                self.checkout(config, lease, Some(space)).await?;
+                self.checkout(config, lease).await?;
                 true
             };
             if changed && !lease.skip_setup.unwrap_or(false) {
@@ -1276,18 +1301,6 @@ pub fn cleanup(job: &Path) -> Result<bool> {
     Ok(true)
 }
 
-fn egress_auth_base(gateway_url: &str, token: &str) -> Result<String> {
-    let trimmed = gateway_url.trim_end_matches('/');
-    let (scheme, rest) = if let Some(rest) = trimmed.strip_prefix("https://") {
-        ("https://", rest)
-    } else if let Some(rest) = trimmed.strip_prefix("http://") {
-        ("http://", rest)
-    } else {
-        anyhow::bail!("invalid egress_gateway_url scheme");
-    };
-    Ok(format!("{scheme}x-access-token:{token}@{rest}"))
-}
-
 fn checked_commit(output: Output) -> Result<String> {
     let commit = output.stdout.trim();
     ensure!(
@@ -1299,14 +1312,14 @@ fn checked_commit(output: Output) -> Result<String> {
 
 /// Runs `git ls-remote --symref` on the host in parallel with `smolvm machine start`
 /// for public GitHub repositories. Falls back silently to `None` on private repos or errors.
-async fn host_ls_remote(repository: &str) -> Option<(String, String)> {
+async fn host_ls_remote(repository: &str, url: Option<&str>) -> Option<(String, String)> {
     if !repository.contains('/') {
         return None;
     }
-    let url = format!("https://github.com/{repository}.git");
+    let url = url?;
     let mut cmd = Command::new("git");
     cmd.env("GIT_TERMINAL_PROMPT", "0")
-        .args(["ls-remote", "--symref", &url, "HEAD"])
+        .args(["ls-remote", "--symref", url, "HEAD"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -1403,9 +1416,9 @@ pub async fn standalone(
         guest.manage("start", &[]).await?;
         let work = async {
             let commit = if base.is_some() {
-                Some(guest.refresh(lease, None).await?)
+                Some(guest.refresh(config, lease, None).await?)
             } else {
-                guest.checkout(config, lease, None).await?;
+                guest.checkout(config, lease).await?;
                 if lease.command.is_some() {
                     None
                 } else {

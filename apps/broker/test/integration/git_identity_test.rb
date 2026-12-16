@@ -144,6 +144,32 @@ class GitIdentityTest < PlacementsTest
     assert_nil @captured_leases.last.dig("workspace", "git")
   end
 
+  test "one-shot command lease includes git stand_in_token when template grants GH_TOKEN" do
+    Connection.create!(
+      name: "speedshop-github",
+      compartment: "speedshop",
+      kind: "github_app",
+      service: "github",
+      metadata: {
+        "app_id" => "12345",
+        "installation_id" => "67890"
+      }
+    )
+
+    submit(custom_workspace_launch(
+      "project" => "speedshop/agent-plane",
+      "compartment" => "speedshop",
+      "repository" => "speedshop/agent-plane",
+      "policy_revision" => @rev,
+      "command" => "echo hello"
+    ))
+    assert_response :success
+
+    token = @captured_leases.last.dig("git", "stand_in_token")
+    assert_kind_of String, token
+    assert token.start_with?("ap_si_"), "expected ap_si_ stand-in token, got: #{token.inspect}"
+  end
+
   private
 
   def custom_workspace_launch(overrides = {})
@@ -206,6 +232,10 @@ class GitIdentityTest < PlacementsTest
       model_set:
         - claude-sonnet-4-6
         - gpt-5.3-codex
+      grants:
+        env:
+          GH_TOKEN:
+            connection: speedshop-github
     YAML
 
     git(dir, "init", "-q")

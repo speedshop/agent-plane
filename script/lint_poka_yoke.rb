@@ -171,6 +171,20 @@ if File.file?(inference_stream_file)
   end
 end
 
+# 12. Ban constructing bare https://github.com/{}.git URLs in runtime/src/ outside lease.rs (use Lease::git_clone_urls).
+Dir.glob("runtime/src/**/*.rs").sort.each do |file|
+  next if file == "runtime/src/lease.rs"
+
+  File.readlines(file, chomp: true).each_with_index do |line, idx|
+    lineno = idx + 1
+    next if line.lstrip.start_with?("//")
+
+    if line.match?(%r{https://github\.com/\{})
+      errors << "#{file}:#{lineno}: bare https://github.com/ URL construction is forbidden outside runtime/src/lease.rs (use Lease::git_clone_urls so egress proxy auth is never bypassed)"
+    end
+  end
+end
+
 unless errors.empty?
   errors.each { |e| warn "poka-yoke error: #{e}" }
   exit 1

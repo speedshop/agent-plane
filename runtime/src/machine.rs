@@ -21,6 +21,10 @@ if test -n "$1"; then
     printf 'ap:guest-ready\n' >&2
     git clone --quiet --depth 1 "$1" /workspace/repo </dev/null
     cd /workspace/repo
+    if test -n "$4"; then
+        git config "url.$4/.insteadOf" "https://github.com/"
+        git remote set-url origin "$5"
+    fi
 fi
 for hook in "$3" .agents/resume; do
     if test -f "$hook"; then
@@ -109,6 +113,8 @@ pub async fn run(job: &Path, config: &crate::Config, lease: Lease) -> Result<Out
         lease.network.as_ref(),
         config.egress_gateway_url.as_deref(),
     ));
+    let clone_urls = lease.git_clone_urls(config.egress_gateway_url.as_deref())?;
+    let redact_token = lease.git_stand_in_token().map(str::to_owned);
     args.extend([
         "--storage".to_owned(),
         "2".to_owned(),
@@ -126,9 +132,11 @@ pub async fn run(job: &Path, config: &crate::Config, lease: Lease) -> Result<Out
         "-ec".to_owned(),
         START.to_owned(),
         "sh".to_owned(),
-        format!("https://github.com/{}.git", lease.repository),
+        clone_urls.clone_url,
         command.len().to_string(),
         ".agents/setup".to_owned(),
+        clone_urls.auth_base.unwrap_or_default(),
+        clone_urls.github_url,
     ]);
     let mut child = self::command(job, &config.smolvm).args(&args).spawn()?;
 
@@ -151,10 +159,14 @@ pub async fn run(job: &Path, config: &crate::Config, lease: Lease) -> Result<Out
                 return Ok(Output::failure("sandbox failed to start"));
             };
             sent?;
+            let redact = |s: String| match redact_token.as_deref() {
+                Some(tok) if !tok.is_empty() => s.replace(tok, "[REDACTED]"),
+                _ => s,
+            };
             Ok(Output {
                 exit_code: status.code().unwrap_or(125),
-                stdout: String::from_utf8_lossy(&stdout?).into_owned(),
-                stderr: guest_errors.to_owned(),
+                stdout: redact(String::from_utf8_lossy(&stdout?).into_owned()),
+                stderr: redact(guest_errors.to_owned()),
             })
         }
     }

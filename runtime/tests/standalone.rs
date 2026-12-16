@@ -262,6 +262,58 @@ exit 1
 }
 
 #[test]
+fn one_shot_command_clones_through_egress_proxy_and_redacts_stand_in_token() {
+    let token = format!("ap_si_{}", "f".repeat(32));
+    let (_dir, vm) = engine(
+        r#"
+if test "$1:$2" = machine:run; then
+    while test "$#" -gt 0 && test "$1" != "--"; do shift; done
+    shift # --
+    # /bin/sh -ec START sh clone_url cmd_len setup_hook auth_base github_url
+    printf '%s\n%s\n%s\n' "$5" "$8" "$9" >"$events/clone_args"
+    cat >/dev/null
+    printf 'ap:guest-ready\n' >&2
+    printf 'fatal: could not read from %s\n' "$5" >&2
+    exit 128
+fi
+exit 1
+"#,
+    );
+    let config = json!({
+        "host_id": "lab",
+        "smolvm": vm,
+        "egress_gateway_url": "http://127.0.0.1:4070"
+    });
+    let server = Server::with_config(config);
+    let mut payload = claims();
+    payload["git"] = json!({"stand_in_token": token});
+    server.request(TOKEN, Some(&server.sign(&payload)), 200);
+    let result = server.wait();
+    assert_eq!(result["exit_code"], 128);
+
+    let recorded = fs::read_to_string(server.events.join("clone_args")).unwrap();
+    let lines: Vec<&str> = recorded.lines().collect();
+    assert_eq!(
+        lines,
+        vec![
+            format!("http://x-access-token:{token}@127.0.0.1:4070/octocat/Hello-World.git"),
+            format!("http://x-access-token:{token}@127.0.0.1:4070"),
+            "https://github.com/octocat/Hello-World.git".to_owned(),
+        ]
+    );
+
+    let stderr = result["stderr"].as_str().unwrap();
+    assert!(
+        !stderr.contains(&token),
+        "stand-in token leaked into stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("[REDACTED]"),
+        "expected redacted token in stderr: {stderr}"
+    );
+}
+
+#[test]
 fn only_authenticated_broker_authorizations_for_this_host_can_start_work() {
     let (_dir, vm) = engine("exit 1");
     let server = Server::new(vm);

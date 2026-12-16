@@ -107,6 +107,57 @@ async fn lease_verifies_valid_git_identity_and_rejects_invalid() {
     }
 }
 
+#[tokio::test]
+async fn command_lease_verifies_top_level_git_stand_in_token() {
+    let key = SigningKey::from_bytes(&[9u8; 32]);
+    let verifying = key.verifying_key();
+    let now = now_secs();
+    let token = format!("ap_si_{}", "a".repeat(32));
+    let payload = json!({
+        "aud": "runtime-test",
+        "jti": "d".repeat(32),
+        "sub": "a".repeat(32),
+        "iat": now - 1,
+        "exp": now + 60,
+        "repository": "speedshop/private-repo",
+        "command": "echo hi",
+        "cpus": 1,
+        "memory_mib": 512,
+        "git": {
+            "stand_in_token": token
+        }
+    });
+    let verified = Lease::verify(&sign_lease(&key, &payload), &verifying, "runtime-test")
+        .await
+        .expect("command lease with top-level git stand_in_token should verify");
+    assert_eq!(verified.git_stand_in_token(), Some(token.as_str()));
+
+    let authed = verified
+        .git_clone_urls(Some("http://100.69.122.122:4070/"))
+        .expect("authenticated clone urls");
+    assert_eq!(
+        authed.clone_url,
+        format!("http://x-access-token:{token}@100.69.122.122:4070/speedshop/private-repo.git")
+    );
+    assert_eq!(
+        authed.auth_base.as_deref(),
+        Some(format!("http://x-access-token:{token}@100.69.122.122:4070").as_str())
+    );
+    assert_eq!(
+        authed.github_url,
+        "https://github.com/speedshop/private-repo.git"
+    );
+
+    let fallback = verified
+        .git_clone_urls(None)
+        .expect("fallback clone urls without egress gateway");
+    assert_eq!(
+        fallback.clone_url,
+        "https://github.com/speedshop/private-repo.git"
+    );
+    assert_eq!(fallback.auth_base, None);
+}
+
 #[test]
 fn bootstrap_configures_split_author_committer_and_deduped_co_author_hook() {
     let dir = TempDir::new().unwrap();

@@ -4,7 +4,7 @@ class SandboxLease < SignedLease
   REPOSITORY = /\A[A-Za-z0-9-]{1,39}\/[A-Za-z0-9_.-]{1,100}\z/
   REPOLESS_PROJECT = /\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z/
   COMMON_CLAIMS = %w[aud cpus exp iat jti memory_mib repository sub].freeze
-  OPTIONAL_CLAIMS = %w[network setup_script resume_script skip_setup].freeze
+  OPTIONAL_CLAIMS = %w[git network setup_script resume_script skip_setup].freeze
   MAX_SCRIPT_BYTES = 65_536
   MAX_COMPACT_BYTES = 262_144
   COMMAND = (COMMON_CLAIMS + %w[command]).sort.freeze
@@ -63,6 +63,7 @@ class SandboxLease < SignedLease
     else
       raise Invalid
     end
+    verify_git(claims["git"]) if claims.key?("git")
     verify_network(claims["network"]) if claims.key?("network")
     verify_script(claims["setup_script"]) if claims.key?("setup_script")
     verify_script(claims["resume_script"]) if claims.key?("resume_script")
