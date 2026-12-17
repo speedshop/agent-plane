@@ -6,7 +6,7 @@ use rcgen::{
 };
 use rustls::{
     RootCertStore,
-    crypto::ring::sign::any_supported_type,
+    crypto::aws_lc_rs::sign::any_supported_type,
     pki_types::{CertificateDer, PrivatePkcs8KeyDer, pem::PemObject},
     sign::CertifiedKey,
 };

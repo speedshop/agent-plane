@@ -606,8 +606,7 @@ fn generated_preview_identity_supports_runtime_tls_and_is_deployment_specific() 
         roots.add(cert(dir, "runtime/preview/ca.pem")).unwrap();
         roots
     };
-    #[allow(deprecated)]
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let mut server = ServerConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(&[&TLS13])
         .unwrap()

@@ -3,7 +3,7 @@ use anyhow::{Context, Result, ensure};
 use reqwest::Url;
 use rustls::{
     RootCertStore,
-    crypto::ring,
+    crypto::aws_lc_rs,
     pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
     sign::CertifiedKey,
 };
@@ -167,10 +167,10 @@ impl Cluster {
         let key = material(&compute.key_file, true)?;
         let dispatch = CertifiedKey::new(
             certificates(&cert)?,
-            ring::sign::any_supported_type(&PrivateKeyDer::from_pem_slice(&key)?)?,
+            aws_lc_rs::sign::any_supported_type(&PrivateKeyDer::from_pem_slice(&key)?)?,
         );
         dispatch.keys_match()?;
-        let management = ring::sign::any_supported_type(&PrivateKeyDer::from_pem_slice(
+        let management = aws_lc_rs::sign::any_supported_type(&PrivateKeyDer::from_pem_slice(
             &material(&target.key_file, true)?,
         )?)?;
         let token = Uuid::try_parse_ascii(read(&compute.token_file, true)?.trim_ascii())
