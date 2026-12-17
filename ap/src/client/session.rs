@@ -175,12 +175,20 @@ impl Placement {
                 && self.sandbox_id.as_deref().is_none_or(valid_id)
                 && self
                     .workspace_seconds
-                    .is_none_or(|seconds| self.sandbox_id.is_none()
-                        && (1..=3600).contains(&seconds))
+                    .is_none_or(|seconds| (1..=3600).contains(&seconds))
                 && self.resume_from.as_deref().is_none_or(valid_id),
             "invalid hosted session lineage"
         );
         self.selection.validate()
+    }
+
+    fn validate_launch(&self, session: &str) -> Result<()> {
+        self.validate(session)?;
+        ensure!(
+            self.workspace_seconds.is_none() || self.sandbox_id.is_none(),
+            "invalid hosted session lineage"
+        );
+        Ok(())
     }
 }
 
@@ -1172,7 +1180,7 @@ fn launch_with_extras(
     extras: LaunchExtras<'_>,
 ) -> Result<HostedSession> {
     let id = &placement.session_id;
-    placement.validate(id)?;
+    placement.validate_launch(id)?;
     let mut claims = config.bindings(120)?;
     claims["session_id"] = json!(placement.session_id);
     claims["sandbox_id"] = json!(placement.sandbox_id);
@@ -1413,9 +1421,13 @@ fn resume(
     }
     let selection = current.placement.selection;
     selection.require_configured(config)?;
-    let sandbox_id = match current.placement.sandbox_id.as_deref() {
-        Some(prior) => Some(hosted_workspace(home, config, dispatcher, id, Some(prior))?),
-        None => None,
+    let sandbox_id = if current.placement.workspace_seconds.is_some() {
+        None
+    } else {
+        match current.placement.sandbox_id.as_deref() {
+            Some(prior) => Some(hosted_workspace(home, config, dispatcher, id, Some(prior))?),
+            None => None,
+        }
     };
     let receipt = launch(
         home,
