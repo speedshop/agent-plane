@@ -168,7 +168,23 @@ class InferenceController < ActionController::API
     end
     normalize_thinking!(kind, data) unless kind.empty?
 
-    uri = URI.parse(resolved["upstream_url"].to_s.strip)
+    target_route = route_path.presence || (kind.empty? ? "chat/completions" : kind)
+    normalized_url = begin
+      InferenceRoute::Dynamic.normalize_url(
+        resolved["upstream_url"].to_s.strip,
+        target_route,
+        resolved["provider"],
+        resolved["route_name"],
+        codex_responses_upstream: ModelRouteResolver.codex_responses_route?(
+          route_name: resolved["route_name"],
+          provider: resolved["provider"],
+          auth_mode: resolved["auth_mode"]
+        )
+      )
+    rescue ArgumentError
+      return refuse("invalid_upstream_url", 502)
+    end
+    uri = URI.parse(normalized_url)
     unless (uri.is_a?(URI::HTTP) || uri.is_a?(URI::HTTPS)) && uri.hostname.present? && !uri.userinfo
       return refuse("invalid_upstream_url", 502)
     end

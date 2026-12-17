@@ -204,6 +204,11 @@ class ModelDiscovery
 
         credential = resolve_api_key(name, provider)
         next unless credential
+      elsif auth_mode == "none"
+        models_url = resolve_models_url(name, provider, route)
+        next unless models_url
+
+        credential = nil
       elsif codex_route
         models_url = resolve_codex_models_url(name, route)
         next unless models_url
@@ -296,6 +301,8 @@ class ModelDiscovery
   end
 
   def build_headers(provider, api_key, codex: false)
+    return {"Accept" => "application/json"} if api_key.nil? || api_key.empty?
+
     if codex
       {
         "Authorization" => "Bearer #{api_key}",
@@ -425,6 +432,15 @@ class ModelDiscovery
       end
     end
 
+    if levels.empty? && item.dig("meta", "llamaswap", "reasoning", "efforts").is_a?(Array)
+      item.dig("meta", "llamaswap", "reasoning", "efforts").each do |val|
+        next unless val.is_a?(String)
+
+        cleaned = val.strip
+        levels << cleaned unless cleaned.empty?
+      end
+    end
+
     levels.uniq!
     levels.empty? ? nil : levels
   end
@@ -455,7 +471,7 @@ class ModelDiscovery
       next if live_by_route.key?(route_name)
 
       provider = route["provider"] || route["inference_provider"]
-      next if determine_auth_mode(route, provider) == "api_key"
+      next if %w[api_key none].include?(determine_auth_mode(route, provider))
 
       providers = route_discovery_providers(route)
       next if providers.empty?
@@ -618,7 +634,37 @@ class ModelDiscovery
       return env_provider_url if env_provider_url
     end
 
-    DEFAULT_MODELS_URLS[provider]
+    DEFAULT_MODELS_URLS[provider] || derive_models_url_from_base(name, provider, route)
+  end
+
+  def derive_models_url_from_base(name, provider, route)
+    base = non_empty(route["base_url"]) || non_empty(route["upstream_url"]) ||
+      non_empty(@env["BROKER_ROUTE_#{env_slug(name)}_BASE_URL"]) ||
+      non_empty(@env["BROKER_ROUTE_#{env_slug(name)}_UPSTREAM_URL"]) ||
+      non_empty(@env["BROKER_#{env_slug(provider)}_BASE_URL"]) ||
+      non_empty(@env["BROKER_#{env_slug(provider)}_UPSTREAM_URL"])
+    return nil unless base
+
+    uri = URI.parse(base)
+    return nil unless (uri.is_a?(URI::HTTP) || uri.is_a?(URI::HTTPS)) && uri.hostname.present?
+
+    clean_path = uri.path.chomp("/")
+    uri.path = if clean_path.empty?
+      "/v1/models"
+    elsif clean_path.end_with?("/v1")
+      "#{clean_path}/models"
+    elsif clean_path.end_with?("/v1/chat/completions")
+      "#{clean_path.delete_suffix("/chat/completions")}/models"
+    elsif clean_path.end_with?("/v1/responses")
+      "#{clean_path.delete_suffix("/responses")}/models"
+    elsif clean_path.end_with?("/v1/messages")
+      "#{clean_path.delete_suffix("/messages")}/models"
+    else
+      "#{clean_path}/v1/models"
+    end
+    uri.to_s
+  rescue URI::InvalidURIError
+    nil
   end
 
   def resolve_api_key(name, provider)

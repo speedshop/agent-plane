@@ -784,6 +784,103 @@ class ModelDiscoveryTest < PlacementsTest
     git(dir, "rev-parse", "HEAD").strip
   end
 
+  test "discovers live models from an unauthenticated auth_mode none route and extracts llama-swap reasoning efforts" do
+    captured_headers = nil
+    upstream = start_stub_server do |path, req_headers|
+      if path == "/v1/models"
+        captured_headers = req_headers
+        [200, JSON.generate({
+          "data" => [
+            {
+              "id" => "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M",
+              "meta" => {
+                "llamaswap" => {
+                  "aliases" => ["qwen4-35b-a3b"],
+                  "reasoning" => {
+                    "efforts" => %w[minimal low medium high xhigh]
+                  }
+                }
+              }
+            },
+            {
+              "id" => "metazero/Inkling-2-Mini-pi-adapted-GGUF:UD-Q4_K_XL",
+              "meta" => {
+                "llamaswap" => {
+                  "reasoning" => {
+                    "efforts" => %w[low medium high]
+                  }
+                }
+              }
+            }
+          ]
+        })]
+      else
+        [404, JSON.generate({"error" => "not_found"})]
+      end
+    end
+
+    FileUtils.mkdir_p(File.join(@catalog_dir, "templates"))
+    File.write(File.join(@catalog_dir, "routes.yml"), <<~YAML)
+      server-2:
+        provider: server-2
+        inference_provider: local
+        auth_mode: none
+        priority: 50
+        allowed_harnesses: [pi, claude, codex]
+        inference_policies:
+          - usa-no-train
+          - unrestricted
+    YAML
+    File.write(File.join(@catalog_dir, "templates/default.yml"), <<~YAML)
+      name: default
+      scope: reusable
+      inference_policy: unrestricted
+      harness: pi
+      model: unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M
+      model_set: ["*"]
+    YAML
+    File.write(File.join(@catalog_dir, "projects.yml"), <<~YAML)
+      default_template: default
+      projects:
+        - name: scratch
+          compartment: lab
+          inference_policy: unrestricted
+          repositories: []
+          default_template: default
+    YAML
+    git(@catalog_dir, "init", "-b", "main")
+    git(@catalog_dir, "config", "user.name", "Test")
+    git(@catalog_dir, "config", "user.email", "test@example.com")
+    git(@catalog_dir, "add", ".")
+    git(@catalog_dir, "commit", "-m", "local inference catalog")
+    rev = git(@catalog_dir, "rev-parse", "HEAD").strip
+
+    @env.merge!(
+      "BROKER_CATALOG_PATH" => @catalog_dir,
+      "BROKER_POLICY_REVISION" => rev,
+      "BROKER_ROUTE_SERVER_2_BASE_URL" => upstream
+    )
+    configure
+
+    get "/v1/models/discover", headers: headers
+    assert_response :ok
+
+    refute_nil captured_headers
+    assert_nil captured_headers["authorization"]
+    assert_nil captured_headers["x-api-key"]
+
+    models = response.parsed_body.fetch("models")
+    qwen = models.find { |m| m["id"] == "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M" }
+    inkling = models.find { |m| m["id"] == "metazero/Inkling-2-Mini-pi-adapted-GGUF:UD-Q4_K_XL" }
+    refute_nil qwen
+    refute_nil inkling
+    assert_equal "server-2", qwen["route"]
+    assert_equal "live", qwen["source"]
+    assert_equal %w[pi claude codex], qwen["harnesses"]
+    assert_equal %w[minimal low medium high xhigh], qwen["thinking_levels"]
+    assert_equal %w[low medium high], inkling["thinking_levels"]
+  end
+
   def git(dir, *args)
     out, err, status = Open3.capture3("git", "-C", dir, *args)
     raise "git #{args.join(" ")} failed: #{err}" unless status.success?

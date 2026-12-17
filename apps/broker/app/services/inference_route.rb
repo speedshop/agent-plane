@@ -75,11 +75,11 @@ class InferenceRoute
       else
         auth_header = resolved["auth_header"]
       end
-      raise ArgumentError, "Missing upstream URL or auth header" if raw_url.to_s.strip.empty? || auth_header.to_s.strip.empty?
-
       route_name = resolved["route_name"]
       provider = resolved["provider"]
       auth_mode = resolved["auth_mode"]
+      unauthenticated = auth_mode == "none"
+      raise ArgumentError, "Missing upstream URL or auth header" if raw_url.to_s.strip.empty? || (!unauthenticated && auth_header.to_s.strip.empty?)
       @codex_responses_upstream = ModelRouteResolver.codex_responses_route?(route_name: route_name, provider: provider, auth_mode: auth_mode)
       @wire_protocol = if route == "chat/completions" && @codex_responses_upstream
         :codex_responses
@@ -88,7 +88,13 @@ class InferenceRoute
       end
       @claude_oauth = ModelRouteResolver.claude_oauth_route?(provider: provider, auth_mode: auth_mode)
 
-      @url = normalize_url(raw_url.strip, route, provider, route_name).freeze
+      @url = self.class.normalize_url(
+        raw_url.strip,
+        route,
+        provider,
+        route_name,
+        codex_responses_upstream: @codex_responses_upstream
+      ).freeze
       raw_model = (resolved["upstream_model"] || model_id).to_s
       if (provider == "google-vertex" || route_name == "google-vertex") && !raw_model.empty? && !raw_model.include?("/")
         raw_model = "google/#{raw_model}"
@@ -97,20 +103,26 @@ class InferenceRoute
       raise ArgumentError, "Invalid upstream model" unless /\A[A-Za-z0-9][A-Za-z0-9_.:\/-]{0,199}\z/.match?(@model)
 
       @messages = route == "messages"
-      header_name, header_value = auth_header.split(": ", 2)
-      raise ArgumentError, "Invalid auth header" if header_name.to_s.strip.empty? || header_value.to_s.strip.empty?
+      if unauthenticated && auth_header.to_s.strip.empty?
+        @auth_header_name = nil
+        @auth_header_value = nil
+        @secret = "".freeze
+      else
+        header_name, header_value = auth_header.split(": ", 2)
+        raise ArgumentError, "Invalid auth header" if header_name.to_s.strip.empty? || header_value.to_s.strip.empty?
 
-      @auth_header_name = header_name.strip.freeze
-      @auth_header_value = header_value.strip.freeze
-      @secret = @auth_header_value.delete_prefix("Bearer ").freeze
+        @auth_header_name = header_name.strip.freeze
+        @auth_header_value = header_value.strip.freeze
+        @secret = @auth_header_value.delete_prefix("Bearer ").freeze
+      end
       @digest = Digest::SHA256.hexdigest(JSON.generate([
         route,
         route_name,
         @wire_protocol.to_s,
         @url,
         @model,
-        @auth_header_name,
-        Digest::SHA256.hexdigest(@auth_header_value)
+        @auth_header_name.to_s,
+        Digest::SHA256.hexdigest(@auth_header_value.to_s)
       ])).freeze
       freeze
     end
@@ -128,13 +140,11 @@ class InferenceRoute
         result["anthropic-beta"] = CLAUDE_OAUTH_BETA
         result["user-agent"] = CLAUDE_OAUTH_USER_AGENT
       end
-      result[@auth_header_name] = @auth_header_value
+      result[@auth_header_name] = @auth_header_value if @auth_header_name
       result
     end
 
-    private
-
-    def normalize_url(raw_url, route, provider, route_name = nil)
+    def self.normalize_url(raw_url, route, provider, route_name = nil, codex_responses_upstream: false)
       uri = URI.parse(raw_url)
       secure = uri.is_a?(URI::HTTPS) || (uri.is_a?(URI::HTTP) && %w[127.0.0.1 ::1 localhost].include?(uri.hostname))
       unless secure && uri.hostname.present? && !uri.userinfo && !uri.fragment && !uri.hostname.include?("%")
@@ -142,7 +152,7 @@ class InferenceRoute
       end
 
       clean_path = uri.path.chomp("/")
-      if @codex_responses_upstream
+      if codex_responses_upstream
         uri.path = "/backend-api/codex/responses" if ["", "/"].include?(uri.path)
       elsif clean_path.end_with?("/endpoints/openapi") || provider == "google-vertex" || route_name == "google-vertex"
         uri.path = "#{clean_path}/#{route}" unless clean_path.end_with?("/#{route}")
@@ -150,6 +160,8 @@ class InferenceRoute
         uri.path = "/v1/#{route}"
       elsif route == "responses" && clean_path.end_with?("/chat/completions")
         uri.path = "#{clean_path.delete_suffix("/chat/completions")}/responses"
+      elsif route == "messages" && clean_path.end_with?("/chat/completions")
+        uri.path = "#{clean_path.delete_suffix("/chat/completions")}/messages"
       elsif route == "chat/completions" && ModelRouteResolver::ANTHROPIC_API_KEY_PROVIDERS.include?(provider) && uri.path == "/v1/messages"
         uri.path = "/v1/chat/completions"
       end

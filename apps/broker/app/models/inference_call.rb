@@ -205,7 +205,7 @@ class InferenceCall < ActiveRecord::Base
         template: lease.template,
         allowed_routes: resolved_binding.template.allowed_routes
       )
-      if resolved_route["upstream_url"].present? && resolved_route["sealed_auth_header"].present?
+      if resolved_route["upstream_url"].present? && (resolved_route["auth_mode"] == "none" || resolved_route["sealed_auth_header"].present?)
         return InferenceRoute::Dynamic.new(route: route, resolved: resolved_route, model_id: model_id)
       end
       excluded << resolved_route.fetch("route_name")
@@ -235,7 +235,7 @@ class InferenceCall < ActiveRecord::Base
       if auth_mode == "host_auth" || auth_mode == "first_party_passthrough"
         return true
       end
-      if resolved_route["upstream_url"].present? && resolved_route["sealed_auth_header"].present?
+      if resolved_route["upstream_url"].present? && (auth_mode == "none" || resolved_route["sealed_auth_header"].present?)
         return ALLOWED_ROUTES.fetch(lease.harness, []).any?
       end
       excluded << resolved_route.fetch("route_name")

@@ -101,7 +101,7 @@ class ModelRouteResolver
       "billing" => billing,
       "upstream_url" => resolve_upstream_url(winner[:name], provider, route, auth_mode),
       "upstream_model" => resolve_upstream_model(winner[:name], provider, winner[:upstream_model] || model_id),
-      "credential_configured" => raw_auth_header.present?,
+      "credential_configured" => auth_mode == "none" || raw_auth_header.present?,
       "auth_mode" => auth_mode,
       "allowed_harnesses" => winner[:allowed_harnesses],
       "priority" => winner[:priority]
@@ -381,7 +381,7 @@ class ModelRouteResolver
   end
 
   def resolve_auth_header(name, provider, auth_mode)
-    return nil if auth_mode == "host_auth"
+    return nil if auth_mode == "host_auth" || auth_mode == "none"
 
     if google_vertex?(name, provider)
       raw = read_secret_value(

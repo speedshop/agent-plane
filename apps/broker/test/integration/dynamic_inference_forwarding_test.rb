@@ -986,6 +986,75 @@ class DynamicInferenceForwardingTest < PlacementsTest
     end
   end
 
+  test "streams chat/completions, responses, and messages through an auth_mode none route without auth headers" do
+    chat_sse = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n" \
+      "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":2}}\n\ndata: [DONE]\n\n"
+    responses_sse = [
+      "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n",
+      "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"usage\":{\"input_tokens\":4,\"output_tokens\":2}}}\n\n"
+    ].join
+    messages_sse = [
+      "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"usage\":{\"input_tokens\":4,\"output_tokens\":0}}}\n\n",
+      "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\n",
+      "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\n",
+      "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+    ].join
+
+    model_id = "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M"
+    [
+      ["pi", "chat/completions", "/v1/chat/completions", chat_sse, {}],
+      ["codex", "responses", "/v1/responses", responses_sse, {}],
+      ["claude", "messages", "/v1/messages", messages_sse, {"anthropic-version" => "2023-06-01"}]
+    ].each do |harness, route, expected_path, sse_body, expected_headers|
+      ModelRoute.delete_all
+      InferenceCall.delete_all
+      HarnessLease.delete_all
+      FileUtils.rm_rf(@catalog_dir)
+      @catalog_dir = Dir.mktmpdir("ap-broker-dyn-inf-local-")
+
+      with_stub_upstream(sse_body, expected_path: expected_path, expected_headers: expected_headers) do |base_url, peer|
+        configure_dynamic_catalog(
+          default_model: model_id,
+          default_harness: harness,
+          routes_yaml: <<~YAML,
+            server-2:
+              provider: server-2
+              inference_provider: local
+              auth_mode: none
+              priority: 50
+              inference_policies: [zero_data_retention, usa-no-train, unrestricted]
+              allowed_harnesses: [pi, claude, codex]
+          YAML
+          models_yaml: <<~YAML,
+            models:
+              - id: #{model_id}
+                route: server-2
+                harnesses: [pi, claude, codex]
+          YAML
+          extra_env: {"BROKER_ROUTE_SERVER_2_BASE_URL" => base_url}
+        )
+
+        lease = launch_harness(
+          project: "acme/app",
+          compartment: "acme",
+          repository: "acme/app",
+          harness: harness,
+          interface: harness == "claude" ? "stream-json" : "rpc",
+          model_id: model_id
+        )
+        assert InferenceCall.switch_model_authorized?(BrokerSettings.current, lease, model_id)
+
+        ticket = exchange_ticket(lease, route: route, model: model_id)
+        invoke_stream(ticket, route: route, model: model_id)
+        assert_response :ok, "expected 200 for harness=#{harness} route=#{route}, got #{response.status}: #{response.body}"
+
+        forwarded = peer.value
+        assert_equal model_id, forwarded.fetch("model")
+        assert_equal "completed", InferenceCall.sole.outcome
+      end
+    end
+  end
+
   def git(dir, *args)
     out, err, status = Open3.capture3("git", "-C", dir, *args)
     raise "git #{args.join(" ")} failed: #{err}" unless status.success?
