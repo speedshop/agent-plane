@@ -425,18 +425,18 @@ pub fn workspace(home: &Path, uid: u32, operation: Workspace<'_>) -> Result<Exit
 
     let config = home.config()?;
     let dispatcher = Dispatcher::open(&home, &config)?;
-    let (session, prior) = match operation {
+    let (session, prior, repository) = match operation {
         Workspace::Start(repo) => {
             ensure!(
-                valid_repository(repo) && repo == config.repository,
-                "--github must match the repository in client.json"
+                repo == config.repository || valid_repository(repo),
+                "--github requires a GitHub owner/repo"
             );
-            (Uuid::new_v4().simple().to_string(), None)
+            (Uuid::new_v4().simple().to_string(), None, Some(repo))
         }
-        Workspace::Wake(session, id) => (session.to_owned(), Some(id)),
+        Workspace::Wake(session, id) => (session.to_owned(), Some(id), None),
         _ => unreachable!(),
     };
-    let id = post_workspace(&home, &config, &dispatcher, &session, prior)?;
+    let id = post_workspace(&home, &config, &dispatcher, &session, prior, repository)?;
     report(&id, SandboxStatus::Running)
 }
 
@@ -446,8 +446,12 @@ fn post_workspace(
     dispatcher: &Dispatcher,
     session: &str,
     prior: Option<&str>,
+    repository: Option<&str>,
 ) -> Result<String> {
     let mut claims = config.allocation()?;
+    if let Some(repo) = repository {
+        super::resolve_repository_claims(dispatcher, config, repo, &mut claims)?;
+    }
     claims["workspace"] = json!({"session_id":session,"resume_from":prior});
     let launch = home.sign(claims, "JWT")?;
     let pending = PendingPost {
@@ -500,9 +504,9 @@ pub(super) fn hosted_workspace(
         Some((
             id,
             SandboxStatus::Suspended | SandboxStatus::Exited { .. } | SandboxStatus::Expired,
-        )) => post_workspace(home, config, dispatcher, session, Some(&id)),
+        )) => post_workspace(home, config, dispatcher, session, Some(&id), None),
         Some((id, status)) => bail!("workspace {id} is {}; cannot wake it", status.name()),
-        None => post_workspace(home, config, dispatcher, session, None),
+        None => post_workspace(home, config, dispatcher, session, None, None),
     }
 }
 

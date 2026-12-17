@@ -311,6 +311,15 @@ if File.file?(viewer_file)
   end
 end
 
+# 22. `ap workspace start --github` must resolve catalog repositories via resolve_repository_claims rather than requiring exact client.json match.
+ap_workspace_file = "ap/src/client/workspace.rs"
+if File.file?(ap_workspace_file)
+  ws_src = File.read(ap_workspace_file)
+  unless ws_src.include?("resolve_repository_claims(")
+    errors << "#{ap_workspace_file}: workspace start must call resolve_repository_claims so --github works across catalog-authorized repositories"
+  end
+end
+
 unless errors.empty?
   errors.each { |e| warn "poka-yoke error: #{e}" }
   exit 1

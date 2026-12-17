@@ -803,6 +803,44 @@ enum StandaloneLaunch<'a> {
     },
 }
 
+pub(super) fn resolve_repository_claims(
+    dispatcher: &Dispatcher,
+    config: &ClientConfig,
+    repository: &str,
+    claims: &mut Value,
+) -> Result<()> {
+    if repository == config.repository {
+        return Ok(());
+    }
+    let response = dispatcher.post(
+        PROJECTS_RESOLVE,
+        json!({ "repository": repository }).to_string(),
+    );
+    let resolved: ResolvedProjectPayload = match read_ok_object(response) {
+        Ok(payload) => payload,
+        Err(DispatcherError::Status(StatusCode::SERVICE_UNAVAILABLE)) => {
+            bail!(
+                "--github must match the repository in client.json (dispatcher has no project catalog configured)"
+            );
+        }
+        Err(DispatcherError::Status(StatusCode::FORBIDDEN)) => {
+            bail!("repository {repository} is not allowed by the project catalog");
+        }
+        Err(error) => return Err(error.for_operation("project resolution")),
+    };
+    ensure!(
+        !resolved.project.name.trim().is_empty()
+            && !resolved.project.compartment.trim().is_empty()
+            && !resolved.policy_revision.trim().is_empty(),
+        "Dispatcher project resolution returned blank launch bindings"
+    );
+    claims["project"] = json!(resolved.project.name);
+    claims["compartment"] = json!(resolved.project.compartment);
+    claims["policy_revision"] = json!(resolved.policy_revision);
+    claims["repository"] = json!(repository);
+    Ok(())
+}
+
 fn launch_standalone(
     home: &ClientHome,
     config: &ClientConfig,
@@ -815,34 +853,7 @@ fn launch_standalone(
             repository,
             command,
         } => {
-            if repository != config.repository {
-                let response = dispatcher.post(
-                    PROJECTS_RESOLVE,
-                    json!({ "repository": repository }).to_string(),
-                );
-                let resolved: ResolvedProjectPayload = match read_ok_object(response) {
-                    Ok(payload) => payload,
-                    Err(DispatcherError::Status(StatusCode::SERVICE_UNAVAILABLE)) => {
-                        bail!(
-                            "--github must match the repository in client.json (dispatcher has no project catalog configured)"
-                        );
-                    }
-                    Err(DispatcherError::Status(StatusCode::FORBIDDEN)) => {
-                        bail!("repository {repository} is not allowed by the project catalog");
-                    }
-                    Err(error) => return Err(error.for_operation("project resolution")),
-                };
-                ensure!(
-                    !resolved.project.name.trim().is_empty()
-                        && !resolved.project.compartment.trim().is_empty()
-                        && !resolved.policy_revision.trim().is_empty(),
-                    "Dispatcher project resolution returned blank launch bindings"
-                );
-                claims["project"] = json!(resolved.project.name);
-                claims["compartment"] = json!(resolved.project.compartment);
-                claims["policy_revision"] = json!(resolved.policy_revision);
-                claims["repository"] = json!(repository);
-            }
+            resolve_repository_claims(&dispatcher, config, repository, &mut claims)?;
             claims["command"] = json!(command);
         }
         StandaloneLaunch::Snapshot { project } => {

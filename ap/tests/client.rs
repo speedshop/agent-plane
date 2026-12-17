@@ -1355,6 +1355,77 @@ fn workspace_clears_definitive_rejection_but_keeps_ambiguous_response() {
 }
 
 #[test]
+fn workspace_start_resolves_catalog_repository_via_dispatcher() {
+    let lab = Lab::new();
+    let key = lab.signing_key();
+    let child = lab.workspace(&["start", "--github", "other/repository"]);
+
+    let (resolve_req, resolve_body) = lab.request("POST /v1/projects/resolve");
+    assert_eq!(
+        serde_json::from_str::<Value>(&resolve_body).unwrap(),
+        json!({"repository": "other/repository"})
+    );
+    respond(
+        resolve_req,
+        "200 OK",
+        "",
+        json!({
+            "project": {"name": "other-project", "compartment": "personal"},
+            "template": "default",
+            "policy_revision": "rev-catalog-ws-1"
+        }),
+    );
+
+    let (start_req, start_body) = lab.request("POST /v1/sandboxes");
+    let claims = workspace_claims(&start_body, &key);
+    assert_eq!(claims["project"], json!("other-project"));
+    assert_eq!(claims["compartment"], json!("personal"));
+    assert_eq!(claims["policy_revision"], json!("rev-catalog-ws-1"));
+    assert_eq!(claims["repository"], json!("other/repository"));
+    let session_id = claims["workspace"]["session_id"].as_str().unwrap().to_owned();
+    respond(
+        start_req,
+        "200 OK",
+        "",
+        json!({"sandbox_id": ID, "status": "starting"}),
+    );
+
+    let (poll_req, _) = lab.request(&format!("GET /v1/sandboxes/{ID}"));
+    respond(
+        poll_req,
+        "200 OK",
+        "",
+        json!({"sandbox_id": ID, "status": "running", "session_id": session_id, "resume_from": Value::Null}),
+    );
+
+    let output = lab.finish_without_another_request(child);
+    assert!(
+        output.status.success(),
+        "{:?}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains(ID),
+        "stdout: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+
+    // Non-catalog dispatcher returns 503 -> clear mismatch error.
+    let child = lab.workspace(&["start", "--github", "other/repository"]);
+    let (resolve_req, _) = lab.request("POST /v1/projects/resolve");
+    respond(
+        resolve_req,
+        "503 Service Unavailable",
+        "",
+        json!({"error": "catalog_not_configured"}),
+    );
+    failure(
+        lab.finish_without_another_request(child),
+        "must match the repository",
+    );
+}
+
+#[test]
 fn workspace_abandon_removes_only_an_expired_private_record_and_never_calls_dispatcher() {
     let lab = Lab::new();
     let key = lab.signing_key();
