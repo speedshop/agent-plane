@@ -14,7 +14,7 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const mockServerScript = path.join(__dirname, 'lib', 'pi_codemode_mock.mjs');
-const MOCK_BASE_IMAGE = process.env.AP_HARNESS_MOCK_IMAGE || 'node:24-bookworm-slim';
+const MOCK_BASE_IMAGE = process.env.AP_HARNESS_MOCK_IMAGE || 'mirror.gcr.io/library/node:24-bookworm-slim';
 
 const image = ensureHarnessImage('pi');
 
