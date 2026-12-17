@@ -792,7 +792,11 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         const proxyEgress = await httpRequest(`${target.urls.broker}/v1/stand_ins/egress`, {
           method: "POST",
           headers: dispHeaders,
-          body: { stand_in_token: standInToken, repository: target.repository },
+          body: {
+            stand_in_token: standInToken,
+            repository: target.repository,
+            sandbox_attestation: siRes.json.sandbox_attestation,
+          },
         });
         assert.equal(proxyEgress.status, 200, `egress proxy swap failed: ${proxyEgress.text}`);
         assert.equal(proxyEgress.json.authorization, `Bearer ${rawConnSecret}`);
@@ -1143,7 +1147,11 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         const swapOk = await httpRequest(`${target.urls.broker}/v1/stand_ins/egress`, {
           method: "POST",
           headers: dispHeaders,
-          body: { stand_in_token: si1.json.token, repository: target.repository },
+          body: {
+            stand_in_token: si1.json.token,
+            repository: target.repository,
+            sandbox_attestation: si1.json.sandbox_attestation,
+          },
         });
         assert.equal(swapOk.status, 200);
         assert.equal(swapOk.json.authorization, `Bearer ${realPat}`);
@@ -1151,7 +1159,11 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         const swapWrongRepo = await httpRequest(`${target.urls.broker}/v1/stand_ins/egress`, {
           method: "POST",
           headers: dispHeaders,
-          body: { stand_in_token: si1.json.token, repository: "other-org/other-repo" },
+          body: {
+            stand_in_token: si1.json.token,
+            repository: "other-org/other-repo",
+            sandbox_attestation: si1.json.sandbox_attestation,
+          },
         });
         assert.equal(swapWrongRepo.status, 403);
         assert.equal(swapWrongRepo.json?.error, "repository_not_authorized");
@@ -1285,7 +1297,11 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         const mintEgress = await httpRequest(`${target.urls.broker}/v1/stand_ins/egress`, {
           method: "POST",
           headers: dispHeaders,
-          body: { stand_in_token: mintSi.json.token, repository: target.repository },
+          body: {
+            stand_in_token: mintSi.json.token,
+            repository: target.repository,
+            sandbox_attestation: mintSi.json.sandbox_attestation,
+          },
         });
         assert.equal(mintEgress.status, 200, `github_app stand-in egress mint failed: ${mintEgress.text}`);
         assert.equal(mintEgress.json.authorization, `Bearer ${mintedToken}`);

@@ -120,10 +120,15 @@ class BrokerSpecContradictionsTest < PlacementsTest
       headers: headers
     assert_response :created
     stand_in_token = response.parsed_body.fetch("token")
+    sandbox_attestation = response.parsed_body.fetch("sandbox_attestation")
 
     before_count = AuditEntry.count
     post "/v1/stand_ins/egress",
-      params: JSON.generate(stand_in_token: stand_in_token, repository: "acme/web-app"),
+      params: JSON.generate(
+        stand_in_token: stand_in_token,
+        repository: "acme/web-app",
+        sandbox_attestation: sandbox_attestation
+      ),
       headers: headers(@gateway_token)
     assert_response :ok
     assert_operator AuditEntry.count, :>, before_count,
@@ -155,10 +160,15 @@ class BrokerSpecContradictionsTest < PlacementsTest
       headers: headers
     assert_response :created
     stand_in_token = response.parsed_body.fetch("token")
+    sandbox_attestation = response.parsed_body.fetch("sandbox_attestation")
 
     before_count = AuditEntry.count
     post "/v1/stand_ins/egress",
-      params: JSON.generate(stand_in_token: stand_in_token, repository: "acme/web-app"),
+      params: JSON.generate(
+        stand_in_token: stand_in_token,
+        repository: "acme/web-app",
+        sandbox_attestation: sandbox_attestation
+      ),
       headers: headers(@gateway_token)
     assert_response :ok
     refute response.parsed_body.key?("authorization"),

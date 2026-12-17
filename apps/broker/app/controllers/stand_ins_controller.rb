@@ -40,10 +40,22 @@ class StandInsController < ActionController::API
       max_ttl_seconds: @settings.max_lease_seconds
     )
 
+    attestation = CompactJws.sign(
+      {
+        "aud" => "egress",
+        "sub" => stand_in.sandbox_id,
+        "jti" => SecureRandom.hex(16),
+        "iat" => Time.now.to_i,
+        "exp" => stand_in.expires_at.to_i
+      },
+      @settings.lease_key,
+      type: "ap-egress+jwt"
+    )
+
     Rails.logger.info(
       "stand_in issued sandbox_id=#{stand_in.sandbox_id} env_var=#{stand_in.env_var} connection=#{stand_in.connection_name} compartment=#{stand_in.compartment}"
     )
-    render json: stand_in.to_api_hash.merge("token" => raw_token), status: :created
+    render json: stand_in.to_api_hash.merge("token" => raw_token, "sandbox_attestation" => attestation), status: :created
   rescue Connection::NotFound
     refuse("connection_unavailable", 404)
   rescue StandIn::UnscopedTokenDisallowed
