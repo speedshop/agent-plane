@@ -619,6 +619,70 @@
           </details>`;
       }
 
+      function stripPromptBoilerplate(rawPrompt) {
+        if (typeof rawPrompt !== 'string') return '';
+        let text = rawPrompt.replace(/\r\n/g, '\n');
+
+        // Unwrap T3 Code XML instruction / runtime wrappers
+        text = text.replace(/<t3_code_instructions>[\s\S]*?<\/t3_code_instructions>\s*/gi, '');
+        text = text.replace(/<runtime_info>[\s\S]*?<\/runtime_info>\s*/gi, '');
+        text = text.replace(/<pull_request_linking>[\s\S]*?<\/pull_request_linking>\s*/gi, '');
+
+        const userReqMatch = text.match(/<user_request>\s*([\s\S]*?)\s*<\/user_request>/i);
+        if (userReqMatch) {
+          text = userReqMatch[1];
+        }
+
+        // Strip T3 Code interaction mode boilerplate header (Default / Plan / future variants)
+        text = text.replace(
+          /^#{1,6}\s*T3 Code interaction mode:\s*(?:Default|Plan)\b[\s\S]*?Treat this mode as active until T3 Code supplies a different interaction-mode instruction\.\s*/i,
+          ''
+        );
+        if (/^#{1,6}\s*T3 Code interaction mode:/i.test(text.trimStart())) {
+          text = text.trimStart().replace(/^#{1,6}\s*T3 Code interaction mode:[^\n]*(?:\n\n[\s\S]*?(?:\n\n|$)|[\s\S]*$)/i, '');
+        }
+
+        // Handle T3 /btw side-chat and cross-harness context-handoff wrappers
+        const trimmedStart = text.trimStart();
+        const isSideChat = /^You are in a side chat beside the main thread\./i.test(trimmedStart) ||
+          /(?:^|\n)You are in a side chat beside the main thread\./i.test(text);
+        const isContextHandoff = /^(?:Context handoff\s*\(|Provider context handoff\.)/i.test(trimmedStart);
+        if (isSideChat || isContextHandoff) {
+          const userMsgMatches = [...text.matchAll(/(?:^|\n)User message:\s*(?:\n|$)/gi)];
+          if (userMsgMatches.length > 0) {
+            const lastMatch = userMsgMatches[userMsgMatches.length - 1];
+            text = text.slice(lastMatch.index + lastMatch[0].length);
+          } else {
+            return '';
+          }
+        }
+
+        return text.trim();
+      }
+
+      function summarizePrompt(rawPrompt, maxLen = 90) {
+        let text = stripPromptBoilerplate(rawPrompt);
+        if (!text) return '';
+
+        text = text.replace(/```[\s\S]*?```/g, ' ');
+        text = text.replace(/`([^`\n]+)`/g, '$1');
+        text = text.replace(/<\/?[a-z_][a-z0-9_-]*>/gi, ' ');
+        text = text.replace(/\[([^\]]+)\]\([^)\s]+\)/g, '$1');
+        text = text.replace(/\*\*([^*]+)\*\*/g, '$1');
+        text = text.replace(/__([^_]+)__/g, '$1');
+        text = text.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1$2');
+
+        const firstLine = text
+          .split('\n')
+          .map(line => line.replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+)/, '').trim())
+          .find(Boolean) || '';
+
+        const clean = firstLine.replace(/\s+/g, ' ').trim();
+        if (!clean || clean === '[Attached image]') return '';
+        if (clean.length <= maxLen) return clean;
+        return clean.slice(0, maxLen).trimEnd();
+      }
+
       function renderTranscript(doc) {
         currentDoc = doc;
         copyLinkBtn.classList.remove('hidden');
@@ -627,11 +691,12 @@
 
         const s = doc.session || {};
         const entries = doc.entries || [];
-        const firstPromptEntry = entries.find(e => e.kind === 'user_prompt');
-        const fallbackTitle = firstPromptEntry?.prompt
-          ? firstPromptEntry.prompt.split('\n')[0].slice(0, 90)
-          : `Session ${(s.id || '').slice(0, 12)}`;
-        const title = s.title || fallbackTitle;
+        const firstPromptSummary = entries
+          .filter(e => e.kind === 'user_prompt')
+          .map(e => summarizePrompt(e.prompt, 90))
+          .find(Boolean);
+        const fallbackTitle = firstPromptSummary || `Session ${(s.id || '').slice(0, 12)}`;
+        const title = summarizePrompt(s.title, 90) || fallbackTitle;
         document.title = `${title} — Agent Plane`;
 
         const metaParts = [];
@@ -706,7 +771,7 @@
           }
 
           if (entry.kind === 'user_prompt') {
-            const preview = String(entry.prompt || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+            const preview = summarizePrompt(entry.prompt, 60);
             promptOptions.push(`<option value="${anchor}">#${promptOptions.length + 1} ${escapeHtml(preview || '(prompt)')}</option>`);
             return `
               <article class="turn user" id="${anchor}" data-searchable="${escapeHtml((entry.prompt || '').toLowerCase())}">

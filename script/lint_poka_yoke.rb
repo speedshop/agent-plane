@@ -296,6 +296,21 @@ if File.file?(mcp_controller_file)
   end
 end
 
+# 21. Transcript viewer must derive titles and Jump-to-prompt labels via summarizePrompt (stripping T3 boilerplate & markdown), verified by its integration test.
+viewer_file = "apps/transcript-viewer/index.html"
+viewer_test = "apps/transcript-viewer/test/integration/viewer.test.mjs"
+if File.file?(viewer_file)
+  viewer_src = File.read(viewer_file)
+  unless viewer_src.include?("function summarizePrompt(") && viewer_src.include?("summarizePrompt(entry.prompt")
+    errors << "#{viewer_file}: must derive transcript title and Jump-to-prompt labels through summarizePrompt so T3 boilerplate and markdown headings never leak"
+  end
+  if File.file?(viewer_test) && system("command -v node >/dev/null 2>&1")
+    unless system("node", "--test", viewer_test, out: File::NULL, err: $stderr)
+      errors << "#{viewer_test}: transcript viewer integration test failed"
+    end
+  end
+end
+
 unless errors.empty?
   errors.each { |e| warn "poka-yoke error: #{e}" }
   exit 1
