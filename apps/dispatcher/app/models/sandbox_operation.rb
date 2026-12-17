@@ -73,14 +73,31 @@ class SandboxOperation < ActiveRecord::Base
 
       begin
         record.record_result!(broker.show(record.sandbox_id, workspace: record.workspace?))
+      rescue BrokerClient::NotFound
+        record.record_result!("sandbox_id" => record.sandbox_id, "status" => "expired")
       rescue BrokerClient::Unconfirmed => error
-        Rails.logger.warn("Skipped sandbox status reconciliation for sandbox=#{record.sandbox_id}: #{error.message}")
-        break if error.retryable
+        if error.http_status == 502 && record.orphaned_expired_workspace?
+          record.record_result!("sandbox_id" => record.sandbox_id, "status" => "expired")
+        else
+          Rails.logger.warn("Skipped sandbox status reconciliation for sandbox=#{record.sandbox_id}: #{error.message}")
+          break if error.retryable
+        end
       rescue BrokerClient::RequestRejected => error
         Rails.logger.warn("Skipped sandbox status reconciliation for sandbox=#{record.sandbox_id}: #{error.message}")
       end
     end
     records
+  end
+
+  def orphaned_expired_workspace?
+    return false unless workspace? && session_id.present?
+
+    latest = HostedPlacement.confirmed
+      .where(owner: owner, broker_id: broker_id, session_id: session_id)
+      .order(:id).last
+    return true if latest.nil?
+
+    latest.archived? || latest.ended? || %w[expired exited].include?(latest.status)
   end
 
   def repositories

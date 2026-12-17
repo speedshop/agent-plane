@@ -24,11 +24,18 @@ class BrokerClient
   }.freeze
 
   class Unconfirmed < StandardError
-    attr_reader :retryable
+    attr_reader :retryable, :http_status
 
-    def initialize(message = nil, retryable: true)
+    def initialize(message = nil, retryable: true, http_status: nil)
       super(message)
       @retryable = retryable
+      @http_status = http_status
+    end
+  end
+
+  class NotFound < Unconfirmed
+    def initialize(message = nil)
+      super(message, retryable: false, http_status: 404)
     end
   end
 
@@ -72,7 +79,8 @@ class BrokerClient
 
   def show(sandbox_id, workspace:)
     status, body = exchange(:get, "#{@uri}/#{sandbox_id}")
-    raise Unconfirmed unless status == 200 && body["sandbox_id"] == sandbox_id
+    raise NotFound.new(body["error"] || "unknown_sandbox") if status == 404
+    raise Unconfirmed.new(body["error"], retryable: false, http_status: status) unless status == 200 && body["sandbox_id"] == sandbox_id
 
     result = sandbox_result(body, placement_statuses(workspace))
     if body.key?("recover_from")
@@ -102,7 +110,9 @@ class BrokerClient
   end
 
   def show_harness(harness_id)
-    harness_result(*exchange(:get, "#{@harness_uri}/#{harness_id}"), expected_id: harness_id)
+    status, body = exchange(:get, "#{@harness_uri}/#{harness_id}")
+    raise NotFound.new(body["error"] || "unknown_harness") if status == 404
+    harness_result(status, body, expected_id: harness_id)
   end
 
   def pane_token(harness_id)

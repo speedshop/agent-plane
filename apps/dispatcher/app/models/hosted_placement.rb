@@ -118,6 +118,8 @@ class HostedPlacement < ActiveRecord::Base
 
       begin
         record.record_result!(broker.show_harness(record.harness_id))
+      rescue BrokerClient::NotFound
+        record.record_result!("harness_id" => record.harness_id, "status" => "expired")
       rescue BrokerClient::Unconfirmed => error
         Rails.logger.warn("Skipped status reconciliation for session=#{record.session_id} harness=#{record.harness_id}: #{error.message}")
         break if error.retryable

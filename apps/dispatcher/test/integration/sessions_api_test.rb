@@ -551,6 +551,22 @@ class SessionsApiTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "marks stale running sessions expired when Broker returns 404 unknown_harness on GET /v1/sessions" do
+    with_broker do
+      reply 200, receipt("running")
+      submit(sign_hosted)
+      assert_response :ok
+      @broker_requests.pop(true)
+      HostedPlacement.sole.update_columns(updated_at: 2.minutes.ago)
+
+      reply 404, {"error" => "unknown_harness"}
+      get PATH, headers: AUTH
+      assert_response :ok
+      assert_equal "expired", response.parsed_body.fetch("sessions").sole.fetch("status")
+      assert_equal "expired", HostedPlacement.sole.status
+    end
+  end
+
   private
 
   def hosted_claims(now = Time.now.to_i)
