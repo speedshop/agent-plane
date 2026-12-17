@@ -21,13 +21,15 @@ class ModelsController < OperatorController
     )
 
     discovery = fetch_broker_discovery(resolved.compartment)
-    render json: catalog.discover_models(
+    payload = catalog.discover_models(
       resolved: resolved,
       harness: query["harness"],
       active_routes: discovery&.fetch("routes", nil),
       discovered_models: discovery&.fetch("models", nil),
       models_dev: ModelsDevCatalog.default
     )
+    payload["skills"] = SystemContextSnapshot.discover_skills(catalog, resolved)
+    render json: payload
   rescue TemplateCatalog::InvalidRepository
     render_error("invalid_repository", 422)
   rescue TemplateCatalog::UnmatchedRepository

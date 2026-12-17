@@ -195,8 +195,9 @@ class InvocationBridge
         env["AP_PANE_DRAIN"] = "1"
       end
 
+      effective_prompt = expand_invoked_skills(placement: placement, prompt: invocation.prompt)
       stdin_json = JSON.generate(
-        prompt: invocation.prompt,
+        prompt: effective_prompt,
         attachments: invocation.attachments,
         harness: placement.harness,
         model: invocation.model,
@@ -508,6 +509,64 @@ class InvocationBridge
           sleep([pane_ready_poll_interval_seconds, remaining].min)
         end
       end
+    end
+
+    SKILL_MENTION_RE = /(?:^|[\s(\[])\$([a-zA-Z0-9][a-zA-Z0-9._-]{0,127})(?=$|[\s.,;:!?)\]])/
+    MAX_EXPANDED_SKILLS_BYTES = 256 * 1024
+
+    def expand_invoked_skills(placement:, prompt:)
+      return prompt unless prompt.is_a?(String) && prompt.include?("$")
+
+      # Strip fenced code blocks and inline code spans before matching explicit $skill mentions
+      scannable = prompt.gsub(/```[\s\S]*?```/, " ").gsub(/`[^`\n]+`/, " ")
+      mentioned = scannable.scan(SKILL_MENTION_RE).flatten.uniq
+      return prompt if mentioned.empty?
+
+      skills_content = with_db_connection do
+        entry = TranscriptEntry.where(
+          owner: placement.owner,
+          broker_id: placement.broker_id,
+          session_id: placement.session_id,
+          kind: "system_context"
+        ).order(:id).last
+        entry&.decrypted_payload&.dig("context", "skills_content")
+      end
+      return prompt unless skills_content.is_a?(Hash) && skills_content.any?
+
+      # Case-insensitive lookup keyed by downcased skill name
+      by_lower = {}
+      skills_content.each { |k, v| by_lower[k.to_s.downcase] = [k.to_s, v.to_s] if v.is_a?(String) && !v.empty? }
+
+      blocks = []
+      total_bytes = 0
+      seen = {}
+      mentioned.each do |raw_name|
+        matched = by_lower[raw_name.downcase]
+        next unless matched
+
+        canonical_name, body = matched
+        next if seen[canonical_name]
+        seen[canonical_name] = true
+
+        block = <<~SKILL.chomp
+          <invoked_skill name="#{canonical_name}">
+          The user explicitly invoked the `$#{canonical_name}` skill. Follow these skill instructions for this turn:
+
+          #{body}
+          </invoked_skill>
+        SKILL
+        break if total_bytes + block.bytesize > MAX_EXPANDED_SKILLS_BYTES
+
+        blocks << block
+        total_bytes += block.bytesize
+      end
+
+      return prompt if blocks.empty?
+
+      "#{prompt}\n\n#{blocks.join("\n\n")}"
+    rescue StandardError => error
+      Rails.logger&.warn("[InvocationBridge] failed to expand invoked skills: #{error.class}: #{error.message}")
+      prompt
     end
 
     def record_failure!(placement:, invocation:, reason:, exit_status:, last_recorded_state:, configuration: nil)

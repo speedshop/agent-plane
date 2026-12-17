@@ -250,6 +250,68 @@ class InvocationBridgeTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "SWARM4-014: expands explicitly invoked $skill mentions from session system_context across all harnesses" do
+    with_fake_harness do |script_path, capture_dir|
+      with_broker do
+        configure(
+          "http://127.0.0.1:1",
+          "DISPATCHER_HARNESS_BRIDGE_CMD" => "node #{script_path}"
+        )
+
+        session_id = "c" * 32
+        harness_id = "d" * 32
+        operation_id = "e" * 32
+        create_running_session(
+          session_id: session_id,
+          harness_id: harness_id,
+          operation_id: operation_id,
+          harness: "pi",
+          model_id: "claude-sonnet-5-5"
+        )
+        placement = HostedPlacement.find_by!(session_id: session_id)
+        TranscriptEntry.append!(
+          owner: placement.owner,
+          broker_id: placement.broker_id,
+          session_id: session_id,
+          kind: "system_context",
+          payload: {
+            "context" => {
+              "skills" => ["grill-me", "pr"],
+              "skills_content" => {
+                "grill-me" => "---\nname: grill-me\ndescription: Relentless interview.\ndisable-model-invocation: true\n---\n\n# Grill Me\nAsk one hard question at a time.",
+                "pr" => "---\nname: pr\ndescription: Write PR bodies.\n---\n\n# PR\nKeep it concise."
+              }
+            }
+          }
+        )
+
+        raw_prompt = "$grill-me help me design auth\n\n```sh\n$pr\n```\nAlso ignore $not-granted."
+        post "/v1/sessions/#{session_id}/invocations",
+          params: {prompt: raw_prompt, model: "claude-sonnet-5-5"},
+          headers: AUTH,
+          as: :json
+        assert_response :created
+        invocation_id = response.parsed_body.fetch("invocation_id")
+
+        wait_until(timeout: 10.0) do
+          get "/v1/sessions/#{session_id}/state", headers: AUTH
+          response.parsed_body.dig("current", "state") == "finished"
+        end
+
+        captured = JSON.parse(File.read(File.join(capture_dir, "#{invocation_id}.json")))
+        delivered_prompt = captured.dig("stdin", "prompt")
+        assert_includes delivered_prompt, '<invoked_skill name="grill-me">'
+        assert_includes delivered_prompt, "Ask one hard question at a time."
+        refute_includes delivered_prompt, '<invoked_skill name="pr">'
+        refute_includes delivered_prompt, '<invoked_skill name="not-granted">'
+
+        # Transcript preserves the user's original prompt cleanly without dumping skill bodies
+        user_entry = TranscriptEntry.where(session_id: session_id, kind: "user_prompt").last
+        assert_equal raw_prompt, user_entry.decrypted_payload["prompt"]
+      end
+    end
+  end
+
   private
 
   def create_running_session(session_id:, harness_id:, operation_id:, harness:, model_id:)
