@@ -373,13 +373,18 @@ fn guest_command(
 }
 
 impl Guest {
-    fn temporary(job: &Path, config: &crate::Config, deadline: SystemTime) -> Self {
+    fn temporary(
+        job: &Path,
+        config: &crate::Config,
+        deadline: SystemTime,
+        env: Vec<(String, String)>,
+    ) -> Self {
         Self {
             smolvm: config.smolvm.clone(),
             state: engine::State::path(job),
             job: job.to_owned(),
             token: None,
-            env: Vec::new(),
+            env,
             gh_tls_proxy: AtomicBool::new(false),
             deadline,
             busy: RwLock::new(()),
@@ -424,7 +429,7 @@ impl Guest {
         cmd.args(["-i", "-w", dir, "--timeout", &format!("{left}s")]);
         let gh_tls = self.gh_tls_proxy.load(Ordering::Acquire);
         for (key, value) in &self.env {
-            if gh_tls && (key == "GH_TOKEN" || key == "GITHUB_TOKEN") {
+            if gh_tls && (key == "GH_TOKEN" || key == "GITHUB_TOKEN" || key == "GH_REPO") {
                 continue;
             }
             cmd.args(["-e", &format!("{key}={value}")]);
@@ -1530,7 +1535,8 @@ pub async fn standalone(
     base: Option<String>,
 ) -> Result<Output> {
     let deadline = UNIX_EPOCH + Duration::from_secs(lease.exp);
-    let guest = Guest::temporary(job, config, deadline);
+    let guest_env = lease.git_stand_in_env(config.egress_gateway_url.as_deref());
+    let guest = Guest::temporary(job, config, deadline, guest_env);
     let run = async {
         guest.create(config, lease, base.is_some()).await?;
         guest.manage("start", &[]).await?;
@@ -1550,6 +1556,7 @@ pub async fn standalone(
                 }
             };
             let output = if let Some(command) = &lease.command {
+                guest.start_gh_tls_proxy(config).await;
                 let run_setup = !lease.skip_setup.unwrap_or(false)
                     && crate::scripts::should_rerun_setup(base.as_deref(), commit.as_deref());
                 if lease.setup_script.is_some() || lease.resume_script.is_some() {

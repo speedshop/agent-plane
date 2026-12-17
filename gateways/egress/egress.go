@@ -427,6 +427,12 @@ func extractRepositoryOrIdentity(r *http.Request, reqPath string) (string, bool)
 					if indexedRepo := extractIndexedGraphQLRepo(gql.Variables); indexedRepo != "" {
 						return indexedRepo, false
 					}
+					// gh issue list / gh pr list use GraphQL search with variables.query containing repo:owner/name
+					if searchQuery, ok := gql.Variables["query"].(string); ok {
+						if searchRepo := extractSearchQueryRepo(searchQuery); searchRepo != "" {
+							return searchRepo, false
+						}
+					}
 				}
 				if m := graphqlInlineRepoRe.FindStringSubmatch(gql.Query); len(m) == 3 {
 					if validRepoPart(m[1]) && validRepoPart(m[2]) {
@@ -456,6 +462,27 @@ func extractIndexedGraphQLRepo(vars map[string]any) string {
 			continue
 		}
 		candidate := owner + "/" + repoName
+		if resolved != "" && resolved != candidate {
+			return ""
+		}
+		resolved = candidate
+	}
+	return resolved
+}
+
+var graphqlSearchRepoRe = regexp.MustCompile(`(?i)\brepo:([^\s"'/]+)/([^\s"'/]+)`)
+
+func extractSearchQueryRepo(query string) string {
+	matches := graphqlSearchRepoRe.FindAllStringSubmatch(query, -1)
+	if len(matches) == 0 {
+		return ""
+	}
+	resolved := ""
+	for _, m := range matches {
+		if len(m) != 3 || !validRepoPart(m[1]) || !validRepoPart(m[2]) {
+			return ""
+		}
+		candidate := m[1] + "/" + m[2]
 		if resolved != "" && resolved != candidate {
 			return ""
 		}

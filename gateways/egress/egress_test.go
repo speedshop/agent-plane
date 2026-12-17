@@ -676,4 +676,17 @@ func TestGhCLIRepositoryNetworkAndIdentityCheck(t *testing.T) {
 	if idCheck, _ := lastPayload["identity_check"].(bool); !idCheck {
 		t.Fatalf("expected identity_check=true for viewer GraphQL query, got %#v", lastPayload)
 	}
+
+	// 4. gh issue list / gh pr list GraphQL search query with variables.query = "repo:puma/puma is:issue state:open"
+	req4, _ := http.NewRequest(http.MethodPost, proxy.URL+"/api/graphql", strings.NewReader(`{"query":"query IssueSearch($query:String!){search(type:ISSUE,query:$query,first:2){nodes{... on Issue{number}}}}","variables":{"query":"repo:puma/puma is:issue state:open"}}`))
+	req4.Header.Set("Authorization", "token "+standInToken)
+	req4.Header.Set("X-Agent-Plane-Sandbox-Attestation", "test-attestation-gh")
+	resp4, err := http.DefaultClient.Do(req4)
+	if err != nil {
+		t.Fatalf("Do req4: %v", err)
+	}
+	_ = resp4.Body.Close()
+	if got, _ := lastPayload["repository"].(string); got != "puma/puma" {
+		t.Fatalf("expected search query repo:puma/puma to resolve puma/puma, got %#v", lastPayload)
+	}
 }
