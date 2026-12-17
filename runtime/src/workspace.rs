@@ -1479,7 +1479,7 @@ async fn host_ls_remote(repository: &str, url: Option<&str>) -> Option<(String, 
 
 pub async fn build_base(job: &Path, config: &crate::Config, digest: &str, exp: u64) -> Result<()> {
     let deadline = UNIX_EPOCH + Duration::from_secs(exp);
-    let guest = Guest::temporary(job, config, deadline);
+    let guest = Guest::temporary(job, config, deadline, Vec::new());
     let build = async {
         guest
             .manage(
