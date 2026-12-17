@@ -475,7 +475,7 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
             operation_id: "c" * 31 + "2",
             boot_model: "gpt-6.3-astra",
             target_model: "gpt-6.1-terra",
-            reply_chunk: "#{JSON.generate(type: "thread.started", thread_id: "thr_1")}\n#{JSON.generate(type: "item.completed", item: {type: "agent_message", text: "54"})}\n#{JSON.generate(type: "turn.completed", usage: {input_tokens: 10, output_tokens: 2})}\n"
+            reply_chunk: "#{JSON.generate(type: "thread.started", thread_id: "thread_1")}\n#{JSON.generate(type: "item.completed", item: {type: "agent_message", text: "54"})}\n#{JSON.generate(type: "turn.completed", usage: {input_tokens: 10, output_tokens: 2})}\n"
           }
         ]
 
