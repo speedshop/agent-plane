@@ -312,8 +312,9 @@ func routePathKind(incomingPath, upstreamURL string) string {
 }
 
 // NormalizeThinkingRequest ensures Anthropic adaptive/enabled thinking requests
-// include display="summarized" and OpenAI Responses reasoning requests include
-// summary="detailed" unless the caller explicitly specified a value.
+// request display="summarized" and OpenAI Responses reasoning requests request
+// summary="detailed" so transcripts capture thinking/reasoning summaries even
+// when harness CLIs default to omitted/updates/auto/concise.
 func NormalizeThinkingRequest(route string, request map[string]any) bool {
 	if request == nil {
 		return false
@@ -328,7 +329,7 @@ func NormalizeThinkingRequest(route string, request map[string]any) bool {
 		if kind != "adaptive" && kind != "enabled" {
 			return false
 		}
-		if disp, _ := thinking["display"].(string); strings.TrimSpace(disp) != "" && disp != "omitted" {
+		if disp, _ := thinking["display"].(string); strings.TrimSpace(disp) == "summarized" {
 			return false
 		}
 		thinking["display"] = "summarized"
@@ -338,7 +339,7 @@ func NormalizeThinkingRequest(route string, request map[string]any) bool {
 		if !ok {
 			return false
 		}
-		if sum, _ := reasoning["summary"].(string); strings.TrimSpace(sum) != "" && sum != "auto" {
+		if sum, _ := reasoning["summary"].(string); strings.TrimSpace(sum) == "detailed" {
 			return false
 		}
 		reasoning["summary"] = "detailed"
