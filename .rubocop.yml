@@ -1,0 +1,35 @@
+require:
+  - ./rubocop/cop/agent_plane/no_hardcoded_secret_fallback
+  - ./rubocop/cop/agent_plane/no_control_plane_shell_exec
+  - ./rubocop/cop/agent_plane/no_dispatcher_provisioner_bypass
+
+AllCops:
+  TargetRubyVersion: 4.0
+  DisabledByDefault: true
+  NewCops: disable
+  Exclude:
+    - "**/vendor/**/*"
+    - "**/tmp/**/*"
+    - "**/node_modules/**/*"
+    - "target/**/*"
+
+AgentPlane/NoHardcodedSecretFallback:
+  Enabled: true
+  Include:
+    - "apps/*/app/**/*.rb"
+
+AgentPlane/NoControlPlaneShellExec:
+  Enabled: true
+  Include:
+    - "apps/broker/app/**/*.rb"
+    - "apps/dispatcher/app/**/*.rb"
+    - "apps/provisioner/app/**/*.rb"
+  Exclude:
+    - "apps/provisioner/app/services/sandbox_isolation_runner.rb"
+
+AgentPlane/NoDispatcherProvisionerBypass:
+  Enabled: true
+  Include:
+    - "apps/dispatcher/app/**/*.rb"
+  Exclude:
+    - "apps/dispatcher/app/controllers/project_snapshots_controller.rb"

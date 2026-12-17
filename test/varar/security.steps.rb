@@ -332,9 +332,9 @@ module SecuritySteps
         "apps/provisioner/app/services/sandbox_lifecycle_service.rb",
         "apps/provisioner/test/integration/sandbox_isolation_boundary_test.rb",
         "apps/provisioner/test/integration/spec_contradictions_test.rb",
-        "script/lint_poka_yoke.rb"
+        "rubocop/cop/agent_plane/no_control_plane_shell_exec.rb"
       ],
-      note: "All untrusted execution (exec, one-shot commands, .agents/setup, .agents/resume, .agents/services.yaml, ready_cmd) runs exclusively inside isolated sandboxes via SandboxIsolationRunner; direct shell execution in Provisioner is banned by script/lint_poka_yoke.rb."
+      note: "All untrusted execution (exec, one-shot commands, .agents/setup, .agents/resume, .agents/services.yaml, ready_cmd) runs exclusively inside isolated sandboxes via SandboxIsolationRunner; direct shell execution in Provisioner is banned by RuboCop AgentPlane/NoControlPlaneShellExec."
     ),
     Rule.new(
       id: "SEC-P23-AUTHENTICATED-CONTROL-PLANE",
