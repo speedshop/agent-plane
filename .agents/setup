@@ -11,36 +11,51 @@ missing_tools() {
   printf '%s' "$_missing"
 }
 
-missing="$(missing_tools)"
+free_root_mib() {
+  df -Pm / 2>/dev/null | awk 'NR==2 {print $4}'
+}
 
-# In root Debian/Ubuntu sandboxes (e.g. buildpack-deps), bootstrap missing toolchains automatically.
+missing="$(missing_tools)"
+min_free_mib="${AP_SETUP_MIN_FREE_MIB:-4096}"
+avail_mib="$(free_root_mib || true)"
+
+# In root Debian/Ubuntu sandboxes with enough rootfs headroom (e.g. full workspace
+# or snapshot build), bootstrap missing toolchains automatically. Standalone `ap run`
+# sandboxes use a 2 GiB overlay that cannot fit ~2.5 GiB of unpacked Rust/Go/Ruby/Node
+# packages, so skip cold apt-get there rather than crashing dpkg with exit 2.
 if [ -n "$missing" ] && [ "$(id -u)" -eq 0 ] && command -v apt-get >/dev/null 2>&1; then
-  export DEBIAN_FRONTEND=noninteractive
-  apt_pkgs=""
-  for tool in $missing; do
-    case "$tool" in
-      cargo)  apt_pkgs="$apt_pkgs cargo" ;;
-      bundle) apt_pkgs="$apt_pkgs ruby-full ruby-bundler" ;;
-      go)     apt_pkgs="$apt_pkgs golang-go" ;;
-      node)   apt_pkgs="$apt_pkgs nodejs npm" ;;
-    esac
-  done
-  if [ -n "$apt_pkgs" ]; then
-    apt-get update -qq
-    # shellcheck disable=SC2086
-    apt-get install -y -qq --no-install-recommends $apt_pkgs >/dev/null
-    apt-get clean
-    rm -rf /var/lib/apt/lists/*
+  if [ -n "$avail_mib" ] && [ "$avail_mib" -ge "$min_free_mib" ] 2>/dev/null; then
+    export DEBIAN_FRONTEND=noninteractive
+    apt_pkgs=""
+    for tool in $missing; do
+      case "$tool" in
+        cargo)  apt_pkgs="$apt_pkgs cargo" ;;
+        bundle) apt_pkgs="$apt_pkgs ruby-full ruby-bundler" ;;
+        go)     apt_pkgs="$apt_pkgs golang-go" ;;
+        node)   apt_pkgs="$apt_pkgs nodejs npm" ;;
+      esac
+    done
+    if [ -n "$apt_pkgs" ]; then
+      apt-get update -qq
+      # shellcheck disable=SC2086
+      apt-get install -y -qq --no-install-recommends $apt_pkgs >/dev/null
+      apt-get clean
+      rm -rf /var/lib/apt/lists/*
+    fi
+    if ! command -v mise >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
+      MISE_INSTALL_PATH=/usr/local/bin/mise curl -fsSL https://mise.run | sh >/dev/null
+    fi
+    missing="$(missing_tools)"
   fi
-  if ! command -v mise >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
-    MISE_INSTALL_PATH=/usr/local/bin/mise curl -fsSL https://mise.run | sh >/dev/null
-  fi
-  missing="$(missing_tools)"
 fi
 
 if [ -n "$missing" ]; then
-  echo "missing required toolchain binaries:$missing" >&2
-  exit 1
+  if [ "${AP_SETUP_STRICT:-0}" = "1" ]; then
+    echo "missing required toolchain binaries:$missing" >&2
+    exit 1
+  fi
+  echo "WARNING: skipping full toolchain setup (avail=${avail_mib:-unknown}MiB, need>=${min_free_mib}MiB); missing:$missing" >&2
+  exit 0
 fi
 
 mise --version >/dev/null
