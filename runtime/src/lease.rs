@@ -656,6 +656,18 @@ impl Lease {
             })
     }
 
+    /// Returns true when a non-workspace lease uses features unsupported by
+    /// the lightweight `machine::run` path (catalog setup/resume scripts,
+    /// `skip_setup`, or GitHub stand-in TLS proxy) and must execute via
+    /// `workspace::standalone`.
+    pub fn requires_standalone(&self) -> bool {
+        self.command.is_none()
+            || self.setup_script.is_some()
+            || self.resume_script.is_some()
+            || self.skip_setup.unwrap_or(false)
+            || self.git_stand_in_token().is_some()
+    }
+
     pub fn git_stand_in_env(&self, egress_gateway_url: Option<&str>) -> Vec<(String, String)> {
         let (Some(gateway_url), Some(token)) = (egress_gateway_url, self.git_stand_in_token())
         else {
