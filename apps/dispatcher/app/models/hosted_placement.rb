@@ -165,7 +165,7 @@ class HostedPlacement < ActiveRecord::Base
     end
   end
 
-  def metadata(usage_record: :lookup, state_record: :lookup, pending_access_requests: :lookup)
+  def metadata(usage_record: :lookup, state_record: :lookup, pending_access_requests: :lookup, active_sandbox_id: :lookup)
     usage = if usage_record == :lookup
       SessionUsage.find_by(owner: owner, broker_id: broker_id, session_id: session_id)
     else
@@ -236,6 +236,19 @@ class HostedPlacement < ActiveRecord::Base
     result["end_reason"] = end_reason unless end_reason.nil?
     result["ended_by"] = ended_by unless ended_by.nil?
     result["status"] = "exited" if ended? && !archived?
+    if result["sandbox_id"].nil? && !archived?
+      resolved_sandbox_id = if active_sandbox_id != :lookup
+        active_sandbox_id
+      elsif ActiveRecord::Base.connection.data_source_exists?("sandbox_operations")
+        SandboxOperation.confirmed
+          .where(owner: owner, broker_id: broker_id, session_id: session_id)
+          .where.not(status: "archived")
+          .order(:id)
+          .last
+          &.sandbox_id
+      end
+      result["sandbox_id"] = resolved_sandbox_id if resolved_sandbox_id.present?
+    end
     result
   end
 

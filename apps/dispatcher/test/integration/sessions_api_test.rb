@@ -513,6 +513,27 @@ class SessionsApiTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "GET /v1/sessions populates sandbox_id from on-demand workspace SandboxOperation (SWARM4-009)" do
+    with_broker do
+      token = sign_hosted(hosted_claims.merge("workspace_seconds" => 3600))
+      reply 200, receipt("running")
+      submit(token)
+      assert_response :ok
+      assert_nil response.parsed_body.fetch("sandbox_id")
+
+      placement = HostedPlacement.confirmed.sole
+      placement.record_workspace_demand!(
+        {"sandbox_id" => SANDBOX_ID, "status" => "running"},
+        placement.slice(*HostedPlacement::SCOPE_FIELDS)
+      )
+
+      get PATH, headers: AUTH
+      assert_response :ok
+      listed = response.parsed_body.fetch("sessions").sole
+      assert_equal SANDBOX_ID, listed.fetch("sandbox_id")
+    end
+  end
+
   private
 
   def hosted_claims(now = Time.now.to_i)
