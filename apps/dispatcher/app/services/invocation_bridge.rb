@@ -9,7 +9,9 @@ class InvocationBridge
   MAX_STDERR_BYTES = 4096
   PANE_READY_TIMEOUT_SECONDS = 90.0
   PANE_READY_POLL_INTERVAL_SECONDS = 0.5
+  RAPID_STEER_WINDOW_SECONDS = 5.0
   STREAMED_EVENT_TYPES = %w[text_delta thinking_delta tool_call tool_result thread_title error].freeze
+  MODEL_OUTPUT_EVENT_TYPES = %w[text_delta thinking_delta tool_call tool_result invocation_complete].freeze
 
   @mutex = Mutex.new
   @active = {}
@@ -197,6 +199,7 @@ class InvocationBridge
       end
 
       effective_prompt = expand_invoked_skills(placement: placement, prompt: invocation.prompt)
+      effective_prompt = preserve_superseded_rapid_steer_prompts(placement: placement, invocation: invocation, prompt: effective_prompt)
       stdin_json = JSON.generate(
         prompt: effective_prompt,
         attachments: invocation.attachments,
@@ -710,6 +713,44 @@ class InvocationBridge
       rescue IOError, Errno::EBADF
         nil
       end
+    end
+
+    def preserve_superseded_rapid_steer_prompts(placement:, invocation:, prompt:)
+      recent = SessionInvocation.where(
+        owner: placement.owner,
+        broker_id: placement.broker_id,
+        session_id: placement.session_id
+      ).where("id < ?", invocation.id).order(id: :desc).limit(5).to_a
+      return prompt if recent.empty?
+
+      superseded = []
+      anchor_time = invocation.created_at || Time.current
+      recent.each do |prev|
+        break unless prev.status == "cancelled"
+        break if prev.updated_at.nil? || (anchor_time - prev.updated_at) > RAPID_STEER_WINDOW_SECONDS
+
+        produced_output = SessionEvent.where(
+          owner: placement.owner,
+          broker_id: placement.broker_id,
+          session_id: placement.session_id,
+          invocation_id: prev.invocation_id,
+          event_type: MODEL_OUTPUT_EVENT_TYPES
+        ).exists?
+        break if produced_output
+
+        text = prev.prompt.to_s.strip
+        superseded << text unless text.empty?
+        anchor_time = prev.created_at || prev.updated_at
+      end
+      return prompt if superseded.empty?
+
+      prefix = superseded.reverse.map do |text|
+        "[Earlier follow-up message from user (superseded while busy)]:\n#{text}"
+      end.join("\n\n")
+      "#{prefix}\n\n#{prompt}"
+    rescue => error
+      Rails.logger&.warn("[InvocationBridge] rapid-steer prompt preservation failed for invocation=#{invocation.invocation_id}: #{error.class}: #{error.message}")
+      prompt
     end
 
     def with_db_connection(&block)

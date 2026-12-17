@@ -89,6 +89,14 @@ if (mode === 'rpc') {
     sendToChild(JSON.stringify(copy));
   };
 
+  const dropPendingPrompts = () => {
+    for (let i = pendingCommands.length - 1; i >= 0; i -= 1) {
+      if (pendingCommands[i]?.command?.type === 'prompt') {
+        pendingCommands.splice(i, 1);
+      }
+    }
+  };
+
   const flushPending = () => {
     while (!inFlight && pendingCommands.length > 0) {
       const next = pendingCommands.shift();
@@ -153,6 +161,7 @@ if (mode === 'rpc') {
       return;
     }
     if (command?.type === 'ap_cancel' || command?.type === 'cancel' || command?.type === 'abort') {
+      dropPendingPrompts();
       if (inFlight) {
         if (!cancelling) {
           cancelling = true;
@@ -162,6 +171,7 @@ if (mode === 'rpc') {
       return;
     }
     if (command?.type === 'prompt') {
+      dropPendingPrompts();
       if (inFlight) {
         pendingCommands.push({ command, raw: line });
         if (!cancelling) {

@@ -242,6 +242,14 @@ def run_stream_json_supervisor(args, env, ports):
             "request": {"subtype": "interrupt"},
         })
 
+    def drop_pending_prompts():
+        remaining = deque(
+            item for item in pending
+            if not (isinstance(item, dict) and item.get("type") == "user")
+        )
+        pending.clear()
+        pending.extend(remaining)
+
     def flush_pending():
         while not state["in_flight"] and state["awaiting_control_id"] is None and pending:
             item = pending.popleft()
@@ -351,11 +359,13 @@ def run_stream_json_supervisor(args, env, ports):
                     )
                 )
                 if is_cancel:
+                    drop_pending_prompts()
                     if state["in_flight"] and not state["cancelling"]:
                         state["cancelling"] = True
                         send_interrupt()
                     continue
                 if isinstance(cmd, dict) and cmd.get("type") == "user":
+                    drop_pending_prompts()
                     pending.append(cmd)
                     if state["in_flight"]:
                         if not state["cancelling"]:

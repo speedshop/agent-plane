@@ -49,13 +49,16 @@ function sendBestEffortCancel(signal) {
   activePaneContext = null;
   const timer = setTimeout(() => process.exit(exitCode), 350);
   timer.unref?.();
+  const cancelPayload = ctx.invocationId
+    ? { type: 'ap_cancel', ap_invocation_id: ctx.invocationId }
+    : { type: 'ap_cancel' };
   exchangePane({
     harnessId: ctx.harnessId,
     token: ctx.token,
     paneSocket: ctx.paneSocket,
     paneUrl: ctx.paneUrl,
     offset: ctx.offset,
-    inputChunk: Buffer.from(`${JSON.stringify({ type: 'ap_cancel' })}\n`, 'utf8'),
+    inputChunk: Buffer.from(`${JSON.stringify(cancelPayload)}\n`, 'utf8'),
     eof: false,
   })
     .catch(() => {})
@@ -127,9 +130,10 @@ function extractImageAttachments(attachments) {
   return images;
 }
 
-function formatPrompt(harness, iface, prompt, thinkingLevel = '', { attachments = [], model = '' } = {}) {
+function formatPrompt(harness, iface, prompt, thinkingLevel = '', { attachments = [], model = '', invocationId = '' } = {}) {
   const images = extractImageAttachments(attachments);
   const trimmedModel = typeof model === 'string' ? model.trim() : '';
+  const trimmedInvocationId = typeof invocationId === 'string' ? invocationId.trim() : '';
   switch (harness) {
     case 'pi': {
       const lines = [];
@@ -141,6 +145,7 @@ function formatPrompt(harness, iface, prompt, thinkingLevel = '', { attachments 
         lines.push(JSON.stringify({ type: 'set_thinking_level', level: piLevel }));
       }
       const promptCmd = { type: 'prompt', message: prompt };
+      if (trimmedInvocationId) promptCmd.ap_invocation_id = trimmedInvocationId;
       if (images.length > 0) {
         promptCmd.images = images.map(img => ({
           type: 'image',
@@ -172,7 +177,9 @@ function formatPrompt(harness, iface, prompt, thinkingLevel = '', { attachments 
             })),
           ]
         : prompt;
-      lines.push(JSON.stringify({ type: 'user', message: { role: 'user', content } }));
+      const userMsg = { type: 'user', message: { role: 'user', content } };
+      if (trimmedInvocationId) userMsg.ap_invocation_id = trimmedInvocationId;
+      lines.push(JSON.stringify(userMsg));
       return {
         input: `${lines.join('\n')}\n`,
         eof: false,
@@ -181,6 +188,7 @@ function formatPrompt(harness, iface, prompt, thinkingLevel = '', { attachments 
     case 'codex': {
       const trimmedLevel = typeof thinkingLevel === 'string' ? thinkingLevel.trim() : '';
       const msg = { type: 'prompt', message: prompt };
+      if (trimmedInvocationId) msg.ap_invocation_id = trimmedInvocationId;
       if (trimmedLevel) msg.thinking_level = trimmedLevel;
       if (trimmedModel) msg.model = trimmedModel;
       if (images.length > 0) msg.images = images;
@@ -197,6 +205,7 @@ function formatPrompt(harness, iface, prompt, thinkingLevel = '', { attachments 
         }
         const trimmedLevel = typeof thinkingLevel === 'string' ? thinkingLevel.trim() : '';
         const msg = { type: 'user', message: { role: 'user', content: prompt } };
+        if (trimmedInvocationId) msg.ap_invocation_id = trimmedInvocationId;
         if (trimmedLevel) {
           msg.thinking_level = trimmedLevel;
         }
@@ -441,6 +450,7 @@ async function main() {
   const requestedModel = typeof payload.model === 'string' ? payload.model.trim() : '';
   const sessionModel = (process.env.AP_SESSION_MODEL || '').trim();
   const thinkingLevel = (typeof payload.thinking_level === 'string' ? payload.thinking_level : process.env.AP_THINKING_LEVEL || '').trim();
+  const invocationId = (typeof payload.invocation_id === 'string' ? payload.invocation_id : process.env.AP_INVOCATION_ID || '').trim();
   const harness = (process.env.AP_HARNESS || payload.harness || '').trim();
   const iface = (process.env.AP_INTERFACE || '').trim();
   const harnessId = (process.env.AP_HARNESS_ID || '').trim();
@@ -465,6 +475,7 @@ async function main() {
   const { input, eof: sendEof } = formatPrompt(harness, iface, prompt, thinkingLevel, {
     attachments,
     model: switchedModel,
+    invocationId,
   });
   const inputBytes = Buffer.from(input, 'utf8');
   const chunks = [];
@@ -480,7 +491,34 @@ async function main() {
   let offset = null;
   let closed = false;
   let done = false;
-  activePaneContext = { harnessId, token, paneSocket, paneUrl, offset: null };
+  activePaneContext = { harnessId, token, paneSocket, paneUrl, offset: null, invocationId };
+
+  async function emitFencedLine(rawLine, appendNewline = true) {
+    const trimmed = rawLine.trim();
+    let parsed = null;
+    if (trimmed) {
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch {
+        parsed = null;
+      }
+    }
+    if (
+      invocationId &&
+      parsed &&
+      typeof parsed === 'object' &&
+      !Array.isArray(parsed) &&
+      typeof parsed.ap_invocation_id === 'string' &&
+      parsed.ap_invocation_id.trim() !== '' &&
+      parsed.ap_invocation_id.trim() !== invocationId
+    ) {
+      return;
+    }
+    await writeStdout(appendNewline ? `${rawLine}\n` : rawLine);
+    if (parsed && isTurnComplete(harness, parsed)) {
+      done = true;
+    }
+  }
 
   async function processData(base64Data) {
     if (!base64Data) return;
@@ -490,22 +528,13 @@ async function main() {
     const text = decoder.write(bytes);
     if (!text) return;
 
-    await writeStdout(text);
     lineBuffer += text;
 
     let newlineIndex = lineBuffer.indexOf('\n');
     while (newlineIndex !== -1) {
-      const line = lineBuffer.slice(0, newlineIndex).trim();
+      const rawLine = lineBuffer.slice(0, newlineIndex);
       lineBuffer = lineBuffer.slice(newlineIndex + 1);
-      if (line) {
-        try {
-          const parsed = JSON.parse(line);
-          if (isTurnComplete(harness, parsed)) {
-            done = true;
-          }
-        } catch {
-        }
-      }
+      await emitFencedLine(rawLine, true);
       newlineIndex = lineBuffer.indexOf('\n');
     }
   }
@@ -565,9 +594,10 @@ async function main() {
   }
   activePaneContext = null;
 
-  const trailing = decoder.end();
+  const trailing = lineBuffer + decoder.end();
+  lineBuffer = '';
   if (trailing) {
-    await writeStdout(trailing);
+    await emitFencedLine(trailing, false);
   }
 }
 

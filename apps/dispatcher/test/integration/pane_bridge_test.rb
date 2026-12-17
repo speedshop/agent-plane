@@ -80,7 +80,7 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
         interface: "rpc",
         model: "openai/gpt-5.4",
         expected_eof: false,
-        expected_input: ->(prompt) { "#{JSON.generate(type: "prompt", message: prompt)}\n" },
+        expected_input: ->(prompt, inv_id) { "#{JSON.generate(type: "prompt", message: prompt, ap_invocation_id: inv_id)}\n" },
         chunks: [
           "#{JSON.generate(type: "agent_start")}\n",
           "#{JSON.generate(type: "message_update", assistantMessageEvent: {type: "text_delta", delta: "Hello from pi!"})}\n",
@@ -93,7 +93,7 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
         interface: "stream-json",
         model: "anthropic/claude-opus-4-6",
         expected_eof: false,
-        expected_input: ->(prompt) { "#{JSON.generate(type: "user", message: {role: "user", content: prompt})}\n" },
+        expected_input: ->(prompt, inv_id) { "#{JSON.generate(type: "user", message: {role: "user", content: prompt}, ap_invocation_id: inv_id)}\n" },
         chunks: [
           "#{JSON.generate(type: "system", subtype: "init")}\n",
           "#{JSON.generate(type: "stream_event", event: {type: "content_block_delta", delta: {type: "text_delta", text: "Hello from claude!"}})}\n",
@@ -106,7 +106,7 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
         interface: "stream-json",
         model: "openai/gpt-5.4",
         expected_eof: false,
-        expected_input: ->(prompt) { "#{JSON.generate(type: "prompt", message: prompt)}\n" },
+        expected_input: ->(prompt, inv_id) { "#{JSON.generate(type: "prompt", message: prompt, ap_invocation_id: inv_id)}\n" },
         chunks: [
           "#{JSON.generate(type: "turn.started")}\n",
           "#{JSON.generate(type: "item.delta", item_id: "m1", delta: "Hello from codex!")}\n",
@@ -119,7 +119,7 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
         interface: "rpc",
         model: "google/gemini-3-pro",
         expected_eof: false,
-        expected_input: ->(prompt) { "#{JSON.generate(type: "user", message: {role: "user", content: prompt})}\n" },
+        expected_input: ->(prompt, inv_id) { "#{JSON.generate(type: "user", message: {role: "user", content: prompt}, ap_invocation_id: inv_id)}\n" },
         chunks: [
           "#{JSON.generate(type: "turn_start")}\n",
           "#{JSON.generate(type: "text_delta", text: "Hello from agy!")}\n",
@@ -167,6 +167,7 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
             headers: AUTH,
             as: :json
           assert_response :created
+          inv_id = response.parsed_body["invocation_id"]
 
           wait_until(timeout: 20.0, context: -> { "harness=#{spec[:harness]} pane_requests=#{pane_requests.size} events=#{SessionEvent.where(session_id: session_id).pluck(:event_type).inspect}" }) do
             get "/v1/sessions/#{session_id}/state", headers: AUTH
@@ -184,7 +185,7 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
           first_body = JSON.parse(first[:body])
           assert_nil first_body["offset"]
           assert_equal spec[:expected_eof], first_body["eof"]
-          assert_equal spec[:expected_input].call(prompt), Base64.urlsafe_decode64(first_body["input"])
+          assert_equal spec[:expected_input].call(prompt, inv_id), Base64.urlsafe_decode64(first_body["input"])
 
           expected_offset = 0
           requests[1..].each_with_index do |poll, poll_idx|
@@ -562,6 +563,7 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
           headers: AUTH,
           as: :json
         assert_response :created
+        pi_inv_id = response.parsed_body["invocation_id"]
 
         wait_until(timeout: 15.0) do
           get "/v1/sessions/#{pi_session}/state", headers: AUTH
@@ -571,7 +573,7 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
 
         pi_first = JSON.parse(pane_requests.pop(true)[:body])
         pane_requests.pop(true) until pane_requests.empty?
-        expected_pi_input = "#{JSON.generate(type: "set_thinking_level", level: "high")}\n#{JSON.generate(type: "prompt", message: "Think carefully")}\n"
+        expected_pi_input = "#{JSON.generate(type: "set_thinking_level", level: "high")}\n#{JSON.generate(type: "prompt", message: "Think carefully", ap_invocation_id: pi_inv_id)}\n"
         assert_equal expected_pi_input, Base64.urlsafe_decode64(pi_first["input"])
 
         get "/v1/sessions/#{pi_session}/events", headers: AUTH
@@ -602,6 +604,7 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
           headers: AUTH,
           as: :json
         assert_response :created
+        codex_inv_id = response.parsed_body["invocation_id"]
 
         wait_until(timeout: 15.0) do
           get "/v1/sessions/#{codex_session}/state", headers: AUTH
@@ -611,7 +614,7 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
 
         codex_first = JSON.parse(pane_requests.pop(true)[:body])
         pane_requests.pop(true) until pane_requests.empty?
-        expected_codex_input = "#{JSON.generate(type: "prompt", message: "Check repo", thinking_level: "xhigh")}\n"
+        expected_codex_input = "#{JSON.generate(type: "prompt", message: "Check repo", ap_invocation_id: codex_inv_id, thinking_level: "xhigh")}\n"
         assert_equal expected_codex_input, Base64.urlsafe_decode64(codex_first["input"])
 
         get "/v1/sessions/#{codex_session}/events", headers: AUTH
@@ -642,6 +645,7 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
           headers: AUTH,
           as: :json
         assert_response :created
+        agy_inv_id = response.parsed_body["invocation_id"]
 
         wait_until(timeout: 15.0) do
           get "/v1/sessions/#{agy_session}/state", headers: AUTH
@@ -651,13 +655,94 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
 
         agy_first = JSON.parse(pane_requests.pop(true)[:body])
         pane_requests.pop(true) until pane_requests.empty?
-        expected_agy_input = "#{JSON.generate(type: "user", message: {role: "user", content: "Check agy"}, thinking_level: "low")}\n"
+        expected_agy_input = "#{JSON.generate(type: "user", message: {role: "user", content: "Check agy"}, ap_invocation_id: agy_inv_id, thinking_level: "low")}\n"
         assert_equal expected_agy_input, Base64.urlsafe_decode64(agy_first["input"])
 
         get "/v1/sessions/#{agy_session}/events", headers: AUTH
         assert_response :ok
         agy_thinking = response.parsed_body["events"].select { |e| e["type"] == "thinking_delta" }
         assert_equal ["Checking flash"], agy_thinking.map { |e| e.dig("payload", "text") }
+      end
+    end
+  end
+
+  test "fences ap-pane-bridge events by ap_invocation_id and preserves unexecuted rapid-steer followups" do
+    with_broker do
+      with_pane_server(unix: false) do |pane_url, pane_requests, pane_replies|
+        broker_url = Rails.application.config.x.dispatcher.broker_uri.to_s.sub(%r{/v1/sandboxes\z}, "")
+        configure(
+          broker_url,
+          "DISPATCHER_PANE_URL" => pane_url,
+          "DISPATCHER_HARNESS_BRIDGE_CMD" => PANE_BRIDGE_BIN
+        )
+
+        session_id = "c" * 31 + "1"
+        harness_id = "d" * 31 + "1"
+        create_running_session(
+          session_id: session_id,
+          harness_id: harness_id,
+          operation_id: "e" * 31 + "1",
+          harness: "claude",
+          interface: "stream-json",
+          model_id: "claude-haiku-5-5"
+        )
+
+        cancelled_a = SessionInvocation.create!(
+          owner: "operator",
+          broker_id: "test-broker",
+          session_id: session_id,
+          harness_id: harness_id,
+          harness: "claude",
+          invocation_id: "a" * 32,
+          prompt: "Followup A: include TOKEN_A",
+          model: "claude-haiku-5-5",
+          status: "cancelled"
+        )
+
+        reply 200, {"harness_id" => harness_id, "status" => "running", "pane_token" => PANE_TOKEN}
+
+        stale_frame = [
+          JSON.generate(type: "assistant", ap_invocation_id: cancelled_a.invocation_id, message: {content: [{type: "text", text: "STALE_A_ONLY"}]}),
+          JSON.generate(type: "result", subtype: "success", ap_invocation_id: cancelled_a.invocation_id, result: "STALE_A_ONLY")
+        ].join("\n") + "\n"
+        pane_replies << [200, {"offset" => 0, "data" => "", "closed" => false}]
+        pane_replies << [200, {"offset" => stale_frame.bytesize, "data" => Base64.urlsafe_encode64(stale_frame, padding: false), "closed" => false}]
+
+        post "/v1/sessions/#{session_id}/invocations",
+          params: {prompt: "Followup B: include TOKEN_B", model: "claude-haiku-5-5"},
+          headers: AUTH,
+          as: :json
+        assert_response :created
+        inv_b_id = response.parsed_body["invocation_id"]
+
+        fresh_frame = [
+          JSON.generate(type: "assistant", ap_invocation_id: inv_b_id, message: {content: [{type: "text", text: "TOKEN_A TOKEN_B"}]}),
+          JSON.generate(type: "result", subtype: "success", ap_invocation_id: inv_b_id, result: "TOKEN_A TOKEN_B")
+        ].join("\n") + "\n"
+        pane_replies << [200, {"offset" => stale_frame.bytesize + fresh_frame.bytesize, "data" => Base64.urlsafe_encode64(fresh_frame, padding: false), "closed" => false}]
+
+        wait_until(timeout: 15.0) do
+          get "/v1/sessions/#{session_id}/state", headers: AUTH
+          response.parsed_body.dig("current", "state") == "finished"
+        end
+        InvocationBridge.wait_all(timeout: 5.0)
+
+        sent_payloads = []
+        until pane_requests.empty?
+          body = JSON.parse(pane_requests.pop(true)[:body])
+          decoded = Base64.urlsafe_decode64(body["input"])
+          sent_payloads << decoded unless decoded.empty?
+        end
+        prompt_msg = JSON.parse(sent_payloads.first.lines.last)
+        assert_equal inv_b_id, prompt_msg["ap_invocation_id"]
+        assert_includes prompt_msg.dig("message", "content"), "Followup A: include TOKEN_A"
+        assert_includes prompt_msg.dig("message", "content"), "Followup B: include TOKEN_B"
+
+        get "/v1/sessions/#{session_id}/events", headers: AUTH
+        assert_response :ok
+        texts = response.parsed_body["events"].select { |e| e["type"] == "text_delta" }.map { |e| e.dig("payload", "text") }.join
+        assert_includes texts, "TOKEN_A TOKEN_B"
+        refute_includes texts, "STALE_A_ONLY"
       end
     end
   end

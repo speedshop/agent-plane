@@ -400,6 +400,7 @@ if (mode === 'tui') {
   }
 
   let queue = Promise.resolve();
+  let turnGeneration = 0;
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
   rl.on('line', line => {
     if (terminating) return;
@@ -412,6 +413,7 @@ if (mode === 'tui') {
       parsed = null;
     }
     if (isCancelCommand(parsed)) {
+      turnGeneration += 1;
       activeCancelled = true;
       if (activeChild) activeChild.kill('SIGTERM');
       return;
@@ -423,11 +425,13 @@ if (mode === 'tui') {
     }
     const turn = extractPrompt(trimmed);
     if (turn === null) return;
+    turnGeneration += 1;
+    const myGen = turnGeneration;
     if (activeChild) {
       activeCancelled = true;
       activeChild.kill('SIGTERM');
     }
-    queue = queue.then(() => runTurn(turn));
+    queue = queue.then(() => (myGen === turnGeneration ? runTurn(turn) : 0));
   });
   rl.on('close', () => {
     queue.finally(() => {

@@ -668,6 +668,7 @@ if (mode === 'tui') {
   }
 
   let queue = Promise.resolve();
+  let turnGeneration = 0;
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
   rl.on('line', line => {
     if (terminating) return;
@@ -680,6 +681,7 @@ if (mode === 'tui') {
       parsed = null;
     }
     if (isCancelCommand(parsed)) {
+      turnGeneration += 1;
       activeCancelled = true;
       if (activeChild) {
         activeChild.kill('SIGTERM');
@@ -691,11 +693,13 @@ if (mode === 'tui') {
       process.stdout.write(`${JSON.stringify({ type: 'response', id: parsed.id, command: 'set_model', success: true })}\n`);
       return;
     }
+    turnGeneration += 1;
+    const myGen = turnGeneration;
     if (activeChild) {
       activeCancelled = true;
       activeChild.kill('SIGTERM');
     }
-    queue = queue.then(() => runTurn(trimmed, parsed));
+    queue = queue.then(() => (myGen === turnGeneration ? runTurn(trimmed, parsed) : 0));
   });
   rl.on('close', () => {
     queue.finally(() => {
