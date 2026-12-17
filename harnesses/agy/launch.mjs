@@ -286,6 +286,12 @@ if (mode === 'tui') {
           writeEvent({ type: 'text_delta', text: update.content.text });
         } else if (kind === 'agent_thought_chunk' && typeof update.content?.text === 'string') {
           writeEvent({ type: 'thinking_delta', text: update.content.text });
+        } else if (kind === 'agent_thought' && Array.isArray(update.content)) {
+          for (const block of update.content) {
+            if (typeof block?.text === 'string' && block.text.length > 0) {
+              writeEvent({ type: 'thinking_delta', text: block.text });
+            }
+          }
         } else if (kind === 'tool_call') {
           writeEvent({
             type: 'tool_call',
@@ -413,10 +419,15 @@ if (mode === 'tui') {
             } catch {}
           }
           if (acpSessionId && activeThinking && VALID_EFFORTS.has(activeThinking)) {
+            const advertisedOptions = Array.isArray(sessionResult?.configOptions) ? sessionResult.configOptions : [];
+            const thinkingOpt = advertisedOptions.find(opt =>
+              typeof opt?.id === 'string' && ['thought_level', 'thinking_level', 'reasoning_effort', 'effort'].includes(opt.id),
+            );
+            const thinkingConfigId = thinkingOpt?.id || 'thought_level';
             try {
               await sendRpc('session/set_config_option', {
                 sessionId: acpSessionId,
-                configId: 'thought_level',
+                configId: thinkingConfigId,
                 value: activeThinking,
               });
             } catch {}

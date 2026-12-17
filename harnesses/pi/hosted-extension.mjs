@@ -58,6 +58,16 @@ export function hostedExtension(config, token, CustomEditor, { mcpClient, mcpToo
             parsed.prompt_cache_key = config.sessionId;
             mutated = true;
           }
+          if (
+            cleanUrl === anthropicUrl &&
+            parsed && typeof parsed === 'object' &&
+            parsed.thinking && typeof parsed.thinking === 'object' &&
+            (parsed.thinking.type === 'adaptive' || parsed.thinking.type === 'enabled') &&
+            parsed.thinking.display !== 'summarized'
+          ) {
+            parsed.thinking.display = 'summarized';
+            mutated = true;
+          }
           if (mutated) {
             body = JSON.stringify(parsed);
           }
@@ -75,17 +85,18 @@ export function hostedExtension(config, token, CustomEditor, { mcpClient, mcpToo
         : cleanUrl;
       return fetch(target, input instanceof Request ? undefined : { ...init, headers, body, redirect: 'error' });
     };
-    const modelDescriptor = id => ({
+    const modelDescriptor = (id, { adaptiveThinking = false } = {}) => ({
       id, name: id, input: ['text', 'image'], reasoning: true,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: 1000000, maxTokens: 65536,
+      ...(adaptiveThinking ? { compat: { forceAdaptiveThinking: true } } : {}),
     });
     pi.registerProvider('agent-plane', {
       name: 'Agent Plane',
       baseUrl,
       api: isAnthropic ? 'anthropic-messages' : 'openai-completions',
       apiKey: 'unused-local-bridge-placeholder',
-      models: [modelDescriptor(config.modelId)],
+      models: [modelDescriptor(config.modelId, { adaptiveThinking: isAnthropic })],
     });
     pi.registerProvider('agent-plane-openai', {
       name: 'Agent Plane OpenAI',
@@ -99,7 +110,7 @@ export function hostedExtension(config, token, CustomEditor, { mcpClient, mcpToo
       baseUrl: anthropicBaseUrl,
       api: 'anthropic-messages',
       apiKey: 'unused-local-bridge-placeholder',
-      models: [modelDescriptor('__dynamic_anthropic__')],
+      models: [modelDescriptor('__dynamic_anthropic__', { adaptiveThinking: true })],
     });
 
     pi.on('session_before_switch', () => ({ cancel: true }));
