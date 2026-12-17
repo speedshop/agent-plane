@@ -1,6 +1,6 @@
 services:
   vcr:
-    image: node:22-alpine
+    image: mirror.gcr.io/library/node:22-alpine
     working_dir: /vcr
     command: ["node", "/vcr/vcr/server.mjs"]
     environment:
@@ -218,7 +218,7 @@ services:
 
   t3-server:
     profiles: ["t3"]
-    image: node:22-alpine
+    image: mirror.gcr.io/library/node:22-alpine
     network_mode: "service:vcr"
     working_dir: /t3
     command: ["node", "bin/ap-t3.mjs"]

@@ -1,4 +1,4 @@
-FROM node:24-bookworm-slim
+FROM mirror.gcr.io/library/node:24-bookworm-slim
 RUN apt-get update -qq && \
     apt-get install --no-install-recommends -y ca-certificates curl && \
     rm -rf /var/lib/apt/lists /var/cache/apt/archives && \

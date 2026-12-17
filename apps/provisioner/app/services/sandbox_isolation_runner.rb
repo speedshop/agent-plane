@@ -12,7 +12,7 @@ class SandboxIsolationRunner
   class InvalidPathError < Error; end
 
   DEFAULT_TIMEOUT = 30
-  DOCKER_DEFAULT_IMAGE = "debian:bookworm-slim"
+  DOCKER_DEFAULT_IMAGE = "mirror.gcr.io/library/debian:bookworm-slim"
 
   BLOCKED_ENV_KEYS = %w[
     BASH_ENV

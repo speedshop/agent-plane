@@ -1,4 +1,4 @@
-ARG RUBY_IMAGE=ruby:4.0.10-slim-bookworm
+ARG RUBY_IMAGE=mirror.gcr.io/library/ruby:4.0.10-slim-bookworm
 FROM ${RUBY_IMAGE} AS build
 WORKDIR /app
 ENV BUNDLE_FROZEN=true BUNDLE_WITHOUT=test

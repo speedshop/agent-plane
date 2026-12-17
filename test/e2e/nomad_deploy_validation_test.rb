@@ -106,7 +106,7 @@ class NomadDeployValidationTest < Minitest::Test
     dockerfile = File.join(REPO_ROOT, "gateways/egress/Dockerfile")
     assert File.file?(dockerfile), "gateways/egress/Dockerfile must exist"
     content = File.read(dockerfile)
-    assert_match(/FROM golang:/, content)
+    assert_match(%r{FROM mirror\.gcr\.io/library/golang:}, content)
     assert_match(%r{/app/egress}, content)
     assert_match(%r{ENTRYPOINT \["/app/egress"\]}, content)
   end

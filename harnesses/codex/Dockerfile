@@ -1,4 +1,4 @@
-FROM node:24-bookworm-slim
+FROM mirror.gcr.io/library/node:24-bookworm-slim
 RUN mkdir -p /app /work /config /data /opt/agent-plane/codex-npm && \
     printf '{"dependencies":{"@openai/codex":"0.177.4"}}\n' > /opt/agent-plane/codex-npm/package.json && \
     npm --prefix /opt/agent-plane/codex-npm install --omit=dev --include=optional --no-audit --no-fund && \

@@ -1,6 +1,6 @@
-ARG RUBY_IMAGE=ruby:4.0.10-slim-bookworm
+ARG RUBY_IMAGE=mirror.gcr.io/library/ruby:4.0.10-slim-bookworm
 
-FROM rust:1.89-slim-bookworm AS catalog-build
+FROM mirror.gcr.io/library/rust:1.89-slim-bookworm AS catalog-build
 WORKDIR /src/crates/ap-catalog
 COPY crates/ap-catalog .
 RUN cargo build --release

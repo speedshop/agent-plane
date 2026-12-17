@@ -1,9 +1,9 @@
-FROM rust:1.89-slim-bookworm AS catalog-build
+FROM mirror.gcr.io/library/rust:1.89-slim-bookworm AS catalog-build
 WORKDIR /src/crates/ap-catalog
 COPY crates/ap-catalog .
 RUN cargo build --release
 
-FROM ruby:4.0.10-slim-bookworm AS base
+FROM mirror.gcr.io/library/ruby:4.0.10-slim-bookworm AS base
 WORKDIR /app
 ENV RAILS_ENV=production BUNDLE_FROZEN=true BUNDLE_WITHOUT=test PORT=4060 \
     BROKER_BIND=0.0.0.0 BROKER_DB_PATH=/var/lib/broker/production.sqlite3

@@ -10,7 +10,7 @@ mr-boxington = "2.1.0"
 
 [tasks.lint]
 description = "Run every linter"
-depends = ["lint:links", "lint:typos", "lint:secrets", "lint:test-layout", "lint:test-hygiene", "lint:ruby", "lint:structure", "lint:comments"]
+depends = ["lint:links", "lint:typos", "lint:secrets", "lint:test-layout", "lint:test-hygiene", "lint:ruby", "lint:structure", "lint:comments", "lint:docker-registry"]
 
 [tasks."lint:links"]
 description = "Check that local Markdown links and anchors resolve"
@@ -56,6 +56,11 @@ run = "go run script/lint_go_gateways.go"
 description = "Ban narration, banners, commented-out code, and unauthorized lint suppressions"
 sources = ["script/lint_comments.rb"]
 run = "ruby script/lint_comments.rb"
+
+[tasks."lint:docker-registry"]
+description = "Ban Docker Hub pulls in Dockerfiles, Compose files, CI workflows, and base-image manifests"
+sources = ["script/lint_docker_registry.rb", "script/base-images.txt", "**/Dockerfile*", "**/docker-compose*.yml", ".github/workflows/*.yml"]
+run = "ruby script/lint_docker_registry.rb"
 
 [tasks."spec:test"]
 description = "Verify Varar spec traceability steps against README.md, SECURITY.md, PERF.md, and spec/*.md"
