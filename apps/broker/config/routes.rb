@@ -31,6 +31,10 @@ Rails.application.routes.draw do
     resources :routes, controller: :model_routes, param: :name, only: %i[index create] do
       post :revoke, on: :member
     end
+    resources :surfaces, param: :name, only: %i[index create], constraints: {name: /[a-z0-9][a-z0-9._-]{0,63}/} do
+      post :revoke, on: :member
+      post :seal_operation, on: :member
+    end
     get "models/discover", to: "models#discover"
     post "policies/evaluate", to: "policies#evaluate"
     post "policies/validate_scope", to: "policies#validate_scope"

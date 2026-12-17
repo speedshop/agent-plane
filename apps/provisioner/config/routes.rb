@@ -4,7 +4,10 @@ Rails.application.routes.draw do
 
   scope "/v1", format: false do
     get "surfaces", to: "surfaces#index"
+    post "surfaces", to: "surfaces#create"
     post "surfaces/place", to: "surfaces#place"
+    post "surfaces/:surface_id/operations/:operation", to: "surfaces#operate",
+      constraints: {surface_id: /[a-z0-9][a-z0-9._-]{0,63}/, operation: /[a-z_]+/}
     post "nomad/sandboxes", to: "sandboxes#create", defaults: {surface: "nomad"}
     post "nomad/harnesses", to: "harnesses#create", defaults: {surface: "nomad"}
     post "sandboxes/:id/:operation", to: "sandboxes#lifecycle", constraints: {id: /[0-9a-f]{32}/, operation: /suspend|archive/}

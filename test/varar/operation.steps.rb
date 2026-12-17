@@ -158,8 +158,14 @@ module OperationSteps
       sentences: [
         "The same single-machine installation runs on a laptop, a homelab box, or a single remote Linux KVM host over a private network or tailnet—binding client and operator listeners to the private network (never `0.0.0.0` on the public internet) and upgrading via `ap upgrade`."
       ],
-      status: :todo,
-      note: "Single-machine `ap init` covers laptop, homelab, or single remote Linux KVM host over a private network/tailnet without a separate topology."
+      status: :implemented,
+      files: [
+        "ap/src/init.rs",
+        "ap/src/cli.rs",
+        "ap/src/main.rs",
+        "ap/tests/surface_enrollment_and_remote_init.rs"
+      ],
+      note: "`ap init --bind <IP>` accepts loopback, RFC 1918 private, or tailnet (100.64.0.0/10, fc00::/7) addresses on the single-machine topology, writes daemon/network.json (0600), rejects 0.0.0.0/::/public IPs across init and `ap upgrade`, and keeps internal services on loopback."
     ),
     Rule.new(
       id: "OP-SURFACE-ENROLL-UNIFORM",
@@ -169,8 +175,17 @@ module OperationSteps
         "An operator enrolls any compute surface—a remote Linux KVM host, a Nomad `sandboxes` namespace, a Kubernetes namespace, or an elastic cloud provider (such as Modal, Fly, or Daytona)—uniformly via `ap surface add <surface> --stdin`.",
         "`ap` installs and verifies the surface's plugin when external, stores its host or provider credentials strictly in the access broker's private store without writing them to the template catalog or provisioner config, and registers the surface's advertised tier (`owned` or `elastic`) and capabilities so templates can place or overflow workloads onto it."
       ],
-      status: :todo,
-      note: "Uniform `ap surface add <surface> --stdin` enrollment decoupled from control-plane topology."
+      status: :implemented,
+      files: [
+        "ap/src/surface.rs",
+        "ap/src/cli.rs",
+        "ap/src/main.rs",
+        "apps/broker/app/models/enrolled_surface.rb",
+        "apps/broker/app/controllers/surfaces_controller.rb",
+        "ap/tests/surface_enrollment_and_remote_init.rs",
+        "apps/broker/test/integration/surface_enrollment_and_plugin_boundary_test.rb"
+      ],
+      note: "`ap surface add <surface> --stdin` uniformly enrolls KVM, Nomad, Kubernetes, and external JSON-RPC cloud plugins, verifies external plugin SHA-256 digests and capabilities, stores credentials encrypted strictly in the Access Broker, and persists only non-secret capabilities and tier locally."
     )
   ])
 end

@@ -1,0 +1,158 @@
+# frozen_string_literal: true
+
+require_relative "../support/placements_test_case"
+require "securerandom"
+
+class SurfaceEnrollmentAndPluginBoundaryTest < PlacementsTest
+  setup do
+    @prev_enc_key = ENV["BROKER_ENCRYPTION_KEY"]
+    ENV["BROKER_ENCRYPTION_KEY"] = SecureRandom.hex(32)
+    @env["BROKER_COMPARTMENT"] = "acme"
+    configure
+    EnrolledSurface.delete_all
+  end
+
+  teardown do
+    if @prev_enc_key.nil?
+      ENV.delete("BROKER_ENCRYPTION_KEY")
+    else
+      ENV["BROKER_ENCRYPTION_KEY"] = @prev_enc_key
+    end
+  end
+
+  test "enrolling surfaces stores credentials encrypted in broker only and seals per-operation credentials bound to surface+operation+sandbox" do
+    raw_secret = "modal-live-token-very-secret-value-12345"
+
+    # 1. Enroll an elastic cloud surface via POST /v1/surfaces
+    post "/v1/surfaces",
+      params: JSON.generate({
+        name: "modal-us",
+        compartment: "acme",
+        kind: "elastic",
+        provider: "modal",
+        tier: "elastic",
+        os: "linux",
+        arch: "amd64",
+        runtimes: %w[cloud],
+        features: %w[gpu],
+        optional_operations: %w[prepare_image snapshot],
+        plugin: {
+          protocol: "jsonrpc-2.0",
+          path: "/home/op/.agent-plane-appliance/plugins/modal-us",
+          sha256: "a" * 64
+        },
+        credential: raw_secret
+      }),
+      headers: dispatcher_json_headers
+    assert_response :created
+
+    body = response.parsed_body
+    assert_equal "modal-us", body["name"]
+    assert_equal "elastic", body["tier"]
+    assert_equal true, body["credential_configured"]
+    refute_includes response.body, raw_secret, "API response must never echo raw credentials"
+
+    # Stored encrypted at rest in Broker DB (never plaintext)
+    record = EnrolledSurface.find_by!(name: "modal-us")
+    assert record.encrypted_credential.start_with?(Connection::ENCRYPTION_PREFIX)
+    refute_includes record.encrypted_credential, raw_secret
+
+    # 2. GET /v1/surfaces lists capabilities and tier without ever leaking secrets
+    get "/v1/surfaces", headers: dispatcher_auth_header
+    assert_response :ok
+    surfaces = response.parsed_body.fetch("surfaces")
+    assert_equal 1, surfaces.length
+    assert_equal "modal-us", surfaces.first["name"]
+    assert_equal %w[prepare_image snapshot], surfaces.first["optional_operations"]
+    refute_includes response.body, raw_secret
+
+    # 3. Seal a per-operation credential bound to (modal-us, create, op-1, sb-1)
+    post "/v1/surfaces/modal-us/seal_operation",
+      params: JSON.generate({
+        compartment: "acme",
+        operation: "create",
+        operation_id: "op-1",
+        sandbox_id: "sb-1",
+        ttl_seconds: 30
+      }),
+      headers: dispatcher_json_headers
+    assert_response :ok
+    refute_includes response.body, raw_secret, "sealed envelope must never expose raw credential in plaintext"
+
+    envelope = response.parsed_body.fetch("sealed_operation_credential")
+    assert_equal "modal-us", envelope["surface"]
+    assert_equal "create", envelope["operation"]
+    assert_equal "op-1", envelope["operation_id"]
+    assert_equal "sb-1", envelope["sandbox_id"]
+
+    # Unsealing succeeds ONLY for the exact (surface, operation, operation_id, sandbox_id)
+    unsealed = SurfaceOperationCredentialService.unseal!(
+      envelope,
+      expected_surface: "modal-us",
+      expected_operation: "create",
+      expected_operation_id: "op-1",
+      expected_sandbox_id: "sb-1"
+    )
+    assert_equal raw_secret, unsealed["credential"]
+
+    # Cross-operation replay fails cryptographically
+    assert_raises(SurfaceOperationCredentialService::VerificationError) do
+      SurfaceOperationCredentialService.unseal!(
+        envelope,
+        expected_surface: "modal-us",
+        expected_operation: "terminate",
+        expected_operation_id: "op-1",
+        expected_sandbox_id: "sb-1"
+      )
+    end
+
+    # Cross-sandbox replay fails cryptographically
+    assert_raises(SurfaceOperationCredentialService::VerificationError) do
+      SurfaceOperationCredentialService.unseal!(
+        envelope,
+        expected_surface: "modal-us",
+        expected_operation: "create",
+        expected_operation_id: "op-1",
+        expected_sandbox_id: "sb-other"
+      )
+    end
+
+    # Expired envelope fails verification
+    assert_raises(SurfaceOperationCredentialService::VerificationError) do
+      SurfaceOperationCredentialService.unseal!(
+        envelope,
+        expected_surface: "modal-us",
+        expected_operation: "create",
+        expected_operation_id: "op-1",
+        expected_sandbox_id: "sb-1",
+        now: Time.at(envelope["exp"] + 1).utc
+      )
+    end
+
+    # 4. Revoking the surface immediately blocks future per-operation sealing
+    post "/v1/surfaces/modal-us/revoke", headers: dispatcher_auth_header
+    assert_response :ok
+    assert_equal "revoked", response.parsed_body["status"]
+
+    post "/v1/surfaces/modal-us/seal_operation",
+      params: JSON.generate({
+        compartment: "acme",
+        operation: "create",
+        operation_id: "op-2",
+        sandbox_id: "sb-2"
+      }),
+      headers: dispatcher_json_headers
+    assert_response :not_found
+    assert_equal "unknown_surface", response.parsed_body["error"]
+  end
+
+  private
+
+  def dispatcher_auth_header
+    {"Authorization" => "Bearer #{@env.fetch("BROKER_DISPATCHER_TOKEN")}"}
+  end
+
+  def dispatcher_json_headers
+    dispatcher_auth_header.merge("Content-Type" => "application/json")
+  end
+end

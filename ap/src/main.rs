@@ -17,6 +17,7 @@ mod preview_ingress;
 mod preview_install;
 mod proposals;
 mod services;
+mod surface;
 use ap_catalog::starlark_policy;
 mod trust;
 mod ui;
@@ -27,7 +28,7 @@ use clap::Parser;
 use cli::{
     CatalogSubcommand, Cli, Commands, CredentialSubcommand, EndArgs, InspectArgs, ModelsSubcommand,
     PolicySubcommand, PreviewSubcommand, PromptArgs, ProposalsSubcommand, RouteSubcommand,
-    SessionsSubcommand, ShareArgs, TranscriptArgs, WorkspaceSubcommand,
+    SessionsSubcommand, ShareArgs, SurfaceSubcommand, TranscriptArgs, WorkspaceSubcommand,
 };
 use std::{
     env,
@@ -280,6 +281,27 @@ fn run_main(raw_args: Vec<String>) -> Result<ExitCode> {
                 return admin::run_credential(&home, uid, cmd);
             }
         },
+        Commands::Surfaces => return surface::run_list(&home, uid),
+        Commands::Surface { command } => match command {
+            SurfaceSubcommand::List => return surface::run_list(&home, uid),
+            SurfaceSubcommand::Add(args) => {
+                let opts = surface::AddSurfaceOptions {
+                    name: args.surface,
+                    stdin: args.stdin,
+                    kind: args.kind,
+                    provider: args.provider,
+                    tier: args.tier,
+                    os: args.os,
+                    arch: args.arch,
+                    runtimes: args.runtimes,
+                    features: args.features,
+                    optional_operations: args.optional_operations,
+                    plugin_source: args.plugin_source,
+                    plugin_sha256: args.plugin_sha256,
+                };
+                return surface::run_add(&home, uid, opts);
+            }
+        },
         Commands::Doctor(args) => {
             if let Some(url) = args.mcp_url.as_deref() {
                 ensure!(
@@ -396,6 +418,7 @@ fn run_main(raw_args: Vec<String>) -> Result<ExitCode> {
                 skip_download: args.skip_download,
                 bundle: args.bundle,
                 no_register: args.no_register,
+                bind: args.bind,
             };
             init::run_init(&home, uid, opts)?;
             return Ok(ExitCode::SUCCESS);

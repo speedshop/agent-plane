@@ -7,11 +7,12 @@ use ed25519_dalek::{
     SigningKey,
     pkcs8::{DecodePrivateKey, EncodePrivateKey, EncodePublicKey, KeypairBytes},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     env,
     fs::{self, DirBuilder, File, Permissions},
     io::{self, Read, Write},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
     os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Command,
@@ -23,6 +24,17 @@ const OPERATOR_PRIVATE_KEY: &str = "operator-private.pem";
 const OPERATOR_PUBLIC_KEY: &str = "operator.pem";
 const OPERATOR_TOKEN: &str = "operator.token";
 const CATALOG_DIR: &str = "catalog";
+pub const NETWORK_FILE: &str = "network.json";
+const DEFAULT_SINGLE_MACHINE_BIND: &str = "127.0.0.1";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SingleMachineNetworkConfig {
+    pub topology: String,
+    pub client_bind: String,
+    pub operator_bind: String,
+    pub internal_bind: String,
+    pub network_scope: String,
+}
 
 const CANONICAL_SERVICE_ORDER: &[&str] = &[
     "broker",
@@ -73,6 +85,7 @@ pub struct InitOptions {
     pub skip_download: bool,
     pub bundle: Option<PathBuf>,
     pub no_register: bool,
+    pub bind: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -84,12 +97,19 @@ pub struct UpgradeOptions {
 }
 
 pub fn run_init(home: &Path, uid: u32, opts: InitOptions) -> Result<()> {
+    let bind_raw = opts
+        .bind
+        .as_deref()
+        .unwrap_or(DEFAULT_SINGLE_MACHINE_BIND);
+    let (bind_ip, network_scope) = validate_single_machine_bind(bind_raw)?;
+    let bind_str = bind_ip.to_string();
+
     let home = crate::private_home(home, uid, true)?;
     ensure_operator_keypair(&home)?;
     ensure_operator_token(&home)?;
     let catalog_dir = ensure_starter_catalog(&home, uid)?;
 
-    let bundle_manifest = if let Some(bundle) = &opts.bundle {
+    let mut bundle_manifest = if let Some(bundle) = &opts.bundle {
         ensure!(
             bundle.is_dir(),
             "release bundle directory not found: {}",
@@ -97,7 +117,9 @@ pub fn run_init(home: &Path, uid: u32, opts: InitOptions) -> Result<()> {
         );
         let manifest_path = bundle.join(MANIFEST_FILE);
         if manifest_path.try_exists()? {
-            Some(Manifest::load(&manifest_path)?)
+            let manifest = Manifest::load(&manifest_path)?;
+            validate_manifest_bindings(&manifest)?;
+            Some(manifest)
         } else {
             None
         }
@@ -108,8 +130,27 @@ pub fn run_init(home: &Path, uid: u32, opts: InitOptions) -> Result<()> {
         None
     };
 
+    if let Some(manifest) = bundle_manifest.as_mut() {
+        apply_network_bindings(manifest, &bind_str);
+        validate_manifest_bindings(manifest)?;
+    }
+
     let daemon_dir = ensure_private_dir(&home.join(DAEMON_DIR), uid)?;
     let _logs_dir = ensure_private_dir(&daemon_dir.join("logs"), uid)?;
+    let network_config = SingleMachineNetworkConfig {
+        topology: "single-machine".to_owned(),
+        client_bind: bind_str.clone(),
+        operator_bind: bind_str.clone(),
+        internal_bind: DEFAULT_SINGLE_MACHINE_BIND.to_owned(),
+        network_scope: network_scope.to_owned(),
+    };
+    let network_path = daemon_dir.join(NETWORK_FILE);
+    write_atomic_file(
+        &network_path,
+        &serde_json::to_vec_pretty(&network_config)?,
+        0o600,
+    )?;
+
     let manifest_path = daemon_dir.join(MANIFEST_FILE);
     if let Some(manifest) = bundle_manifest {
         manifest.save_atomic(&manifest_path)?;
@@ -132,6 +173,7 @@ pub fn run_init(home: &Path, uid: u32, opts: InitOptions) -> Result<()> {
     println!("initialized agent-plane home at {}", home.display());
     println!("catalog: {}", catalog_dir.display());
     println!("manifest: {}", manifest_path.display());
+    println!("network: {} ({network_scope})", bind_str);
     println!("service unit: {}", unit_path.display());
     Ok(())
 }
@@ -166,6 +208,10 @@ pub fn run_upgrade(home: &Path, uid: u32, opts: UpgradeOptions) -> Result<()> {
         for req in &mut requests {
             req.timeout_ms = Some(timeout_ms);
         }
+    }
+
+    for req in &requests {
+        validate_upgrade_request_bindings(req)?;
     }
 
     let mut upgraded_names = Vec::with_capacity(requests.len());
@@ -555,4 +601,147 @@ fn load_upgrade_requests_from_bundle(
         }
     }
     Ok(requests)
+}
+
+/// Validates that a single-machine listener bind address is either loopback
+/// (`127.0.0.0/8`, `::1`), RFC 1918 private (`10.0.0.0/8`, `172.16.0.0/12`,
+/// `192.168.0.0/16`), Tailscale/CGNAT tailnet (`100.64.0.0/10`), or IPv6 ULA
+/// (`fc00::/7`, including Tailscale `fd7a:115c:a1e0::/48`).
+///
+/// Explicitly rejects wildcard (`0.0.0.0`, `::`), public internet, link-local,
+/// and multicast addresses.
+pub fn validate_single_machine_bind(raw: &str) -> Result<(IpAddr, &'static str)> {
+    let trimmed = raw.trim();
+    ensure!(!trimmed.is_empty(), "--bind requires an IP address");
+    let ip: IpAddr = trimmed.parse().with_context(|| {
+        format!("--bind must be an IPv4 or IPv6 address (got {trimmed:?})")
+    })?;
+
+    if ip.is_unspecified() {
+        bail!(
+            "refusing to bind listeners to wildcard address {ip} (never 0.0.0.0 or :: on the public internet); use 127.0.0.1 or a private network / tailnet IP"
+        );
+    }
+
+    if ip.is_loopback() {
+        return Ok((ip, "loopback"));
+    }
+
+    match ip {
+        IpAddr::V4(v4) => {
+            if is_tailnet_v4(v4) {
+                Ok((ip, "tailnet"))
+            } else if v4.is_private() {
+                Ok((ip, "private"))
+            } else {
+                bail!(
+                    "refusing to bind listeners to non-private IPv4 address {v4}; single-machine installations must bind to loopback (127.0.0.1), a private RFC 1918 network, or a tailnet address (100.64.0.0/10)"
+                );
+            }
+        }
+        IpAddr::V6(v6) => {
+            if is_tailnet_v6(v6) {
+                Ok((ip, "tailnet"))
+            } else if is_ula_v6(v6) {
+                Ok((ip, "private"))
+            } else {
+                bail!(
+                    "refusing to bind listeners to non-private IPv6 address {v6}; single-machine installations must bind to ::1 or a private ULA / tailnet address (fc00::/7)"
+                );
+            }
+        }
+    }
+}
+
+fn is_tailnet_v4(ip: Ipv4Addr) -> bool {
+    let [a, b, _, _] = ip.octets();
+    a == 100 && (64..=127).contains(&b)
+}
+
+fn is_ula_v6(ip: Ipv6Addr) -> bool {
+    (ip.segments()[0] & 0xfe00) == 0xfc00
+}
+
+fn is_tailnet_v6(ip: Ipv6Addr) -> bool {
+    let segs = ip.segments();
+    segs[0] == 0xfd7a && segs[1] == 0x115c && segs[2] == 0xa1e0
+}
+
+fn is_wildcard_bind_value(val: &str) -> bool {
+    let trimmed = val.trim();
+    trimmed == "0.0.0.0"
+        || trimmed == "::"
+        || trimmed == "[::]"
+        || trimmed.starts_with("0.0.0.0:")
+        || trimmed.starts_with("[::]:")
+        || trimmed.contains("://0.0.0.0")
+        || trimmed.contains("://[::]")
+}
+
+fn validate_env_and_args_bindings(
+    service_name: &str,
+    env_map: &std::collections::BTreeMap<String, String>,
+    args: &[String],
+) -> Result<()> {
+    for (k, v) in env_map {
+        let upper = k.to_ascii_uppercase();
+        if (upper.contains("BIND") || upper.contains("LISTEN") || upper == "HOST")
+            && is_wildcard_bind_value(v)
+        {
+            bail!(
+                "refusing wildcard bind {k}={v} for service {service_name:?} (never bind to 0.0.0.0 or ::)"
+            );
+        }
+    }
+    for arg in args {
+        if is_wildcard_bind_value(arg) {
+            bail!(
+                "refusing wildcard bind argument {arg:?} for service {service_name:?} (never bind to 0.0.0.0 or ::)"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn validate_manifest_bindings(manifest: &Manifest) -> Result<()> {
+    for svc in &manifest.services {
+        validate_env_and_args_bindings(&svc.name, &svc.env, &svc.args)?;
+    }
+    Ok(())
+}
+
+fn validate_upgrade_request_bindings(req: &UpgradeRequest) -> Result<()> {
+    let empty_env = std::collections::BTreeMap::new();
+    let empty_args: Vec<String> = Vec::new();
+    validate_env_and_args_bindings(
+        &req.name,
+        req.env.as_ref().unwrap_or(&empty_env),
+        req.args.as_deref().unwrap_or(&empty_args),
+    )
+}
+
+fn apply_network_bindings(manifest: &mut Manifest, bind_ip: &str) {
+    for svc in &mut manifest.services {
+        match svc.name.as_str() {
+            "dispatcher" => {
+                svc.env
+                    .entry("DISPATCHER_BIND_HOST".to_owned())
+                    .or_insert_with(|| bind_ip.to_owned());
+            }
+            "broker" => {
+                svc.env
+                    .entry("BROKER_OPERATOR_BIND_HOST".to_owned())
+                    .or_insert_with(|| bind_ip.to_owned());
+                svc.env
+                    .entry("BROKER_INTERNAL_BIND_HOST".to_owned())
+                    .or_insert_with(|| DEFAULT_SINGLE_MACHINE_BIND.to_owned());
+            }
+            "provisioner" | "model-gateway" | "mcp-gateway" | "ap-runtime" => {
+                svc.env
+                    .entry("INTERNAL_BIND_HOST".to_owned())
+                    .or_insert_with(|| DEFAULT_SINGLE_MACHINE_BIND.to_owned());
+            }
+            _ => {}
+        }
+    }
 }

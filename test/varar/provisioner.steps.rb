@@ -296,8 +296,17 @@ module ProvisionerSteps
         "Per-request placement filters surfaces by the operations a launch requires and treats unadvertised operations as unsupported.",
         "Every compute surface reports failures as structured errors carrying a reason code, safe message, corrective action, and optional retry delay—never credentials, prompts, or raw upstream bodies."
       ],
-      status: :todo,
-      note: "Uniform compute surface contract (mandatory core + statically advertised optional operations) for built-in surfaces and out-of-process JSON-RPC plugins."
+      status: :implemented,
+      files: [
+        "apps/provisioner/app/services/compute_surface_contract.rb",
+        "apps/provisioner/app/services/compute_surface.rb",
+        "apps/provisioner/app/services/compute_surface_adapter.rb",
+        "apps/provisioner/app/services/json_rpc_surface_plugin_driver.rb",
+        "apps/provisioner/app/services/surface_placement_service.rb",
+        "apps/provisioner/app/controllers/surfaces_controller.rb",
+        "apps/provisioner/test/integration/compute_surface_contract_and_plugin_test.rb"
+      ],
+      note: "ComputeSurfaceContract, ComputeSurfaceAdapter, and JsonRpcSurfacePluginDriver implement the uniform mandatory+optional contract for built-in and JSON-RPC plugin surfaces, filter placement by required_operations, gate unadvertised optional operations as unsupported_operation, and emit sanitized StructuredErrors."
     )
   ])
 end

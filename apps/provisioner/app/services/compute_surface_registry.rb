@@ -76,6 +76,18 @@ class ComputeSurfaceRegistry
     entry
   end
 
+  def upsert(surface)
+    entry = surface.is_a?(ComputeSurface) ? surface : ComputeSurface.from_h(surface)
+    if @by_id.key?(entry.id)
+      idx = @surfaces.index { |s| s.id == entry.id }
+      @surfaces[idx] = entry if idx
+    else
+      @surfaces << entry
+    end
+    @by_id[entry.id] = entry
+    entry
+  end
+
   def all
     @surfaces.dup
   end

@@ -1,0 +1,264 @@
+# frozen_string_literal: true
+
+require "digest"
+require "fileutils"
+require "json"
+require "open3"
+require "securerandom"
+require "timeout"
+require "tmpdir"
+
+# Out-of-process JSON-RPC 2.0 driver for external compute surface plugins.
+#
+# Trust boundary (SEC-SURFACE-PLUGIN-BOUNDARY):
+# - Plugins run inside the untrusted provisioner boundary as isolated child
+#   processes with `unsetenv_others: true` so broker secrets, database paths,
+#   and control-plane environment variables are never exposed.
+# - Plugins receive only authorized per-operation inputs and an optional
+#   per-operation sealed credential envelope bound to that operation.
+# - All plugin errors, protocol violations, crashes, and timeouts are
+#   converted into ComputeSurfaceContract::StructuredError with credentials,
+#   prompts, and raw upstream bodies scrubbed.
+class JsonRpcSurfacePluginDriver
+  DEFAULT_TIMEOUT_SECONDS = 15
+  MAX_RESPONSE_BYTES = 1024 * 1024
+  SAFE_PATH = "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin:/run/current-system/sw/bin"
+
+  attr_reader :surface
+
+  def initialize(surface, timeout_seconds: DEFAULT_TIMEOUT_SECONDS)
+    @surface = surface
+    @timeout_seconds = timeout_seconds.to_f
+    @plugin = surface.plugin
+    raise ComputeSurfaceContract::StructuredError.new(
+      reason_code: "invalid_surface",
+      message: "Surface '#{surface.id}' has no plugin command configured.",
+      corrective_action: "Enroll the surface with a verified plugin binary before invoking operations."
+    ) unless @plugin.is_a?(Hash) && @plugin["command"].is_a?(Array) && !@plugin["command"].empty?
+  end
+
+  def capabilities
+    result = invoke_rpc!("surface.capabilities", {}, forbidden_values: [])
+    mandatory = Array(result["mandatory"]).map(&:to_s)
+    optional = Array(result["optional"]).map(&:to_s)
+    missing = ComputeSurfaceContract::MANDATORY_OPERATIONS - mandatory
+    if missing.any?
+      raise ComputeSurfaceContract::StructuredError.new(
+        reason_code: "plugin_protocol_error",
+        message: "Plugin '#{@surface.id}' does not implement mandatory operations: #{missing.join(", ")}.",
+        corrective_action: "Upgrade the compute surface plugin to implement the full mandatory contract."
+      )
+    end
+    {
+      "mandatory" => ComputeSurfaceContract::MANDATORY_OPERATIONS,
+      "optional" => ComputeSurfaceContract.normalize_optional_operations(optional)
+    }
+  rescue ArgumentError => e
+    raise ComputeSurfaceContract::StructuredError.new(
+      reason_code: "plugin_protocol_error",
+      message: "Plugin '#{@surface.id}' advertised invalid optional operations: #{e.message}",
+      corrective_action: "Fix the plugin's surface.capabilities response to advertise valid optional operations."
+    )
+  end
+
+  def call(operation:, params: {}, sealed_operation_credential: nil, forbidden_values: [])
+    op = operation.to_s.strip.downcase
+    rpc_params = (params.is_a?(Hash) ? params.deep_stringify_keys : {})
+    # Never allow raw credentials to be smuggled via params; only sealed per-operation envelopes.
+    if ComputeSurfaceContract.contains_forbidden_secret_keys?(rpc_params)
+      raise ComputeSurfaceContract::StructuredError.new(
+        reason_code: "invalid_parameters",
+        message: "Raw credentials are forbidden in compute surface operation parameters.",
+        corrective_action: "Pass only a broker-sealed per-operation credential envelope."
+      )
+    end
+
+    rpc_params["surface_id"] = @surface.id
+    rpc_params["operation"] = op
+    if sealed_operation_credential
+      rpc_params["sealed_operation_credential"] = sealed_operation_credential
+    end
+
+    scrub_list = Array(forbidden_values).dup
+    if sealed_operation_credential.is_a?(String)
+      scrub_list << sealed_operation_credential
+    elsif sealed_operation_credential.is_a?(Hash)
+      scrub_list << sealed_operation_credential["ciphertext"].to_s if sealed_operation_credential["ciphertext"]
+    end
+
+    result = invoke_rpc!("surface.#{op}", rpc_params, forbidden_values: scrub_list)
+    validate_operation_result!(op, result)
+    result
+  end
+
+  private
+
+  def verify_plugin_binary!
+    executable = @plugin["command"].first.to_s
+    unless File.file?(executable) && File.executable?(executable)
+      raise ComputeSurfaceContract::StructuredError.new(
+        reason_code: "plugin_transport_error",
+        message: "Compute surface plugin executable is missing or not executable.",
+        corrective_action: "Re-enroll the compute surface via `ap surface add` to install the verified plugin."
+      )
+    end
+
+    expected_sha256 = @plugin["sha256"]
+    return if expected_sha256.nil? || expected_sha256.empty?
+
+    actual_sha256 = Digest::SHA256.file(executable).hexdigest
+    unless ActiveSupport::SecurityUtils.secure_compare(actual_sha256, expected_sha256.downcase)
+      raise ComputeSurfaceContract::StructuredError.new(
+        reason_code: "unauthorized_operation",
+        message: "Compute surface plugin binary digest verification failed.",
+        corrective_action: "Reinstall the verified plugin binary matching the enrolled SHA-256 digest."
+      )
+    end
+  end
+
+  def invoke_rpc!(method_name, params, forbidden_values:)
+    verify_plugin_binary!
+
+    request_id = SecureRandom.hex(8)
+    request_payload = JSON.generate({
+      "jsonrpc" => "2.0",
+      "id" => request_id,
+      "method" => method_name,
+      "params" => params
+    })
+
+    stdout_raw = nil
+    stderr_raw = nil
+    status = nil
+
+    Dir.mktmpdir("ap-surface-plugin-") do |plugin_tmp|
+      FileUtils.chmod(0o700, plugin_tmp)
+      clean_env = {
+        "PATH" => SAFE_PATH,
+        "LANG" => "C.UTF-8",
+        "LC_ALL" => "C",
+        "TMPDIR" => plugin_tmp,
+        "HOME" => plugin_tmp,
+        "AP_SURFACE_ID" => @surface.id,
+        "AP_PLUGIN_BOUNDARY" => "untrusted-provisioner"
+      }
+
+      cmd = @plugin["command"]
+      Open3.popen3(clean_env, *cmd, unsetenv_others: true, chdir: plugin_tmp) do |stdin, stdout, stderr, wait_thr|
+        begin
+          Timeout.timeout(@timeout_seconds) do
+            stdin.write("#{request_payload}\n")
+            stdin.close
+
+            stdout_raw = read_bounded(stdout, MAX_RESPONSE_BYTES)
+            stderr_raw = read_bounded(stderr, 16 * 1024)
+            status = wait_thr.value
+          end
+        rescue Timeout::Error
+          kill_child(wait_thr.pid)
+          raise ComputeSurfaceContract::StructuredError.new(
+            reason_code: "plugin_timeout",
+            message: "Compute surface plugin '#{@surface.id}' timed out during #{method_name}.",
+            corrective_action: "Check compute surface availability and retry the operation.",
+            retry_after_seconds: 5
+          )
+        end
+      end
+    end
+
+    if stdout_raw.nil? || stdout_raw.strip.empty?
+      exit_code = status ? status.exitstatus : nil
+      raise ComputeSurfaceContract::StructuredError.new(
+        reason_code: exit_code && exit_code != 0 ? "plugin_crashed" : "plugin_transport_error",
+        message: "Compute surface plugin '#{@surface.id}' returned no response (exit #{exit_code.inspect}).",
+        corrective_action: "Verify the compute surface plugin health and retry.",
+        retry_after_seconds: 5,
+        forbidden_values: forbidden_values
+      )
+    end
+
+    response = JSON.parse(stdout_raw.lines.first.to_s)
+    unless response.is_a?(Hash) && response["jsonrpc"] == "2.0" && response["id"] == request_id
+      raise ComputeSurfaceContract::StructuredError.new(
+        reason_code: "plugin_protocol_error",
+        message: "Compute surface plugin '#{@surface.id}' returned an invalid JSON-RPC 2.0 envelope.",
+        corrective_action: "Update the plugin to conform to the JSON-RPC 2.0 compute surface contract."
+      )
+    end
+
+    if response["error"].is_a?(Hash)
+      err = response["error"]
+      data = err["data"].is_a?(Hash) ? err["data"] : {}
+      raise ComputeSurfaceContract::StructuredError.new(
+        reason_code: data["reason_code"] || err["reason_code"] || "upstream_unavailable",
+        message: data["message"] || err["message"] || "Compute surface plugin reported an error.",
+        corrective_action: data["corrective_action"] || "Inspect compute surface status and retry.",
+        retry_after_seconds: data["retry_after_seconds"],
+        forbidden_values: forbidden_values
+      )
+    end
+
+    unless response.key?("result") && response["result"].is_a?(Hash)
+      raise ComputeSurfaceContract::StructuredError.new(
+        reason_code: "plugin_protocol_error",
+        message: "Compute surface plugin '#{@surface.id}' returned a non-object result.",
+        corrective_action: "Update the plugin to return a JSON object result."
+      )
+    end
+
+    response["result"]
+  rescue JSON::ParserError
+    raise ComputeSurfaceContract::StructuredError.new(
+      reason_code: "plugin_protocol_error",
+      message: "Compute surface plugin '#{@surface.id}' emitted malformed JSON.",
+      corrective_action: "Inspect plugin stdout handling so only valid JSON-RPC frames are written."
+    )
+  rescue Errno::ENOENT, Errno::EACCES, Errno::EPIPE => e
+    raise ComputeSurfaceContract::StructuredError.new(
+      reason_code: "plugin_transport_error",
+      message: "Failed to communicate with compute surface plugin '#{@surface.id}': #{e.class.name}.",
+      corrective_action: "Verify plugin installation and retry.",
+      retry_after_seconds: 5
+    )
+  end
+
+  def validate_operation_result!(operation, result)
+    case operation
+    when "state"
+      state = result["state"].to_s
+      unless ComputeSurfaceContract::AUTHORITATIVE_STATES.include?(state)
+        raise ComputeSurfaceContract::StructuredError.new(
+          reason_code: "plugin_protocol_error",
+          message: "Plugin '#{@surface.id}' returned invalid sandbox state '#{state}'.",
+          corrective_action: "Plugin state must be one of: running, stopped, missing."
+        )
+      end
+    when "exec_bounded"
+      unless result.key?("timed_out") && result.key?("truncated")
+        raise ComputeSurfaceContract::StructuredError.new(
+          reason_code: "plugin_protocol_error",
+          message: "Plugin '#{@surface.id}' exec_bounded result must report timed_out and truncated.",
+          corrective_action: "Update the plugin to return bounded exec_bounded fields."
+        )
+      end
+    end
+  end
+
+  def read_bounded(io, max_bytes)
+    buf = +""
+    while buf.bytesize <= max_bytes
+      chunk = io.read(4096)
+      break unless chunk
+      buf << chunk
+    end
+    buf.bytesize > max_bytes ? buf.byteslice(0, max_bytes) : buf
+  end
+
+  def kill_child(pid)
+    return unless pid
+
+    Process.kill("KILL", pid)
+  rescue Errno::ESRCH, Errno::EPERM
+    nil
+  end
+end

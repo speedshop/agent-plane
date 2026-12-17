@@ -25,7 +25,8 @@ class SurfacePlacementService
     os: nil,
     arch: nil,
     required_surfaces: [],
-    preferred_surfaces: []
+    preferred_surfaces: [],
+    required_operations: []
   )
     matching = @registry.all.select do |surface|
       surface.matches?(
@@ -35,7 +36,8 @@ class SurfacePlacementService
         features: features,
         os: os,
         arch: arch,
-        required_surfaces: required_surfaces
+        required_surfaces: required_surfaces,
+        required_operations: required_operations
       )
     end
 
@@ -58,6 +60,7 @@ class SurfacePlacementService
     arch: nil,
     required_surfaces: [],
     preferred_surfaces: [],
+    required_operations: [],
     &placer
   )
     ordered = candidates(
@@ -68,12 +71,13 @@ class SurfacePlacementService
       os: os,
       arch: arch,
       required_surfaces: required_surfaces,
-      preferred_surfaces: preferred_surfaces
+      preferred_surfaces: preferred_surfaces,
+      required_operations: required_operations
     )
 
     if ordered.empty?
       raise NoQualifyingSurfaceError,
-        "No compute surface satisfies requirements for #{workload} (runtime=#{runtime.inspect}, features=#{Array(features).inspect}, required_surfaces=#{Array(required_surfaces).inspect})"
+        "No compute surface satisfies requirements for #{workload} (runtime=#{runtime.inspect}, features=#{Array(features).inspect}, required_surfaces=#{Array(required_surfaces).inspect}, required_operations=#{Array(required_operations).inspect})"
     end
 
     tried = []

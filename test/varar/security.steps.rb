@@ -416,8 +416,17 @@ module SecuritySteps
       sentences: [
         "Out-of-process compute surface plugins run inside the untrusted provisioner boundary; they never access the access broker's store and receive only per-operation credentials sealed to that operation."
       ],
-      status: :todo,
-      note: "Compute surface plugins remain inside the untrusted provisioner boundary without broker store access."
+      status: :implemented,
+      files: [
+        "apps/broker/app/models/enrolled_surface.rb",
+        "apps/broker/app/services/surface_operation_credential_service.rb",
+        "apps/broker/app/controllers/surfaces_controller.rb",
+        "apps/provisioner/app/services/json_rpc_surface_plugin_driver.rb",
+        "apps/provisioner/app/controllers/surfaces_controller.rb",
+        "apps/broker/test/integration/surface_enrollment_and_plugin_boundary_test.rb",
+        "apps/provisioner/test/integration/compute_surface_contract_and_plugin_test.rb"
+      ],
+      note: "JsonRpcSurfacePluginDriver runs plugins in a scrubbed child environment (`unsetenv_others: true`) with verified SHA-256 digests and rejects raw credentials in Provisioner; Broker encrypts surface credentials in EnrolledSurface and seals short-lived AES-256-GCM per-operation credentials bound via AAD to (surface, operation, operation_id, sandbox_id)."
     )
   ])
 end

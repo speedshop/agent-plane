@@ -185,6 +185,16 @@ pub enum Commands {
     #[command(hide = true)]
     Credentials,
 
+    /// Enroll and list compute surfaces (local KVM, Nomad, Kubernetes, or elastic cloud plugins)
+    Surface {
+        #[command(subcommand)]
+        command: SurfaceSubcommand,
+    },
+
+    /// List enrolled compute surfaces (alias for `ap surface list`)
+    #[command(hide = true)]
+    Surfaces,
+
     /// Validate and check template catalogs
     Catalog {
         #[command(subcommand)]
@@ -698,6 +708,69 @@ pub struct InitArgs {
     /// Skip registering the launchd/systemd service
     #[arg(long)]
     pub no_register: bool,
+
+    /// Private network, tailnet, or loopback IP to bind client and operator listeners (never 0.0.0.0)
+    #[arg(long, value_name = "IP")]
+    pub bind: Option<String>,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SurfaceSubcommand {
+    /// Enroll a compute surface uniformly via stdin credentials
+    Add(SurfaceAddArgs),
+    /// List enrolled compute surfaces without printing credentials
+    List,
+}
+
+#[derive(Args, Debug)]
+pub struct SurfaceAddArgs {
+    /// Compute surface identifier (e.g. kvm-homelab, nomad-prod, k8s-gpu, modal-us, fly-iad, daytona-cloud)
+    #[arg(value_name = "SURFACE")]
+    pub surface: String,
+
+    /// Read host or provider credentials from stdin (required)
+    #[arg(long)]
+    pub stdin: bool,
+
+    /// Compute surface kind (local, nomad, kubernetes, elastic, plugin)
+    #[arg(long, value_name = "KIND")]
+    pub kind: Option<String>,
+
+    /// Compute surface provider (e.g. kvm, nomad, kubernetes, modal, fly, daytona)
+    #[arg(long, value_name = "PROVIDER")]
+    pub provider: Option<String>,
+
+    /// Placement tier (owned or elastic)
+    #[arg(long, value_name = "TIER")]
+    pub tier: Option<String>,
+
+    /// Target OS (default: linux)
+    #[arg(long, value_name = "OS")]
+    pub os: Option<String>,
+
+    /// Target architecture (default: amd64)
+    #[arg(long, value_name = "ARCH")]
+    pub arch: Option<String>,
+
+    /// Supported sandbox runtimes (repeatable or comma-separated)
+    #[arg(long = "runtime", value_name = "RUNTIME")]
+    pub runtimes: Vec<String>,
+
+    /// Advertised static features (repeatable or comma-separated, e.g. gpu,xcode)
+    #[arg(long = "feature", value_name = "FEATURE")]
+    pub features: Vec<String>,
+
+    /// Advertised optional contract operations (repeatable or comma-separated)
+    #[arg(long = "optional-op", value_name = "OP")]
+    pub optional_operations: Vec<String>,
+
+    /// Path to an external JSON-RPC compute surface plugin executable to install
+    #[arg(long, value_name = "PATH")]
+    pub plugin_source: Option<PathBuf>,
+
+    /// Expected SHA-256 hex digest of the external plugin binary (required with --plugin-source)
+    #[arg(long, value_name = "HEX")]
+    pub plugin_sha256: Option<String>,
 }
 
 #[derive(Args, Debug)]
