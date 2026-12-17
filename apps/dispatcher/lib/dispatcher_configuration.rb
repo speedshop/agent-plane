@@ -1,7 +1,7 @@
 require "openssl"
 require "socket"
 require "uri"
-require_relative "../app/services/template_catalog"
+require "template_catalog"
 
 class DispatcherConfiguration
   OPERATOR_OWNER = "operator".freeze
@@ -40,7 +40,10 @@ class DispatcherConfiguration
     if env.key?("DISPATCHER_CATALOG_PATH")
       @catalog_path = required(env, "DISPATCHER_CATALOG_PATH")
       loaded_catalog = TemplateCatalog.load(@catalog_path,
-        revision: @launch_bindings.fetch("policy_revision"))
+        revision: @launch_bindings.fetch("policy_revision"),
+        enforce_starlark_rules: false,
+        validate_scripts: false,
+        apply_starlark_filters: true)
     end
     @catalog_lock = Mutex.new
     @catalog_state = {
@@ -81,7 +84,11 @@ class DispatcherConfiguration
       revision.to_s.strip
     end
 
-    loaded = TemplateCatalog.load(@catalog_path, revision: target)
+    loaded = TemplateCatalog.load(@catalog_path,
+      revision: target,
+      enforce_starlark_rules: false,
+      validate_scripts: false,
+      apply_starlark_filters: true)
     fp = catalog_fingerprint(@catalog_path)
     now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     @catalog_lock.synchronize do

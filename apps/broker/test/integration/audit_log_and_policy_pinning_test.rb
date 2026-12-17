@@ -66,9 +66,11 @@ class AuditLogAndPolicyPinningTest < PlacementsTest
     )
     assert entry.persisted?
 
+    # ActiveRecord layer blocks update and destroy
     assert_raises(ActiveRecord::ReadOnlyRecord) { entry.update!(outcome: "refused") }
     assert_raises(ActiveRecord::ReadOnlyRecord) { entry.destroy! }
 
+    # Raw SQL UPDATE is rejected by SQLite BEFORE UPDATE trigger
     update_err = assert_raises(ActiveRecord::StatementInvalid) do
       ActiveRecord::Base.connection.execute(
         "UPDATE audit_entries SET outcome = 'refused' WHERE sequence = #{entry.sequence}"
@@ -76,6 +78,7 @@ class AuditLogAndPolicyPinningTest < PlacementsTest
     end
     assert_includes update_err.message, "audit_entries is append-only"
 
+    # Raw SQL DELETE is rejected by SQLite BEFORE DELETE trigger
     delete_err = assert_raises(ActiveRecord::StatementInvalid) do
       ActiveRecord::Base.connection.execute(
         "DELETE FROM audit_entries WHERE sequence = #{entry.sequence}"
@@ -83,6 +86,7 @@ class AuditLogAndPolicyPinningTest < PlacementsTest
     end
     assert_includes delete_err.message, "audit_entries is append-only"
 
+    # Entry remains untouched and chain verifies cleanly
     assert_equal "allowed", AuditEntry.find(entry.id).outcome
     assert_equal true, AuditLog.verify_chain!.fetch(:valid)
   end
@@ -99,6 +103,7 @@ class AuditLogAndPolicyPinningTest < PlacementsTest
     assert_operator response.parsed_body.fetch("count"), :>=, 3
     assert_match(/\A[0-9a-f]{64}\z/, response.parsed_body.fetch("head_hash"))
 
+    # Simulate out-of-band DB tampering inside a rolled-back transaction so triggers/DB stay intact
     tamper_result = nil
     ActiveRecord::Base.transaction do
       ActiveRecord::Base.connection.execute("DROP TRIGGER audit_entries_no_update")
@@ -113,6 +118,7 @@ class AuditLogAndPolicyPinningTest < PlacementsTest
     assert_equal e2.sequence, tamper_result.fetch(:broken_at_sequence)
     assert_equal "entry_hash_mismatch", tamper_result.fetch(:reason)
 
+    # After rollback, chain and trigger are completely intact
     assert_equal true, AuditLog.verify_chain!.fetch(:valid)
     assert_raises(ActiveRecord::StatementInvalid) do
       ActiveRecord::Base.connection.execute(
@@ -187,12 +193,14 @@ class AuditLogAndPolicyPinningTest < PlacementsTest
       max_ttl_seconds: 3600
     )
 
+    # Gateway and session tokens cannot read audit log
     get "/v1/audit", headers: headers(@gateway_token)
     assert_error 401, "unauthorized"
 
     get "/v1/audit", headers: headers(session_mcp_token)
     assert_error 401, "unauthorized"
 
+    # Neither dispatcher, gateway, nor session can POST/PUT/PATCH/DELETE audit entries
     [@env.fetch("BROKER_DISPATCHER_TOKEN"), @gateway_token, session_mcp_token].each do |tok|
       post "/v1/audit", params: JSON.generate(event_type: "fake"), headers: headers(tok)
       assert_error 403, "audit_log_immutable"
@@ -207,6 +215,7 @@ class AuditLogAndPolicyPinningTest < PlacementsTest
       assert_error 403, "audit_log_immutable"
     end
 
+    # Refusal attempts themselves are logged and chain remains valid
     get "/v1/audit?capability=audit&outcome=refused", headers: headers
     assert_response :ok
     assert_operator response.parsed_body.fetch("count"), :>=, 14
@@ -227,9 +236,11 @@ class AuditLogAndPolicyPinningTest < PlacementsTest
       metadata_json: JSON.generate("upstream_url" => "https://sentry.example.com/mcp")
     )
 
+    # 1. Launch harness at rev1
     launch_harness!(session_id: session_id, policy_revision: @rev1)
     assert_response :ok
 
+    # 2. Issue and authorize MCP token (allowed + refused)
     post "/v1/mcp/tokens", params: JSON.generate(
       session_id: session_id,
       compartment: "acme",
@@ -258,22 +269,18 @@ class AuditLogAndPolicyPinningTest < PlacementsTest
     ), headers: headers(@gateway_token)
     assert_error 403, "tool_forbidden"
 
-    post "/v1/policies/evaluate", params: JSON.generate(
-      session_id: session_id,
-      use: {capability: "mcp", toolkit: "sentry", tool: "resolve_issue"}
-    ), headers: headers
-    assert_response :ok
-    assert_equal "requestable", response.parsed_body.fetch("classification")
-
+    # 3. Spend approval attributed to session_id
     post "/v1/sessions/#{session_id}/approvals/spend", params: JSON.generate(
       approval_id: "appr-audit-1",
       metadata: {tool: "resolve_issue"}
     ), headers: headers
     assert_response :ok
 
+    # 4. Revoke session
     post "/v1/sessions/#{session_id}/revoke", headers: headers
     assert_response :ok
 
+    # Verify all events are recorded for session_id and raw secrets never appear
     get "/v1/audit?session_id=#{session_id}", headers: headers
     assert_response :ok
     refute_includes response.body, raw_mcp_token
@@ -283,7 +290,6 @@ class AuditLogAndPolicyPinningTest < PlacementsTest
     event_types = entries.map { |e| e.fetch("event_type") }
     assert_includes event_types, "launch"
     assert_includes event_types, "request"
-    assert_includes event_types, "decision"
     assert_includes event_types, "refusal"
     assert_includes event_types, "approval"
     assert_includes event_types, "revoke"
@@ -307,6 +313,7 @@ class AuditLogAndPolicyPinningTest < PlacementsTest
       metadata_json: JSON.generate("upstream_url" => "https://sentry.example.com/mcp")
     )
 
+    # 1. Launch session A at rev1
     launch_harness!(session_id: session_a, policy_revision: @rev1, lease_seconds: 30)
     assert_response :ok
     first_harness_id = response.parsed_body.fetch("harness_id")
@@ -317,12 +324,14 @@ class AuditLogAndPolicyPinningTest < PlacementsTest
     assert_equal @rev1, policy_a.fetch("policy_revision")
     assert_equal "github", policy_a.fetch("template_name")
     assert_equal ["list_issues"], policy_a.dig("granted_scope", "mcp", "sentry")
+    # Sandbox grants contain ONLY template sandbox grants (never requestable!)
     assert_equal 2, policy_a.dig("sandbox_grants", "sandbox", "granted", "max_cpus")
     assert_nil policy_a.dig("sandbox_grants", "sandbox", "requestable")
     assert_equal({"sandbox" => true, "connection" => "acme-gh", "repositories" => ["acme/web"]},
       policy_a.dig("sandbox_grants", "env", "GH_TOKEN"))
-    assert_nil policy_a.dig("sandbox_grants", "mcp")
+    assert_nil policy_a.dig("sandbox_grants", "mcp") # sentry is not marked sandbox: true
 
+    # 2. Record spent approval and reservations on session A
     post "/v1/sessions/#{session_a}/approvals/spend", params: JSON.generate(
       approval_id: "appr-one-shot-1",
       metadata: {capability: "mcp", tool: "resolve_issue"}
@@ -334,10 +343,12 @@ class AuditLogAndPolicyPinningTest < PlacementsTest
     ), headers: headers
     assert_response :ok
 
+    # 3. Advance broker catalog to rev2 (widened grants: sentry adds resolve_issue & delete_issue, max_cpus: 4, network: unrestricted)
     post "/v1/admin/catalog/reload", params: JSON.generate(policy_revision: @rev2), headers: headers
     assert_response :ok
     assert_equal @rev2, response.parsed_body.fetch("policy_revision")
 
+    # 4. Waking session A does NOT refresh policy, restore spent approvals, or reset reservations
     post "/v1/sessions/#{session_a}/wake", params: JSON.generate(
       sandbox_grants: {
         sandbox: {granted: {max_cpus: 1, network: {mode: "none"}}}
@@ -352,9 +363,11 @@ class AuditLogAndPolicyPinningTest < PlacementsTest
     assert_equal ["appr-one-shot-1"], wake_body.fetch("spent_approvals").map { |a| a.fetch("id") }
     assert_equal({"cpu" => 1, "memory_mib" => 512}, wake_body.fetch("reservations"))
 
+    # Attempting to re-spend the already-spent approval after wake is refused
     post "/v1/sessions/#{session_a}/approvals/spend", params: JSON.generate(approval_id: "appr-one-shot-1"), headers: headers
     assert_error 409, "approval_already_spent"
 
+    # Attempting to widen sandbox grants on wake (even to values allowed in rev2!) is refused
     post "/v1/sessions/#{session_a}/wake", params: JSON.generate(
       sandbox_grants: {
         sandbox: {granted: {max_cpus: 4, network: "public"}}
@@ -363,6 +376,7 @@ class AuditLogAndPolicyPinningTest < PlacementsTest
     assert_response 403
     assert_equal "sandbox_grant_escalation", response.parsed_body.fetch("error")
 
+    # 5. Replacing session A identity does NOT refresh policy, restore spent approvals, or reset reservations
     post "/v1/sessions/#{session_a}/replace", headers: headers
     assert_response :ok
     replace_body = response.parsed_body
@@ -370,9 +384,11 @@ class AuditLogAndPolicyPinningTest < PlacementsTest
     assert_equal ["list_issues"], replace_body.dig("granted_scope", "mcp", "sentry")
     assert_equal ["appr-one-shot-1"], replace_body.fetch("spent_approvals").map { |a| a.fetch("id") }
     assert_equal({"cpu" => 1, "memory_mib" => 512}, replace_body.fetch("reservations"))
+    # Reissued MCP token for sentry still only allows rev1's ["list_issues"], NOT rev2's widened tools
     reissued_mcp = McpToken.active.find_by!(session_id: session_a, toolkit: "sentry")
     assert_equal ["list_issues"], reissued_mcp.allowed_tools
 
+    # 6. Child sandbox for session A inherits pinned rev1 and enforces narrowed sandbox grants
     post "/v1/sandboxes/child", params: JSON.generate(
       session_id: session_a,
       compartment: "acme",
@@ -383,6 +399,7 @@ class AuditLogAndPolicyPinningTest < PlacementsTest
     assert_response :created
     assert_equal @rev1, response.parsed_body.fetch("policy_revision")
 
+    # Widening child sandbox grants beyond pinned rev1 is refused
     post "/v1/sandboxes/child", params: JSON.generate(
       session_id: session_a,
       compartment: "acme",
@@ -392,6 +409,7 @@ class AuditLogAndPolicyPinningTest < PlacementsTest
     ), headers: headers
     assert_error 403, "sandbox_grant_escalation"
 
+    # 7. Resuming session A's harness lease after suspension still uses pinned rev1 (even though catalog is at rev2)
     HarnessLease.find_by!(harness_id: first_harness_id).update!(status: "suspended")
     launch_harness!(session_id: session_a, policy_revision: @rev2, resume_from: first_harness_id)
     assert_error 403, "launch_not_authorized"
@@ -399,6 +417,7 @@ class AuditLogAndPolicyPinningTest < PlacementsTest
     launch_harness!(session_id: session_a, policy_revision: @rev1, resume_from: first_harness_id)
     assert_response :ok
 
+    # 8. Catalog edit affects NEW launches only: session B cannot launch at superseded rev1, and launches at rev2 with widened grants
     launch_harness!(session_id: session_b, policy_revision: @rev1)
     assert_error 409, "catalog_revision_superseded"
 
@@ -499,6 +518,7 @@ class AuditLogAndPolicyPinningTest < PlacementsTest
     git(dir, "commit", "-m", "rev1")
     rev1 = git(dir, "rev-parse", "HEAD").strip
 
+    # Commit rev2 with widened template grants
     File.write(File.join(dir, "templates/github.yml"), <<~YAML)
       name: github
       scope: reusable

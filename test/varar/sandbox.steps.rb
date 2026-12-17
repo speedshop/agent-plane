@@ -115,7 +115,7 @@ module SandboxSteps
       ],
       status: :implemented,
       files: [
-        "apps/broker/app/services/template_catalog.rb",
+        "lib/agent_plane_shared/template_catalog.rb",
         "apps/broker/app/models/sandbox_lease.rb",
         "apps/provisioner/app/services/sandbox_lease.rb",
         "runtime/src/lease.rs",
@@ -245,7 +245,7 @@ module SandboxSteps
       status: :implemented,
       files: [
         "apps/broker/app/services/git_identity.rb",
-        "apps/broker/app/services/template_catalog.rb",
+        "lib/agent_plane_shared/template_catalog.rb",
         "apps/broker/app/models/sandbox_lease.rb",
         "apps/provisioner/app/services/sandbox_lease.rb",
         "runtime/src/lease.rs",

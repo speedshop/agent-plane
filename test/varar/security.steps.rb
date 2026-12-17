@@ -121,7 +121,7 @@ module SecuritySteps
         "A compromised dispatcher cannot substitute a policy, mint grants or replay a launch."
       ],
       status: :implemented,
-      files: ["apps/broker/app/services/launch_authorization.rb#L1-L45", "apps/broker/app/services/compact_jws.rb#L1-L30", "apps/dispatcher/app/services/operator_jws.rb#L1-L35"],
+      files: ["apps/broker/app/services/launch_authorization.rb#L1-L45", "lib/agent_plane_shared/compact_jws.rb#L1-L30", "apps/dispatcher/app/services/operator_jws.rb#L1-L35"],
       note: "Ed25519 JWS operator launch tokens verified independently in apps/broker with jti replay fencing."
     ),
     Rule.new(
@@ -326,7 +326,7 @@ module SecuritySteps
       ],
       status: :implemented,
       files: [
-        "apps/broker/app/services/template_catalog.rb#L236-L247",
+        "lib/agent_plane_shared/template_catalog.rb",
         "apps/broker/app/services/model_route_resolver.rb",
         "apps/broker/test/integration/inference_policy_test.rb"
       ],
@@ -440,7 +440,7 @@ module SecuritySteps
       status: :todo,
       files: [
         "runtime/src/lease.rs#L199-L245",
-        "apps/broker/app/services/template_catalog.rb"
+        "lib/agent_plane_shared/template_catalog.rb"
       ],
       note: "Default-deny outbound network and smolvm --block-private exist, but runtime/src/lease.rs does not yet unconditionally reject host loopback (127.0.0.0/8, ::1/128) or cloud metadata (169.254.169.254/32) when allow_private is configured."
     ),

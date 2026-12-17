@@ -1,7 +1,7 @@
 require "net/http"
 require "uri"
 
-class InferenceController < ActionController::API
+class InferenceController < ApplicationController
   RESOLVE_KEYS = %w[harness model_id inference_policy compartment exclude_routes harness_id session_id template allowed_routes].freeze
   MAX_EGRESS_RESPONSE_BYTES = 16 * 1024 * 1024
 

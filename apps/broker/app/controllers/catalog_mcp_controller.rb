@@ -1,6 +1,6 @@
 require "json"
 
-class CatalogMcpController < ActionController::API
+class CatalogMcpController < ApplicationController
   MAX_BODY_BYTES = 262_144
   TOOL_NAME = "propose_catalog_change".freeze
   READ_TOOL_NAME = "get_catalog_config".freeze

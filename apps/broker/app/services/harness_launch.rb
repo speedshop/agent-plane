@@ -212,13 +212,12 @@ class HarnessLaunch
         )
       end
       route_key = InferenceCall::ROUTES[lease.harness]
-      route = route_key ? @settings.inference[route_key] : nil
-      lease.inference_digest = route&.digest
+      lease.inference_digest = nil
       base_request_limit = resolved ? resolved.template.request_limit : previous&.request_limit
       base_token_budget = resolved ? resolved.template.token_budget : previous&.token_budget
       base_spend_budget = resolved ? resolved.template.spend_budget_usd_micros : previous&.spend_budget_usd_micros
       effective_request_limit = [base_request_limit, @settings.request_limit].compact.min
-      lease.request_limit = effective_request_limit if route || (route_key && @settings.catalog && effective_request_limit)
+      lease.request_limit = effective_request_limit if route_key && @settings.catalog && effective_request_limit
       lease.token_budget = [base_token_budget, @settings.token_budget].compact.min
       lease.spend_budget_usd_micros = [base_spend_budget, @settings.spend_budget_usd_micros].compact.min
       payload = lease.attributes.slice("session_id", "project", "compartment", "harness", "interface", "model_id",
@@ -260,9 +259,8 @@ class HarnessLaunch
         raise LaunchAuthorization::Invalid
       end
       route_key = InferenceCall::ROUTES[previous.harness]
-      route = route_key ? @settings.inference[route_key] : nil
-      inference_enabled = route || (route_key && @settings.catalog && @settings.request_limit)
-      unless previous.inference_digest == route&.digest && (!inference_enabled || previous.request_limit.present? && previous.request_limit <= @settings.request_limit)
+      inference_enabled = route_key && @settings.catalog && @settings.request_limit
+      unless previous.inference_digest.blank? && (!inference_enabled || previous.request_limit.present? && previous.request_limit <= @settings.request_limit)
         raise LaunchAuthorization::Invalid
       end
       unless previous.harness_id == claims["resume_from"] &&

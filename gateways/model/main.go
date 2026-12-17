@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/speedshop/agent-plane/gateways/internal/gwhttp"
 	"github.com/speedshop/agent-plane/gateways/model/routing"
 )
 
@@ -112,22 +113,11 @@ func brokerInferenceBaseURL() string {
 }
 
 func client(unix bool) *http.Client {
-	dialer := &net.Dialer{Timeout: 10 * time.Second}
-	t := &http.Transport{
-		DisableCompression:     true,
-		MaxResponseHeaderBytes: 16384,
-		DisableKeepAlives:      true,
-		DialContext:            dialer.DialContext,
-		TLSHandshakeTimeout:    10 * time.Second,
-		ResponseHeaderTimeout:  245 * time.Second,
-	}
+	sockPath := ""
 	if unix && strings.TrimSpace(os.Getenv("GATEWAY_BROKER_URL")) == "" {
-		sockPath := brokerSocketPath()
-		t.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return dialer.DialContext(ctx, "unix", sockPath)
-		}
+		sockPath = brokerSocketPath()
 	}
-	return &http.Client{Transport: t, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return gwhttp.NewBrokerClient(sockPath, 0, 245*time.Second)
 }
 
 func post(ctx context.Context, c *http.Client, url string, data []byte, bearer string, headers map[string]string) (*http.Response, error) {

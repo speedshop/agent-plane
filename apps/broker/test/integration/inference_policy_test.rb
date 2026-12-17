@@ -29,8 +29,7 @@ class InferencePolicyTest < PlacementsTest
       "BROKER_PI_MODEL" => "claude-opus-5-5",
       "BROKER_GATEWAY_TOKEN" => @gateway_token,
       "BROKER_SESSION_REQUEST_LIMIT" => "10",
-      "BROKER_PI_UPSTREAM_URL" => "https://127.0.0.1:4443/v1/chat/completions",
-      "BROKER_PI_UPSTREAM_MODEL" => "claude-opus-5-5"
+      "BROKER_ROUTE_CLAUDE_CODE_API_KEY" => "test-anthropic-key"
     )
     configure
   end
@@ -179,11 +178,12 @@ class InferencePolicyTest < PlacementsTest
     route = ModelRoute.create!(
       name: "claude-code",
       compartment: "speedshop",
-      provider: "claude-code",
-      billing: "subscription",
+      provider: "anthropic",
+      billing: "api_key",
       priority: 10,
       inference_policies: %w[usa-no-train unrestricted],
-      allowed_harnesses: %w[pi claude]
+      allowed_harnesses: %w[pi claude],
+      secret: "test-anthropic-key"
     )
 
     launch_harness(

@@ -23,6 +23,8 @@ ENV LD_PRELOAD=/usr/local/lib/libjemalloc.so.2
 COPY --from=catalog-build /src/crates/ap-catalog/target/release/ap-catalog /usr/local/bin/ap-catalog
 COPY --from=build /usr/local/bundle /usr/local/bundle
 COPY apps/dispatcher/ .
+COPY harnesses/adapter /app/lib/adapter
+COPY lib/agent_plane_shared /app/lib/agent_plane_shared
 RUN groupadd --system --gid 10001 dispatcher && useradd --system --uid 10001 --gid dispatcher dispatcher && install -d -m 0700 -o dispatcher -g dispatcher /app/storage
 USER 10001:10001
 EXPOSE 3000

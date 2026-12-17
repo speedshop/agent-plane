@@ -34,7 +34,7 @@ class ApCatalogClient
       env_bin = ENV["AP_CATALOG_BIN"].to_s.strip
       return env_bin if !env_bin.empty? && File.executable?(env_bin)
 
-      repo_root = File.expand_path("../../../..", __dir__)
+      repo_root = File.expand_path("../..", __dir__)
       target_dir = ENV.fetch("CARGO_TARGET_DIR", File.join(repo_root, "target"))
       candidates = [
         File.join(target_dir, "release", "ap-catalog"),

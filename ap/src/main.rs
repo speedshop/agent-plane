@@ -11,7 +11,6 @@ mod inference;
 mod init;
 mod install;
 mod models;
-mod nomad;
 mod oauth_login;
 mod preview_ingress;
 mod preview_install;
@@ -470,15 +469,19 @@ fn run_main(raw_args: Vec<String>) -> Result<ExitCode> {
                     } else if args.runtime_only {
                         Action::RuntimeOnly
                     } else {
-                        Action::Install(nomad::Ports::new(args.port.unwrap_or(14646))?)
+                        cli::exit_usage_error(
+                            Some("install"),
+                            "specify --nomad <CONFIG_JSON> or --runtime-only (use `ap init` for a local single-machine setup)",
+                        );
                     }
                 }
-                Commands::Deploy(args) => Action::Deploy(
-                    &args.bundle,
-                    &args.github,
-                    args.worker.as_deref(),
-                    args.provider_keys_stdin,
-                ),
+                Commands::Deploy(args) => {
+                    let worker = match args.worker.as_deref() {
+                        Some(path) => worker::Worker::load(path)?,
+                        None => bail!("existing Nomad requires --worker on an isolated compute host"),
+                    };
+                    Action::Deploy(&args.bundle, &args.github, worker, args.provider_keys_stdin)
+                }
                 Commands::Worker { bundle } => Action::Worker(bundle),
                 Commands::Upgrade(args) => {
                     let Some(role) = args.role.as_deref() else {
@@ -744,10 +747,7 @@ fn parse_workspace(command: &WorkspaceSubcommand) -> client::Workspace<'_> {
 
 fn run_appliance(home: &Path, uid: u32, action: Action<'_>) -> Result<ExitCode> {
     install::Release::host()?;
-    let installing = matches!(
-        action,
-        Action::Install(_) | Action::Existing(_) | Action::RuntimeOnly
-    );
+    let installing = matches!(action, Action::Existing(_) | Action::RuntimeOnly);
     let (home, lock) = lock_home(home, uid, installing)?;
     let root = home.join("cluster");
     if !installing && root.join(worker::RUNTIME_ONLY).try_exists()? {
@@ -761,40 +761,17 @@ fn run_appliance(home: &Path, uid: u32, action: Action<'_>) -> Result<ExitCode> 
     match action {
         Action::Existing(config) => existing::install(&home, &root, config),
         Action::RuntimeOnly => worker::install_runtime(&home, &root),
-        Action::Install(ports) => {
-            ensure!(
-                fs::read_dir(&home)?.next().is_none(),
-                "installation requires an empty appliance home; use start on an existing installation"
-            );
-            ports.ensure_available()?;
-            install::prepare(&home, &root, ports)?;
-            nomad::Appliance::open(root)?.start()
-        }
-        Action::Deploy(bundle, repo, target, keys) => {
-            let keys = if keys {
-                inference::ProviderKey::receive()?
-            } else {
-                Vec::new()
-            };
-            let worker = target.map(worker::Worker::load).transpose()?;
-            nomad::Appliance::open(root)?.deploy(bundle, repo, worker, &keys)
-        }
-        Action::Worker(bundle) => {
-            nomad::Appliance::open(root)?.enroll(bundle, worker::Enrollment::receive()?)
-        }
-        Action::Upgrade(role, bundle) => nomad::Appliance::open(root)?.upgrade(role, bundle),
-        Action::Start => nomad::Appliance::open(root)?.start(),
-        Action::Status => nomad::Appliance::open(root)?.status(),
-        Action::Stop => nomad::Appliance::open(root)?.stop(),
+        _ => bail!(
+            "appliance not installed; run `ap install --nomad <CONFIG_JSON>` or `ap install --runtime-only`"
+        ),
     }?;
     Ok(ExitCode::SUCCESS)
 }
 
 enum Action<'a> {
-    Install(nomad::Ports),
     Existing(&'a Path),
     RuntimeOnly,
-    Deploy(&'a Path, &'a str, Option<&'a Path>, bool),
+    Deploy(&'a Path, &'a str, worker::Worker, bool),
     Worker(&'a Path),
     Upgrade(&'a str, &'a Path),
     Start,
@@ -870,6 +847,35 @@ fn run(command: &mut Command) -> Result<String> {
         .output()
         .with_context(|| format!("running {program:?}"))?;
     checked_output(&program.to_string_lossy(), output)
+}
+
+pub(crate) fn ensure_private_dir(path: &Path, uid: u32) -> Result<PathBuf> {
+    match DirBuilder::new().mode(0o700).create(path) {
+        Ok(()) => (),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+        Err(e) => return Err(e).with_context(|| format!("creating {}", path.display())),
+    }
+    let meta = fs::symlink_metadata(path)?;
+    ensure!(
+        meta.is_dir() && meta.mode() & 0o777 == 0o700 && meta.uid() == uid,
+        "{} must be a directory owned by the current user with mode 0700",
+        path.display()
+    );
+    Ok(path.to_path_buf())
+}
+
+pub(crate) fn write_atomic_file(path: &Path, content: &[u8], mode: u32) -> Result<()> {
+    use std::{io::Write, os::unix::fs::PermissionsExt};
+    let parent = path
+        .parent()
+        .with_context(|| format!("{} has no parent directory", path.display()))?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    tmp.as_file()
+        .set_permissions(fs::Permissions::from_mode(mode))?;
+    tmp.write_all(content)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path).map_err(|e| e.error)?;
+    Ok(())
 }
 
 fn checked_output(program: &str, output: Output) -> Result<String> {

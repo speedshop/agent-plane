@@ -63,8 +63,6 @@ class DynamicInferenceForwardingTest < PlacementsTest
         extra_env: {"BROKER_ROUTE_OPENAI_API_API_KEY" => @openai_key}
       )
 
-      assert_empty BrokerSettings.current.inference
-
       lease = launch_harness(
         project: "acme/app",
         compartment: "acme",

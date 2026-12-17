@@ -124,7 +124,12 @@ fn doctor_passes_on_valid_catalog_and_live_mcp_tools() {
     write_file(
         &catalog.path().join("templates/web-dev.yml"),
         r#"name: web-dev
+harnesses: [claude]
 grants:
+  inference:
+    routes: [claude-code]
+    default: {model: claude-opus-5-5}
+    policy: usa-no-train
   env:
     GH_TOKEN:
       connection: acme-github
@@ -173,7 +178,12 @@ fn doctor_fails_when_template_tool_missing_from_live_mcp_server() {
     write_file(
         &catalog.path().join("templates/triage.yml"),
         r#"name: triage
+harnesses: [claude]
 grants:
+  inference:
+    routes: [claude-code]
+    default: {model: claude-opus-5-5}
+    policy: unrestricted
   mcp:
     sentry:
       connection: acme-sentry
@@ -243,7 +253,12 @@ fn credential_plan_prints_minimal_github_permissions_and_mcp_allowlist() {
     write_file(
         &catalog.path().join("templates/web-dev.yml"),
         r#"name: web-dev
+harnesses: [claude]
 grants:
+  inference:
+    routes: [claude-code]
+    default: {model: claude-opus-5-5}
+    policy: usa-no-train
   env:
     GH_TOKEN:
       connection: acme-github

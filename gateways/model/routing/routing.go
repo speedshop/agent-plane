@@ -8,11 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"strings"
 	"time"
+
+	"github.com/speedshop/agent-plane/gateways/internal/gwhttp"
 )
 
 const (
@@ -99,7 +100,7 @@ func NewResolver(cfg Config) (*Resolver, error) {
 
 	httpClient := cfg.BrokerClient
 	if httpClient == nil {
-		httpClient = newHTTPClient(cfg.BrokerSocket, 10*time.Second)
+		httpClient = gwhttp.NewBrokerClient(cfg.BrokerSocket, 10*time.Second, 10*time.Second)
 	}
 
 	return &Resolver{
@@ -164,7 +165,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 
 	egressClient := cfg.BrokerClient
 	if egressClient == nil {
-		egressClient = newStreamingBrokerClient(cfg.BrokerSocket, 245*time.Second)
+		egressClient = gwhttp.NewBrokerClient(cfg.BrokerSocket, 0, 245*time.Second)
 	}
 
 	maxBody := cfg.MaxBodyBytes
@@ -270,56 +271,30 @@ func extractBearerToken(header string) string {
 }
 
 func (h *Handler) exchangeToken(ctx context.Context, sessionToken string) (string, int, string) {
-	payload, err := json.Marshal(map[string]string{
-		"session_token":   sessionToken,
-		"target_audience": "broker",
-	})
-	if err != nil {
+	tok, xerr := gwhttp.ExchangeBrokerToken(ctx, h.resolver.client, h.resolver.brokerURL+"/v1/tokens/exchange", h.resolver.token, sessionToken, maxResolveBodyBytes)
+	if xerr == nil {
+		return tok, http.StatusOK, ""
+	}
+	switch xerr.Kind {
+	case "marshal":
 		return "", http.StatusBadGateway, "marshal_error"
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.resolver.brokerURL+"/v1/tokens/exchange", bytes.NewReader(payload))
-	if err != nil {
+	case "request":
 		return "", http.StatusBadGateway, "broker_request_error"
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Authorization", "Bearer "+h.resolver.token)
-
-	resp, err := h.resolver.client.Do(req)
-	if err != nil {
+	case "unreachable":
 		return "", http.StatusBadGateway, "broker_unavailable"
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResolveBodyBytes+1))
-	if err != nil || len(body) > maxResolveBodyBytes {
-		return "", http.StatusBadGateway, "invalid_broker_response"
-	}
-
-	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
-		var errPayload struct {
-			Error string `json:"error"`
-		}
-		_ = json.Unmarshal(body, &errPayload)
-		code := errPayload.Error
+	case "http":
+		code := xerr.BrokerCode
 		if code == "" {
 			code = "unauthorized"
 		}
-		status := resp.StatusCode
+		status := xerr.StatusCode
 		if status != http.StatusUnauthorized && status != http.StatusForbidden {
 			status = http.StatusBadGateway
 		}
 		return "", status, code
-	}
-
-	var parsed struct {
-		Token string `json:"token"`
-	}
-	if err := json.Unmarshal(body, &parsed); err != nil || !strings.HasPrefix(parsed.Token, "ap_id_") {
+	default:
 		return "", http.StatusBadGateway, "invalid_broker_response"
 	}
-	return parsed.Token, http.StatusOK, ""
 }
 
 func (h *Handler) forwardViaBroker(ctx context.Context, incoming *http.Request, meta ResolveRequest, routeKind, bearer string, body []byte) (*http.Response, error) {
@@ -516,51 +491,4 @@ func writeError(w http.ResponseWriter, status int, code string) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": code})
-}
-
-func newHTTPClient(unixSocket string, timeout time.Duration) *http.Client {
-	dialer := &net.Dialer{Timeout: 10 * time.Second}
-	transport := &http.Transport{
-		DisableCompression:     true,
-		MaxResponseHeaderBytes: 16384,
-		DisableKeepAlives:      true,
-		DialContext:            dialer.DialContext,
-		TLSHandshakeTimeout:    10 * time.Second,
-		ResponseHeaderTimeout:  timeout,
-	}
-	if unixSocket != "" {
-		transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return dialer.DialContext(ctx, "unix", unixSocket)
-		}
-	}
-	return &http.Client{
-		Transport: transport,
-		Timeout:   timeout,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-}
-
-func newStreamingBrokerClient(unixSocket string, headerTimeout time.Duration) *http.Client {
-	dialer := &net.Dialer{Timeout: 10 * time.Second}
-	transport := &http.Transport{
-		DisableCompression:     true,
-		MaxResponseHeaderBytes: 16384,
-		DisableKeepAlives:      true,
-		DialContext:            dialer.DialContext,
-		TLSHandshakeTimeout:    10 * time.Second,
-		ResponseHeaderTimeout:  headerTimeout,
-	}
-	if unixSocket != "" {
-		transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return dialer.DialContext(ctx, "unix", unixSocket)
-		}
-	}
-	return &http.Client{
-		Transport: transport,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
 }

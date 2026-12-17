@@ -1,6 +1,6 @@
 require "json"
 
-class SessionInvocationsController < OperatorController
+class SessionInvocationsController < SessionResourcesController
   MAX_INVOCATION_BYTES = 1_048_576
   MAX_ATTACHMENTS = 20
   ALLOWED_KEYS = %w[prompt attachments model thinking_level resume_launch].freeze
@@ -251,21 +251,8 @@ class SessionInvocationsController < OperatorController
     end
   end
 
-  def load_placement
-    @placement = placements.where(session_id: request.path_parameters.fetch(:session_id)).order(:id).last
-    render_error("unknown_session", 404) unless @placement
-  end
-
-  def placements
-    confirmed_placements
-  end
-
   def scoped_invocations
     SessionInvocation.where(owner: @owner, broker_id: configuration.broker_id, session_id: @placement.session_id)
-  end
-
-  def bindings
-    configuration.launch_bindings.except("aud").merge("broker_id" => configuration.broker_id, "owner" => @owner)
   end
 
   def parse_invocation_body

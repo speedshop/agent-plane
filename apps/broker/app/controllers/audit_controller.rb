@@ -1,4 +1,4 @@
-class AuditController < ActionController::API
+class AuditController < ApplicationController
   QUERY_KEYS = %w[session_id event_type outcome capability limit after_sequence].freeze
   DEFAULT_LIMIT = 100
   MAX_LIMIT = 1000
@@ -56,11 +56,6 @@ class AuditController < ActionController::API
 
   private
 
-  def set_no_store
-    response.headers["Cache-Control"] = "no-store"
-    @settings = BrokerSettings.current
-  end
-
   def authenticate_dispatcher
     candidate = bearer_token
     if candidate && ActiveSupport::SecurityUtils.secure_compare(@settings.dispatcher_token, candidate)
@@ -100,10 +95,6 @@ class AuditController < ActionController::API
     ["unknown", nil]
   end
 
-  def bearer_token
-    /\ABearer (\S+)\z/i.match(request.authorization.to_s)&.[](1)
-  end
-
   def refuse(error, status)
     AuditLog.record!(
       event_type: "refusal",
@@ -113,6 +104,6 @@ class AuditController < ActionController::API
       outcome: "refused",
       details: {error: error}
     )
-    render json: {error: error}, status: status
+    super
   end
 end

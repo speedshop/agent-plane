@@ -23,6 +23,7 @@ RUN groupadd --system --gid 1000 broker && useradd --system --uid 1000 --gid 100
 COPY --from=catalog-build /src/crates/ap-catalog/target/release/ap-catalog /usr/local/bin/ap-catalog
 COPY --from=build /usr/local/bundle /usr/local/bundle
 COPY apps/broker/ .
+COPY lib/agent_plane_shared /app/lib/agent_plane_shared
 USER broker
 EXPOSE 4060
 CMD ["bundle", "exec", "puma", "-C", "config/puma.rb"]

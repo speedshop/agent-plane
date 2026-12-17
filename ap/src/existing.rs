@@ -1,5 +1,5 @@
 use crate::{
-    Action, command, inference::ProviderKey, install::Release, nomad::Jobs, run,
+    Action, command, inference::ProviderKey, install::Release, run,
     services::Services, worker::Worker,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -47,7 +47,7 @@ struct Installation {
     deployment: Uuid,
 }
 
-struct Cluster {
+pub(crate) struct Cluster {
     install: Installation,
     client: Client,
     token: Uuid,
@@ -370,10 +370,7 @@ impl Cluster {
         }
         Ok(())
     }
-}
-
-impl Jobs for Cluster {
-    fn registered(&self, role: &str) -> Result<bool> {
+    pub(crate) fn registered(&self, role: &str) -> Result<bool> {
         match self.job(role)? {
             None => Ok(false),
             Some(job) if job["Stop"] == true => {
@@ -384,7 +381,7 @@ impl Jobs for Cluster {
         }
     }
 
-    fn submit(&self, role: &str, path: &Path) -> Result<()> {
+    pub(crate) fn submit(&self, role: &str, path: &Path) -> Result<()> {
         let mut spec: Value = serde_json::from_slice(&fs::read(path)?)?;
         let id = self.name(role);
         let mut index = 0;
@@ -406,7 +403,7 @@ impl Jobs for Cluster {
         self.apply(spec, index)
     }
 
-    fn stop_job(&self, role: &str) -> Result<()> {
+    pub(crate) fn stop_job(&self, role: &str) -> Result<()> {
         let mut job = self
             .job(role)?
             .context("Nomad job disappeared during stop")?;
@@ -418,7 +415,7 @@ impl Jobs for Cluster {
         self.stopped(role)
     }
 
-    fn restart(&self, role: &str) -> Result<Option<String>> {
+    pub(crate) fn restart(&self, role: &str) -> Result<Option<String>> {
         let a = self
             .active(role)?
             .context("no active allocation to restart")?;
@@ -444,7 +441,7 @@ impl Jobs for Cluster {
         Ok(Some(previous))
     }
 
-    fn task_start(&self, role: &str) -> Result<Option<String>> {
+    pub(crate) fn task_start(&self, role: &str) -> Result<Option<String>> {
         self.active(role)?.map(|a| started_at(&a, role)).transpose()
     }
 }
@@ -519,8 +516,6 @@ pub fn manage(root: &Path, action: Action<'_>) -> Result<()> {
                 "services already installed; use ap start"
             );
             cluster.ready()?;
-            let worker =
-                worker.context("existing Nomad requires --worker on an isolated compute host")?;
             let keys = if keys {
                 ProviderKey::receive()?
             } else {
@@ -530,7 +525,7 @@ pub fn manage(root: &Path, action: Action<'_>) -> Result<()> {
                 root,
                 bundle,
                 repo,
-                Some(Worker::load(worker)?),
+                worker,
                 &keys,
                 cluster.dispatch()?.as_ref(),
             )?
@@ -540,7 +535,6 @@ pub fn manage(root: &Path, action: Action<'_>) -> Result<()> {
         Action::Start => {
             cluster.ready()?;
             if let Some(services) = services {
-                services.check_compute_isolation()?;
                 services.start(&cluster, node)?;
             }
             Ok(())
@@ -570,7 +564,7 @@ pub fn manage(root: &Path, action: Action<'_>) -> Result<()> {
                 "partial deployment; run ap start or ap stop"
             );
             if let Action::Upgrade(role, bundle) = action {
-                services.upgrade(&cluster, role, bundle, count != 0)
+                services.upgrade((count != 0).then_some(&cluster), role, bundle)
             } else if count == 0 {
                 println!("stopped");
                 Ok(())

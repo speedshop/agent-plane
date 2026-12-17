@@ -1,84 +1,44 @@
-use crate::{command, nomad::Ports, run};
+use crate::{command, run};
 use anyhow::{Result, bail, ensure};
 use std::{
     env::consts::{ARCH, OS},
     fs,
     path::Path,
 };
-use uuid::Uuid;
 
-const NOMAD: &str = "2.1.1";
 const SMOLVM: &str = "1.41.0";
 
 pub struct Release {
     os: &'static str,
-    nomad_arch: &'static str,
     smolvm_arch: &'static str,
-    nomad_sha: &'static str,
     smolvm_sha: &'static str,
 }
 
 impl Release {
     pub fn host() -> Result<Self> {
-        let (os, nomad_arch, smolvm_arch, nomad_sha, smolvm_sha) = match (OS, ARCH) {
+        let (os, smolvm_arch, smolvm_sha) = match (OS, ARCH) {
             ("macos", "aarch64") => (
                 "darwin",
                 "arm64",
-                "arm64",
-                "5aa9e30a8649608b790daad92177a40e7ca0109b03205a587ede9850811d1a77",
                 "e050611f1b34725849ef7636cb205c002d4de7540d4ac6680e7d62d07feba5c2",
             ),
             ("linux", "aarch64") => (
                 "linux",
                 "arm64",
-                "arm64",
-                "ed7222af2f9b924262a8c4e053688ad9e7a7c82fa9485d6d147261072b3b8d50",
                 "2d6172b72bcf2fdd19be5c572f700b7d642e70dd81ec3e34020325bac521b014",
             ),
             ("linux", "x86_64") => (
                 "linux",
-                "amd64",
                 "x86_64",
-                "073084f7690fdaea756ff1eff8b669b25c3a6c17778f19ae0c47606973ed3f39",
                 "18801df0c293ca3302691dbf98fec398f6fd779c9dce30f637fadfede719a8e2",
             ),
             _ => bail!("unsupported host {OS}/{ARCH}"),
         };
         Ok(Self {
             os,
-            nomad_arch,
             smolvm_arch,
-            nomad_sha,
             smolvm_sha,
         })
-    }
-
-    fn install(self, root: &Path) -> Result<()> {
-        let Self {
-            os,
-            nomad_arch,
-            nomad_sha,
-            ..
-        } = self;
-        download(
-            root,
-            &format!(
-                "https://releases.hashicorp.com/nomad/{NOMAD}/nomad_{NOMAD}_{os}_{nomad_arch}.zip"
-            ),
-            "nomad.zip",
-            nomad_sha,
-        )?;
-        run(command(root, "unzip").args(["-q", "nomad.zip", "nomad", "LICENSE.txt", "-d", "bin"]))?;
-        fs::remove_file(root.join("nomad.zip"))?;
-        ensure!(
-            run(command(root, "./bin/nomad").arg("version"))?
-                .lines()
-                .next()
-                == Some(&format!("Nomad v{NOMAD}")),
-            "unexpected Nomad version"
-        );
-
-        self.install_runtime(root)
     }
 
     pub fn install_runtime(self, root: &Path) -> Result<()> {
@@ -86,7 +46,6 @@ impl Release {
             os,
             smolvm_arch,
             smolvm_sha,
-            ..
         } = self;
         download(
             root,
@@ -204,30 +163,5 @@ fn download(root: &Path, url: &str, file: &str, expected: &str) -> Result<()> {
         digest.split_whitespace().next() == Some(expected),
         "checksum mismatch for {file}"
     );
-    Ok(())
-}
-
-pub fn prepare(home: &Path, root: &Path, ports: Ports) -> Result<()> {
-    let staging = tempfile::Builder::new()
-        .prefix(".install-")
-        .tempdir_in(home)?;
-    let stage = staging.path();
-    fs::create_dir(stage.join("tmp"))?;
-    Release::host()?.install(stage)?;
-
-    let tls = stage.join("tls");
-    fs::create_dir(&tls)?;
-    let nomad = || {
-        let mut cmd = command(stage, "../bin/nomad");
-        cmd.current_dir(&tls);
-        cmd
-    };
-    run(nomad().args(["tls", "ca", "create"]))?;
-    for role in ["-server", "-cli"] {
-        run(nomad().args(["tls", "cert", "create", role]))?;
-    }
-    fs::write(stage.join("token"), Uuid::new_v4().to_string())?;
-    ports.write_config(stage, root)?;
-    fs::rename(stage, root)?;
     Ok(())
 }

@@ -2,6 +2,7 @@ use crate::daemon::{
     self, DAEMON_DIR, HealthStatus, MANIFEST_FILE, Manifest, SOCKET_FILE, ServiceSpec,
     ServiceState, UpgradeRequest,
 };
+use crate::write_atomic_file;
 use anyhow::{Context, Result, bail, ensure};
 use ed25519_dalek::{
     SigningKey,
@@ -10,10 +11,9 @@ use ed25519_dalek::{
 use serde::{Deserialize, Serialize};
 use std::{
     env,
-    fs::{self, DirBuilder, File, Permissions},
-    io::{self, Read, Write},
+    fs::{self, File},
+    io::Read,
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
-    os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Command,
     time::Duration,
@@ -135,8 +135,8 @@ pub fn run_init(home: &Path, uid: u32, opts: InitOptions) -> Result<()> {
         validate_manifest_bindings(manifest)?;
     }
 
-    let daemon_dir = ensure_private_dir(&home.join(DAEMON_DIR), uid)?;
-    let _logs_dir = ensure_private_dir(&daemon_dir.join("logs"), uid)?;
+    let daemon_dir = crate::ensure_private_dir(&home.join(DAEMON_DIR), uid)?;
+    let _logs_dir = crate::ensure_private_dir(&daemon_dir.join("logs"), uid)?;
     let network_config = SingleMachineNetworkConfig {
         topology: "single-machine".to_owned(),
         client_bind: bind_str.clone(),
@@ -298,34 +298,6 @@ pub fn run_daemon_stop(home: &Path) -> Result<()> {
     Ok(())
 }
 
-fn ensure_private_dir(path: &Path, uid: u32) -> Result<PathBuf> {
-    match DirBuilder::new().mode(0o700).create(path) {
-        Ok(()) => (),
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
-        Err(e) => return Err(e).with_context(|| format!("creating {}", path.display())),
-    }
-    let meta = fs::symlink_metadata(path)?;
-    ensure!(
-        meta.is_dir() && meta.mode() & 0o777 == 0o700 && meta.uid() == uid,
-        "{} must be a directory owned by the current user with mode 0700",
-        path.display()
-    );
-    Ok(path.to_path_buf())
-}
-
-fn write_atomic_file(path: &Path, content: &[u8], mode: u32) -> Result<()> {
-    let parent = path
-        .parent()
-        .with_context(|| format!("{} has no parent directory", path.display()))?;
-    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-    tmp.as_file()
-        .set_permissions(Permissions::from_mode(mode))?;
-    tmp.write_all(content)?;
-    tmp.as_file().sync_all()?;
-    tmp.persist(path).map_err(|e| e.error)?;
-    Ok(())
-}
-
 fn ensure_operator_keypair(home: &Path) -> Result<()> {
     let private_path = home.join(OPERATOR_PRIVATE_KEY);
     let public_path = home.join(OPERATOR_PUBLIC_KEY);
@@ -372,8 +344,8 @@ fn ensure_operator_token(home: &Path) -> Result<()> {
 }
 
 fn ensure_starter_catalog(home: &Path, uid: u32) -> Result<PathBuf> {
-    let catalog_dir = ensure_private_dir(&home.join(CATALOG_DIR), uid)?;
-    let templates_dir = ensure_private_dir(&catalog_dir.join("templates"), uid)?;
+    let catalog_dir = crate::ensure_private_dir(&home.join(CATALOG_DIR), uid)?;
+    let templates_dir = crate::ensure_private_dir(&catalog_dir.join("templates"), uid)?;
     let projects_path = catalog_dir.join("projects.yml");
     let default_template_path = templates_dir.join("default.yml");
 
@@ -439,24 +411,17 @@ fn install_pinned_runtime(home: &Path) -> Result<()> {
 }
 
 fn write_os_service_unit(daemon_dir: &Path, ap_bin: &Path, home: &Path) -> Result<PathBuf> {
-    #[cfg(target_os = "macos")]
-    {
+    if cfg!(target_os = "macos") {
         daemon::write_launchd_plist(daemon_dir, ap_bin, home)
-    }
-    #[cfg(target_os = "linux")]
-    {
+    } else if cfg!(target_os = "linux") {
         daemon::write_systemd_unit(daemon_dir, ap_bin, home)
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    {
-        let _ = (daemon_dir, ap_bin, home);
+    } else {
         bail!("unsupported operating system for ap daemon service unit");
     }
 }
 
 fn register_os_service_unit(ap_bin: &Path, home: &Path, uid: u32) -> Result<()> {
-    #[cfg(target_os = "macos")]
-    {
+    if cfg!(target_os = "macos") {
         let user_home = PathBuf::from(env::var_os("HOME").context("HOME not set")?);
         let agents_dir = user_home.join("Library/LaunchAgents");
         fs::create_dir_all(&agents_dir)?;
@@ -472,10 +437,7 @@ fn register_os_service_unit(ap_bin: &Path, home: &Path, uid: u32) -> Result<()> 
                 .arg(&plist),
         )?;
         Ok(())
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let _ = uid;
+    } else if cfg!(target_os = "linux") {
         let config_base = match env::var_os("XDG_CONFIG_HOME") {
             Some(xdg) if !xdg.is_empty() => PathBuf::from(xdg),
             _ => PathBuf::from(env::var_os("HOME").context("HOME not set")?).join(".config"),
@@ -491,10 +453,7 @@ fn register_os_service_unit(ap_bin: &Path, home: &Path, uid: u32) -> Result<()> 
             daemon::SYSTEMD_UNIT_NAME,
         ]))?;
         Ok(())
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    {
-        let _ = (ap_bin, home, uid);
+    } else {
         bail!("unsupported operating system for ap daemon registration");
     }
 }

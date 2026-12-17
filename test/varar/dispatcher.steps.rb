@@ -53,7 +53,7 @@ module DispatcherSteps
         "A declared `scratch` project and compartment with an explicit inference policy handles launches that require no repository."
       ],
       status: :implemented,
-      files: ["apps/dispatcher/app/models/project.rb", "apps/dispatcher/app/controllers/projects_controller.rb", "apps/dispatcher/app/services/template_catalog.rb"],
+      files: ["apps/dispatcher/app/models/project.rb", "apps/dispatcher/app/controllers/projects_controller.rb", "lib/agent_plane_shared/template_catalog.rb"],
       note: "Needs multi-project/compartment registry and declared `scratch` project in Dispatcher."
     ),
     Rule.new(
@@ -66,7 +66,7 @@ module DispatcherSteps
         "Templates are validated by plane-wide rules."
       ],
       status: :implemented,
-      files: ["apps/dispatcher/app/services/template_catalog.rb", "apps/dispatcher/app/controllers/projects_controller.rb"],
+      files: ["lib/agent_plane_shared/template_catalog.rb", "apps/dispatcher/app/controllers/projects_controller.rb"],
       tags: [:every_harness],
       note: "Needs Git template catalog loader, uniform read-only AGENTS.md/skills delivery, and plane-wide template validation."
     ),
@@ -197,7 +197,7 @@ module DispatcherSteps
         "A repository that matches no rule is refused, so a repository never reaches a compartment that an operator did not choose for it."
       ],
       status: :implemented,
-      files: ["apps/dispatcher/app/controllers/projects_controller.rb", "apps/dispatcher/app/services/template_catalog.rb", "apps/dispatcher/test/integration/compartment_isolation_test.rb"],
+      files: ["apps/dispatcher/app/controllers/projects_controller.rb", "lib/agent_plane_shared/template_catalog.rb", "apps/dispatcher/test/integration/compartment_isolation_test.rb"],
       note: "Dispatcher resolves repositories against declared projects and project_rules and refuses unmatched repositories fail-closed."
     ),
     Rule.new(
@@ -208,7 +208,7 @@ module DispatcherSteps
         "The usual rules still apply: the template must be allowed in the project's compartment."
       ],
       status: :implemented,
-      files: ["apps/dispatcher/app/services/template_catalog.rb", "apps/dispatcher/app/services/hosted_launch.rb", "apps/dispatcher/test/integration/compartment_isolation_test.rb"],
+      files: ["lib/agent_plane_shared/template_catalog.rb", "apps/dispatcher/app/services/hosted_launch.rb", "apps/dispatcher/test/integration/compartment_isolation_test.rb"],
       note: "Template resolution enforces allowed_compartments and allowed_projects allowlists across dispatcher and broker."
     ),
     Rule.new(
@@ -223,7 +223,7 @@ module DispatcherSteps
       ],
       status: :implemented,
       files: [
-        "apps/dispatcher/app/services/template_catalog.rb",
+        "lib/agent_plane_shared/template_catalog.rb",
         "apps/dispatcher/app/services/hosted_launch.rb",
         "apps/dispatcher/app/controllers/models_controller.rb",
         "test/e2e/story_a_t3_e2e_test.rb"

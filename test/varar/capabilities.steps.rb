@@ -386,13 +386,11 @@ module CapabilitiesSteps
         "**Forbidden:** refuse both the use and any access request for it.",
         "A direct filing gets the same check; no operator prompt is sent."
       ],
-      status: :implemented,
+      status: :todo,
       files: [
-        "apps/broker/app/services/grant_policy.rb",
-        "apps/broker/app/controllers/policies_controller.rb",
         "apps/broker/test/integration/spec_contradictions_test.rb"
       ],
-      note: "CONTRADICTION: PinnedSessionPolicy drops grants.env unless sandbox: true."
+      note: "Unwired GrantPolicy and POST /v1/policies/evaluate removed; runtime enforcement lives in CapabilityGrantService and PinnedSessionPolicy."
     ),
     Rule.new(
       id: "CAP-NATIVE-SCOPE-DIMENSIONS",
@@ -421,7 +419,7 @@ module CapabilitiesSteps
         "The dispatcher supplies a reference, never a list of grants."
       ],
       status: :implemented,
-      files: ["apps/broker/app/services/template_catalog.rb", "apps/broker/app/services/launch_authorization.rb", "apps/broker/app/services/harness_launch.rb"],
+      files: ["lib/agent_plane_shared/template_catalog.rb", "apps/broker/app/services/launch_authorization.rb", "apps/broker/app/services/harness_launch.rb"],
       note: "Needs independent Git template catalog fetch and revision enforcement in apps/broker."
     ),
     Rule.new(
@@ -435,7 +433,7 @@ module CapabilitiesSteps
       status: :implemented,
       files: [
         "apps/broker/app/services/launch_authorization.rb",
-        "apps/broker/app/services/compact_jws.rb",
+        "lib/agent_plane_shared/compact_jws.rb",
         "apps/dispatcher/app/services/operator_jws.rb"
       ],
       note: "Broker independently verifies single-use Ed25519 JWS operator launch tokens with jti replay fencing."
@@ -459,7 +457,7 @@ module CapabilitiesSteps
       ],
       status: :implemented,
       files: [
-        "apps/broker/app/services/template_catalog.rb",
+        "lib/agent_plane_shared/template_catalog.rb",
         "apps/broker/app/services/broker_settings.rb",
         "apps/broker/app/services/harness_launch.rb",
         "test/e2e/story_a_t3_e2e_test.rb"
@@ -498,7 +496,7 @@ module CapabilitiesSteps
       ],
       status: :implemented,
       files: [
-        "apps/broker/app/services/template_catalog.rb",
+        "lib/agent_plane_shared/template_catalog.rb",
         "apps/broker/app/models/catalog_proposal.rb",
         "apps/broker/app/services/catalog_proposal_service.rb",
         "apps/broker/app/controllers/catalog_proposals_controller.rb",
@@ -525,7 +523,7 @@ module CapabilitiesSteps
       status: :implemented,
       files: [
         "apps/broker/app/services/sandbox_launch.rb",
-        "apps/broker/app/services/compact_jws.rb",
+        "lib/agent_plane_shared/compact_jws.rb",
         "apps/provisioner/app/services/signed_lease.rb",
         "runtime/src/lease.rs"
       ],
@@ -789,14 +787,14 @@ module CapabilitiesSteps
         "crates/ap-catalog/src/starlark_policy.rs",
         "ap/src/catalog.rs",
         "ap/tests/catalog_check_cli.rs",
-        "apps/broker/app/services/starlark_policy_evaluator.rb",
-        "apps/broker/app/services/template_catalog.rb",
+        "lib/agent_plane_shared/starlark_policy_evaluator.rb",
+        "lib/agent_plane_shared/template_catalog.rb",
         "apps/broker/app/services/catalog_proposal_service.rb",
         "apps/broker/app/controllers/catalog_proposals_controller.rb",
         "apps/broker/app/controllers/catalog_mcp_controller.rb",
         "apps/broker/app/controllers/placements_controller.rb",
         "apps/broker/test/integration/starlark_rules_and_includes_test.rb",
-        "apps/dispatcher/app/services/template_catalog.rb"
+        "lib/agent_plane_shared/template_catalog.rb"
       ],
       note: "Single-schema YAML $include/extends composition with strict path confinement and cycle detection across Broker, Dispatcher, and ap; hermetic zero-I/O Starlark evaluator (check_template and filter_models) enforced on catalog load, ap catalog check [--json], propose_catalog_change dry-runs (422 policy_violation), and session launch."
     ),
@@ -812,11 +810,11 @@ module CapabilitiesSteps
         "apps/broker/app/services/model_route_resolver.rb",
         "apps/broker/app/services/rate_limit_retry.rb",
         "apps/broker/app/services/inference_stream.rb",
-        "apps/broker/app/services/template_catalog.rb",
+        "lib/agent_plane_shared/template_catalog.rb",
         "apps/broker/app/models/inference_call.rb",
         "apps/broker/app/controllers/inference_controller.rb",
         "apps/broker/test/integration/ordered_routes_and_rate_limit_retry_test.rb",
-        "apps/dispatcher/app/services/template_catalog.rb",
+        "lib/agent_plane_shared/template_catalog.rb",
         "gateways/model/routing/spec_contradictions_test.go"
       ],
       note: "CONTRADICTION: Model gateway /v1/route/* fails over to the next route on HTTP 429 instead of retrying the winning route with backoff and jitter."
@@ -832,9 +830,9 @@ module CapabilitiesSteps
       ],
       status: :implemented,
       files: [
-        "apps/dispatcher/app/services/models_dev_catalog.rb",
-        "apps/dispatcher/app/services/starlark_policy_evaluator.rb",
-        "apps/dispatcher/app/services/template_catalog.rb",
+        "lib/agent_plane_shared/models_dev_catalog.rb",
+        "lib/agent_plane_shared/starlark_policy_evaluator.rb",
+        "lib/agent_plane_shared/template_catalog.rb",
         "apps/dispatcher/app/controllers/models_controller.rb",
         "apps/dispatcher/config/routes.rb",
         "apps/dispatcher/test/integration/models_dev_and_starlark_preview_test.rb",

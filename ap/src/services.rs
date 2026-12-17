@@ -1,9 +1,8 @@
 use crate::{
     client,
-    existing::compute,
+    existing::{Cluster, compute},
     hosted::{Hosted, Models, RUNTIME_HOST_KEY},
     inference::{GATEWAY_SOCKET, GATEWAY_TOKEN, Inference, ProviderKey},
-    nomad::Jobs,
     preview_ingress,
     preview_install::{BROWSER_SOCKET, PREVIEW_SOCKET, Preview, pulse_token, require_socket},
     worker::{Enrollment, Worker},
@@ -48,7 +47,6 @@ pub struct Services {
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Placement {
-    Local,
     Remote(Worker),
     Worker,
 }
@@ -175,20 +173,12 @@ impl Services {
         if !dir.try_exists()? {
             return Ok(None);
         }
-        let placement = if dir.join("placement.json").try_exists()? {
-            let placement: Placement =
-                serde_json::from_slice(&fs::read(dir.join("placement.json"))?)?;
-            if let Placement::Remote(worker) = &placement {
-                worker.validate()?;
-            }
-            placement
-        } else {
-            ensure!(
-                dir.join("ap-runtime").is_file() && dir.join("dispatcher.tar").is_file(),
-                "missing service placement"
-            );
-            Placement::Local
-        };
+        let placement: Placement = serde_json::from_slice(
+            &fs::read(dir.join("placement.json")).context("missing service placement")?,
+        )?;
+        if let Placement::Remote(worker) = &placement {
+            worker.validate()?;
+        }
         let inference = Inference::load(&dir)?;
         if let Some(inference) = &inference {
             inference.validate_models(Models::load(&dir)?.as_ref())?;
@@ -330,28 +320,14 @@ impl Services {
         })
     }
 
-    pub fn install(
-        root: &Path,
-        bundle: &Path,
-        repo: &str,
-        worker: Option<Worker>,
-        keys: &[ProviderKey],
-    ) -> Result<Self> {
-        Self::install_control(root, bundle, repo, worker, keys, None)
-    }
-
     pub fn install_control(
         root: &Path,
         bundle: &Path,
         repo: &str,
-        worker: Option<Worker>,
+        worker: Worker,
         keys: &[ProviderKey],
         dispatch: Option<&compute::Dispatch>,
     ) -> Result<Self> {
-        ensure!(
-            dispatch.is_none() || worker.is_some(),
-            "Nomad compute requires a remote worker"
-        );
         ensure!(client::valid_repository(repo), "invalid GitHub repository");
         let home = root.parent().context("missing appliance home")?;
         let dir = root.join("services");
@@ -381,11 +357,7 @@ impl Services {
             keys.is_empty() || inference.is_some(),
             "provider keys require inference.json"
         );
-        ensure!(
-            keys.is_empty() || worker.is_some(),
-            "provider keys require --worker on a separate compute host"
-        );
-        let placement = worker.map_or(Placement::Local, Placement::Remote);
+        let placement = Placement::Remote(worker);
         if let Some(inference) = &inference {
             inference.validate_models(hosted.as_ref().map(|hosted| &hosted.models))?;
             Self::validate_inference_paths(&dir, &placement)?;
@@ -404,15 +376,7 @@ impl Services {
                 0o700,
             )?;
         }
-        if matches!(placement, Placement::Local) {
-            stage_artifact(bundle, stage, "runtime")?;
-            if let Some(hosted) = &hosted {
-                hosted.install_runtime(bundle, stage)?;
-            }
-        }
-        if (inference.is_some() || matches!(placement, Placement::Remote(_)))
-            && let Some(hosted) = &hosted
-        {
+        if let Some(hosted) = &hosted {
             hosted.save_models(stage)?;
         }
         write(&stage.join("placement.json"), json!(placement))?;
@@ -520,13 +484,7 @@ impl Services {
         }
         write(&dispatcher.join("settings.json"), dispatcher_settings)?;
         let nomad_host = compute::installed_host(stage)?;
-        publish_services(
-            root,
-            stage,
-            host,
-            dispatch.is_some(),
-            matches!(placement, Placement::Local).then_some(bundle),
-        )?;
+        publish_services(root, stage, host, dispatch.is_some(), None)?;
         Ok(Self {
             nomad_host,
             dir,
@@ -808,22 +766,7 @@ impl Services {
         }
     }
 
-    pub fn check_compute_isolation(&self) -> Result<()> {
-        if matches!(self.placement, Placement::Local) {
-            for name in ["pi", "claude"] {
-                ensure!(
-                    !self
-                        .dir
-                        .join(format!("broker/config/{name}.key.json"))
-                        .try_exists()?,
-                    "refusing to start local compute alongside a provider key"
-                );
-            }
-        }
-        Ok(())
-    }
-
-    pub fn start(&self, appliance: &impl Jobs, node: Uuid) -> Result<()> {
+    pub fn start(&self, cluster: &Cluster, node: Uuid) -> Result<()> {
         let home = self
             .dir
             .parent()
@@ -849,21 +792,15 @@ impl Services {
             worker.enroll(&self.dir)?;
         }
         for role in self.roles() {
-            if !appliance.registered(role)? {
-                appliance.submit(role, &self.write_job(role, node)?)?;
+            if !cluster.registered(role)? {
+                cluster.submit(role, &self.write_job(role, node)?)?;
             }
             self.check(role, READY_TIMEOUT)?;
         }
         Ok(())
     }
 
-    pub fn upgrade(
-        &self,
-        appliance: &impl Jobs,
-        role: &str,
-        bundle: &Path,
-        running: bool,
-    ) -> Result<()> {
+    pub fn upgrade(&self, running: Option<&Cluster>, role: &str, bundle: &Path) -> Result<()> {
         ensure!(
             role == "harnesses" || (self.roles().contains(&role) && role != "preview-ingress"),
             "expected dispatcher, broker, provisioner, runtime, harnesses or a configured model or preview gateway"
@@ -873,20 +810,23 @@ impl Services {
                 !matches!(self.placement, Placement::Remote(_)),
                 "upgrade {role} on the worker host"
             );
-            ensure!(!running, "stop the appliance before replacing {role}");
+            ensure!(
+                running.is_none(),
+                "stop the appliance before replacing {role}"
+            );
             return self.upgrade_compute(role, bundle);
         }
         stage_artifact(bundle, &self.dir, role)?;
-        if !running {
+        let Some(cluster) = running else {
             println!("{role}: staged for next start");
             return Ok(());
-        }
-        let previous = appliance
+        };
+        let previous = cluster
             .restart(role)
             .with_context(|| format!("{role} replaced on disk; restart failed"))?;
         let deadline = Instant::now() + READY_TIMEOUT;
         loop {
-            let current = appliance.task_start(role)?;
+            let current = cluster.task_start(role)?;
             if current.is_some() && current != previous {
                 return self.check(role, deadline.saturating_duration_since(Instant::now()));
             }
@@ -943,14 +883,14 @@ impl Services {
         Ok(())
     }
 
-    pub fn stop(&self, appliance: &impl Jobs) -> Result<()> {
+    pub fn stop(&self, cluster: &Cluster) -> Result<()> {
         self.require_idle()?;
         for role in self.roles().into_iter().rev() {
-            if appliance.registered(role)? {
+            if cluster.registered(role)? {
                 if role == "runtime" {
                     self.require_idle()?;
                 }
-                appliance.stop_job(role)?;
+                cluster.stop_job(role)?;
             }
         }
         Ok(())

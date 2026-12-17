@@ -2,7 +2,7 @@
 
 require "json"
 
-class SessionSandboxesController < OperatorController
+class SessionSandboxesController < SessionResourcesController
   MAX_BODY_BYTES = 64 * 1024
   CREATE_KEYS = %w[grants launch reason].freeze
   CONTROL_KEYS = %w[reason confirm_broker_closure].freeze
@@ -112,11 +112,6 @@ class SessionSandboxesController < OperatorController
   end
 
   private
-
-  def load_placement
-    @placement = confirmed_placements.where(session_id: request.path_parameters.fetch(:session_id)).order(:id).last
-    render_error("unknown_session", 404) unless @placement
-  end
 
   def load_sandbox_operation
     @sandbox_operation = session_sandboxes.confirmed.find_by(sandbox_id: request.path_parameters.fetch(:sandbox_id))

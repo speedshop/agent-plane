@@ -1,9 +1,6 @@
 mod base;
-mod egress;
 mod engine;
 mod harness;
-mod harness_adapter;
-mod lease;
 mod machine;
 mod nomad;
 mod preview;
@@ -11,7 +8,7 @@ mod reservations;
 mod snapshot;
 mod workspace;
 
-use ap_runtime::scripts;
+use ap_runtime::{egress, harness_adapter, lease, scripts};
 
 use anyhow::{Context, Result, ensure};
 use axum::{

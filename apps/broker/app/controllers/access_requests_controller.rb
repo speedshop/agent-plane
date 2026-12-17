@@ -2,7 +2,7 @@
 
 require "json"
 
-class AccessRequestsController < ActionController::API
+class AccessRequestsController < ApplicationController
   MAX_BODY_BYTES = 65_536
   CREATE_KEYS = %w[
     identity_type identity_id session_id project compartment capability tool_name
@@ -118,15 +118,6 @@ class AccessRequestsController < ActionController::API
 
   private
 
-  def set_no_store
-    response.headers["Cache-Control"] = "no-store"
-    @settings = BrokerSettings.current
-  end
-
-  def bearer_token
-    /\ABearer (\S+)\z/i.match(request.authorization.to_s)&.[](1)
-  end
-
   def authenticate_filer
     candidate = bearer_token
     if candidate.nil?
@@ -205,48 +196,6 @@ class AccessRequestsController < ActionController::API
   end
 
   def authenticate_dispatcher_or_operator
-    candidate = bearer_token
-    return if valid_operator_token?(candidate)
-    return if candidate && ActiveSupport::SecurityUtils.secure_compare(@settings.dispatcher_token, candidate)
-
-    response.headers["WWW-Authenticate"] = "Bearer"
-    refuse("unauthorized", 401)
-  end
-
-  def valid_operator_token?(candidate)
-    return false unless candidate.is_a?(String) && !candidate.empty?
-    return false unless @settings.operator_token.present?
-
-    ActiveSupport::SecurityUtils.secure_compare(@settings.operator_token, candidate)
-  end
-
-  def read_required_json
-    unless request.media_type == "application/json" && request.query_string.empty?
-      refuse("invalid_request", 400)
-      return {}
-    end
-
-    body = request.body.read(MAX_BODY_BYTES + 1)
-    if body.nil? || body.bytesize > MAX_BODY_BYTES || body.strip.empty?
-      refuse("invalid_request", 400)
-      return {}
-    end
-
-    data = JSON.parse(body, allow_duplicate_key: false, max_nesting: 16)
-    unless data.is_a?(Hash)
-      refuse("invalid_request", 400)
-      return {}
-    end
-    data
-  rescue JSON::ParserError
-    refuse("invalid_request", 400)
-    {}
-  end
-
-  def refuse(error, status, detail: nil)
-    Rails.logger.info("access_requests refused action=#{action_name} error=#{error}")
-    body = {error: error}
-    body[:detail] = detail if detail
-    render json: body, status: status
+    authenticate_operator_or_dispatcher
   end
 end

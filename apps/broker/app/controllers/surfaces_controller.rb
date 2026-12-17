@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-class SurfacesController < ActionController::API
+class SurfacesController < ApplicationController
   MAX_BODY_BYTES = 32_768
   CREATE_KEYS = %w[
     name compartment kind provider tier os arch
@@ -146,40 +146,7 @@ class SurfacesController < ActionController::API
     compartment
   end
 
-  def authenticate_dispatcher
-    response.headers["Cache-Control"] = "no-store"
-    @settings = BrokerSettings.current
-    candidate = /\ABearer (\S+)\z/i.match(request.authorization.to_s)&.[](1)
-    return if candidate && ActiveSupport::SecurityUtils.secure_compare(@settings.dispatcher_token, candidate)
-
-    response.headers["WWW-Authenticate"] = "Bearer"
-    refuse("unauthorized", 401)
-  end
-
   def read_json
-    unless request.media_type == "application/json"
-      refuse("unsupported_media_type", 415)
-      return nil
-    end
-
-    raw = request.body.read(MAX_BODY_BYTES + 1)
-    unless raw && raw.bytesize <= MAX_BODY_BYTES
-      refuse("invalid_request", 400)
-      return nil
-    end
-
-    parsed = JSON.parse(raw, allow_comments: false, allow_duplicate_key: false)
-    unless parsed.is_a?(Hash)
-      refuse("invalid_request", 400)
-      return nil
-    end
-    parsed
-  rescue JSON::ParserError
-    refuse("invalid_request", 400)
-    nil
-  end
-
-  def refuse(error, status)
-    render json: {error: error}, status: status
+    super(check_query_string: false, unsupported_media_status: 415, unsupported_media_error: "unsupported_media_type")
   end
 end

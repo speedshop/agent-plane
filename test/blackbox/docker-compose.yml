@@ -188,8 +188,8 @@ services:
   model-gateway:
     image: ap-blackbox-model-gateway:ci
     build:
-      context: ../../gateways/model
-      dockerfile: Dockerfile
+      context: ../../gateways
+      dockerfile: model/Dockerfile
     network_mode: "service:vcr"
     depends_on:
       broker:
@@ -205,8 +205,8 @@ services:
   mcp-gateway:
     image: ap-blackbox-mcp-gateway:ci
     build:
-      context: ../../gateways/mcp
-      dockerfile: Dockerfile
+      context: ../../gateways
+      dockerfile: mcp/Dockerfile
     network_mode: "service:vcr"
     depends_on:
       broker:

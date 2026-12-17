@@ -2,19 +2,19 @@ package egress
 
 import (
 	"bytes"
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/speedshop/agent-plane/gateways/internal/gwhttp"
 )
 
 const (
@@ -25,18 +25,6 @@ const (
 )
 
 var defaultAllowedHosts = []string{"api.github.com", "github.com"}
-
-var hopByHopHeaders = map[string]struct{}{
-	"Connection":          {},
-	"Keep-Alive":          {},
-	"Proxy-Authenticate":  {},
-	"Proxy-Authorization": {},
-	"Proxy-Connection":    {},
-	"Te":                  {},
-	"Trailers":            {},
-	"Transfer-Encoding":   {},
-	"Upgrade":             {},
-}
 
 // Config configures the stand-in egress proxy handler.
 type Config struct {
@@ -74,10 +62,11 @@ func NewHandler(cfg Config) (http.Handler, error) {
 		return nil, errors.New("broker token is required")
 	}
 
-	brokerProxyEndpoint, brokerClient, err := configureBrokerClient(cfg.BrokerURL, cfg.BrokerClient)
+	brokerBase, brokerClient, err := gwhttp.ConfigureBrokerClient(cfg.BrokerURL, cfg.BrokerClient, defaultTimeout)
 	if err != nil {
 		return nil, err
 	}
+	brokerProxyEndpoint := brokerBase + "/v1/stand_ins/proxy"
 
 	var upstreamBase *url.URL
 	if strings.TrimSpace(cfg.UpstreamURL) != "" {
@@ -115,64 +104,11 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	}, nil
 }
 
-func configureBrokerClient(rawURL string, override *http.Client) (string, *http.Client, error) {
-	if strings.HasPrefix(rawURL, "unix://") {
-		sockPath := strings.TrimPrefix(rawURL, "unix://")
-		if sockPath == "" || !strings.HasPrefix(sockPath, "/") {
-			return "", nil, errors.New("invalid unix broker URL")
-		}
-		client := override
-		if client == nil {
-			transport := &http.Transport{
-				Proxy: nil,
-				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-					var dialer net.Dialer
-					return dialer.DialContext(ctx, "unix", sockPath)
-				},
-				DisableKeepAlives:     true,
-				ResponseHeaderTimeout: defaultTimeout,
-			}
-			client = &http.Client{
-				Transport: transport,
-				Timeout:   defaultTimeout,
-				CheckRedirect: func(*http.Request, []*http.Request) error {
-					return http.ErrUseLastResponse
-				},
-			}
-		}
-		return "http://localhost/v1/stand_ins/proxy", client, nil
-	}
-
-	parsed, err := url.Parse(rawURL)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return "", nil, fmt.Errorf("invalid broker URL: %q", rawURL)
-	}
-	basePath := strings.TrimRight(parsed.Path, "/")
-	endpoint := fmt.Sprintf("%s://%s%s/v1/stand_ins/proxy", parsed.Scheme, parsed.Host, basePath)
-
-	client := override
-	if client == nil {
-		client = &http.Client{
-			Timeout: defaultTimeout,
-			Transport: &http.Transport{
-				Proxy:                 nil,
-				ResponseHeaderTimeout: defaultTimeout,
-			},
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		}
-	}
-	return endpoint, client, nil
-}
-
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 
 	if r.Method == http.MethodGet && !r.URL.IsAbs() && r.URL.Path == "/health" {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"status":"ok"}`))
+		gwhttp.WriteHealthOK(w)
 		return
 	}
 
@@ -214,7 +150,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	upstreamReq.ContentLength = r.ContentLength
 
-	copySafeHeaders(upstreamReq.Header, r.Header)
+	gwhttp.CopySafeHeaders(upstreamReq.Header, r.Header)
 	upstreamReq.Header.Del("Authorization")
 	upstreamReq.Header.Del("Proxy-Authorization")
 	upstreamReq.Header.Del("X-Agent-Plane-Repository")
@@ -247,7 +183,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	copySafeHeaders(w.Header(), resp.Header)
+	gwhttp.CopySafeHeaders(w.Header(), resp.Header)
 	w.WriteHeader(resp.StatusCode)
 	_, _ = io.Copy(w, resp.Body)
 	h.logger.Printf("egress forwarded method=%s host=%s status=%d", r.Method, targetHost, resp.StatusCode)
@@ -485,28 +421,4 @@ var graphqlInlineRepoRe = regexp.MustCompile(`repository\s*\(\s*owner\s*:\s*"([^
 
 func validRepoPart(s string) bool {
 	return s != "" && s != "." && s != ".." && !strings.ContainsAny(s, "/\\ \t\r\n")
-}
-
-func copySafeHeaders(dst, src http.Header) {
-	connectionTokens := map[string]struct{}{}
-	for _, val := range src.Values("Connection") {
-		for _, token := range strings.Split(val, ",") {
-			if t := http.CanonicalHeaderKey(strings.TrimSpace(token)); t != "" {
-				connectionTokens[t] = struct{}{}
-			}
-		}
-	}
-
-	for key, values := range src {
-		canon := http.CanonicalHeaderKey(key)
-		if _, skip := hopByHopHeaders[canon]; skip {
-			continue
-		}
-		if _, skip := connectionTokens[canon]; skip {
-			continue
-		}
-		for _, v := range values {
-			dst.Add(key, v)
-		}
-	}
 }

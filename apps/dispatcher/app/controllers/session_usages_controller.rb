@@ -1,6 +1,6 @@
 require "json"
 
-class SessionUsagesController < OperatorController
+class SessionUsagesController < SessionResourcesController
   MAX_BODY_BYTES = 4 * 1024
 
   skip_before_action :authenticate_operator, only: :create
@@ -60,18 +60,6 @@ class SessionUsagesController < OperatorController
     end
 
     nil
-  end
-
-  def session_id
-    request.path_parameters.fetch(:session_id)
-  end
-
-  def session_exists?
-    confirmed_placements.exists?(session_id: session_id)
-  end
-
-  def bindings
-    configuration.launch_bindings.except("aud").merge("broker_id" => configuration.broker_id, "owner" => @owner)
   end
 
   def parse_body

@@ -9,12 +9,12 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/speedshop/agent-plane/gateways/internal/gwhttp"
 )
 
 const (
@@ -26,18 +26,6 @@ const (
 	maxToolsListLen  = 8 << 20
 	defaultTimeout   = 30 * time.Second
 )
-
-var hopByHopHeaders = map[string]struct{}{
-	"Connection":          {},
-	"Keep-Alive":          {},
-	"Proxy-Authenticate":  {},
-	"Proxy-Authorization": {},
-	"Proxy-Connection":    {},
-	"Te":                  {},
-	"Trailers":            {},
-	"Transfer-Encoding":   {},
-	"Upgrade":             {},
-}
 
 // Config configures the stateless Streamable HTTP MCP gateway handler.
 type Config struct {
@@ -78,7 +66,7 @@ func NewHandler(cfg Config) (http.Handler, error) {
 		return nil, errors.New("broker token is required")
 	}
 
-	brokerBase, brokerClient, err := configureBrokerClient(cfg.BrokerURL, cfg.BrokerClient)
+	brokerBase, brokerClient, err := gwhttp.ConfigureBrokerClient(cfg.BrokerURL, cfg.BrokerClient, defaultTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -97,57 +85,6 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	}, nil
 }
 
-func configureBrokerClient(rawURL string, override *http.Client) (string, *http.Client, error) {
-	if strings.HasPrefix(rawURL, "unix://") {
-		sockPath := strings.TrimPrefix(rawURL, "unix://")
-		if sockPath == "" || !strings.HasPrefix(sockPath, "/") {
-			return "", nil, errors.New("invalid unix broker URL")
-		}
-		client := override
-		if client == nil {
-			transport := &http.Transport{
-				Proxy: nil,
-				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-					var dialer net.Dialer
-					return dialer.DialContext(ctx, "unix", sockPath)
-				},
-				DisableKeepAlives:     true,
-				ResponseHeaderTimeout: defaultTimeout,
-			}
-			client = &http.Client{
-				Transport: transport,
-				Timeout:   defaultTimeout,
-				CheckRedirect: func(*http.Request, []*http.Request) error {
-					return http.ErrUseLastResponse
-				},
-			}
-		}
-		return "http://localhost", client, nil
-	}
-
-	parsed, err := url.Parse(rawURL)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return "", nil, fmt.Errorf("invalid broker URL: %q", rawURL)
-	}
-	basePath := strings.TrimRight(parsed.Path, "/")
-	base := fmt.Sprintf("%s://%s%s", parsed.Scheme, parsed.Host, basePath)
-
-	client := override
-	if client == nil {
-		client = &http.Client{
-			Timeout: defaultTimeout,
-			Transport: &http.Transport{
-				Proxy:                 nil,
-				ResponseHeaderTimeout: defaultTimeout,
-			},
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		}
-	}
-	return base, client, nil
-}
-
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 
@@ -156,9 +93,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"status":"ok"}`))
+		gwhttp.WriteHealthOK(w)
 		return
 	}
 
@@ -228,7 +163,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	proxyReq.ContentLength = int64(len(rawBody))
 
-	copySafeHeaders(proxyReq.Header, r.Header)
+	gwhttp.CopySafeHeaders(proxyReq.Header, r.Header)
 	proxyReq.Header.Del("Authorization")
 	proxyReq.Header.Del("Proxy-Authorization")
 	proxyReq.Header.Del("X-Agent-Plane-Toolkit")
@@ -272,7 +207,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	copySafeHeaders(w.Header(), resp.Header)
+	gwhttp.CopySafeHeaders(w.Header(), resp.Header)
 	w.WriteHeader(resp.StatusCode)
 	_, _ = io.Copy(w, resp.Body)
 	h.logger.Printf("mcp forwarded toolkit=%s method=%s status=%d", toolkit, env.Method, resp.StatusCode)
@@ -299,7 +234,7 @@ func (h *handler) writeFilteredToolsList(w http.ResponseWriter, resp *http.Respo
 		return
 	}
 
-	copySafeHeaders(w.Header(), resp.Header)
+	gwhttp.CopySafeHeaders(w.Header(), resp.Header)
 	w.Header().Del("Content-Length")
 	w.Header().Set("Content-Length", strconv.Itoa(len(filtered)))
 	w.WriteHeader(resp.StatusCode)
@@ -489,69 +424,25 @@ func extractCallerToken(header string) (string, bool) {
 }
 
 func (h *handler) exchangeCallerToken(ctx context.Context, callerToken string) (string, int, error) {
-	payload, err := json.Marshal(map[string]string{
-		"session_token":   callerToken,
-		"target_audience": "broker",
-	})
-	if err != nil {
+	tok, xerr := gwhttp.ExchangeBrokerToken(ctx, h.brokerClient, h.brokerExchangeEndpoint, h.brokerToken, callerToken, maxBrokerRespLen)
+	if xerr == nil {
+		return tok, http.StatusOK, nil
+	}
+	switch xerr.Kind {
+	case "marshal":
 		return "", http.StatusBadGateway, errors.New("marshal_error")
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.brokerExchangeEndpoint, bytes.NewReader(payload))
-	if err != nil {
+	case "request":
 		return "", http.StatusBadGateway, errors.New("broker_request_error")
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Authorization", "Bearer "+h.brokerToken)
-
-	resp, err := h.brokerClient.Do(req)
-	if err != nil {
+	case "unreachable":
 		return "", http.StatusBadGateway, errors.New("broker_unreachable")
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBrokerRespLen))
-	if err != nil {
+	case "read":
 		return "", http.StatusBadGateway, errors.New("broker_read_error")
-	}
-
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return "", http.StatusForbidden, errors.New("broker_refused")
-	}
-	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
-		return "", http.StatusBadGateway, fmt.Errorf("broker_http_%d", resp.StatusCode)
-	}
-
-	var parsed struct {
-		Token string `json:"token"`
-	}
-	if err := json.Unmarshal(body, &parsed); err != nil || !strings.HasPrefix(parsed.Token, idTokenPrefix) {
+	case "http":
+		if xerr.StatusCode == http.StatusUnauthorized || xerr.StatusCode == http.StatusForbidden {
+			return "", http.StatusForbidden, errors.New("broker_refused")
+		}
+		return "", http.StatusBadGateway, fmt.Errorf("broker_http_%d", xerr.StatusCode)
+	default:
 		return "", http.StatusBadGateway, errors.New("broker_invalid_json")
-	}
-	return parsed.Token, http.StatusOK, nil
-}
-
-func copySafeHeaders(dst, src http.Header) {
-	connectionTokens := map[string]struct{}{}
-	for _, val := range src.Values("Connection") {
-		for _, token := range strings.Split(val, ",") {
-			if t := http.CanonicalHeaderKey(strings.TrimSpace(token)); t != "" {
-				connectionTokens[t] = struct{}{}
-			}
-		}
-	}
-
-	for key, values := range src {
-		canon := http.CanonicalHeaderKey(key)
-		if _, skip := hopByHopHeaders[canon]; skip {
-			continue
-		}
-		if _, skip := connectionTokens[canon]; skip {
-			continue
-		}
-		for _, v := range values {
-			dst.Add(key, v)
-		}
 	}
 }

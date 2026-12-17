@@ -3,9 +3,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
-    fs::{self, DirBuilder, File, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::{self, Read, Write},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
 
@@ -13,9 +13,9 @@ pub const CONFIG_FILENAME: &str = ".agent-plane";
 pub const TRUSTED_CONFIGS_FILENAME: &str = "trusted-configs.json";
 const MAX_CONFIG_BYTES: u64 = 16 * 1024;
 const MAX_TRUSTED_BYTES: u64 = 256 * 1024;
-const ALLOWED_KEYS: &[&str] = &["plane", "project", "template", "harness", "model"];
 
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LocalConfig {
     pub plane: Option<String>,
     pub project: Option<String>,
@@ -53,90 +53,31 @@ pub fn parse_local_config(content: &str) -> Result<LocalConfig> {
         !content.contains('\0'),
         ".agent-plane must not contain NUL bytes"
     );
-    let mut config = LocalConfig::default();
+    let config: LocalConfig = serde_yaml_ng::from_str::<Option<LocalConfig>>(content)
+        .map_err(|err| {
+            let msg = err.to_string();
+            if msg.contains("unknown field") {
+                anyhow::anyhow!("unknown or disallowed key in .agent-plane: {msg}")
+            } else {
+                anyhow::anyhow!("invalid .agent-plane YAML: {msg}")
+            }
+        })?
+        .unwrap_or_default();
 
-    for (index, raw_line) in content.lines().enumerate() {
-        let line_no = index + 1;
-        let line = raw_line.trim();
-        if line.is_empty() || line.starts_with('#') || line == "---" || line == "..." {
-            continue;
+    for (key, value) in [
+        ("plane", config.plane.as_deref()),
+        ("project", config.project.as_deref()),
+        ("template", config.template.as_deref()),
+        ("harness", config.harness.as_deref()),
+        ("model", config.model.as_deref()),
+    ] {
+        if let Some(value) = value {
+            ensure!(!value.trim().is_empty(), "empty value for '{key}' in .agent-plane");
+            validate_field_value(key, value)?;
         }
-
-        let Some((raw_key, raw_value)) = line.split_once(':') else {
-            bail!("invalid syntax in .agent-plane on line {line_no}: expected `key: value`");
-        };
-
-        let key = raw_key.trim();
-        ensure!(
-            !key.is_empty(),
-            "empty key in .agent-plane on line {line_no}"
-        );
-        ensure!(
-            ALLOWED_KEYS.contains(&key),
-            "unknown or disallowed key '{key}' in .agent-plane on line {line_no} (allowed: {})",
-            ALLOWED_KEYS.join(", ")
-        );
-
-        let value = parse_scalar_value(raw_value, line_no)?;
-        validate_field_value(key, &value, line_no)?;
-
-        let slot = match key {
-            "plane" => &mut config.plane,
-            "project" => &mut config.project,
-            "template" => &mut config.template,
-            "harness" => &mut config.harness,
-            "model" => &mut config.model,
-            _ => unreachable!(),
-        };
-        ensure!(
-            slot.replace(value).is_none(),
-            "duplicate key '{key}' in .agent-plane on line {line_no}"
-        );
     }
 
     Ok(config)
-}
-
-fn parse_scalar_value(raw: &str, line_no: usize) -> Result<String> {
-    let trimmed = raw.trim();
-    ensure!(
-        !trimmed.is_empty(),
-        "empty value in .agent-plane on line {line_no}"
-    );
-
-    let value = if let Some(rest) = trimmed.strip_prefix('"') {
-        let Some(end) = rest.find('"') else {
-            bail!("unterminated double-quoted value in .agent-plane on line {line_no}");
-        };
-        let trailing = rest[end + 1..].trim();
-        ensure!(
-            trailing.is_empty() || trailing.starts_with('#'),
-            "unexpected trailing characters in .agent-plane on line {line_no}"
-        );
-        rest[..end].to_owned()
-    } else if let Some(rest) = trimmed.strip_prefix('\'') {
-        let Some(end) = rest.find('\'') else {
-            bail!("unterminated single-quoted value in .agent-plane on line {line_no}");
-        };
-        let trailing = rest[end + 1..].trim();
-        ensure!(
-            trailing.is_empty() || trailing.starts_with('#'),
-            "unexpected trailing characters in .agent-plane on line {line_no}"
-        );
-        rest[..end].to_owned()
-    } else {
-        let unquoted = match trimmed.find(" #") {
-            Some(pos) => trimmed[..pos].trim_end(),
-            None => trimmed,
-        };
-        unquoted.to_owned()
-    };
-
-    ensure!(
-        !value.trim().is_empty(),
-        "empty value in .agent-plane on line {line_no}"
-    );
-    Ok(value)
 }
 
 fn contains_forbidden_url_or_shell(value: &str) -> bool {
@@ -160,10 +101,10 @@ fn contains_forbidden_url_or_shell(value: &str) -> bool {
     has_scheme || has_shell
 }
 
-fn validate_field_value(key: &str, value: &str, line_no: usize) -> Result<()> {
+fn validate_field_value(key: &str, value: &str) -> Result<()> {
     ensure!(
         !contains_forbidden_url_or_shell(value),
-        "disallowed URL or shell syntax in '{key}' in .agent-plane on line {line_no}"
+        "disallowed URL or shell syntax in '{key}' in .agent-plane"
     );
 
     match key {
@@ -175,7 +116,7 @@ fn validate_field_value(key: &str, value: &str, line_no: usize) -> Result<()> {
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
                     && !matches!(value, "." | ".."),
-                "invalid plane name '{value}' in .agent-plane on line {line_no}"
+                "invalid plane name '{value}' in .agent-plane"
             );
         }
         "project" => {
@@ -187,7 +128,7 @@ fn validate_field_value(key: &str, value: &str, line_no: usize) -> Result<()> {
                     .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
             ensure!(
                 value == "scratch" || crate::client::valid_repository(value) || valid_slug,
-                "invalid project '{value}' in .agent-plane on line {line_no}"
+                "invalid project '{value}' in .agent-plane"
             );
         }
         "template" => {
@@ -198,20 +139,20 @@ fn validate_field_value(key: &str, value: &str, line_no: usize) -> Result<()> {
                     && value
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b"-_./".contains(&b)),
-                "invalid template '{value}' in .agent-plane on line {line_no}"
+                "invalid template '{value}' in .agent-plane"
             );
         }
         "harness" => {
             ensure!(
                 crate::ergonomics::is_harness(value),
-                "unsupported harness '{value}' in .agent-plane on line {line_no} (expected: {})",
+                "unsupported harness '{value}' in .agent-plane (expected: {})",
                 crate::ergonomics::HARNESSES.join(", ")
             );
         }
         "model" => {
             ensure!(
                 crate::hosted::valid_model_id(value),
-                "invalid model ID '{value}' in .agent-plane on line {line_no}"
+                "invalid model ID '{value}' in .agent-plane"
             );
         }
         _ => unreachable!(),
@@ -266,26 +207,6 @@ fn read_config_file(path: &Path) -> Result<(PathBuf, Vec<u8>)> {
     Ok((canonical, bytes))
 }
 
-fn ensure_trust_home(home: &Path, uid: u32, create: bool) -> Result<PathBuf> {
-    ensure!(
-        home.is_absolute(),
-        "appliance home must be an absolute path"
-    );
-    if create {
-        match DirBuilder::new().mode(0o700).create(home) {
-            Ok(()) => (),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
-            Err(error) => return Err(error).context("creating appliance home"),
-        }
-    }
-    let meta = fs::symlink_metadata(home).context("opening appliance home")?;
-    ensure!(
-        meta.is_dir() && meta.mode() & 0o777 == 0o700 && meta.uid() == uid,
-        "appliance home must be a directory owned by the current user with mode 0700"
-    );
-    Ok(home.to_path_buf())
-}
-
 fn load_trusted_store(home: &Path, uid: u32) -> Result<TrustedStore> {
     let path = home.join(TRUSTED_CONFIGS_FILENAME);
     let file = match OpenOptions::new()
@@ -318,19 +239,17 @@ fn load_trusted_store(home: &Path, uid: u32) -> Result<TrustedStore> {
 }
 
 fn save_trusted_store(home: &Path, uid: u32, store: &TrustedStore) -> Result<()> {
-    let home = ensure_trust_home(home, uid, true)?;
+    ensure!(
+        home.is_absolute(),
+        "appliance home must be an absolute path"
+    );
+    let home = crate::ensure_private_dir(home, uid)?;
     let bytes = serde_json::to_vec_pretty(store)?;
     ensure!(
         bytes.len() as u64 <= MAX_TRUSTED_BYTES,
         "trusted-configs.json is too large"
     );
-    let mut temp = tempfile::NamedTempFile::new_in(&home)?;
-    temp.as_file()
-        .set_permissions(fs::Permissions::from_mode(0o600))?;
-    temp.write_all(&bytes)?;
-    temp.as_file().sync_all()?;
-    temp.persist(home.join(TRUSTED_CONFIGS_FILENAME))
-        .map_err(|error| error.error)
+    crate::write_atomic_file(&home.join(TRUSTED_CONFIGS_FILENAME), &bytes, 0o600)
         .context("saving trusted-configs.json")?;
     File::open(&home)?.sync_all()?;
     Ok(())
@@ -438,6 +357,7 @@ pub fn run_trust(home: &Path, uid: u32, target: Option<&Path>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     fn private_temp_home() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
@@ -531,12 +451,14 @@ model: claude-sonnet-4-5
 
         let uid = current_uid();
 
+        // Untrusted file must be refused with clear ap trust guidance
         let err = discover_and_verify(&nested, home.path(), uid)
             .unwrap_err()
             .to_string();
         assert!(err.contains("untrusted .agent-plane"), "got: {err}");
         assert!(err.contains("ap trust"), "got: {err}");
 
+        // Running trust records canonical path + SHA-256 in mode 0600 file
         let trusted = trust_path(home.path(), uid, &nested, None).unwrap();
         assert_eq!(
             trusted.config.project.as_deref(),
@@ -548,12 +470,14 @@ model: claude-sonnet-4-5
         let meta = fs::symlink_metadata(&store_path).unwrap();
         assert_eq!(meta.mode() & 0o777, 0o600);
 
+        // Discovery from nested directory now succeeds
         let discovered = discover_and_verify(&nested, home.path(), uid)
             .unwrap()
             .expect("should discover trusted .agent-plane");
         assert_eq!(discovered.sha256, trusted.sha256);
         assert_eq!(discovered.config, trusted.config);
 
+        // Modifying the file invalidates trust and forces re-approval
         fs::write(
             &config_path,
             "project: speedshop/agent-plane\nharness: pi\n",
@@ -565,6 +489,7 @@ model: claude-sonnet-4-5
         assert!(err.contains("has been modified"), "got: {err}");
         assert!(err.contains("ap trust"), "got: {err}");
 
+        // Re-trusting explicit path succeeds
         let re_trusted =
             trust_path(home.path(), uid, workspace.path(), Some(&config_path)).unwrap();
         assert_eq!(re_trusted.config.harness.as_deref(), Some("pi"));

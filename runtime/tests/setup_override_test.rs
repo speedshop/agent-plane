@@ -3,8 +3,8 @@
 use ap_runtime::{
     lease::{Lease, MAX_SCRIPT_BYTES},
     scripts::{
-        DEFAULT_RESUME_PATH, DEFAULT_SETUP_PATH, ScriptSource, guest_hook_with_catalog_fallback,
-        select_script,
+        DEFAULT_RESUME_PATH, DEFAULT_SETUP_PATH, guest_hook_with_catalog_fallback,
+        snapshot_setup_command,
     },
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -173,17 +173,11 @@ async fn lease_verify_rejects_empty_nul_and_oversized_scripts() {
 }
 
 #[test]
-fn select_script_prefers_repo_over_catalog_and_never_composes_both() {
-    assert_eq!(
-        select_script(true, Some("echo catalog")),
-        ScriptSource::Repo
-    );
-    assert_eq!(select_script(true, None), ScriptSource::Repo);
-    assert_eq!(
-        select_script(false, Some("echo catalog")),
-        ScriptSource::Catalog("echo catalog")
-    );
-    assert_eq!(select_script(false, None), ScriptSource::None);
+fn snapshot_setup_command_quotes_override_and_rejects_escapes() {
+    let cmd = snapshot_setup_command(Some("scripts/custom-setup.sh")).unwrap();
+    assert!(cmd.contains("scripts/custom-setup.sh"));
+    assert!(snapshot_setup_command(Some("../escape.sh")).is_err());
+    assert!(snapshot_setup_command(Some("/bin/sh")).is_err());
 }
 
 #[test]

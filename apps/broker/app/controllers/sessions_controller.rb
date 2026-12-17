@@ -1,6 +1,6 @@
 require "json"
 
-class SessionsController < ActionController::API
+class SessionsController < ApplicationController
   MAX_BODY_BYTES = 32_768
   MAX_SCRATCH_BUNDLE_BYTES = 32 * 1024 * 1024
   WAKE_OR_REPLACE_KEYS = %w[sandbox_grants].freeze
@@ -318,19 +318,6 @@ class SessionsController < ActionController::API
 
   private
 
-  def set_no_store
-    response.headers["Cache-Control"] = "no-store"
-    @settings = BrokerSettings.current
-  end
-
-  def authenticate_dispatcher
-    candidate = /\ABearer (\S+)\z/i.match(request.authorization.to_s)&.[](1)
-    return if candidate && ActiveSupport::SecurityUtils.secure_compare(@settings.dispatcher_token, candidate)
-
-    response.headers["WWW-Authenticate"] = "Bearer"
-    refuse("unauthorized", 401)
-  end
-
   def reissue_pinned_mcp_tokens(pinned)
     mcp_grants = pinned.resolved_grants.dig("mcp")
     return [] unless mcp_grants.is_a?(Hash) && !mcp_grants.empty?
@@ -371,46 +358,11 @@ class SessionsController < ActionController::API
   end
 
   def read_optional_json
-    body = request.body.read(MAX_BODY_BYTES + 1)
-    return {} if body.nil? || body.strip.empty?
-
-    if body.bytesize > MAX_BODY_BYTES || request.media_type != "application/json"
-      refuse("invalid_request", 400)
-      return {}
-    end
-
-    data = JSON.parse(body, allow_duplicate_key: false, max_nesting: 16)
-    unless data.is_a?(Hash)
-      refuse("invalid_request", 400)
-      return {}
-    end
-    data
-  rescue JSON::ParserError
-    refuse("invalid_request", 400)
-    {}
+    read_json(allow_empty: true, check_query_string: false) || {}
   end
 
   def read_required_json
-    unless request.media_type == "application/json"
-      refuse("invalid_request", 400)
-      return {}
-    end
-
-    body = request.body.read(MAX_BODY_BYTES + 1)
-    if body.nil? || body.bytesize > MAX_BODY_BYTES || body.strip.empty?
-      refuse("invalid_request", 400)
-      return {}
-    end
-
-    data = JSON.parse(body, allow_duplicate_key: false, max_nesting: 16)
-    unless data.is_a?(Hash)
-      refuse("invalid_request", 400)
-      return {}
-    end
-    data
-  rescue JSON::ParserError
-    refuse("invalid_request", 400)
-    {}
+    read_json(check_query_string: false) || {}
   end
 
   def refuse(error, status, session_id: nil, detail: nil)
@@ -424,8 +376,6 @@ class SessionsController < ActionController::API
       outcome: "refused",
       details: {error: error, detail: detail}.compact
     )
-    body = {error: error}
-    body[:detail] = detail if detail
-    render json: body, status: status
+    super(error, status, detail: detail)
   end
 end

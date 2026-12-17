@@ -1,4 +1,4 @@
-class PlacementsController < ActionController::API
+class PlacementsController < ApplicationController
   MAX_BODY_BYTES = CompactJws::MAX_LAUNCH_BYTES + 128
 
   before_action :authenticate_dispatcher
@@ -52,17 +52,8 @@ class PlacementsController < ActionController::API
     refuse("invalid_request", 400)
   end
 
-  def authenticate_dispatcher
-    response.headers["Cache-Control"] = "no-store"
-    return if authenticated?(BrokerSettings.current)
-
-    response.headers["WWW-Authenticate"] = "Bearer"
-    refuse("unauthorized", 401)
-  end
-
   def authenticated?(settings)
-    candidate = /\ABearer (\S+)\z/i.match(request.authorization.to_s)&.[](1)
-    candidate && ActiveSupport::SecurityUtils.secure_compare(settings.dispatcher_token, candidate)
+    secure_token_match?(settings.dispatcher_token, bearer_token)
   end
 
   def refuse(error, status, detail: nil, extra: {})

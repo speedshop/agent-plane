@@ -1,5 +1,5 @@
 use super::*;
-use crate::{hosted::BROKER_HOST_KEY, nomad::Appliance};
+use crate::hosted::BROKER_HOST_KEY;
 use std::os::unix::fs::symlink;
 
 mod preview_install;
@@ -49,12 +49,11 @@ fn nomad_dispatch_is_broker_only_and_the_worker_cannot_change_surfaces() {
     controls(&bundle);
     runtime(&bundle);
     let dispatch = crate::existing::tests::dispatch_fixture(lab.path());
-    assert!(Services::install_control(&root, &bundle, REPO, None, &[], Some(&dispatch)).is_err());
     Services::install_control(
         &root,
         &bundle,
         REPO,
-        Some(worker_target()),
+        worker_target(),
         &[],
         Some(&dispatch),
     )
@@ -104,65 +103,44 @@ fn compute_installs_and_pins_only_its_own_sandbox_archive() {
     use sha2::Digest;
     let lab = lab();
     let bundle = lab.path().join("bundle");
-    let local = lab.path().join("local/cluster");
     let control = lab.path().join("control/cluster");
     let remote = lab.path().join("worker");
-    for dir in [&local, &control, &remote] {
+    for dir in [&control, &remote] {
         fs::create_dir_all(dir).unwrap();
     }
     controls(&bundle);
     runtime(&bundle);
+    let controller =
+        Services::install_control(&control, &bundle, REPO, worker_target(), &[], None).unwrap();
+    assert!(!controller.dir.join("runtime/sandbox.tar").exists());
+    controller.require_remote().unwrap();
+    assert!(controller.require_worker().is_err());
+    let load_enrollment = || Enrollment::load(&controller.dir, BROKER_HOST_KEY).unwrap();
     let input = bundle.join("sandbox.tar");
     symlink("ap-runtime", &input).unwrap();
-    assert!(Services::install(&local, &bundle, REPO, None, &[]).is_err());
-    assert!(!local.join("services").exists());
+    assert!(Services::worker(&remote, &bundle, load_enrollment()).is_err());
+    assert!(!remote.join("services").exists());
     fs::remove_file(&input).unwrap();
-    put(&bundle, "sandbox.tar", "local");
-    put(
-        &bundle,
-        "ap-runtime",
-        r#"#!/bin/sh
-set -eu
-d="$1/public-images/25bf8e1a2393f1108d37029b3df5593236c755742ec93465bbafa9b290bddcf6"
-mkdir -p "$d"
-mv "$1/sandbox.tar" "$d/archive.tar"
-chmod 500 "$d"
-exit 1
-"#,
-    );
-    assert!(Services::install(&local, &bundle, REPO, None, &[]).is_err());
-    assert!(!local.join("services").exists());
-    assert_eq!(fs::read_dir(&local).unwrap().count(), 0);
+    put(&bundle, "sandbox.tar", "worker");
     put(
         &bundle,
         "ap-runtime",
         "#!/bin/sh\nset -eu\ntest \"$2\" = prepare-sandbox-base\ntest -f \"$1/runtime.json\"\nmv \"$1/sandbox.tar\" \"$1/prepared\"\n",
     );
-    let installed = Services::install(&local, &bundle, REPO, None, &[]).unwrap();
-    let controller =
-        Services::install(&control, &bundle, REPO, Some(worker_target()), &[]).unwrap();
-    assert!(!controller.dir.join("runtime/sandbox.tar").exists());
-    controller.require_remote().unwrap();
-    assert!(installed.require_remote().is_err());
-    assert!(controller.require_worker().is_err());
-    let enrollment = Enrollment::load(&controller.dir, BROKER_HOST_KEY).unwrap();
-    put(&bundle, "sandbox.tar", "worker");
-    let worker = Services::worker(&remote, &bundle, enrollment).unwrap();
+    let worker = Services::worker(&remote, &bundle, load_enrollment()).unwrap();
     worker.require_worker().unwrap();
     assert!(worker.require_remote().is_err());
-    for (services, expected) in [(&installed, "local"), (&worker, "worker")] {
-        let runtime = services.dir.join("runtime");
-        let archive = runtime.join("prepared");
-        assert_eq!(mode(&archive), 0o400);
-        assert_eq!(fs::read_to_string(archive).unwrap(), expected);
-        let config: Value =
-            serde_json::from_slice(&fs::read(runtime.join("runtime.json")).unwrap()).unwrap();
-        assert_eq!(config["sandbox_base"], true);
-        assert_eq!(
-            config["sandbox_sha256"],
-            format!("{:x}", sha2::Sha256::digest(expected))
-        );
-    }
+    let runtime = worker.dir.join("runtime");
+    let archive = runtime.join("prepared");
+    assert_eq!(mode(&archive), 0o400);
+    assert_eq!(fs::read_to_string(archive).unwrap(), "worker");
+    let config: Value =
+        serde_json::from_slice(&fs::read(runtime.join("runtime.json")).unwrap()).unwrap();
+    assert_eq!(config["sandbox_base"], true);
+    assert_eq!(
+        config["sandbox_sha256"],
+        format!("{:x}", sha2::Sha256::digest("worker"))
+    );
 }
 
 #[test]
@@ -188,7 +166,7 @@ fn install_rejects_invalid_hosted_model_manifests() {
         json!({"pi":"a".repeat(201)}).to_string(),
     ] {
         put(&bundle, "hosted.json", &invalid);
-        let err = Services::install(&root, &bundle, REPO, None, &[])
+        let err = Services::install_control(&root, &bundle, REPO, worker_target(), &[], None)
             .err()
             .unwrap();
         assert!(err.to_string().contains("hosted.json"), "{err:#}");
@@ -196,94 +174,7 @@ fn install_rejects_invalid_hosted_model_manifests() {
     }
     fs::remove_file(bundle.join("hosted.json")).unwrap();
     symlink("missing.json", bundle.join("hosted.json")).unwrap();
-    assert!(Services::install(&root, &bundle, REPO, None, &[]).is_err());
-}
-
-#[test]
-fn install_shares_a_unique_host_key_only_with_local_broker_and_runtime() {
-    let lab = lab();
-    let bundle = lab.path().join("bundle");
-    controls(&bundle);
-    runtime(&bundle);
-    put(&bundle, "harnesses/claude.tar", "claude archive");
-    let mut previous_key = None;
-    for models in [
-        json!({"pi":"local/model"}),
-        json!({"pi":"a".repeat(200),"claude":"claude-sonnet-4-6"}),
-        json!({}),
-    ] {
-        if models.as_object().unwrap().is_empty() {
-            fs::remove_file(bundle.join("hosted.json")).unwrap();
-            fs::remove_dir_all(bundle.join("harnesses")).unwrap();
-        } else {
-            put(&bundle, "hosted.json", &models.to_string());
-        }
-        let home = tempfile::tempdir_in(lab.path()).unwrap();
-        let root = home.path().join("cluster");
-        fs::create_dir(&root).unwrap();
-        let services = Services::install(&root, &bundle, REPO, None, &[]).unwrap();
-        let spec = services.job("dispatcher", Uuid::new_v4()).unwrap();
-        let dir = services.dir;
-        let enabled = !models["pi"].is_null();
-        assert_eq!(spec.to_string().contains("/tmp/panes.sock"), enabled);
-        assert_eq!(
-            settings(&dir, "dispatcher")["DISPATCHER_PANE_SOCKET"] == "/tmp/panes.sock",
-            enabled
-        );
-        let client: Value =
-            serde_json::from_slice(&fs::read(dir.join("client.json")).unwrap()).unwrap();
-        if enabled {
-            assert_eq!(client["models"], models);
-        } else {
-            assert!(client.get("models").is_none());
-        }
-        let broker_key = dir.join(BROKER_HOST_KEY);
-        let runtime_key = dir.join(RUNTIME_HOST_KEY);
-        let broker = settings(&dir, "broker");
-        if models["pi"].is_null() {
-            assert!(broker["BROKER_HOST_KEY_FILE"].is_null());
-            assert!(broker["BROKER_PI_MODEL"].is_null());
-            assert!(broker["BROKER_CLAUDE_MODEL"].is_null());
-            assert!(!broker_key.exists());
-            assert!(!dir.join("runtime/harnesses").exists());
-            continue;
-        }
-        let key = fs::read_to_string(&broker_key).unwrap();
-        assert_eq!(key, fs::read_to_string(&runtime_key).unwrap());
-        assert_eq!(key.len(), 64);
-        assert!(
-            key.bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        );
-        assert_ne!(previous_key.replace(key.clone()), Some(key.clone()));
-        assert_eq!(mode(&broker_key), 0o600);
-        assert_eq!(mode(&runtime_key), 0o600);
-        assert_eq!(broker["BROKER_HOST_KEY_FILE"], "/config/host.key");
-        assert_eq!(broker["BROKER_PI_MODEL"], models["pi"]);
-        assert_eq!(broker["BROKER_CLAUDE_MODEL"], models["claude"]);
-        let guest = dir.join("runtime").join(GUEST);
-        assert_eq!(mode(&guest), 0o700);
-        assert_eq!(fs::read_to_string(guest).unwrap(), "guest");
-        assert_eq!(
-            fs::read_to_string(dir.join("runtime/harnesses/pi.tar")).unwrap(),
-            "pi archive"
-        );
-        let claude = dir.join("runtime/harnesses/claude.tar");
-        if models["claude"].is_null() {
-            assert!(!claude.exists());
-        } else {
-            assert_eq!(fs::read_to_string(claude).unwrap(), "claude archive");
-        }
-        for role in ["dispatcher", "provisioner", "broker"] {
-            assert!(!settings(&dir, role).to_string().contains(&key));
-        }
-        for role in ["dispatcher", "provisioner"] {
-            assert_eq!(
-                fs::read_dir(dir.join(role).join("config")).unwrap().count(),
-                2
-            );
-        }
-    }
+    assert!(Services::install_control(&root, &bundle, REPO, worker_target(), &[], None).is_err());
 }
 
 #[test]
@@ -300,7 +191,7 @@ fn worker_installs_required_remote_assets_and_refuses_enrollment_changes() {
         "known_hosts":"/hosts","ap":"/bin/ap","home":"/home/worker/plane","bundle":"/release"
     }))
     .unwrap();
-    let services = Services::install(&cluster, &bundle, REPO, Some(worker), &[]).unwrap();
+    let services = Services::install_control(&cluster, &bundle, REPO, worker, &[], None).unwrap();
     assert!(!services.dir.join("ap-runtime").exists());
     assert!(!services.dir.join("runtime/harnesses").exists());
     let enrollment = Enrollment::load(&services.dir, BROKER_HOST_KEY).unwrap();
@@ -441,16 +332,11 @@ fn deployment_binds_private_provider_keys_without_exporting_them_to_workers_or_j
         json!([{"url":PI_URL,"model":"different","api_key":secret}]),
     ] {
         let keys = ProviderKey::read(invalid.to_string().as_bytes()).unwrap();
-        assert!(Services::install(&root, &bundle, REPO, Some(worker_target()), &keys).is_err());
+        assert!(Services::install_control(&root, &bundle, REPO, worker_target(), &keys, None).is_err());
         assert!(!root.join("services").exists());
     }
     let keys = ProviderKey::read(json!([key]).to_string().as_bytes()).unwrap();
-    let error = Services::install(&root, &bundle, REPO, None, &keys)
-        .err()
-        .unwrap();
-    assert!(error.to_string().contains("--worker"));
-    assert!(!root.join("services").exists());
-    let services = Services::install(&root, &bundle, REPO, Some(worker_target()), &keys).unwrap();
+    let services = Services::install_control(&root, &bundle, REPO, worker_target(), &keys, None).unwrap();
     let dir = &services.dir;
     let path = dir.join("broker/config/pi.key.json");
     assert_eq!(mode(&path), 0o600);
@@ -506,7 +392,7 @@ fn inference_requires_exactly_the_hosted_harnesses_and_a_regular_model_archive()
         } else {
             fs::remove_file(bundle.join("hosted.json")).unwrap();
         }
-        let error = Services::install(&root, &bundle, REPO, None, &[])
+        let error = Services::install_control(&root, &bundle, REPO, worker_target(), &[], None)
             .err()
             .unwrap();
         assert!(error.to_string().contains("hosted.json"), "{error:#}");
@@ -520,7 +406,7 @@ fn inference_requires_exactly_the_hosted_harnesses_and_a_regular_model_archive()
             Some(bytes) => put(&bundle, "model.tar", bytes),
             None => (),
         }
-        let error = Services::install(&root, &bundle, REPO, None, &[])
+        let error = Services::install_control(&root, &bundle, REPO, worker_target(), &[], None)
             .err()
             .unwrap();
         assert!(
@@ -534,7 +420,7 @@ fn inference_requires_exactly_the_hosted_harnesses_and_a_regular_model_archive()
     }
     fs::remove_file(bundle.join("inference.json")).unwrap();
     symlink("missing.json", bundle.join("inference.json")).unwrap();
-    assert!(Services::install(&root, &bundle, REPO, None, &[]).is_err());
+    assert!(Services::install_control(&root, &bundle, REPO, worker_target(), &[], None).is_err());
     assert!(!root.join("services").exists());
 }
 
@@ -659,7 +545,8 @@ fn inference_isolates_gateway_mounts_credentials_and_broker_egress_across_reload
             }
         }
         put(&bundle, "inference.json", &manifest.to_string());
-        let installed = Services::install(&root, &bundle, REPO, None, &[]).unwrap();
+        let installed =
+            Services::install_control(&root, &bundle, REPO, worker_target(), &[], None).unwrap();
         let services = Services::load(&root).unwrap().unwrap();
         let dir = &services.dir;
         let broker = settings(dir, "broker");
@@ -760,7 +647,7 @@ fn hosted_workers_forward_dispatcher_and_only_configured_gateways() {
         if !enabled {
             fs::remove_file(bundle.join("inference.json")).unwrap();
         }
-        Services::install(&root, &bundle, REPO, Some(worker_target()), &[]).unwrap();
+        Services::install_control(&root, &bundle, REPO, worker_target(), &[], None).unwrap();
         let services = Services::load(&root).unwrap().unwrap();
         let dir = &services.dir;
         let config = job_config(&services, "runtime");
@@ -834,7 +721,7 @@ fn inference_rejects_paths_incompatible_with_private_socket_forwarding() {
     let escaped = lab.path().join("back\\slash").join("cluster");
     for (root, reason) in [(&long, "model gateway socket"), (&escaped, "backslashes")] {
         fs::create_dir_all(root).unwrap();
-        let error = Services::install(root, &bundle, REPO, Some(worker_target()), &[])
+        let error = Services::install_control(root, &bundle, REPO, worker_target(), &[], None)
             .err()
             .unwrap();
         assert!(error.to_string().contains(reason), "{error:#}");
@@ -846,16 +733,12 @@ fn inference_rejects_paths_incompatible_with_private_socket_forwarding() {
 fn upgrade_harnesses_exchanges_the_installed_set_only_when_idle() {
     use std::os::unix::fs::MetadataExt;
     let lab = lab();
-    let root = lab.path().join("cluster");
+    let control = lab.path().join("control/cluster");
+    let root = lab.path().join("worker");
     let bundle = lab.path().join("bundle");
     let replacement = lab.path().join("replacement");
-    put(
-        &root,
-        "agent.json",
-        r#"{"ports":{"http":14646,"rpc":14647,"serf":14648}}"#,
-    );
-    put(&root, "token", &Uuid::nil().to_string());
-    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::create_dir_all(&control).unwrap();
+    fs::create_dir_all(&root).unwrap();
     controls(&bundle);
     runtime(&bundle);
     put(
@@ -864,9 +747,11 @@ fn upgrade_harnesses_exchanges_the_installed_set_only_when_idle() {
         r#"{"pi":"fixture","claude":"fixture"}"#,
     );
     put(&bundle, "harnesses/claude.tar", "claude archive");
-    let services = Services::install(&root, &bundle, REPO, None, &[]).unwrap();
-    let appliance = Appliance::open(root).unwrap();
-    let upgrade = |running| services.upgrade(&appliance, "harnesses", &replacement, running);
+    let controller =
+        Services::install_control(&control, &bundle, REPO, worker_target(), &[], None).unwrap();
+    let enrollment = Enrollment::load(&controller.dir, BROKER_HOST_KEY).unwrap();
+    let services = Services::worker(&root, &bundle, enrollment).unwrap();
+    let upgrade = || services.upgrade_compute("harnesses", &replacement);
     let dir = services.dir.join("runtime/harnesses");
     let inode = || fs::metadata(&dir).unwrap().ino();
     let before = inode();
@@ -875,31 +760,23 @@ fn upgrade_harnesses_exchanges_the_installed_set_only_when_idle() {
     put(&replacement, "harnesses/pi.tar", "new pi");
     put(&replacement, "harnesses/host.key", "not the host identity");
     assert!(
-        upgrade(false)
+        upgrade()
             .unwrap_err()
             .to_string()
             .contains("claude.tar")
     );
     assert_eq!(inode(), before);
     put(&replacement, "harnesses/claude.tar", "new claude");
-    assert!(
-        upgrade(true)
-            .unwrap_err()
-            .to_string()
-            .contains("stop the appliance")
-    );
     let lock = File::create(services.dir.join("runtime/runtime.lock")).unwrap();
     lock.try_lock().unwrap();
     for role in ["harnesses", "runtime"] {
-        let err = services
-            .upgrade(&appliance, role, &replacement, false)
-            .unwrap_err();
+        let err = services.upgrade_compute(role, &replacement).unwrap_err();
         assert!(err.to_string().contains("runtime lock"), "{err:#}");
     }
     drop(lock);
     put(&services.dir, "runtime/jobs/pending/claim", "active");
     assert!(
-        upgrade(false)
+        upgrade()
             .unwrap_err()
             .to_string()
             .contains("unfinished work")
@@ -907,7 +784,7 @@ fn upgrade_harnesses_exchanges_the_installed_set_only_when_idle() {
     put(&services.dir, "runtime/jobs/pending/result", "finished");
     put(&dir, "boot/extra", "keep");
     assert!(
-        upgrade(false)
+        upgrade()
             .unwrap_err()
             .to_string()
             .contains("unexpected entry")
@@ -915,7 +792,7 @@ fn upgrade_harnesses_exchanges_the_installed_set_only_when_idle() {
     assert_eq!(fs::read(dir.join("boot/extra")).unwrap(), b"keep");
     fs::remove_file(dir.join("boot/extra")).unwrap();
     assert_eq!(inode(), before);
-    upgrade(false).unwrap();
+    upgrade().unwrap();
     assert_ne!(inode(), before);
     assert_eq!(fs::read(dir.join("host.key")).unwrap(), key);
     assert_eq!(
@@ -938,35 +815,23 @@ fn upgrade_model_replaces_only_the_archive_and_requires_inference_to_be_enabled(
     for enabled in [true, false] {
         let home = tempfile::tempdir_in(lab.path()).unwrap();
         let root = home.path().join("cluster");
-        put(
-            &root,
-            "agent.json",
-            r#"{"ports":{"http":14646,"rpc":14647,"serf":14648}}"#,
-        );
-        put(&root, "token", &Uuid::nil().to_string());
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::create_dir(&root).unwrap();
         if !enabled {
             fs::remove_file(bundle.join("inference.json")).unwrap();
         }
-        let appliance = Appliance::open(root.clone()).unwrap();
-        let services = Services::install(&root, &bundle, REPO, None, &[]).unwrap();
+        let services =
+            Services::install_control(&root, &bundle, REPO, worker_target(), &[], None).unwrap();
         let dir = &services.dir;
         let broker = settings(dir, "broker");
         if enabled {
             let token = fs::read(dir.join(GATEWAY_TOKEN)).unwrap();
             let config = job_config(&services, "model");
-            assert!(
-                services
-                    .upgrade(&appliance, "model", lab.path(), false)
-                    .is_err()
-            );
+            assert!(services.upgrade(None, "model", lab.path()).is_err());
             assert_eq!(
                 fs::read_to_string(dir.join("model.tar")).unwrap(),
                 "model image"
             );
-            services
-                .upgrade(&appliance, "model", &replacement, false)
-                .unwrap();
+            services.upgrade(None, "model", &replacement).unwrap();
             assert_eq!(
                 fs::read_to_string(dir.join("model.tar")).unwrap(),
                 "updated image"
@@ -974,11 +839,7 @@ fn upgrade_model_replaces_only_the_archive_and_requires_inference_to_be_enabled(
             assert_eq!(fs::read(dir.join(GATEWAY_TOKEN)).unwrap(), token);
             assert_eq!(job_config(&services, "model"), config);
         } else {
-            assert!(
-                services
-                    .upgrade(&appliance, "model", &replacement, false)
-                    .is_err()
-            );
+            assert!(services.upgrade(None, "model", &replacement).is_err());
             assert!(!dir.join("model.tar").exists());
             assert!(!dir.join(GATEWAY_TOKEN).exists());
             assert!(flag_values(&job_config(&services, "broker"), "--allow-host").is_empty());
@@ -1000,7 +861,8 @@ fn model_readiness_checks_authenticated_and_unsigned_get_health() {
     let root = lab.path().join("cluster");
     fs::create_dir(&root).unwrap();
     inference_bundle(&bundle);
-    let services = Services::install(&root, &bundle, REPO, None, &[]).unwrap();
+    let services =
+        Services::install_control(&root, &bundle, REPO, worker_target(), &[], None).unwrap();
     for (statuses, success) in [
         (vec![204, 401], true),
         (vec![204, 204], false),

@@ -1,6 +1,6 @@
 require "json"
 
-class TokensController < ActionController::API
+class TokensController < ApplicationController
   MAX_BODY_BYTES = 32_768
   CREATE_KEYS = %w[identity_type identity_id session_id audience ttl_seconds compartment].freeze
   VERIFY_KEYS = %w[token expected_audience].freeze
@@ -174,85 +174,6 @@ class TokensController < ActionController::API
 
   private
 
-  def set_no_store
-    response.headers["Cache-Control"] = "no-store"
-    @settings = BrokerSettings.current
-  end
-
-  def bearer_token
-    /\ABearer (\S+)\z/i.match(request.authorization.to_s)&.[](1)
-  end
-
-  def authenticate_dispatcher
-    candidate = bearer_token
-    return if candidate && ActiveSupport::SecurityUtils.secure_compare(@settings.dispatcher_token, candidate)
-
-    response.headers["WWW-Authenticate"] = "Bearer"
-    refuse("unauthorized", 401)
-  end
-
-  def authenticate_dispatcher_or_service
-    candidate = bearer_token
-    if candidate && ActiveSupport::SecurityUtils.secure_compare(@settings.dispatcher_token, candidate)
-      return
-    end
-    if candidate&.start_with?(ServiceIdentity::TOKEN_PREFIX)
-      svc = ServiceIdentity.authenticate(candidate)
-      return if svc&.active?
-    end
-
-    response.headers["WWW-Authenticate"] = "Bearer"
-    refuse("unauthorized", 401)
-  end
-
-  def read_required_json
-    unless request.media_type == "application/json" && request.query_string.empty?
-      refuse("invalid_request", 400)
-      return {}
-    end
-
-    body = request.body.read(MAX_BODY_BYTES + 1)
-    if body.nil? || body.bytesize > MAX_BODY_BYTES || body.strip.empty?
-      refuse("invalid_request", 400)
-      return {}
-    end
-
-    data = JSON.parse(body, allow_duplicate_key: false, max_nesting: 16)
-    unless data.is_a?(Hash)
-      refuse("invalid_request", 400)
-      return {}
-    end
-    data
-  rescue JSON::ParserError
-    refuse("invalid_request", 400)
-    {}
-  end
-
-  def read_optional_json
-    unless request.query_string.empty?
-      refuse("invalid_request", 400)
-      return {}
-    end
-
-    body = request.body.read(MAX_BODY_BYTES + 1)
-    return {} if body.nil? || body.strip.empty?
-
-    if body.bytesize > MAX_BODY_BYTES || request.media_type != "application/json"
-      refuse("invalid_request", 400)
-      return {}
-    end
-
-    data = JSON.parse(body, allow_duplicate_key: false, max_nesting: 16)
-    unless data.is_a?(Hash)
-      refuse("invalid_request", 400)
-      return {}
-    end
-    data
-  rescue JSON::ParserError
-    refuse("invalid_request", 400)
-    {}
-  end
-
   def refuse(error, status, detail: nil)
     Rails.logger.info("tokens request refused action=#{action_name} error=#{error}")
     AuditLog.record!(
@@ -263,8 +184,6 @@ class TokensController < ActionController::API
       outcome: "refused",
       details: {error: error, detail: detail, status: status}.compact
     )
-    body = {error: error}
-    body[:detail] = detail if detail
-    render json: body, status: status
+    super(error, status, detail: detail)
   end
 end

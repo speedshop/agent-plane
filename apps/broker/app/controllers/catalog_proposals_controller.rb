@@ -1,11 +1,11 @@
 require "json"
 
-class CatalogProposalsController < ActionController::API
+class CatalogProposalsController < ApplicationController
   MAX_BODY_BYTES = 131_072
   CREATE_KEYS = %w[session_id compartment project template target_kind changes reason].freeze
 
   before_action :set_no_store
-  before_action :authenticate_dispatcher, only: %i[index approve reject]
+  before_action :authenticate_operator_or_dispatcher, only: %i[index approve reject]
   before_action :authenticate_dispatcher_or_session, only: %i[create]
 
   def index
@@ -157,26 +157,6 @@ class CatalogProposalsController < ActionController::API
 
   private
 
-  def set_no_store
-    response.headers["Cache-Control"] = "no-store"
-    @settings = BrokerSettings.current
-  end
-
-  def authenticate_dispatcher
-    candidate = bearer_token
-    if candidate.present?
-      if @settings.operator_token.present? && ActiveSupport::SecurityUtils.secure_compare(@settings.operator_token, candidate)
-        return
-      end
-      if ActiveSupport::SecurityUtils.secure_compare(@settings.dispatcher_token, candidate)
-        return
-      end
-    end
-
-    response.headers["WWW-Authenticate"] = "Bearer"
-    refuse("unauthorized", 401)
-  end
-
   def authenticate_dispatcher_or_session
     candidate = bearer_token
     if candidate && ActiveSupport::SecurityUtils.secure_compare(@settings.dispatcher_token, candidate)
@@ -207,33 +187,6 @@ class CatalogProposalsController < ActionController::API
     refuse("unauthorized", 401)
   end
 
-  def bearer_token
-    /\ABearer (\S+)\z/i.match(request.authorization.to_s)&.[](1)
-  end
-
-  def read_json
-    unless request.media_type == "application/json" && request.query_string.empty?
-      refuse("invalid_request", 400)
-      return nil
-    end
-
-    body = request.body.read(MAX_BODY_BYTES + 1)
-    if body.nil? || body.bytesize > MAX_BODY_BYTES
-      refuse("invalid_request", 400)
-      return nil
-    end
-
-    data = JSON.parse(body, allow_duplicate_key: false, max_nesting: 16)
-    unless data.is_a?(Hash)
-      refuse("invalid_request", 400)
-      return nil
-    end
-    data
-  rescue JSON::ParserError
-    refuse("invalid_request", 400)
-    nil
-  end
-
   def refuse(error, status, detail: nil, extra: {})
     AuditLog.record!(
       event_type: "refusal",
@@ -244,8 +197,6 @@ class CatalogProposalsController < ActionController::API
       outcome: "refused",
       details: {error: error, detail: detail, status: status}.merge(extra).compact
     )
-    body = {error: error}.merge(extra)
-    body[:detail] = detail if detail
-    render json: body, status: status
+    super
   end
 end

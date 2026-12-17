@@ -6,7 +6,8 @@ RUN apt-get update -qq && \
     curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- -d /opt/agent-plane/bin && \
     ln -sfn /opt/agent-plane/bin/agy /usr/local/bin/agy && \
     chown node:node /data
-COPY launch.mjs /app/
+COPY shared/launch.mjs /shared/launch.mjs
+COPY agy/launch.mjs /app/launch.mjs
 WORKDIR /work
 USER node:node
 ENTRYPOINT ["/usr/bin/env", "-i", "/usr/local/bin/node", "/app/launch.mjs"]

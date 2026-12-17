@@ -101,13 +101,7 @@ done
 
 [tasks."test:go"]
 description = "Run Go gateway tests"
-run = """
-set -euo pipefail
-(cd gateways/model && go test ./...)
-(cd gateways/preview && go test ./...)
-(cd gateways/egress && go test ./...)
-(cd gateways/mcp && go test ./...)
-"""
+run = "(cd gateways && go test ./...)"
 
 [tasks."test:pi"]
 description = "Run Pi harness sandbox client tests"

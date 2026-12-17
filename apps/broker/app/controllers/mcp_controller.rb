@@ -1,7 +1,7 @@
 require "net/http"
 require "uri"
 
-class McpController < ActionController::API
+class McpController < ApplicationController
   MAX_BODY_BYTES = 32_768
   MAX_PROXY_BODY_BYTES = 4 * 1024 * 1024
   CREATE_KEYS = %w[session_id compartment toolkit connection_name upstream_url allowed_tools forbidden_tools ttl_seconds sandbox_grant metadata].freeze
@@ -358,19 +358,6 @@ class McpController < ActionController::API
 
   private
 
-  def set_no_store
-    response.headers["Cache-Control"] = "no-store"
-    @settings = BrokerSettings.current
-  end
-
-  def authenticate_dispatcher
-    candidate = bearer_token
-    return if candidate && ActiveSupport::SecurityUtils.secure_compare(@settings.dispatcher_token, candidate)
-
-    response.headers["WWW-Authenticate"] = "Bearer"
-    refuse("unauthorized", 401)
-  end
-
   def authorize_with_exchanged_token(payload)
     %w[server toolkit tool tool_name method session_id mcp_token arguments_sha256].each do |field|
       if payload.key?(field) && !payload[field].nil? && !payload[field].is_a?(String)
@@ -452,33 +439,6 @@ class McpController < ActionController::API
     end
   end
 
-  def bearer_token
-    /\ABearer (\S+)\z/i.match(request.authorization.to_s)&.[](1)
-  end
-
-  def read_json
-    unless request.media_type == "application/json" && request.query_string.empty?
-      refuse("invalid_request", 400)
-      return nil
-    end
-
-    body = request.body.read(MAX_BODY_BYTES + 1)
-    if body.nil? || body.bytesize > MAX_BODY_BYTES
-      refuse("invalid_request", 400)
-      return nil
-    end
-
-    data = JSON.parse(body, allow_duplicate_key: false, max_nesting: 16)
-    unless data.is_a?(Hash)
-      refuse("invalid_request", 400)
-      return nil
-    end
-    data
-  rescue JSON::ParserError
-    refuse("invalid_request", 400)
-    nil
-  end
-
   def refuse(error, status)
     Rails.logger.info("mcp request refused error=#{error}")
     AuditLog.record!(
@@ -490,6 +450,6 @@ class McpController < ActionController::API
       outcome: "refused",
       details: {error: error, status: status}
     )
-    render json: {error: error}, status: status
+    super
   end
 end

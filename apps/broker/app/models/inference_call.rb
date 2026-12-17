@@ -34,26 +34,17 @@ class InferenceCall < ActiveRecord::Base
       raise Forbidden
     end
 
-    if settings.inference.key?(route)
-      raise Forbidden unless lease.inference_digest == settings.inference.fetch(route).digest
-      resolved_binding ||= authorize_model_binding!(settings, lease, model_id)
-      expected_limit = [resolved_binding&.template&.request_limit, settings.request_limit].compact.min
-      raise Forbidden unless lease.request_limit == expected_limit
-    elsif settings.catalog
-      raise Forbidden unless lease.inference_digest.blank?
-      resolved_binding ||= authorize_model_binding!(settings, lease, model_id)
-      expected_limit = [resolved_binding&.template&.request_limit, settings.request_limit].compact.min
-      raise Forbidden unless lease.request_limit == expected_limit
-      resolve_dynamic_provider!(settings, lease, route, model_id, resolved_binding) if resolve_provider
-    else
-      raise Forbidden
-    end
+    raise Forbidden unless settings.catalog && lease.inference_digest.blank?
+
+    resolved_binding ||= authorize_model_binding!(settings, lease, model_id)
+    expected_limit = [resolved_binding&.template&.request_limit, settings.request_limit].compact.min
+    raise Forbidden unless lease.request_limit == expected_limit
+    resolve_dynamic_provider!(settings, lease, route, model_id, resolved_binding) if resolve_provider
 
     lease
   end
 
   def self.provider_for!(settings, lease_or_harness_id, route, model_id, resolved_binding: nil)
-    return settings.inference.fetch(route) if settings.inference.key?(route)
     raise Forbidden unless settings.catalog
 
     lease = if lease_or_harness_id.is_a?(HarnessLease)

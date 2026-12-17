@@ -2,7 +2,7 @@
 
 require "cgi"
 
-class OperatorUiController < ActionController::API
+class OperatorUiController < ApplicationController
   before_action :set_security_headers
 
   def show_proposal

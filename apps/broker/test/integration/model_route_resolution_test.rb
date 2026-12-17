@@ -17,8 +17,6 @@ class ModelRouteResolutionTest < PlacementsTest
       "BROKER_PI_MODEL" => "claude-opus-4-6",
       "BROKER_GATEWAY_TOKEN" => @gateway_token,
       "BROKER_SESSION_REQUEST_LIMIT" => "10",
-      "BROKER_PI_UPSTREAM_URL" => "https://127.0.0.1:4443/v1/chat/completions",
-      "BROKER_PI_UPSTREAM_MODEL" => "claude-opus-4-6",
       "BROKER_ROUTE_ANTHROPIC_API_API_KEY" => @anthropic_key,
       "BROKER_ROUTE_ANTHROPIC_API_UPSTREAM_URL" => "https://anthropic.example.test/v1/messages",
       "BROKER_ROUTE_OPENROUTER_API_API_KEY" => @openrouter_key,

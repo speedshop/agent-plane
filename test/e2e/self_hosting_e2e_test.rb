@@ -234,11 +234,13 @@ class SelfHostingE2ETest < Minitest::Test
     }, token: @dispatcher_token)
     assert_equal 201, st, "issue stand-in failed: #{si.inspect}"
     stand_in_token = si.fetch("token")
+    sandbox_attestation = si.fetch("sandbox_attestation")
     assert stand_in_token.start_with?("ap_si_")
 
     basic = ["x-access-token:#{stand_in_token}"].pack("m0")
     eg_status, eg_body = unix_http(@egress_sock, "POST", "/#{@repo}.git/git-receive-pack", {
       "Authorization" => "Basic #{basic}",
+      "X-Agent-Plane-Sandbox-Attestation" => sandbox_attestation,
       "Content-Type" => "application/x-git-receive-pack-request"
     }, "fake-packfile")
     assert_equal 200, eg_status, "egress git push failed: #{eg_body}"
@@ -248,7 +250,8 @@ class SelfHostingE2ETest < Minitest::Test
       "upstream must receive minted GitHub App token in git Basic auth, NEVER the stand-in!"
 
     eg_bad_status, _ = unix_http(@egress_sock, "POST", "/other-org/secret-repo.git/git-receive-pack", {
-      "Authorization" => "Basic #{basic}"
+      "Authorization" => "Basic #{basic}",
+      "X-Agent-Plane-Sandbox-Attestation" => sandbox_attestation
     }, "nope")
     assert_equal 403, eg_bad_status, "cross-repo egress request must be refused"
 

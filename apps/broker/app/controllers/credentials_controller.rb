@@ -1,7 +1,7 @@
 require "json"
 require "time"
 
-class CredentialsController < ActionController::API
+class CredentialsController < ApplicationController
   MAX_BODY_BYTES = 65_536
   CREATE_KEYS = %w[
     name compartment provider kind secret declared_scopes
@@ -278,11 +278,6 @@ class CredentialsController < ActionController::API
 
   private
 
-  def set_no_store
-    response.headers["Cache-Control"] = "no-store"
-    @settings = BrokerSettings.current
-  end
-
   def authenticate_operator_or_dispatcher
     candidate = bearer_token
     return if valid_operator_token?(candidate) || valid_operator_assertion?(candidate)
@@ -348,48 +343,5 @@ class CredentialsController < ActionController::API
     return true if SandboxCapabilityToken.verify(candidate).present?
 
     false
-  end
-
-  def bearer_token
-    /\ABearer (\S+)\z/i.match(request.authorization.to_s)&.[](1)
-  end
-
-  def read_json(allow_empty: false)
-    unless request.query_string.empty?
-      refuse("invalid_request", 400)
-      return nil
-    end
-
-    body = request.body.read(MAX_BODY_BYTES + 1)
-    if allow_empty && (body.nil? || body.empty?)
-      return {}
-    end
-
-    unless request.media_type == "application/json"
-      refuse("invalid_request", 400)
-      return nil
-    end
-
-    if body.nil? || body.bytesize > MAX_BODY_BYTES
-      refuse("invalid_request", 400)
-      return nil
-    end
-
-    data = JSON.parse(body, allow_duplicate_key: false, max_nesting: 16)
-    unless data.is_a?(Hash)
-      refuse("invalid_request", 400)
-      return nil
-    end
-    data
-  rescue JSON::ParserError
-    refuse("invalid_request", 400)
-    nil
-  end
-
-  def refuse(error, status, detail: nil)
-    Rails.logger.info("credential request refused error=#{error}")
-    body = {error: error}
-    body[:detail] = detail if detail.present?
-    render json: body, status: status
   end
 end

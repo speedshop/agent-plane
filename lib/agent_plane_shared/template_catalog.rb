@@ -87,7 +87,7 @@ class TemplateCatalog
     end
 
     def sandbox_network_policy
-      grants.dig("sandbox", "granted", "network") || SandboxNetworkPolicy.default
+      grants.dig("sandbox", "granted", "network") || (defined?(SandboxNetworkPolicy) ? SandboxNetworkPolicy.default : nil)
     end
 
     def sandbox_cpus
@@ -155,8 +155,14 @@ class TemplateCatalog
 
   attr_reader :path, :revision, :resolved_revision, :projects, :project_rules, :templates, :routes, :models, :rules, :raw_templates, :project_slugs, :template_sources
 
-  def self.load(path, revision:)
-    new(path, revision: revision)
+  def self.load(path, revision:, enforce_starlark_rules: true, validate_scripts: true, apply_starlark_filters: false)
+    new(
+      path,
+      revision: revision,
+      enforce_starlark_rules: enforce_starlark_rules,
+      validate_scripts: validate_scripts,
+      apply_starlark_filters: apply_starlark_filters
+    )
   end
 
   def self.parse_git_identity(raw)
@@ -174,13 +180,20 @@ class TemplateCatalog
     unwrap!(ApCatalogClient.call("normalize_repository", {"raw" => raw}))
   end
 
-  def initialize(path, revision:)
+  def initialize(path, revision:, enforce_starlark_rules: true, validate_scripts: true, apply_starlark_filters: false)
     raise InvalidCatalog, "Catalog path is required" unless path.is_a?(String) && !path.strip.empty?
     raise UnknownRevision, "Invalid catalog revision: #{revision.inspect}" unless revision.is_a?(String) && !revision.strip.empty?
 
+    @enforce_starlark_rules = !!enforce_starlark_rules
+    @apply_starlark_filters = !!apply_starlark_filters
     @snapshot = self.class.unwrap!(ApCatalogClient.call(
       "load",
-      {"path" => path, "revision" => revision, "enforce_starlark_rules" => true, "validate_scripts" => true}
+      {
+        "path" => path,
+        "revision" => revision,
+        "enforce_starlark_rules" => @enforce_starlark_rules,
+        "validate_scripts" => !!validate_scripts
+      }
     ))
     @path = @snapshot["path"].freeze
     @revision = @snapshot["revision"].freeze
@@ -246,7 +259,26 @@ class TemplateCatalog
     )
   end
 
-  def discover_models(resolved:, harness: nil, active_routes: nil, discovered_models: nil)
+  def preview_models(template_name:, resolved: nil, harness: nil, active_routes: nil, discovered_models: nil, models_dev: nil, explain: false)
+    entries = build_models_dev_entries(models_dev, active_routes: active_routes, discovered_models: discovered_models)
+    self.class.unwrap!(ApCatalogClient.call(
+      "preview_models",
+      {
+        "snapshot" => @snapshot,
+        "template_name" => template_name,
+        "resolved" => resolved ? serialize_resolved(resolved) : nil,
+        "harness" => harness,
+        "active_routes" => active_routes,
+        "discovered_models" => discovered_models,
+        "models_dev_entries" => entries,
+        "explain" => !!explain,
+        "apply_starlark_filters" => true
+      }
+    ))
+  end
+
+  def discover_models(resolved:, harness: nil, active_routes: nil, discovered_models: nil, models_dev: nil, explain: false)
+    entries = build_models_dev_entries(models_dev, active_routes: active_routes, discovered_models: discovered_models)
     self.class.unwrap!(ApCatalogClient.call(
       "discover_models",
       {
@@ -255,13 +287,15 @@ class TemplateCatalog
         "harness" => harness,
         "active_routes" => active_routes,
         "discovered_models" => discovered_models,
-        "explain" => false,
-        "apply_starlark_filters" => false
+        "models_dev_entries" => entries,
+        "explain" => !!explain,
+        "apply_starlark_filters" => @apply_starlark_filters
       }
     ))
   end
 
-  def validate_model_selection(resolved:, harness:, model_id: nil, thinking_level: nil, active_routes: nil, discovered_models: nil)
+  def validate_model_selection(resolved:, harness:, model_id: nil, thinking_level: nil, active_routes: nil, discovered_models: nil, models_dev: nil)
+    entries = build_models_dev_entries(models_dev, active_routes: active_routes, discovered_models: discovered_models)
     self.class.unwrap!(ApCatalogClient.call(
       "validate_model_selection",
       {
@@ -271,7 +305,8 @@ class TemplateCatalog
         "model_id" => model_id,
         "thinking_level" => thinking_level,
         "active_routes" => active_routes,
-        "discovered_models" => discovered_models
+        "discovered_models" => discovered_models,
+        "models_dev_entries" => entries
       }
     ))
   end
@@ -291,7 +326,7 @@ class TemplateCatalog
         "visibility" => visibility,
         "active_routes" => active_routes,
         "discovered_models" => discovered_models,
-        "enforce_starlark_rules" => true
+        "enforce_starlark_rules" => @enforce_starlark_rules
       }
     ))
     build_resolved_project(raw)
@@ -329,6 +364,36 @@ class TemplateCatalog
   end
 
   private
+
+  def build_models_dev_entries(models_dev, active_routes:, discovered_models:)
+    return nil unless models_dev
+
+    routes_by_name = @routes.dup
+    if active_routes.is_a?(Hash)
+      active_routes.each do |name, entry|
+        next unless entry.is_a?(Hash)
+        routes_by_name[name] = (routes_by_name[name] || {}).merge(entry)
+      end
+    elsif active_routes.is_a?(Array)
+      active_routes.each do |r|
+        next unless r.is_a?(Hash) && r["name"]
+        routes_by_name[r["name"]] = (routes_by_name[r["name"]] || {}).merge(r)
+      end
+    end
+
+    out = {}
+    (Array(discovered_models) + @models).each do |entry|
+      next unless entry.is_a?(Hash) && entry["id"]
+      route = routes_by_name[entry["route"]]
+      provider = route&.dig("provider") || route&.dig("inference_provider")
+      key = "#{provider}:#{entry["id"]}"
+      next if out.key?(key)
+
+      meta = models_dev.lookup(provider: provider, model_id: entry["id"])
+      out[key] = meta if meta.is_a?(Hash)
+    end
+    out
+  end
 
   def build_declared_project(h)
     DeclaredProject.new(

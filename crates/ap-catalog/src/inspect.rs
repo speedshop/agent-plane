@@ -1,4 +1,6 @@
-use crate::loader::{deep_merge_mappings, detect_plaintext_secret};
+use crate::loader::{
+    deep_merge_mappings, detect_plaintext_secret, valid_github_owner, valid_github_repo,
+};
 use crate::starlark_policy::{self, PolicyViolation, RuleSource};
 use crate::types::{ALLOWED_SCOPES, FORBIDDEN_CEILING_ACTIONS, SUPPORTED_HARNESSES};
 use anyhow::{Context, Result, bail, ensure};
@@ -11,14 +13,32 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+const ALLOWED_THINKING: &[&str] = &["low", "medium", "high", "xhigh"];
+
+#[derive(Debug, Clone)]
+struct TemplateMeta {
+    scope: String,
+    allowed_projects: BTreeSet<String>,
+    allowed_compartments: BTreeSet<String>,
+    policy: String,
+    routes: Vec<String>,
+    grants_gh_token: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InspectReport {
     pub ok: bool,
     pub validated_files: Vec<String>,
     pub templates_checked: usize,
+    #[serde(default)]
+    pub routes_checked: usize,
+    #[serde(default)]
+    pub projects_checked: usize,
     pub rules_loaded: usize,
     pub errors: Vec<String>,
     pub violations: Vec<PolicyViolation>,
+    #[serde(skip)]
+    pub resolved_templates: Vec<JsonValue>,
 }
 
 pub fn inspect_catalog(dir: &Path) -> Result<InspectReport> {
@@ -34,7 +54,10 @@ pub fn inspect_catalog(dir: &Path) -> Result<InspectReport> {
     let mut errors: Vec<String> = Vec::new();
     let mut validated_files: Vec<String> = Vec::new();
 
+    // 1. Optional routes.yml
     let mut routes: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut routes_checked: usize = 0;
+    let mut projects_checked: usize = 0;
     let mut routes_json = JsonValue::Object(serde_json::Map::new());
     let routes_path = dir.join("routes.yml");
     if routes_path.is_file() {
@@ -42,6 +65,7 @@ pub fn inspect_catalog(dir: &Path) -> Result<InspectReport> {
             Ok(doc) => match doc.as_mapping() {
                 Some(map) if !map.is_empty() => {
                     for (k, v) in map {
+                        routes_checked += 1;
                         let Some(name) = k.as_str() else {
                             errors.push("routes.yml: route key must be a string".to_owned());
                             continue;
@@ -73,6 +97,7 @@ pub fn inspect_catalog(dir: &Path) -> Result<InspectReport> {
         }
     }
 
+    // 2. Optional models.yml
     let models_path = dir.join("models.yml");
     if models_path.is_file() {
         match load_yaml_checked(&models_path, "models.yml") {
@@ -111,6 +136,7 @@ pub fn inspect_catalog(dir: &Path) -> Result<InspectReport> {
         }
     }
 
+    // 3. Templates in templates/*.{yml,yaml}
     let templates_dir = dir.join("templates");
     let mut template_files: Vec<PathBuf> = Vec::new();
     if templates_dir.is_dir() {
@@ -131,6 +157,7 @@ pub fn inspect_catalog(dir: &Path) -> Result<InspectReport> {
     }
 
     let mut template_names: BTreeSet<String> = BTreeSet::new();
+    let mut templates_meta: BTreeMap<String, TemplateMeta> = BTreeMap::new();
     let mut resolved_templates: Vec<JsonValue> = Vec::new();
     let mut templates_checked: usize = 0;
     for path in &template_files {
@@ -142,7 +169,15 @@ pub fn inspect_catalog(dir: &Path) -> Result<InspectReport> {
         match load_template_composed(&canonical_root, path, &rel) {
             Ok(doc) => match doc.as_mapping() {
                 Some(map) => {
-                    validate_template(map, &rel, &routes, &mut template_names, &mut errors);
+                    validate_template(
+                        &canonical_root,
+                        map,
+                        &rel,
+                        &routes,
+                        &mut template_names,
+                        &mut templates_meta,
+                        &mut errors,
+                    );
                     templates_checked += 1;
                     if let Ok(val) = serde_json::to_value(&doc) {
                         resolved_templates.push(val);
@@ -154,8 +189,16 @@ pub fn inspect_catalog(dir: &Path) -> Result<InspectReport> {
         }
     }
 
+    // 4a. Optional repo_rules.yml (or repo_rules.yaml)
     let mut global_default_owned: Option<String> = None;
-    let mut repo_rules_entries: Vec<(String, String, Option<String>)> = Vec::new();
+    struct RepoRuleCheck {
+        label: String,
+        owner: String,
+        compartment: Option<String>,
+        policy: Option<String>,
+        template: Option<String>,
+    }
+    let mut repo_rules_entries: Vec<RepoRuleCheck> = Vec::new();
     let repo_rules_path = if dir.join("repo_rules.yml").is_file() {
         Some((dir.join("repo_rules.yml"), "repo_rules.yml"))
     } else if dir.join("repo_rules.yaml").is_file() {
@@ -179,10 +222,18 @@ pub fn inspect_catalog(dir: &Path) -> Result<InspectReport> {
                                 continue;
                             };
                             let owner = yaml_str(entry, "owner").unwrap_or("<unnamed>").to_owned();
+                            let compartment = yaml_str(entry, "compartment").map(str::to_owned);
+                            let policy = yaml_str(entry, "inference_policy").map(str::to_owned);
                             let tpl = yaml_str(entry, "default_template")
                                 .map(str::to_owned)
                                 .or_else(|| global_default_owned.clone());
-                            repo_rules_entries.push((rr_label.to_owned(), owner, tpl));
+                            repo_rules_entries.push(RepoRuleCheck {
+                                label: rr_label.to_owned(),
+                                owner,
+                                compartment,
+                                policy,
+                                template: tpl,
+                            });
                         }
                     }
                     validated_files.push(rr_label.to_owned());
@@ -193,9 +244,19 @@ pub fn inspect_catalog(dir: &Path) -> Result<InspectReport> {
         }
     }
 
+    // 4b. Optional projects/<slug>/project.{yml,yaml} folders
+    struct ProjectRefCheck {
+        rel: String,
+        name: String,
+        compartment: Option<String>,
+        policy: Option<String>,
+        default_tpl: Option<String>,
+        snap_tpl: Option<String>,
+        setup_source: Option<(String, String)>,
+    }
     let projects_dir = dir.join("projects");
-    let mut project_refs_to_check: Vec<(String, String, Option<String>, Option<String>)> =
-        Vec::new();
+    let mut project_refs_to_check: Vec<ProjectRefCheck> = Vec::new();
+    let mut seen_projects: BTreeSet<String> = BTreeSet::new();
     if projects_dir.is_dir() {
         let mut slug_dirs: Vec<(String, PathBuf)> = Vec::new();
         for entry in fs::read_dir(&projects_dir)
@@ -239,8 +300,31 @@ pub fn inspect_catalog(dir: &Path) -> Result<InspectReport> {
             match loaded {
                 Ok(doc) => match doc.as_mapping() {
                     Some(map) => {
+                        projects_checked += 1;
                         let pname = yaml_str(map, "name").unwrap_or(slug.as_str()).to_owned();
+                        if !seen_projects.insert(pname.clone()) {
+                            errors.push(format!("{rel}: duplicate project name {pname:?}"));
+                        }
                         let compartment = yaml_str(map, "compartment").map(str::to_owned);
+                        let mut proj_policy = yaml_str(map, "inference_policy").map(str::to_owned);
+                        if let Some(repos) = yaml_seq(map, "repositories") {
+                            for (ridx, item) in repos.iter().enumerate() {
+                                if let Some(repo) = item.as_mapping() {
+                                    let url = yaml_str(repo, "url").unwrap_or("");
+                                    if !valid_github_repo_url(url) {
+                                        errors.push(format!(
+                                            "{rel}: project {pname} repositories[{ridx}].url invalid: {url:?}"
+                                        ));
+                                    }
+                                    let rpath = yaml_str(repo, "path").unwrap_or("");
+                                    if !rpath.starts_with("/work/") {
+                                        errors.push(format!(
+                                            "{rel}: project {pname} repositories[{ridx}].path must start with /work/: {rpath:?}"
+                                        ));
+                                    }
+                                }
+                            }
+                        }
                         let mut inline_tpl_name: Option<String> = None;
 
                         if let Some(raw_tpl) = map.get(YamlValue::String("template".to_owned()))
@@ -290,11 +374,19 @@ pub fn inspect_catalog(dir: &Path) -> Result<InspectReport> {
                                         }
                                         inline_tpl_name =
                                             yaml_str(&tpl_map, "name").map(str::to_owned);
+                                        if proj_policy.is_none() {
+                                            proj_policy = yaml_mapping(&tpl_map, "grants")
+                                                .and_then(|g| yaml_mapping(g, "inference"))
+                                                .and_then(|inf| yaml_str(inf, "policy"))
+                                                .map(str::to_owned);
+                                        }
                                         validate_template(
+                                            &canonical_root,
                                             &tpl_map,
                                             &rel,
                                             &routes,
                                             &mut template_names,
+                                            &mut templates_meta,
                                             &mut errors,
                                         );
                                         templates_checked += 1;
@@ -368,10 +460,12 @@ pub fn inspect_catalog(dir: &Path) -> Result<InspectReport> {
                                                 );
                                             }
                                             validate_template(
+                                                &canonical_root,
                                                 &t_map,
                                                 &t_rel,
                                                 &routes,
                                                 &mut template_names,
+                                                &mut templates_meta,
                                                 &mut errors,
                                             );
                                             templates_checked += 1;
@@ -395,32 +489,46 @@ pub fn inspect_catalog(dir: &Path) -> Result<InspectReport> {
                             .or(inline_tpl_name)
                             .or_else(|| global_default_owned.clone());
                         let snap_tpl = yaml_str(map, "snapshot_template").map(str::to_owned);
-                        project_refs_to_check.push((
-                            rel.clone(),
-                            pname.clone(),
-                            default_tpl,
-                            snap_tpl,
-                        ));
+                        let mut setup_source: Option<(String, String)> = None;
 
                         for script_field in ["setup", "resume"] {
-                            let script_body = if let Some(inline) = yaml_str(map, script_field) {
-                                Some(inline.to_owned())
-                            } else {
-                                let script_file = proj_dir.join(script_field);
-                                if script_file.is_file() {
-                                    fs::read_to_string(&script_file).ok()
+                            let (source_label, script_body) =
+                                if let Some(inline) = yaml_str(map, script_field) {
+                                    (format!("{rel}: project {pname} inline {script_field}"), Some(inline.to_owned()))
                                 } else {
-                                    None
+                                    let script_file = proj_dir.join(script_field);
+                                    if script_file.is_file() {
+                                        let label = script_file
+                                            .strip_prefix(dir)
+                                            .unwrap_or(&script_file)
+                                            .display()
+                                            .to_string();
+                                        (label, fs::read_to_string(&script_file).ok())
+                                    } else {
+                                        (String::new(), None)
+                                    }
+                                };
+                            if let Some(script) = script_body {
+                                if let Err(reason) = validate_shell_script_syntax(&script) {
+                                    errors.push(format!(
+                                        "{rel}: project {pname} {script_field} script has invalid shell syntax: {reason}"
+                                    ));
                                 }
-                            };
-                            if let Some(script) = script_body
-                                && let Err(reason) = validate_shell_script_syntax(&script)
-                            {
-                                errors.push(format!(
-                                    "{rel}: project {pname} {script_field} script has invalid shell syntax: {reason}"
-                                ));
+                                if script_field == "setup" {
+                                    setup_source = Some((source_label, script));
+                                }
                             }
                         }
+
+                        project_refs_to_check.push(ProjectRefCheck {
+                            rel: rel.clone(),
+                            name: pname.clone(),
+                            compartment,
+                            policy: proj_policy,
+                            default_tpl,
+                            snap_tpl,
+                            setup_source,
+                        });
                     }
                     None => errors.push(format!("{rel} must be a YAML mapping")),
                 },
@@ -436,35 +544,99 @@ pub fn inspect_catalog(dir: &Path) -> Result<InspectReport> {
         errors.push("No templates found in templates/ or projects/".to_owned());
     }
 
-    for (rel, pname, default_tpl, snap_tpl) in project_refs_to_check {
-        if let Some(tpl_name) = default_tpl {
-            if !template_names.contains(&tpl_name) {
+    for proj in project_refs_to_check {
+        if let Some(ref tpl_name) = proj.default_tpl {
+            validate_project_template_ref(
+                &proj.rel,
+                &proj.name,
+                proj.compartment.as_deref(),
+                proj.policy.as_deref(),
+                tpl_name,
+                "default_template",
+                &templates_meta,
+                &routes,
+                &mut errors,
+            );
+            if let Some(meta) = templates_meta.get(tpl_name)
+                && meta.grants_gh_token
+                && let Some((ref src, ref body)) = proj.setup_source
+                && !contains_word(body, "gh")
+            {
                 errors.push(format!(
-                    "{rel}: project {pname} references unknown default_template {tpl_name:?}"
+                    "{src}: overrides setup for GH_TOKEN template {tpl_name:?} without installing gh"
                 ));
             }
         } else {
-            errors.push(format!("{rel}: project {pname} missing default_template"));
-        }
-        if let Some(snap_name) = snap_tpl
-            && !template_names.contains(&snap_name)
-        {
             errors.push(format!(
-                "{rel}: project {pname} references unknown snapshot_template {snap_name:?}"
+                "{}: project {} missing default_template",
+                proj.rel, proj.name
             ));
+        }
+        if let Some(ref snap_name) = proj.snap_tpl {
+            validate_project_template_ref(
+                &proj.rel,
+                &proj.name,
+                proj.compartment.as_deref(),
+                proj.policy.as_deref(),
+                snap_name,
+                "snapshot_template",
+                &templates_meta,
+                &routes,
+                &mut errors,
+            );
         }
     }
 
-    for (rr_label, owner, tpl) in repo_rules_entries {
-        if let Some(tpl_name) = tpl
-            && !template_names.contains(&tpl_name)
-        {
-            errors.push(format!(
-                "{rr_label}: rule {owner} references unknown default_template {tpl_name:?}"
-            ));
+    for rule in repo_rules_entries {
+        if let Some(ref tpl_name) = rule.template {
+            match templates_meta.get(tpl_name) {
+                None => errors.push(format!(
+                    "{}: rule {} references unknown default_template {tpl_name:?}",
+                    rule.label, rule.owner
+                )),
+                Some(meta) => {
+                    if !meta.allowed_projects.is_empty() {
+                        errors.push(format!(
+                            "{}: rule {} cannot use project-pinned template {tpl_name:?}",
+                            rule.label, rule.owner
+                        ));
+                    }
+                    if let Some(ref comp) = rule.compartment
+                        && !meta.allowed_compartments.is_empty()
+                        && !meta.allowed_compartments.contains(comp)
+                    {
+                        errors.push(format!(
+                            "{}: rule {} template {tpl_name:?} is not allowed in compartment {comp:?}",
+                            rule.label, rule.owner
+                        ));
+                    }
+                    if rule.policy.as_deref() == Some("usa-no-train")
+                        && meta.policy == "unrestricted"
+                    {
+                        if meta.scope != "reusable" {
+                            errors.push(format!(
+                                "{}: rule {} requires usa-no-train but non-reusable template {tpl_name:?} is unrestricted",
+                                rule.label, rule.owner
+                            ));
+                        } else if !routes.is_empty()
+                            && !meta.routes.iter().any(|r| {
+                                routes
+                                    .get(r)
+                                    .is_some_and(|p| p.contains("usa-no-train"))
+                            })
+                        {
+                            errors.push(format!(
+                                "{}: rule {} requires usa-no-train but template {tpl_name:?} has no usa-no-train routes",
+                                rule.label, rule.owner
+                            ));
+                        }
+                    }
+                }
+            }
         }
     }
 
+    // 4c. Optional legacy projects.yml
     let projects_path = dir.join("projects.yml");
     if projects_path.is_file() {
         match load_yaml_checked(&projects_path, "projects.yml") {
@@ -472,6 +644,7 @@ pub fn inspect_catalog(dir: &Path) -> Result<InspectReport> {
                 Some(map) => {
                     let global_default = yaml_str(map, "default_template");
                     if let Some(projects) = yaml_seq(map, "projects") {
+                        projects_checked += projects.len();
                         for item in projects {
                             let Some(entry) = item.as_mapping() else {
                                 errors.push(
@@ -537,6 +710,7 @@ pub fn inspect_catalog(dir: &Path) -> Result<InspectReport> {
         }
     }
 
+    // 5. Optional Starlark rules in rules/*.star
     let rules = load_starlark_rules(&canonical_root, dir, &mut errors)?;
     let mut violations = Vec::new();
     if !rules.is_empty() {
@@ -554,9 +728,12 @@ pub fn inspect_catalog(dir: &Path) -> Result<InspectReport> {
         ok,
         validated_files,
         templates_checked,
+        routes_checked,
+        projects_checked,
         rules_loaded: rules.len(),
         errors,
         violations,
+        resolved_templates,
     })
 }
 
@@ -807,10 +984,12 @@ fn extract_path_list(val: &YamlValue, directive: &str) -> Result<Vec<String>> {
 }
 
 fn validate_template(
+    canonical_root: &Path,
     map: &Mapping,
     rel: &str,
     routes: &BTreeMap<String, BTreeSet<String>>,
     seen_names: &mut BTreeSet<String>,
+    templates_meta: &mut BTreeMap<String, TemplateMeta>,
     errors: &mut Vec<String>,
 ) {
     let Some(name) = yaml_str(map, "name") else {
@@ -826,18 +1005,28 @@ fn validate_template(
         errors.push(format!("{rel} has invalid scope {scope:?}"));
     }
 
-    if scope == "project-pinned"
-        && yaml_str(map, "project").is_none()
-        && yaml_string_list(map, "allowed_projects").is_empty()
+    let mut allowed_projects: BTreeSet<String> = yaml_string_list(map, "allowed_projects")
+        .into_iter()
+        .collect();
+    if (scope == "project-pinned" || yaml_str(map, "compartment").is_none())
+        && let Some(p) = yaml_str(map, "project")
     {
+        allowed_projects.insert(p.to_owned());
+    }
+
+    let mut allowed_compartments: BTreeSet<String> = yaml_string_list(map, "allowed_compartments")
+        .into_iter()
+        .collect();
+    if let Some(c) = yaml_str(map, "compartment") {
+        allowed_compartments.insert(c.to_owned());
+    }
+
+    if scope == "project-pinned" && allowed_projects.is_empty() {
         errors.push(format!(
             "{rel} is project-pinned but missing project or allowed_projects"
         ));
     }
-    if scope == "compartment-pinned"
-        && yaml_str(map, "compartment").is_none()
-        && yaml_string_list(map, "allowed_compartments").is_empty()
-    {
+    if scope == "compartment-pinned" && allowed_compartments.is_empty() {
         errors.push(format!(
             "{rel} is compartment-pinned but missing compartment or allowed_compartments"
         ));
@@ -858,6 +1047,9 @@ fn validate_template(
     {
         errors.push(format!("{rel} has unsupported harness {h:?}"));
     }
+
+    validate_template_agents_md(canonical_root, rel, name, map, errors);
+    validate_template_skills(canonical_root, rel, name, map, errors);
 
     let grants_inference = yaml_mapping(map, "grants").and_then(|g| yaml_mapping(g, "inference"));
     let inference = yaml_mapping(map, "inference").or(grants_inference);
@@ -880,9 +1072,19 @@ fn validate_template(
     let default_model = inference
         .and_then(|inf| {
             inf.get(YamlValue::String("default".to_owned())).and_then(|v| {
-                v.as_mapping()
-                    .and_then(|m| yaml_str(m, "model"))
-                    .or_else(|| v.as_str().map(str::trim).filter(|s| !s.is_empty()))
+                if let Some(m) = v.as_mapping() {
+                    if let Some(thinking) = yaml_str(m, "thinking")
+                        && !ALLOWED_THINKING.contains(&thinking)
+                    {
+                        errors.push(format!(
+                            "{rel} inference.default.thinking must be one of {} (got {thinking:?})",
+                            ALLOWED_THINKING.join(", ")
+                        ));
+                    }
+                    yaml_str(m, "model")
+                } else {
+                    v.as_str().map(str::trim).filter(|s| !s.is_empty())
+                }
             })
         })
         .or_else(|| yaml_str(map, "default_model"))
@@ -928,6 +1130,7 @@ fn validate_template(
         }
     }
 
+    let mut grants_gh_token = false;
     if let Some(grants_val) = map.get(YamlValue::String("grants".to_owned())) {
         if let Some(grants_map) = grants_val.as_mapping() {
             if let Some(env_val) = grants_map.get(YamlValue::String("env".to_owned())) {
@@ -935,6 +1138,9 @@ fn validate_template(
                     Some(env_map) => {
                         for (k, v) in env_map {
                             let var_name = k.as_str().unwrap_or("<non-string>");
+                            if var_name == "GH_TOKEN" && !v.is_null() {
+                                grants_gh_token = true;
+                            }
                             match v.as_mapping() {
                                 Some(entry) => {
                                     if entry
@@ -943,6 +1149,34 @@ fn validate_template(
                                         errors.push(format!(
                                             "{rel} grants.env.{var_name} cannot declare requestable"
                                         ));
+                                    }
+                                    if let Some(conn) = yaml_str(entry, "connection")
+                                        && !valid_connection_slug(conn)
+                                    {
+                                        errors.push(format!(
+                                            "{rel} grants.env.{var_name}.connection must be a valid connection slug (got {conn:?})"
+                                        ));
+                                    }
+                                    if let Some(repos_val) =
+                                        entry.get(YamlValue::String("repositories".to_owned()))
+                                    {
+                                        match repos_val.as_sequence() {
+                                            Some(repos) => {
+                                                for (idx, repo) in repos.iter().enumerate() {
+                                                    let valid = repo
+                                                        .as_str()
+                                                        .is_some_and(valid_repo_slug);
+                                                    if !valid {
+                                                        errors.push(format!(
+                                                            "{rel} grants.env.{var_name}.repositories[{idx}] must be an owner/repo string"
+                                                        ));
+                                                    }
+                                                }
+                                            }
+                                            None => errors.push(format!(
+                                                "{rel} grants.env.{var_name}.repositories must be an array"
+                                            )),
+                                        }
                                     }
                                 }
                                 None => errors.push(format!(
@@ -962,6 +1196,20 @@ fn validate_template(
                             let tk = k.as_str().unwrap_or("<non-string>");
                             match v.as_mapping() {
                                 Some(entry) => {
+                                    if let Some(conn) = yaml_str(entry, "connection")
+                                        && !valid_connection_slug(conn)
+                                    {
+                                        errors.push(format!(
+                                            "{rel} grants.mcp.{tk}.connection must be a valid connection slug (got {conn:?})"
+                                        ));
+                                    }
+                                    if let Some(url) = yaml_str(entry, "upstream_url")
+                                        && !valid_http_url(url)
+                                    {
+                                        errors.push(format!(
+                                            "{rel} grants.mcp.{tk}.upstream_url must be a valid URL (got {url:?})"
+                                        ));
+                                    }
                                     for field in ["granted", "requestable"] {
                                         for action in yaml_string_list(entry, field) {
                                             if FORBIDDEN_CEILING_ACTIONS.contains(&action.as_str())
@@ -998,6 +1246,313 @@ fn validate_template(
             errors.push(format!("{rel} grants must be a mapping"));
         }
     }
+
+    templates_meta.insert(
+        name.to_owned(),
+        TemplateMeta {
+            scope: scope.to_owned(),
+            allowed_projects,
+            allowed_compartments,
+            policy: policy.to_owned(),
+            routes: template_routes,
+            grants_gh_token,
+        },
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_project_template_ref(
+    rel: &str,
+    project_name: &str,
+    compartment: Option<&str>,
+    policy: Option<&str>,
+    tpl_name: &str,
+    field: &str,
+    templates_meta: &BTreeMap<String, TemplateMeta>,
+    routes: &BTreeMap<String, BTreeSet<String>>,
+    errors: &mut Vec<String>,
+) {
+    let Some(meta) = templates_meta.get(tpl_name) else {
+        errors.push(format!(
+            "{rel}: project {project_name} references unknown {field} {tpl_name:?}"
+        ));
+        return;
+    };
+    if !meta.allowed_projects.is_empty() && !meta.allowed_projects.contains(project_name) {
+        errors.push(format!(
+            "{rel}: project {project_name} {field} {tpl_name:?} is pinned to other projects"
+        ));
+    }
+    if let Some(comp) = compartment
+        && !meta.allowed_compartments.is_empty()
+        && !meta.allowed_compartments.contains(comp)
+    {
+        errors.push(format!(
+            "{rel}: project {project_name} {field} {tpl_name:?} is not allowed in compartment {comp:?}"
+        ));
+    }
+    if policy == Some("usa-no-train") && meta.policy == "unrestricted" {
+        if meta.scope != "reusable" {
+            errors.push(format!(
+                "{rel}: project {project_name} requires usa-no-train but non-reusable {field} {tpl_name:?} is unrestricted"
+            ));
+        } else if !routes.is_empty()
+            && !meta
+                .routes
+                .iter()
+                .any(|r| routes.get(r).is_some_and(|p| p.contains("usa-no-train")))
+        {
+            errors.push(format!(
+                "{rel}: project {project_name} requires usa-no-train but {field} {tpl_name:?} has no usa-no-train routes"
+            ));
+        }
+    }
+}
+
+fn validate_template_agents_md(
+    canonical_root: &Path,
+    rel: &str,
+    name: &str,
+    map: &Mapping,
+    errors: &mut Vec<String>,
+) {
+    let key = YamlValue::String("agents_md".to_owned());
+    let Some(val) = map.get(&key) else {
+        let conventional = canonical_root.join("templates").join(name).join("AGENTS.md");
+        if conventional.is_file() {
+            errors.push(format!(
+                "{rel}: templates/{name}/AGENTS.md exists on disk but agents_md is not declared in {rel}"
+            ));
+        }
+        return;
+    };
+    if val.is_null() {
+        return;
+    }
+    let Some(declared) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+        errors.push(format!("{rel}: agents_md must be a non-empty string path"));
+        return;
+    };
+    let candidate = canonical_root.join(declared);
+    match candidate.canonicalize() {
+        Ok(target) => {
+            if !target.starts_with(canonical_root) {
+                errors.push(format!(
+                    "{rel}: agents_md path escapes catalog root: {declared}"
+                ));
+            } else if !target.is_file() || fs::metadata(&target).is_ok_and(|m| m.len() == 0) {
+                errors.push(format!(
+                    "{rel}: agents_md file missing or empty: {declared}"
+                ));
+            }
+        }
+        Err(_) => {
+            if declared.starts_with('/') || Path::new(declared).components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+                errors.push(format!(
+                    "{rel}: agents_md path escapes catalog root: {declared}"
+                ));
+            } else {
+                errors.push(format!(
+                    "{rel}: agents_md file missing or empty: {declared}"
+                ));
+            }
+        }
+    }
+}
+
+fn validate_template_skills(
+    canonical_root: &Path,
+    rel: &str,
+    name: &str,
+    map: &Mapping,
+    errors: &mut Vec<String>,
+) {
+    let local_skills_dir = canonical_root.join("templates").join(name).join("skills");
+    if local_skills_dir.is_dir() {
+        validate_local_skills_dir(
+            &local_skills_dir,
+            &format!("{rel} (templates/{name}/skills)"),
+            errors,
+        );
+    }
+
+    let key = YamlValue::String("skills".to_owned());
+    let Some(skills_val) = map.get(&key) else {
+        return;
+    };
+    let Some(skills) = skills_val.as_sequence() else {
+        errors.push(format!("{rel}: skills must be an array"));
+        return;
+    };
+    for (idx, item) in skills.iter().enumerate() {
+        let Some(entry) = item.as_mapping() else {
+            errors.push(format!("{rel}: skills[{idx}] must be a mapping"));
+            continue;
+        };
+        if let Some(inc) = entry.get(YamlValue::String("include".to_owned())) {
+            let valid = inc.as_sequence().is_some_and(|seq| {
+                !seq.is_empty()
+                    && seq
+                        .iter()
+                        .all(|s| s.as_str().is_some_and(|t| !t.trim().is_empty()))
+            });
+            if !valid {
+                errors.push(format!(
+                    "{rel}: skills[{idx}].include must be a non-empty array of strings"
+                ));
+            }
+        }
+        let source = yaml_str(entry, "source");
+        let subpath = yaml_str(entry, "path");
+        if source.is_none() {
+            let Some(subpath) = subpath else {
+                errors.push(format!(
+                    "{rel}: skills[{idx}] must declare either source or local path"
+                ));
+                continue;
+            };
+            let candidate = canonical_root.join(subpath);
+            match candidate.canonicalize() {
+                Ok(target) => {
+                    if !target.starts_with(canonical_root) {
+                        errors.push(format!(
+                            "{rel}: skills[{idx}].path escapes catalog root: {subpath}"
+                        ));
+                    } else if !target.is_dir() {
+                        errors.push(format!(
+                            "{rel}: skills[{idx}].path directory does not exist: {subpath}"
+                        ));
+                    } else {
+                        validate_local_skills_dir(
+                            &target,
+                            &format!("{rel}: skills[{idx}] ({subpath})"),
+                            errors,
+                        );
+                    }
+                }
+                Err(_) => {
+                    if subpath.starts_with('/') || Path::new(subpath).components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+                        errors.push(format!(
+                            "{rel}: skills[{idx}].path escapes catalog root: {subpath}"
+                        ));
+                    } else {
+                        errors.push(format!(
+                            "{rel}: skills[{idx}].path directory does not exist: {subpath}"
+                        ));
+                    }
+                }
+            }
+        } else if let Some(src) = source {
+            if !valid_https_url(src) {
+                errors.push(format!(
+                    "{rel}: skills[{idx}].source must be a valid https:// URL (got {src:?})"
+                ));
+            }
+            if let Some(subpath) = subpath
+                && (subpath.starts_with('/') || subpath.split('/').any(|seg| seg == ".."))
+            {
+                errors.push(format!(
+                    "{rel}: skills[{idx}].path must be a clean relative path (got {subpath:?})"
+                ));
+            }
+        }
+    }
+}
+
+fn validate_local_skills_dir(dir: &Path, label: &str, errors: &mut Vec<String>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut children: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    children.sort();
+    if children.is_empty() {
+        errors.push(format!(
+            "{label}: local skills directory has no skill subdirectories"
+        ));
+        return;
+    }
+    for child in children {
+        let slug = child
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        if !valid_skill_slug(slug) {
+            errors.push(format!("{label}: invalid skill directory name {slug:?}"));
+        }
+        let skill_md = child.join("SKILL.md");
+        if !skill_md.is_file() || fs::metadata(&skill_md).is_ok_and(|m| m.len() == 0) {
+            errors.push(format!(
+                "{label}: skill {slug:?} is missing non-empty SKILL.md"
+            ));
+        }
+    }
+}
+
+fn valid_connection_slug(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    !bytes.is_empty()
+        && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+        && bytes
+            .iter()
+            .all(|&b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+fn valid_repo_slug(s: &str) -> bool {
+    let Some((owner, repo)) = s.split_once('/') else {
+        return false;
+    };
+    !repo.contains('/') && valid_github_owner(owner) && valid_github_repo(repo)
+}
+
+fn valid_skill_slug(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 128
+        && bytes[0].is_ascii_alphanumeric()
+        && bytes
+            .iter()
+            .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn valid_https_url(s: &str) -> bool {
+    s.strip_prefix("https://")
+        .is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/') && !rest.chars().any(char::is_whitespace))
+}
+
+fn valid_http_url(s: &str) -> bool {
+    s.strip_prefix("https://")
+        .or_else(|| s.strip_prefix("http://"))
+        .is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/') && !rest.chars().any(char::is_whitespace))
+}
+
+fn valid_github_repo_url(s: &str) -> bool {
+    let Some(rest) = s.strip_prefix("https://github.com/") else {
+        return false;
+    };
+    let trimmed = rest.strip_suffix(".git").unwrap_or(rest);
+    valid_repo_slug(trimmed)
+}
+
+fn contains_word(haystack: &str, word: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let wlen = word.len();
+    let mut start = 0;
+    while let Some(pos) = haystack[start..].find(word) {
+        let idx = start + pos;
+        let before_ok = idx == 0 || !(bytes[idx - 1].is_ascii_alphanumeric() || bytes[idx - 1] == b'_');
+        let after_idx = idx + wlen;
+        let after_ok = after_idx == bytes.len()
+            || !(bytes[after_idx].is_ascii_alphanumeric() || bytes[after_idx] == b'_');
+        if before_ok && after_ok {
+            return true;
+        }
+        start = idx + 1;
+    }
+    false
 }
 
 fn load_yaml_checked(path: &Path, rel: &str) -> Result<YamlValue> {

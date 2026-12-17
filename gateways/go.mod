@@ -1,4 +1,4 @@
-module github.com/speedshop/agent-plane/gateways/preview
+module github.com/speedshop/agent-plane/gateways
 
 go 1.26.0
 

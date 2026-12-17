@@ -3,10 +3,12 @@ require_relative "../support/placements_test_case"
 
 class HarnessesTest < PlacementsTest
   setup do
+    ModelRoute.delete_all
     @host = Tempfile.create("host-key")
     @host_key = SecureRandom.hex(32)
     @host.write(@host_key)
     @host.flush
+    @inference_catalog_dir = nil
     @env.merge!("BROKER_HOST_KEY_FILE" => @host.path, "BROKER_PI_MODEL" => "local/model",
       "BROKER_CLAUDE_MODEL" => "claude-test", "BROKER_MAX_MEMORY_MIB" => "2048")
     @session_id = SecureRandom.hex(16)
@@ -14,6 +16,8 @@ class HarnessesTest < PlacementsTest
   end
 
   teardown do
+    ModelRoute.delete_all
+    FileUtils.rm_rf(@inference_catalog_dir) if @inference_catalog_dir
     @host.close
     File.unlink(@host.path)
   end
@@ -458,73 +462,37 @@ class HarnessesTest < PlacementsTest
 
   test "a private provider key only reaches the authorized upstream and rotation fences old grants" do
     key = SecureRandom.hex(32)
-    Tempfile.create("provider") do |file|
-      record = {url: "https://model.invalid/v1/chat/completions", model: "upstream-model", api_key: key}
-      file.write(JSON.generate(record))
-      file.flush
-      @env["BROKER_PI_UPSTREAM_API_KEY_FILE"] = file.path
-      lease = start_inference
-      refute_includes BrokerSettings.current.inference.inspect, key
-      refute_includes @provider.requests.pop(true).body.to_s, key
-      content = "data: {\"choices\":[{}]}\n\ndata: [DONE]\n\n"
-      with_model(lease, content, expected: {"authorization" => "Bearer #{key}"}) do |ticket, peer|
-        invoke(ticket)
-        assert_response :ok
-        assert_equal content, response.body
-        refute_includes peer.value.to_s, key
-        refute_includes InferenceCall.sole.attributes.to_s, key
-      end
-      exchange(proof(lease))
-      ticket = response.parsed_body.fetch("ticket")
-      File.write(file.path, JSON.generate(record.merge(api_key: SecureRandom.hex(32))))
-      configure
+    lease = start_inference({}, pi_api_key: key)
+    refute_includes @provider.requests.pop(true).body.to_s, key
+    content = "data: {\"choices\":[{}]}\n\ndata: [DONE]\n\n"
+    with_model(lease, content, expected: {"authorization" => "Bearer #{key}"}) do |ticket, peer|
       invoke(ticket)
-      assert_error 403, "inference_not_authorized"
-      assert_nil InferenceCall.last.forwarded_at
+      assert_response :ok
+      assert_equal content, response.body
+      refute_includes peer.value.to_s, key
+      refute_includes InferenceCall.sole.attributes.to_s, key
     end
+    exchange(proof(lease))
+    ticket = response.parsed_body.fetch("ticket")
+    @env.delete("BROKER_ROUTE_PI_API_API_KEY")
+    configure
+    invoke(ticket)
+    assert_error 403, "inference_not_authorized"
+    assert_nil InferenceCall.last.forwarded_at
   end
 
   test "messages injects only the API key and version, and refuses a reflected key" do
     key = SecureRandom.hex(32)
-    Tempfile.create("provider") do |file|
-      url = "https://model.invalid/v1/messages"
-      file.write(JSON.generate(url: url, model: "upstream-model", api_key: key))
-      file.flush
-      @env.merge!("BROKER_CLAUDE_UPSTREAM_API_KEY_FILE" => file.path, "BROKER_CLAUDE_UPSTREAM_URL" => url,
-        "BROKER_CLAUDE_UPSTREAM_MODEL" => "upstream-model")
-      lease = start_inference("harness" => "claude", "interface" => "stream-json", "model_id" => "claude-test")
-      expected = {"x-api-key" => key, "anthropic-version" => "2023-06-01"}
-      ["message", key].each do |value|
-        content = "data: {\"type\":\"message_start\",\"value\":\"#{value}\"}\n\ndata: {\"type\":\"message_stop\"}\n\n"
-        with_model(lease, content, expected: expected) do |ticket, peer|
-          invoke(ticket, route: "messages", model: "claude-test")
-          value == key ? assert_error(502, "inference_unavailable") : assert_response(:ok)
-          refute_includes response.body, key
-          assert_equal "upstream-model", peer.value.fetch("model")
-        end
+    lease = start_inference({"harness" => "claude", "interface" => "stream-json", "model_id" => "claude-test"}, claude_api_key: key)
+    expected = {"x-api-key" => key, "anthropic-version" => "2023-06-01"}
+    ["message", key].each do |value|
+      content = "data: {\"type\":\"message_start\",\"value\":\"#{value}\"}\n\ndata: {\"type\":\"message_stop\"}\n\n"
+      with_model(lease, content, expected: expected) do |ticket, peer|
+        invoke(ticket, route: "messages", model: "claude-test")
+        value == key ? assert_error(502, "inference_unavailable") : assert_response(:ok)
+        refute_includes response.body, key
+        assert_equal "upstream-model", peer.value.fetch("model")
       end
-    end
-  end
-
-  test "provider keys reject changed routes, invalid files and subscription tokens without exposing them" do
-    url = "https://model.invalid/v1/messages"
-    key = SecureRandom.hex(32)
-    record = {url: url, model: "upstream-model", api_key: key}
-    Tempfile.create("provider") do |file|
-      build = -> { InferenceRoute.new("messages", url, "upstream-model", key_file: file.path) }
-      [record.merge(url: "https://other.invalid/v1/messages"), record.merge(model: "other"),
-       record.merge(api_key: "sk-ant-oat-#{key}"), record.merge(api_key: "#{key}\nInjected: yes"),
-       record.merge(extra: key)].each do |data|
-        File.write(file.path, JSON.generate(data))
-        refute_includes assert_raises(ArgumentError, &build).message, key
-      end
-      File.write(file.path, "{#{key}")
-      error = assert_raises(ArgumentError, &build)
-      assert_nil error.cause
-      refute_includes error.message, key
-      File.write(file.path, JSON.generate(record))
-      file.chmod(0o644)
-      assert_raises(ArgumentError, &build)
     end
   end
 
@@ -688,18 +656,22 @@ class HarnessesTest < PlacementsTest
     assert_raises(JSON::ParserError) { parser.feed("data: [DONE]\n\n") { } }
   end
 
-  test "a model ticket does not survive gateway rotation, provider substitution or suspension" do
+  test "a model ticket does not survive gateway rotation, route revocation or suspension" do
     lease = start_inference
     exchange(proof(lease))
     ticket = response.parsed_body.fetch("ticket")
-    ["BROKER_GATEWAY_TOKEN", "BROKER_PI_UPSTREAM_MODEL", "BROKER_PI_UPSTREAM_URL"].each do |key|
-      old = @env.fetch(key)
-      @env[key] = key.end_with?("URL") ? "https://elsewhere.invalid/v1/chat/completions" : SecureRandom.hex(32)
-      configure
-      invoke(ticket)
-      assert_error 403, "inference_not_authorized"
-      @env[key] = old
-    end
+    old_gateway = @env.fetch("BROKER_GATEWAY_TOKEN")
+    @env["BROKER_GATEWAY_TOKEN"] = SecureRandom.hex(32)
+    configure
+    invoke(ticket)
+    assert_error 403, "inference_not_authorized"
+    @env["BROKER_GATEWAY_TOKEN"] = old_gateway
+
+    old_key = @env.delete("BROKER_ROUTE_PI_API_API_KEY")
+    configure
+    invoke(ticket)
+    assert_error 403, "inference_not_authorized"
+    @env["BROKER_ROUTE_PI_API_API_KEY"] = old_key
     configure
     provider_status("suspended")
     stop(lease)
@@ -954,16 +926,20 @@ class HarnessesTest < PlacementsTest
   private
 
   def model_ticket(lease, server, scheme)
-    settings = BrokerSettings.current
     path = InferenceCall::ROUTES.fetch(lease.harness)
-    route = settings.inference.fetch(path).dup
-    route.instance_variable_set(:@url, "#{scheme}://127.0.0.1:#{server.local_address.ip_port}/v1/#{path}")
-    settings.instance_variable_set(:@inference, {path => route})
+    route_env_key = lease.harness == "claude" ? "BROKER_ROUTE_CLAUDE_API_UPSTREAM_URL" : "BROKER_ROUTE_PI_API_UPSTREAM_URL"
+    @env[route_env_key] = "#{scheme}://127.0.0.1:#{server.local_address.ip_port}/v1/#{path}"
+    configure
     exchange(proof(lease))
     response.parsed_body.fetch("ticket")
   end
 
-  def with_model(lease, content, stalled: false, before_headers: nil, expected: {})
+  def with_model(lease, content, stalled: false, before_headers: nil, expected: nil)
+    expected ||= if lease.harness == "claude"
+      {"x-api-key" => @claude_api_key, "anthropic-version" => "2023-06-01"}
+    else
+      {"authorization" => "Bearer #{@pi_api_key}"}
+    end
     server = TCPServer.new("127.0.0.1", 0)
     ticket = model_ticket(lease, server, "http")
     peer = Thread.new do
@@ -992,9 +968,63 @@ class HarnessesTest < PlacementsTest
     peer&.join
   end
 
-  def start_inference(overrides = {})
-    @env.merge!("BROKER_GATEWAY_TOKEN" => SecureRandom.hex(32), "BROKER_SESSION_REQUEST_LIMIT" => "2",
-      "BROKER_PI_UPSTREAM_URL" => "https://model.invalid/v1/chat/completions", "BROKER_PI_UPSTREAM_MODEL" => "upstream-model")
+  def start_inference(overrides = {}, pi_api_key: "test-pi-key-#{SecureRandom.hex(16)}", claude_api_key: "test-claude-key-#{SecureRandom.hex(16)}")
+    @pi_api_key = pi_api_key
+    @claude_api_key = claude_api_key
+    @inference_catalog_dir ||= Dir.mktmpdir("harnesses-test-catalog-")
+    FileUtils.mkdir_p(File.join(@inference_catalog_dir, "templates"))
+    File.write(File.join(@inference_catalog_dir, "routes.yml"), <<~YAML)
+      pi-api:
+        provider: openai
+        billing: api_key
+        priority: 10
+        inference_policies: [unrestricted]
+        allowed_harnesses: [pi]
+      claude-api:
+        provider: anthropic
+        billing: api_key
+        priority: 10
+        inference_policies: [unrestricted]
+        allowed_harnesses: [claude]
+    YAML
+    File.write(File.join(@inference_catalog_dir, "models.yml"), <<~YAML)
+      models:
+        - id: local/model
+          upstream_model: upstream-model
+          route: pi-api
+          harnesses: [pi]
+        - id: claude-test
+          upstream_model: upstream-model
+          route: claude-api
+          harnesses: [claude]
+    YAML
+    File.write(File.join(@inference_catalog_dir, "projects.yml"), <<~YAML)
+      projects:
+        - name: example
+          compartment: lab
+          inference_policy: unrestricted
+          default_template: default
+          repositories:
+            - git/git
+    YAML
+    File.write(File.join(@inference_catalog_dir, "templates", "default.yml"), <<~YAML)
+      name: default
+      scope: reusable
+      inference_policy: unrestricted
+      harnesses: [pi, claude]
+      default_model: local/model
+      model_set: ["*"]
+      allowed_routes: [pi-api, claude-api]
+    YAML
+    @env.merge!(
+      "BROKER_CATALOG_PATH" => @inference_catalog_dir,
+      "BROKER_GATEWAY_TOKEN" => SecureRandom.hex(32),
+      "BROKER_SESSION_REQUEST_LIMIT" => "2",
+      "BROKER_ROUTE_PI_API_API_KEY" => @pi_api_key,
+      "BROKER_ROUTE_PI_API_UPSTREAM_URL" => "https://model.invalid/v1/chat/completions",
+      "BROKER_ROUTE_CLAUDE_API_API_KEY" => @claude_api_key,
+      "BROKER_ROUTE_CLAUDE_API_UPSTREAM_URL" => "https://model.invalid/v1/messages"
+    )
     configure
     InferenceCall.delete_all
     provider_status("running")

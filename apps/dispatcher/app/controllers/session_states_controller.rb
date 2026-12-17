@@ -1,6 +1,6 @@
 require "json"
 
-class SessionStatesController < OperatorController
+class SessionStatesController < SessionResourcesController
   MAX_BODY_BYTES = 16 * 1024
   MAX_INVOCATION_ID_BYTES = 128
   MAX_REASON_BYTES = 2048
@@ -42,20 +42,8 @@ class SessionStatesController < OperatorController
 
   private
 
-  def session_id
-    request.path_parameters.fetch(:session_id)
-  end
-
-  def session_exists?
-    confirmed_placements.exists?(session_id: session_id)
-  end
-
   def scoped_states
     SessionState.where(owner: @owner, broker_id: configuration.broker_id, session_id: session_id)
-  end
-
-  def bindings
-    configuration.launch_bindings.except("aud").merge("broker_id" => configuration.broker_id, "owner" => @owner)
   end
 
   def parse_body

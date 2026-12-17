@@ -6,7 +6,8 @@ RUN mkdir -p /app /work /config /data /opt/agent-plane/codex-npm && \
     ln -sfn /opt/agent-plane/codex-npm/node_modules/.bin/codex /usr/local/bin/codex && \
     /usr/local/bin/codex --version && \
     chown node:node /data
-COPY launch.mjs /app/
+COPY shared/launch.mjs /shared/launch.mjs
+COPY codex/launch.mjs /app/launch.mjs
 WORKDIR /work
 USER node:node
 ENTRYPOINT ["/usr/bin/env", "-i", "/usr/local/bin/node", "/app/launch.mjs"]

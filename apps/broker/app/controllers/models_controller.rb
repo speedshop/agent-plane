@@ -1,4 +1,4 @@
-class ModelsController < ActionController::API
+class ModelsController < ApplicationController
   before_action :authenticate_dispatcher
 
   def discover
@@ -15,22 +15,5 @@ class ModelsController < ActionController::API
     end
 
     render json: ModelDiscovery.new(@settings).discover(compartment: compartment)
-  end
-
-  private
-
-  def authenticate_dispatcher
-    response.headers["Cache-Control"] = "no-store"
-    @settings = BrokerSettings.current
-    candidate = /\ABearer (\S+)\z/i.match(request.authorization.to_s)&.[](1)
-    return if candidate && ActiveSupport::SecurityUtils.secure_compare(@settings.dispatcher_token, candidate)
-
-    response.headers["WWW-Authenticate"] = "Bearer"
-    refuse("unauthorized", 401)
-  end
-
-  def refuse(error, status)
-    Rails.logger.info("model discovery request refused error=#{error}")
-    render json: {error: error}, status: status
   end
 end

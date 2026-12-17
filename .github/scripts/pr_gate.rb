@@ -159,8 +159,9 @@ module PrGate
     end
 
     def unapproved_comment(author)
+      repo_name = @repo.split("/").last
       <<~MSG.chomp
-        Hi @#{author}, thanks for your interest in contributing to agent-plane!
+        Hi @#{author}, thanks for your interest in contributing to #{repo_name}!
 
         To keep our review queue manageable, pull requests from first-time contributors require brief discussion on an issue before opening a PR:
 
@@ -168,15 +169,16 @@ module PrGate
         2. A maintainer will approve your account to open pull requests.
         3. Once approved, and once a maintainer has labeled the issue `#{READY_LABEL}`, you can reopen this PR (or open a new one) with a link to that issue.
 
-        See [CONTRIBUTING.md](https://github.com/speedshop/agent-plane/blob/main/.github/CONTRIBUTING.md#pull-requests) for more details.
+        See [CONTRIBUTING.md](https://github.com/#{@repo}/blob/main/.github/CONTRIBUTING.md#pull-requests) for more details.
       MSG
     end
 
     def missing_issue_comment(author)
+      repo_name = @repo.split("/").last
       <<~MSG.chomp
         Hi @#{author}, thanks for the pull request!
 
-        agent-plane requires pull requests to reference an issue labeled [`#{READY_LABEL}`](https://github.com/#{@repo}/issues?q=is%3Aopen+is%3Aissue+label%3A#{READY_LABEL}) (for example, `Fixes #123`) in the PR description. The `#{READY_LABEL}` label means a maintainer has decided what agent-plane should do and the issue is ready for a pull request.
+        #{repo_name} requires pull requests to reference an issue labeled [`#{READY_LABEL}`](https://github.com/#{@repo}/issues?q=is%3Aopen+is%3Aissue+label%3A#{READY_LABEL}) (for example, `Fixes #123`) in the PR description. The `#{READY_LABEL}` label means a maintainer has decided what #{repo_name} should do and the issue is ready for a pull request.
 
         If the issue you're working on isn't labeled `#{READY_LABEL}` yet, please help us decide on the issue first. Once it's labeled, add the issue reference to this PR description and reopen the PR.
       MSG

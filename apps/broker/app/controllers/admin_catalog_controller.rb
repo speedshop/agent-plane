@@ -1,4 +1,4 @@
-class AdminCatalogController < ActionController::API
+class AdminCatalogController < ApplicationController
   MAX_BODY_BYTES = 4096
   ALLOWED_KEYS = %w[policy_revision].freeze
 
@@ -23,16 +23,6 @@ class AdminCatalogController < ActionController::API
   end
 
   private
-
-  def authenticate_dispatcher
-    response.headers["Cache-Control"] = "no-store"
-    @settings = BrokerSettings.current
-    candidate = /\ABearer (\S+)\z/i.match(request.authorization.to_s)&.[](1)
-    return if candidate && ActiveSupport::SecurityUtils.secure_compare(@settings.dispatcher_token, candidate)
-
-    response.headers["WWW-Authenticate"] = "Bearer"
-    refuse("unauthorized", 401)
-  end
 
   def parse_revision
     return nil unless request.query_string.empty? || (refuse("invalid_request", 400) && false)
@@ -73,9 +63,5 @@ class AdminCatalogController < ActionController::API
       prev_script = prev_projects[name]&.setup_script
       changed << name if prev_script != project.setup_script
     end.sort
-  end
-
-  def refuse(error, status)
-    render json: {error: error}, status: status
   end
 end

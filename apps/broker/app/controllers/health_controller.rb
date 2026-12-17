@@ -1,4 +1,4 @@
-class HealthController < ActionController::API
+class HealthController < ApplicationController
   def show
     response.headers["Cache-Control"] = "no-store"
     ActiveRecord::Base.connection.execute("SELECT 1")

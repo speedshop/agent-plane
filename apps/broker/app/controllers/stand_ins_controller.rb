@@ -2,7 +2,7 @@ require "base64"
 require "net/http"
 require "uri"
 
-class StandInsController < ActionController::API
+class StandInsController < ApplicationController
   MAX_BODY_BYTES = 32_768
   MAX_PROXY_BODY_BYTES = 16 * 1024 * 1024
   CREATE_KEYS = %w[sandbox_id session_id compartment env_var connection_name repository ttl_seconds].freeze
@@ -282,19 +282,6 @@ class StandInsController < ActionController::API
 
   private
 
-  def set_no_store
-    response.headers["Cache-Control"] = "no-store"
-    @settings = BrokerSettings.current
-  end
-
-  def authenticate_dispatcher
-    candidate = bearer_token
-    return if candidate && ActiveSupport::SecurityUtils.secure_compare(@settings.dispatcher_token, candidate)
-
-    response.headers["WWW-Authenticate"] = "Bearer"
-    refuse("unauthorized", 401)
-  end
-
   def egress_service_token?(candidate)
     return false unless candidate.is_a?(String) && !candidate.empty?
 
@@ -394,46 +381,5 @@ class StandInsController < ActionController::API
         expires_at: @stand_in.expires_at.utc.iso8601
       }
     end
-  end
-
-  def bearer_token
-    /\ABearer (\S+)\z/i.match(request.authorization.to_s)&.[](1)
-  end
-
-  def read_json(allow_empty: false)
-    unless request.query_string.empty?
-      refuse("invalid_request", 400)
-      return nil
-    end
-
-    body = request.body.read(MAX_BODY_BYTES + 1)
-    if allow_empty && (body.nil? || body.empty?)
-      return {}
-    end
-
-    unless request.media_type == "application/json"
-      refuse("invalid_request", 400)
-      return nil
-    end
-
-    if body.nil? || body.bytesize > MAX_BODY_BYTES
-      refuse("invalid_request", 400)
-      return nil
-    end
-
-    data = JSON.parse(body, allow_duplicate_key: false, max_nesting: 16)
-    unless data.is_a?(Hash)
-      refuse("invalid_request", 400)
-      return nil
-    end
-    data
-  rescue JSON::ParserError
-    refuse("invalid_request", 400)
-    nil
-  end
-
-  def refuse(error, status)
-    Rails.logger.info("stand_in request refused error=#{error}")
-    render json: {error: error}, status: status
   end
 end

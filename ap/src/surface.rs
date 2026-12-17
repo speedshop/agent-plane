@@ -3,9 +3,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{self, DirBuilder, Permissions},
+    fs,
     io::{self, Read, Write},
-    os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     process::{Command, ExitCode, Stdio},
 };
@@ -301,25 +300,9 @@ fn install_and_verify_plugin(
         actual
     );
 
-    let plugins_dir = home.join(PLUGINS_DIR);
-    match DirBuilder::new().mode(0o700).create(&plugins_dir) {
-        Ok(()) => (),
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
-        Err(e) => return Err(e).with_context(|| format!("creating {}", plugins_dir.display())),
-    }
-    let meta = fs::symlink_metadata(&plugins_dir)?;
-    ensure!(
-        meta.is_dir() && meta.mode() & 0o777 == 0o700 && meta.uid() == uid,
-        "{} must be a 0700 directory owned by current user",
-        plugins_dir.display()
-    );
-
+    let plugins_dir = crate::ensure_private_dir(&home.join(PLUGINS_DIR), uid)?;
     let dest = plugins_dir.join(surface_name);
-    let mut tmp = tempfile::NamedTempFile::new_in(&plugins_dir)?;
-    tmp.as_file().set_permissions(Permissions::from_mode(0o700))?;
-    tmp.write_all(&bytes)?;
-    tmp.as_file().sync_all()?;
-    tmp.persist(&dest).map_err(|e| e.error)?;
+    crate::write_atomic_file(&dest, &bytes, 0o700)?;
 
     let canonical = dest.canonicalize().unwrap_or(dest);
     Ok(PluginDescriptor {
@@ -419,13 +402,8 @@ fn upsert_local_surface_descriptor(home: &Path, descriptor: &LocalSurfaceDescrip
         existing.push(descriptor.clone());
     }
 
-    let mut tmp = tempfile::NamedTempFile::new_in(home)?;
-    tmp.as_file().set_permissions(Permissions::from_mode(0o600))?;
     let data = serde_json::to_vec_pretty(&existing)?;
-    tmp.write_all(&data)?;
-    tmp.as_file().sync_all()?;
-    tmp.persist(&path).map_err(|e| e.error)?;
-    Ok(())
+    crate::write_atomic_file(&path, &data, 0o600)
 }
 
 fn read_credential_from_stdin() -> Result<String> {

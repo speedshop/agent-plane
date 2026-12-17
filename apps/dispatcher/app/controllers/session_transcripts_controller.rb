@@ -1,6 +1,6 @@
 require "json"
 
-class SessionTranscriptsController < OperatorController
+class SessionTranscriptsController < SessionResourcesController
   PAGE_SIZE = 100
   MAX_BODY_BYTES = 512 * 1024
   ALLOWED_KEYS = %w[kind payload sequence].freeze
@@ -72,24 +72,12 @@ class SessionTranscriptsController < OperatorController
 
   private
 
-  def session_id
-    request.path_parameters.fetch(:session_id)
-  end
-
-  def session_exists?
-    confirmed_placements.exists?(session_id: session_id)
-  end
-
   def scoped_entries
     TranscriptEntry.where(owner: @owner, broker_id: configuration.broker_id, session_id: session_id)
   end
 
   def scoped_durable_entries
     SessionTranscript.where(owner: @owner, broker_id: configuration.broker_id, session_id: session_id)
-  end
-
-  def bindings
-    configuration.launch_bindings.except("aud").merge("broker_id" => configuration.broker_id, "owner" => @owner)
   end
 
   def parse_body

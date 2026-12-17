@@ -215,9 +215,9 @@ pub enum Commands {
     /// Initialize a local single-machine Agent Plane
     Init(InitArgs),
 
-    /// Install an Agent Plane appliance (local Nomad, existing Nomad, or runtime-only worker)
+    /// Install an Agent Plane appliance (existing Nomad or runtime-only worker)
     #[command(
-        after_help = "Notes:\n  Home defaults to $HOME/.agent-plane-appliance and must be private (0700).\n  Local install uses three consecutive loopback ports (default: 14646-14648) and requires curl, unzip, tar, and shasum (Mac) or sha256sum (Linux).\n  `--nomad CONFIG_JSON` installs on a trusted Linux Nomad client with KVM access and raw_exec.\n  `--runtime-only` installs a dedicated compute worker that waits for enrollment and never starts a Nomad agent."
+        after_help = "Notes:\n  Home defaults to $HOME/.agent-plane-appliance and must be private (0700).\n  `--nomad CONFIG_JSON` installs on a trusted Linux Nomad client with KVM access and raw_exec.\n  `--runtime-only` installs a dedicated compute worker that waits for enrollment and never starts a Nomad agent.\n  Use `ap init` for a local single-machine setup."
     )]
     Install(InstallArgs),
 
@@ -769,16 +769,12 @@ pub struct SurfaceAddArgs {
 
 #[derive(Args, Debug)]
 pub struct InstallArgs {
-    /// Starting loopback HTTP port (uses 3 consecutive ports; default 14646)
-    #[arg(long, value_name = "HTTP_PORT", conflicts_with_all = ["nomad", "runtime_only"])]
-    pub port: Option<u16>,
-
     /// Install on an existing Linux Nomad client using CONFIG_JSON
-    #[arg(long, value_name = "CONFIG_JSON", conflicts_with_all = ["port", "runtime_only"])]
+    #[arg(long, value_name = "CONFIG_JSON", conflicts_with = "runtime_only")]
     pub nomad: Option<PathBuf>,
 
     /// Install as a dedicated runtime-only compute worker
-    #[arg(long, conflicts_with_all = ["port", "nomad"])]
+    #[arg(long, conflicts_with = "nomad")]
     pub runtime_only: bool,
 }
 

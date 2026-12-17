@@ -4,12 +4,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
     collections::{BTreeMap, HashSet},
-    fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError},
-    io::{self, Read, Write},
-    os::unix::{
-        fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
-        net::UnixStream as StdUnixStream,
-    },
+    fs::{self, File, OpenOptions, Permissions, TryLockError},
+    io,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
@@ -31,11 +28,8 @@ pub const SOCKET_FILE: &str = "daemon.sock";
 const LOCK_FILE: &str = "daemon.lock";
 const LOGS_DIR: &str = "logs";
 
-#[allow(dead_code)]
 pub const LAUNCHD_LABEL: &str = "dev.agent-plane.daemon";
-#[allow(dead_code)]
 pub const LAUNCHD_PLIST_NAME: &str = "dev.agent-plane.daemon.plist";
-#[allow(dead_code)]
 pub const SYSTEMD_UNIT_NAME: &str = "agent-plane-daemon.service";
 
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
@@ -104,15 +98,8 @@ impl Manifest {
 
     pub fn save_atomic(&self, path: &Path) -> Result<()> {
         self.validate()?;
-        let parent = path.parent().context("manifest path has no parent")?;
-        let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-        tmp.as_file()
-            .set_permissions(Permissions::from_mode(0o600))?;
         let data = serde_json::to_vec_pretty(self)?;
-        tmp.write_all(&data)?;
-        tmp.as_file().sync_all()?;
-        tmp.persist(path).map_err(|e| e.error)?;
-        Ok(())
+        crate::write_atomic_file(path, &data, 0o600)
     }
 }
 
@@ -197,7 +184,7 @@ impl HealthCheck {
                 );
             }
             HealthCheck::Http { url, .. } => {
-                let _ = parse_loopback_http_url(url)?;
+                validate_loopback_http_url(url)?;
             }
             HealthCheck::UnixSocket { socket } => {
                 ensure!(
@@ -345,9 +332,10 @@ impl SupervisorState {
     }
 }
 
+/// Entrypoint for `ap daemon`.
 pub fn run(home: &Path, uid: u32) -> Result<()> {
     let home = crate::private_home(home, uid, true)?;
-    let daemon_dir = ensure_private_dir(&home.join(DAEMON_DIR), uid)?;
+    let daemon_dir = crate::ensure_private_dir(&home.join(DAEMON_DIR), uid)?;
     SIGNAL_STOP.store(false, Ordering::SeqCst);
     #[allow(unsafe_code)]
     // SAFETY: `handle_signal` is an async-signal-safe `extern "C"` function that only sets an atomic flag.
@@ -366,21 +354,6 @@ pub fn run(home: &Path, uid: u32) -> Result<()> {
         .enable_time()
         .build()?;
     runtime.block_on(serve_daemon(daemon_dir, DaemonConfig::default(), None))
-}
-
-fn ensure_private_dir(path: &Path, uid: u32) -> Result<PathBuf> {
-    match DirBuilder::new().mode(0o700).create(path) {
-        Ok(()) => (),
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
-        Err(e) => return Err(e).with_context(|| format!("creating {}", path.display())),
-    }
-    let meta = fs::symlink_metadata(path)?;
-    ensure!(
-        meta.is_dir() && meta.mode() & 0o777 == 0o700 && meta.uid() == uid,
-        "{} must be a directory owned by the current user with mode 0700",
-        path.display()
-    );
-    Ok(path.to_path_buf())
 }
 
 fn acquire_daemon_lock(daemon_dir: &Path) -> Result<File> {
@@ -452,6 +425,8 @@ fn spawn_service(logs_dir: &Path, spec: &ServiceSpec) -> Result<Child> {
         .with_context(|| format!("spawning service {} ({})", spec.name, spec.command))
 }
 
+/// Gracefully stops ONLY the direct supervised child PID (SIGTERM then SIGKILL).
+/// Does not signal process groups, leaving detached/independent sandbox processes untouched.
 #[allow(unsafe_code)]
 async fn stop_child(mut child: Child, stop_timeout: Duration) {
     if let Ok(Some(_)) = child.try_wait() {
@@ -488,9 +463,9 @@ pub async fn serve_daemon(
     #[allow(unsafe_code)]
     // SAFETY: `geteuid` has no preconditions and is always safe to call.
     let uid = unsafe { libc::geteuid() };
-    let daemon_dir = ensure_private_dir(&daemon_dir, uid)?;
+    let daemon_dir = crate::ensure_private_dir(&daemon_dir, uid)?;
     let _lock = acquire_daemon_lock(&daemon_dir)?;
-    let logs_dir = ensure_private_dir(&daemon_dir.join(LOGS_DIR), uid)?;
+    let logs_dir = crate::ensure_private_dir(&daemon_dir.join(LOGS_DIR), uid)?;
     let manifest_path = daemon_dir.join(MANIFEST_FILE);
     let manifest = if manifest_path.try_exists()? {
         Manifest::load(&manifest_path)?
@@ -570,6 +545,7 @@ pub async fn serve_daemon(
         }
     }
 
+    // Ensure all services are stopped before exiting.
     let _ = stop_all_services(&state).await;
     let _ = fs::remove_file(&socket_path);
     Ok(())
@@ -955,6 +931,7 @@ async fn handle_upgrade(
             )
         }
         Err(upgrade_err) => {
+            // Automatically roll back to the previous spec.
             let rollback_timeout = upgrade_timeout.max(Duration::from_secs(2));
             let rolled_back = match spawn_service(&logs_dir, &previous_spec) {
                 Ok(mut child) => {
@@ -1049,29 +1026,35 @@ async fn probe_health(check: &HealthCheck, wait: Duration) -> Result<()> {
                 path,
                 expected_status,
             } => {
-                let mut stream = UnixStream::connect(socket)
+                let client = reqwest::Client::builder()
+                    .unix_socket(socket.clone())
+                    .no_proxy()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(wait)
+                    .build()?;
+                let resp = client
+                    .get(format!("http://localhost{path}"))
+                    .send()
                     .await
                     .with_context(|| format!("connecting to {}", socket.display()))?;
-                let req =
-                    format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
-                stream.write_all(req.as_bytes()).await?;
-                let status = read_http_status_code(&mut stream).await?;
-                check_expected_status(status, *expected_status)
+                check_expected_status(resp.status().as_u16(), *expected_status)
             }
             HealthCheck::Http {
                 url,
                 expected_status,
             } => {
-                let (host, port, path) = parse_loopback_http_url(url)?;
-                let mut stream = TcpStream::connect((host.as_str(), port))
+                validate_loopback_http_url(url)?;
+                let client = reqwest::Client::builder()
+                    .no_proxy()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(wait)
+                    .build()?;
+                let resp = client
+                    .get(url)
+                    .send()
                     .await
-                    .with_context(|| format!("connecting to {host}:{port}"))?;
-                let req = format!(
-                    "GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n"
-                );
-                stream.write_all(req.as_bytes()).await?;
-                let status = read_http_status_code(&mut stream).await?;
-                check_expected_status(status, *expected_status)
+                    .with_context(|| format!("connecting to {url}"))?;
+                check_expected_status(resp.status().as_u16(), *expected_status)
             }
             HealthCheck::UnixSocket { socket } => {
                 let _ = UnixStream::connect(socket)
@@ -1102,7 +1085,7 @@ fn check_expected_status(status: u16, expected: Option<u16>) -> Result<()> {
     Ok(())
 }
 
-fn parse_loopback_http_url(url: &str) -> Result<(String, u16, String)> {
+fn validate_loopback_http_url(url: &str) -> Result<()> {
     let uri: Uri = url.parse().with_context(|| format!("invalid URL {url}"))?;
     ensure!(
         uri.scheme_str() == Some("http"),
@@ -1113,30 +1096,7 @@ fn parse_loopback_http_url(url: &str) -> Result<(String, u16, String)> {
         matches!(host, "127.0.0.1" | "localhost" | "[::1]" | "::1"),
         "health check URL host must be loopback"
     );
-    let connect_host = host.trim_matches(['[', ']']).to_owned();
-    let port = uri.port_u16().unwrap_or(80);
-    let path = uri
-        .path_and_query()
-        .map(|pq| pq.as_str().to_owned())
-        .unwrap_or_else(|| "/".to_owned());
-    Ok((connect_host, port, path))
-}
-
-async fn read_http_status_code(stream: &mut (impl AsyncReadExt + Unpin)) -> Result<u16> {
-    let mut buf = [0u8; 512];
-    let n = stream.read(&mut buf).await?;
-    ensure!(n > 0, "empty HTTP response");
-    let header = std::str::from_utf8(&buf[..n]).context("non-UTF-8 HTTP status line")?;
-    let line = header.lines().next().context("missing HTTP status line")?;
-    let mut parts = line.split_whitespace();
-    let version = parts.next().context("missing HTTP version")?;
-    ensure!(version.starts_with("HTTP/1."), "invalid HTTP response");
-    let code: u16 = parts
-        .next()
-        .context("missing HTTP status code")?
-        .parse()
-        .context("invalid HTTP status code")?;
-    Ok(code)
+    Ok(())
 }
 
 struct HttpRequest {
@@ -1216,7 +1176,7 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
-#[allow(dead_code)]
+/// Validates an absolute path for embedding in launchd/systemd unit files.
 fn validate_unit_path(path: &Path, label: &str) -> Result<String> {
     ensure!(path.is_absolute(), "{label} must be an absolute path");
     let text = path
@@ -1229,7 +1189,6 @@ fn validate_unit_path(path: &Path, label: &str) -> Result<String> {
     Ok(text.to_owned())
 }
 
-#[allow(dead_code)]
 fn xml_escape(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
@@ -1245,7 +1204,6 @@ fn xml_escape(input: &str) -> String {
     out
 }
 
-#[allow(dead_code)]
 fn systemd_quote(input: &str) -> String {
     let mut out = String::with_capacity(input.len() + 2);
     out.push('"');
@@ -1262,7 +1220,6 @@ fn systemd_quote(input: &str) -> String {
 }
 
 /// Generates a macOS `launchd` user agent plist (`dev.agent-plane.daemon.plist`) pointing to `ap daemon`.
-#[allow(dead_code)]
 pub fn render_launchd_plist(ap_bin: &Path, home: &Path) -> Result<String> {
     let bin = validate_unit_path(ap_bin, "ap binary path")?;
     let home_str = validate_unit_path(home, "appliance home")?;
@@ -1308,21 +1265,14 @@ pub fn render_launchd_plist(ap_bin: &Path, home: &Path) -> Result<String> {
 }
 
 /// Writes `dev.agent-plane.daemon.plist` into `dir` atomically with mode `0600`.
-#[allow(dead_code)]
 pub fn write_launchd_plist(dir: &Path, ap_bin: &Path, home: &Path) -> Result<PathBuf> {
     let content = render_launchd_plist(ap_bin, home)?;
     let dest = dir.join(LAUNCHD_PLIST_NAME);
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-    tmp.as_file()
-        .set_permissions(Permissions::from_mode(0o600))?;
-    tmp.write_all(content.as_bytes())?;
-    tmp.as_file().sync_all()?;
-    tmp.persist(&dest).map_err(|e| e.error)?;
+    crate::write_atomic_file(&dest, content.as_bytes(), 0o600)?;
     Ok(dest)
 }
 
 /// Generates a Linux `systemd --user` service unit (`agent-plane-daemon.service`) pointing to `ap daemon`.
-#[allow(dead_code)]
 pub fn render_systemd_unit(ap_bin: &Path, home: &Path) -> Result<String> {
     let bin = validate_unit_path(ap_bin, "ap binary path")?;
     let home_str = validate_unit_path(home, "appliance home")?;
@@ -1345,16 +1295,10 @@ WantedBy=default.target\n",
 }
 
 /// Writes `agent-plane-daemon.service` into `dir` atomically with mode `0600`.
-#[allow(dead_code)]
 pub fn write_systemd_unit(dir: &Path, ap_bin: &Path, home: &Path) -> Result<PathBuf> {
     let content = render_systemd_unit(ap_bin, home)?;
     let dest = dir.join(SYSTEMD_UNIT_NAME);
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-    tmp.as_file()
-        .set_permissions(Permissions::from_mode(0o600))?;
-    tmp.write_all(content.as_bytes())?;
-    tmp.as_file().sync_all()?;
-    tmp.persist(&dest).map_err(|e| e.error)?;
+    crate::write_atomic_file(&dest, content.as_bytes(), 0o600)?;
     Ok(dest)
 }
 
@@ -1366,40 +1310,28 @@ pub fn control_request(
     body: Option<&[u8]>,
     read_timeout: Duration,
 ) -> Result<(u16, Vec<u8>)> {
-    let mut stream = StdUnixStream::connect(socket)
-        .with_context(|| format!("connecting to ap daemon socket {}", socket.display()))?;
-    stream.set_write_timeout(Some(IO_TIMEOUT))?;
-    stream.set_read_timeout(Some(read_timeout))?;
-    let payload = body.unwrap_or(&[]);
-    let header = format!(
-        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        payload.len()
-    );
-    stream.write_all(header.as_bytes())?;
-    if !payload.is_empty() {
-        stream.write_all(payload)?;
+    let client = reqwest::blocking::Client::builder()
+        .unix_socket(socket.to_path_buf())
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(read_timeout)
+        .build()?;
+    let method: reqwest::Method = method.parse().context("invalid HTTP method")?;
+    let mut req = client
+        .request(method, format!("http://localhost{path}"))
+        .header("Content-Type", "application/json");
+    if let Some(payload) = body {
+        req = req.body(payload.to_vec());
     }
-    stream.flush()?;
-
-    let mut resp = Vec::new();
-    stream
-        .read_to_end(&mut resp)
-        .context("reading response from ap daemon")?;
-    let header_end =
-        find_subslice(&resp, b"\r\n\r\n").context("malformed HTTP response from ap daemon")?;
-    let head = std::str::from_utf8(&resp[..header_end])
-        .context("non-UTF-8 HTTP response header from ap daemon")?;
-    let status_line = head
-        .lines()
-        .next()
-        .context("missing HTTP status line from ap daemon")?;
-    let code: u16 = status_line
-        .split_whitespace()
-        .nth(1)
-        .context("missing HTTP status code from ap daemon")?
-        .parse()
-        .context("invalid HTTP status code from ap daemon")?;
-    Ok((code, resp[header_end + 4..].to_vec()))
+    let resp = req
+        .send()
+        .with_context(|| format!("connecting to ap daemon socket {}", socket.display()))?;
+    let code = resp.status().as_u16();
+    let bytes = resp
+        .bytes()
+        .context("reading response from ap daemon")?
+        .to_vec();
+    Ok((code, bytes))
 }
 
 pub fn fetch_status(socket: &Path) -> Result<DaemonStatus> {
@@ -1442,7 +1374,11 @@ pub fn send_stop(socket: &Path) -> Result<StopResponse> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::TcpListener;
+    use std::{
+        fs::DirBuilder,
+        net::TcpListener,
+        os::unix::fs::{DirBuilderExt, MetadataExt},
+    };
 
     fn test_config() -> DaemonConfig {
         DaemonConfig {
@@ -1469,26 +1405,22 @@ mod tests {
         path: &str,
         body: Option<&[u8]>,
     ) -> (u16, Vec<u8>) {
-        let mut stream = UnixStream::connect(socket).await.unwrap();
-        let body = body.unwrap_or(&[]);
-        let req = format!(
-            "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            body.len()
-        );
-        stream.write_all(req.as_bytes()).await.unwrap();
-        stream.write_all(body).await.unwrap();
-        let mut resp = Vec::new();
-        stream.read_to_end(&mut resp).await.unwrap();
-        let header_end = find_subslice(&resp, b"\r\n\r\n").unwrap();
-        let header = std::str::from_utf8(&resp[..header_end]).unwrap();
-        let status_line = header.lines().next().unwrap();
-        let code: u16 = status_line
-            .split_whitespace()
-            .nth(1)
-            .unwrap()
-            .parse()
+        let client = reqwest::Client::builder()
+            .unix_socket(socket.to_path_buf())
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
             .unwrap();
-        (code, resp[header_end + 4..].to_vec())
+        let mut req = client
+            .request(method.parse().unwrap(), format!("http://localhost{path}"))
+            .header("Content-Type", "application/json");
+        if let Some(payload) = body {
+            req = req.body(payload.to_vec());
+        }
+        let resp = req.send().await.unwrap();
+        let code = resp.status().as_u16();
+        let bytes = resp.bytes().await.unwrap().to_vec();
+        (code, bytes)
     }
 
     fn reserve_loopback_port() -> u16 {
@@ -1531,6 +1463,8 @@ mod tests {
         let (_tmp, daemon_dir) = make_private_daemon_dir();
         let detached_pid_file = daemon_dir.join("detached.pid");
 
+        // Script spawns a detached background process (simulating an independent sandbox)
+        // in its own session, writes its PID, then sleeps as the supervised control-plane service.
         let svc_script = write_executable_script(
             &daemon_dir,
             "svc.sh",
@@ -1569,6 +1503,7 @@ mod tests {
         let sock_meta = fs::symlink_metadata(&sock).unwrap();
         assert_eq!(sock_meta.mode() & 0o777, 0o600);
 
+        // Wait for detached process PID file to be written.
         let deadline = Instant::now() + Duration::from_secs(3);
         let detached_pid: i32 = loop {
             if let Ok(contents) = fs::read_to_string(&detached_pid_file)
@@ -1581,6 +1516,7 @@ mod tests {
         };
         assert!(pid_alive(detached_pid));
 
+        // GET /v1/status
         let (code, body) = send_control_request(&sock, "GET", "/v1/status", None).await;
         assert_eq!(code, 200);
         let status: DaemonStatus = serde_json::from_slice(&body).unwrap();
@@ -1594,6 +1530,7 @@ mod tests {
         let supervised_pid = status.services[0].pid.unwrap() as i32;
         assert!(pid_alive(supervised_pid));
 
+        // POST /v1/stop
         let (code, body) = send_control_request(&sock, "POST", "/v1/stop", None).await;
         assert_eq!(code, 200);
         let stop_resp: StopResponse = serde_json::from_slice(&body).unwrap();
@@ -1603,12 +1540,14 @@ mod tests {
         daemon_handle.await.unwrap().unwrap();
         assert!(!sock.exists());
 
+        // Supervised service must be gone, detached sandbox process must still be alive.
         assert!(!pid_alive(supervised_pid));
         assert!(
             pid_alive(detached_pid),
             "detached process must not be killed by POST /v1/stop"
         );
 
+        // Clean up detached test process.
         #[allow(unsafe_code)]
         // SAFETY: `detached_pid` is the PID of the test-spawned detached helper process.
         unsafe {
@@ -1689,6 +1628,7 @@ mod tests {
         let (_tmp, daemon_dir) = make_private_daemon_dir();
         let port = reserve_loopback_port();
 
+        // Simple Python HTTP health server taking <port> <status_code>.
         let http_server_script = write_executable_script(
             &daemon_dir,
             "http_svc.py",
@@ -1743,6 +1683,7 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
         ready.notified().await;
 
         let sock = daemon_dir.join(SOCKET_FILE);
+        // Wait for v1.0.0 to become healthy.
         let deadline = Instant::now() + Duration::from_secs(5);
         let initial_pid = loop {
             let (code, body) = send_control_request(&sock, "GET", "/v1/status", None).await;
@@ -1755,6 +1696,7 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
             sleep(Duration::from_millis(30)).await;
         };
 
+        // 1. Healthy upgrade to v2.0.0.
         let upgrade_ok = UpgradeRequest {
             name: "provisioner".to_owned(),
             command: None,
@@ -1787,9 +1729,11 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
         assert_eq!(resp.version, "2.0.0");
         assert_ne!(resp.pid.unwrap(), initial_pid);
 
+        // Verify manifest persisted v2.0.0.
         let saved = Manifest::load(&daemon_dir.join(MANIFEST_FILE)).unwrap();
         assert_eq!(saved.services[0].version, "2.0.0");
 
+        // 2. Bad upgrade to v3.0.0 (returns HTTP 500 on /health) -> must roll back to v2.0.0.
         let upgrade_bad = UpgradeRequest {
             name: "provisioner".to_owned(),
             command: None,
@@ -1823,6 +1767,7 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
         assert!(resp.pid.is_some());
         assert!(resp.error.is_some());
 
+        // Verify service is healthy again on v2.0.0.
         let (code, body) = send_control_request(&sock, "GET", "/v1/status", None).await;
         assert_eq!(code, 200);
         let status: DaemonStatus = serde_json::from_slice(&body).unwrap();
@@ -1830,6 +1775,7 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
         assert_eq!(status.services[0].state, ServiceState::Running);
         assert_eq!(status.services[0].health, HealthStatus::Healthy);
 
+        // Verify manifest still has v2.0.0.
         let saved = Manifest::load(&daemon_dir.join(MANIFEST_FILE)).unwrap();
         assert_eq!(saved.services[0].version, "2.0.0");
 
@@ -1869,6 +1815,7 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
         assert!(unit.contains("WantedBy=default.target"));
         assert_eq!(fs::metadata(&unit_path).unwrap().mode() & 0o777, 0o600);
 
+        // Reject relative paths and control characters.
         assert!(render_launchd_plist(Path::new("bin/ap"), home).is_err());
         assert!(render_systemd_unit(ap_bin, Path::new("relative/home")).is_err());
         assert!(render_systemd_unit(Path::new("/bin/ap\nevil"), home).is_err());
@@ -1944,6 +1891,7 @@ while True:
             sleep(Duration::from_millis(30)).await;
         }
 
+        // Attempt upgrade to a crashing command -> immediate failure & rollback to v1.0.0.
         let crash_upgrade = UpgradeRequest {
             name: "model".to_owned(),
             command: Some("/bin/sh".to_owned()),
@@ -1966,6 +1914,7 @@ while True:
         assert_eq!(resp.status, "rolled_back");
         assert_eq!(resp.version, "1.0.0");
 
+        // Unknown service returns 404.
         let unknown_upgrade = UpgradeRequest {
             name: "nonexistent".to_owned(),
             command: None,

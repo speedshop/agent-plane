@@ -264,7 +264,7 @@ module LifecycleSteps
         "apps/provisioner/app/services/compute_surface.rb",
         "apps/provisioner/test/integration/archive_lru_and_thresholds_test.rb",
         "apps/dispatcher/app/services/lifecycle_thresholds.rb",
-        "apps/dispatcher/app/services/template_catalog.rb",
+        "lib/agent_plane_shared/template_catalog.rb",
         "apps/dispatcher/test/integration/archive_and_reinvocation_policy_test.rb"
       ],
       note: "LifecycleThresholds resolves plane env defaults (SANDBOX_IDLE_SUSPEND_SECONDS, HARNESS_IDLE_SUSPEND_SECONDS, ARCHIVE_AFTER_SECONDS, DISK_HIGH_WATER_PERCENT, ARCHIVED_SESSION_REINVOCATION_POLICY) with per-template (TemplateCatalog lifecycle:) and per-surface (ComputeSurface) overrides."

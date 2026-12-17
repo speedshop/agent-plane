@@ -1,6 +1,6 @@
 require "json"
 
-class SessionEventsController < OperatorController
+class SessionEventsController < SessionResourcesController
   MAX_EVENT_BYTES = 1_048_576
   MAX_BATCH_SIZE = 100
   DEFAULT_LIMIT = 200
@@ -63,21 +63,8 @@ class SessionEventsController < OperatorController
 
   private
 
-  def load_placement
-    @placement = placements.where(session_id: request.path_parameters.fetch(:session_id)).order(:id).last
-    render_error("unknown_session", 404) unless @placement
-  end
-
-  def placements
-    confirmed_placements
-  end
-
   def scoped_events
     SessionEvent.where(owner: @owner, broker_id: configuration.broker_id, session_id: @placement.session_id)
-  end
-
-  def bindings
-    configuration.launch_bindings.except("aud").merge("broker_id" => configuration.broker_id, "owner" => @owner)
   end
 
   def parse_cursor

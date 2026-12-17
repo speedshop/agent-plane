@@ -1,4 +1,4 @@
-class PreviewPulsesController < ActionController::API
+class PreviewPulsesController < ApplicationController
   def pulse
     response.headers["Cache-Control"] = "no-store"
     settings = BrokerSettings.current

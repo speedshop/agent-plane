@@ -1571,7 +1571,7 @@ pub fn session(home: &Path, uid: u32, command: SessionCommand<'_>) -> Result<Exi
         suspend(&home, &config, &dispatcher, current)?;
         return Ok(ExitCode::SUCCESS);
     }
-    let (mut receipt, attachment) = if let Some(selection) = selection {
+    let (receipt, attachment) = if let Some(selection) = selection {
         save_pending(
             &home,
             &pending_name(&id),
@@ -1592,6 +1592,38 @@ pub fn session(home: &Path, uid: u32, command: SessionCommand<'_>) -> Result<Exi
     } else {
         resume(&home, &config, &dispatcher, &id, expected, picked.as_ref())?
     };
+    let mode = if matches!(command, SessionCommand::ResumeRpcTail(_)) {
+        pane::Mode::RpcTail
+    } else if receipt.placement.selection.interface == Interface::Tui {
+        pane::Mode::Tui
+    } else {
+        pane::Mode::Structured
+    };
+    wait_and_attach(
+        &home,
+        &config,
+        dispatcher,
+        &id,
+        receipt,
+        attachment,
+        expected,
+        mode,
+        lock,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn wait_and_attach(
+    home: &ClientHome,
+    config: &ClientConfig,
+    dispatcher: Dispatcher,
+    id: &str,
+    mut receipt: HostedSession,
+    attachment: Attachment,
+    expected: Option<Interface>,
+    mode: pane::Mode,
+    lock: std::fs::File,
+) -> Result<ExitCode> {
     receipt.placement.selection.require_interface(expected)?;
     receipt.report()?;
     if attachment != Attachment::Live {
@@ -1611,16 +1643,9 @@ pub fn session(home: &Path, uid: u32, command: SessionCommand<'_>) -> Result<Exi
     if attachment != Attachment::Fresh
         && let Some(prior) = receipt.placement.sandbox_id.as_deref()
     {
-        hosted_workspace(&home, &config, &dispatcher, &id, Some(prior))?;
+        hosted_workspace(home, config, &dispatcher, id, Some(prior))?;
     }
     drop(lock);
-    let mode = if matches!(command, SessionCommand::ResumeRpcTail(_)) {
-        pane::Mode::RpcTail
-    } else if receipt.placement.selection.interface == Interface::Tui {
-        pane::Mode::Tui
-    } else {
-        pane::Mode::Structured
-    };
     pane::attach(
         dispatcher,
         format!("{SESSIONS}/{id}/pane"),
@@ -1718,7 +1743,7 @@ pub fn launch_ergonomic(
             &format!("session-{id}.lock"),
             "hosted session operation",
         )?;
-        let (mut receipt, attachment) = resume(
+        let (receipt, attachment) = resume(
             &home,
             &config,
             &dispatcher,
@@ -1726,39 +1751,17 @@ pub fn launch_ergonomic(
             Some(Interface::Tui),
             Some(&last),
         )?;
-        receipt
-            .placement
-            .selection
-            .require_interface(Some(Interface::Tui))?;
-        receipt.report()?;
-        if attachment != Attachment::Live {
-            receipt = wait_harness(
-                &dispatcher,
-                receipt,
-                |status| status == Status::Starting,
-                WAIT_LIMIT,
-            )?;
-        }
-        ensure!(
-            receipt.status == Status::Running,
-            "harness {} is {}; use ap resume {id} to reconnect or wake it",
-            receipt.harness_id,
-            receipt.status.name()
-        );
-        if attachment != Attachment::Fresh
-            && let Some(prior) = receipt.placement.sandbox_id.as_deref()
-        {
-            hosted_workspace(&home, &config, &dispatcher, &id, Some(prior))?;
-        }
-        drop(lock);
-        pane::attach(
+        return wait_and_attach(
+            &home,
+            &config,
             dispatcher,
-            format!("{SESSIONS}/{id}/pane"),
-            receipt.harness_id,
+            &id,
+            receipt,
+            attachment,
+            Some(Interface::Tui),
             pane::Mode::Tui,
-            attachment == Attachment::Fresh,
-        )?;
-        return Ok(ExitCode::SUCCESS);
+            lock,
+        );
     }
 
     let model_id = match request.model {
@@ -1814,7 +1817,7 @@ pub fn launch_ergonomic(
         },
         false,
     )?;
-    let mut receipt = launch_with_extras(
+    let receipt = launch_with_extras(
         &home,
         &config,
         &dispatcher,
@@ -1831,26 +1834,15 @@ pub fn launch_ergonomic(
             git_ref: scratch_ref.as_deref(),
         },
     )?;
-    receipt.report()?;
-    receipt = wait_harness(
-        &dispatcher,
-        receipt,
-        |status| status == Status::Starting,
-        WAIT_LIMIT,
-    )?;
-    ensure!(
-        receipt.status == Status::Running,
-        "harness {} is {}; use ap resume {id} to reconnect or wake it",
-        receipt.harness_id,
-        receipt.status.name()
-    );
-    drop(lock);
-    pane::attach(
+    wait_and_attach(
+        &home,
+        &config,
         dispatcher,
-        format!("{SESSIONS}/{id}/pane"),
-        receipt.harness_id,
+        &id,
+        receipt,
+        Attachment::Fresh,
+        None,
         pane::Mode::Tui,
-        true,
-    )?;
-    Ok(ExitCode::SUCCESS)
+        lock,
+    )
 }

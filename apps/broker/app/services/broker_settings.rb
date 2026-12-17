@@ -11,7 +11,7 @@ class BrokerSettings
   LEASE_RANGE = 1..3600
   TOKEN = /\A[A-Za-z0-9._~+\/-]+={0,2}\z/
 
-  attr_reader :preview_token, :host_key, :models, :gateway_token, :inference, :request_limit,
+  attr_reader :preview_token, :host_key, :models, :gateway_token, :request_limit,
     :token_budget, :spend_budget_usd_micros, :model_pricing,
     :dispatcher_uri, :dispatcher_socket, :dispatcher_usage_token,
     :egress_token, :route_env, :model_discovery_cache
@@ -53,7 +53,6 @@ class BrokerSettings
     @provisioner_token = service_token(env, "BROKER_PROVISIONER_TOKEN")
     raise ArgumentError, "Service tokens must differ" if @dispatcher_token == @provisioner_token
 
-    @inference = {}
     if env.key?("BROKER_GATEWAY_TOKEN")
       @gateway_token = service_token(env, "BROKER_GATEWAY_TOKEN")
       raise ArgumentError, "Invalid gateway token" unless /\A[0-9a-f]{64}\z/.match?(@gateway_token)
@@ -62,16 +61,7 @@ class BrokerSettings
       @token_budget = optional_bound(env, "BROKER_SESSION_TOKEN_BUDGET", 1..1_000_000_000)
       @spend_budget_usd_micros = parse_spend_budget(env)
       @model_pricing = parse_model_pricing(env)
-      InferenceCall::ROUTES.each do |harness, route|
-        prefix = "BROKER_#{harness.upcase}_UPSTREAM"
-        next unless env.key?("#{prefix}_URL") || env.key?("#{prefix}_API_KEY_FILE")
-        raise ArgumentError, "Missing hosted model" unless @models.key?(harness)
-        @inference[route] = InferenceRoute.new(route, required(env, "#{prefix}_URL"), required(env, "#{prefix}_MODEL"),
-          key_file: env["#{prefix}_API_KEY_FILE"])
-      end
-      raise ArgumentError, "Missing inference route" if @inference.empty? && !env.key?("BROKER_CATALOG_PATH")
     end
-    @inference.freeze
     if env.key?("BROKER_PREVIEW_TOKEN")
       @preview_token = service_token(env, "BROKER_PREVIEW_TOKEN")
       unless /\A[0-9a-f]{64}\z/.match?(@preview_token) && ![@dispatcher_token, @provisioner_token, @gateway_token].include?(@preview_token)

@@ -2,7 +2,7 @@
 
 require "json"
 
-class AuthenticatorsController < ActionController::API
+class AuthenticatorsController < ApplicationController
   MAX_BODY_BYTES = 16_384
   CREATE_KEYS = %w[credential_id operator_id label public_key_pem aaguid sign_count].freeze
 
@@ -68,60 +68,5 @@ class AuthenticatorsController < ActionController::API
     )
 
     render json: auth.to_api_hash
-  end
-
-  private
-
-  def set_no_store
-    response.headers["Cache-Control"] = "no-store"
-    @settings = BrokerSettings.current
-  end
-
-  def bearer_token
-    /\ABearer (\S+)\z/i.match(request.authorization.to_s)&.[](1)
-  end
-
-  def authenticate_operator_or_dispatcher
-    candidate = bearer_token
-    if candidate.present?
-      if @settings.operator_token.present? && ActiveSupport::SecurityUtils.secure_compare(@settings.operator_token, candidate)
-        return
-      end
-      if ActiveSupport::SecurityUtils.secure_compare(@settings.dispatcher_token, candidate)
-        return
-      end
-    end
-
-    response.headers["WWW-Authenticate"] = "Bearer"
-    refuse("unauthorized", 401)
-  end
-
-  def read_required_json
-    unless request.media_type == "application/json" && request.query_string.empty?
-      refuse("invalid_request", 400)
-      return {}
-    end
-
-    body = request.body.read(MAX_BODY_BYTES + 1)
-    if body.nil? || body.bytesize > MAX_BODY_BYTES || body.strip.empty?
-      refuse("invalid_request", 400)
-      return {}
-    end
-
-    data = JSON.parse(body, allow_duplicate_key: false, max_nesting: 8)
-    unless data.is_a?(Hash)
-      refuse("invalid_request", 400)
-      return {}
-    end
-    data
-  rescue JSON::ParserError
-    refuse("invalid_request", 400)
-    {}
-  end
-
-  def refuse(error, status, detail: nil)
-    body = {error: error}
-    body[:detail] = detail if detail
-    render json: body, status: status
   end
 end

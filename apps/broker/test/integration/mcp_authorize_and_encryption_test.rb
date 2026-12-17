@@ -20,9 +20,7 @@ class McpAuthorizeAndEncryptionTest < PlacementsTest
       "BROKER_HOST_KEY_FILE" => @host_key_file.path,
       "BROKER_PI_MODEL" => "claude-opus-5-5",
       "BROKER_GATEWAY_TOKEN" => @gateway_token,
-      "BROKER_SESSION_REQUEST_LIMIT" => "100",
-      "BROKER_PI_UPSTREAM_URL" => "https://127.0.0.1:4443/v1/chat/completions",
-      "BROKER_PI_UPSTREAM_MODEL" => "claude-opus-5-5"
+      "BROKER_SESSION_REQUEST_LIMIT" => "100"
     )
     configure
     @oauth_server = nil

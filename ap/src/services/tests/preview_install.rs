@@ -56,7 +56,7 @@ fn preview_bundle_requires_an_exact_manifest_and_regular_image() {
     ] {
         put(&bundle, "preview.json", invalid);
         assert!(
-            Services::install(&root, &bundle, REPO, None, &[]).is_err(),
+            Services::install_control(&root, &bundle, REPO, worker_target(), &[], None).is_err(),
             "{invalid}"
         );
         assert!(!root.join("services").exists());
@@ -64,7 +64,7 @@ fn preview_bundle_requires_an_exact_manifest_and_regular_image() {
     fs::remove_file(bundle.join("preview.json")).unwrap();
     put(&bundle, "manifest.json", LOCAL);
     symlink("manifest.json", bundle.join("preview.json")).unwrap();
-    assert!(Services::install(&root, &bundle, REPO, None, &[]).is_err());
+    assert!(Services::install_control(&root, &bundle, REPO, worker_target(), &[], None).is_err());
     fs::remove_file(bundle.join("preview.json")).unwrap();
     set_preview_port(&bundle, available_port());
     for invalid in [None, Some(""), Some("symlink")] {
@@ -73,7 +73,7 @@ fn preview_bundle_requires_an_exact_manifest_and_regular_image() {
             Some(content) => put(&bundle, "preview.tar", content),
             None => (),
         }
-        let error = Services::install(&root, &bundle, REPO, None, &[])
+        let error = Services::install_control(&root, &bundle, REPO, worker_target(), &[], None)
             .err()
             .unwrap();
         assert!(error.to_string().contains("bundle file preview.tar"));
@@ -98,18 +98,11 @@ fn preview_is_an_isolated_optional_service_and_upgrade_preserves_identities() {
     for enabled in [false, true] {
         let home = tempfile::tempdir_in(temp.path()).unwrap();
         let root = home.path().join("cluster");
-        put(
-            &root,
-            "agent.json",
-            r#"{"ports":{"http":14646,"rpc":14647,"serf":14648}}"#,
-        );
-        put(&root, "token", &Uuid::nil().to_string());
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
-        let appliance = Appliance::open(root.clone()).unwrap();
+        fs::create_dir(&root).unwrap();
         if enabled {
             set_preview_port(&bundle, port);
         }
-        Services::install(&root, &bundle, REPO, None, &[]).unwrap();
+        Services::install_control(&root, &bundle, REPO, worker_target(), &[], None).unwrap();
         let services = Services::load(&root).unwrap().unwrap();
         let dir = &services.dir;
         let broker = settings(dir, "broker");
@@ -117,11 +110,7 @@ fn preview_is_an_isolated_optional_service_and_upgrade_preserves_identities() {
             serde_json::from_slice(&fs::read(dir.join("client.json")).unwrap()).unwrap();
         if !enabled {
             assert_eq!(services.roles(), ROLES);
-            assert!(
-                services
-                    .upgrade(&appliance, "preview", &replacement, false)
-                    .is_err()
-            );
+            assert!(services.upgrade(None, "preview", &replacement).is_err());
             assert!(broker.get("BROKER_PREVIEW_TOKEN").is_none());
             assert!(client.get("preview_origin").is_none());
             for name in [
@@ -269,14 +258,8 @@ fn preview_is_an_isolated_optional_service_and_upgrade_preserves_identities() {
             server_key,
             fs::read(dir.join("runtime/preview/client.key")).unwrap()
         );
-        assert!(
-            services
-                .upgrade(&appliance, "preview-ingress", &replacement, false)
-                .is_err()
-        );
-        services
-            .upgrade(&appliance, "preview", &replacement, false)
-            .unwrap();
+        assert!(services.upgrade(None, "preview-ingress", &replacement).is_err());
+        services.upgrade(None, "preview", &replacement).unwrap();
         let reloaded = Services::load(&root).unwrap().unwrap();
         assert_eq!(
             fs::read(dir.join("preview.tar")).unwrap(),
@@ -308,7 +291,8 @@ fn remote_preview_enrolls_only_runtime_identity_and_keeps_inference_forwarding()
     );
     put(&bundle, "preview.tar", "preview image");
     fs::create_dir(&root).unwrap();
-    let services = Services::install(&root, &bundle, REPO, Some(worker_target()), &[]).unwrap();
+    let services =
+        Services::install_control(&root, &bundle, REPO, worker_target(), &[], None).unwrap();
     assert_eq!(
         services.roles(),
         [
@@ -420,14 +404,15 @@ fn preview_ingress_rejects_an_occupied_port_and_a_matching_404_without_ownership
     let port = occupied.local_addr().unwrap().port();
     set_preview_port(&bundle, port);
     put(&bundle, "preview.tar", "preview image");
-    let error = Services::install(&root, &bundle, REPO, None, &[])
+    let error = Services::install_control(&root, &bundle, REPO, worker_target(), &[], None)
         .err()
         .unwrap();
     assert!(error.to_string().contains("binding preview ingress"));
     assert!(!root.join("services").exists());
     drop(occupied);
 
-    let services = Services::install(&root, &bundle, REPO, None, &[]).unwrap();
+    let services =
+        Services::install_control(&root, &bundle, REPO, worker_target(), &[], None).unwrap();
     let impostor = bind_after_release(port);
     let server = thread::spawn(move || {
         let mut stream = accept_ingress_probe(&impostor);
@@ -463,7 +448,8 @@ fn preview_ingress_requires_the_same_ownership_lock_after_the_404() {
     let port = available_port();
     set_preview_port(&bundle, port);
     put(&bundle, "preview.tar", "preview image");
-    let services = Services::install(&root, &bundle, REPO, None, &[]).unwrap();
+    let services =
+        Services::install_control(&root, &bundle, REPO, worker_target(), &[], None).unwrap();
     let listener = bind_after_release(port);
     let path = services.dir.join(format!("preview-ingress-{port}.lock"));
     let publish_lock = move || {
@@ -536,7 +522,8 @@ fn preview_ready_requires_both_unix_sockets_and_the_unsigned_unknown_host_respon
     runtime(&bundle);
     set_preview_port(&bundle, available_port());
     put(&bundle, "preview.tar", "preview image");
-    let services = Services::install(&root, &bundle, REPO, None, &[]).unwrap();
+    let services =
+        Services::install_control(&root, &bundle, REPO, worker_target(), &[], None).unwrap();
     let browser = services.dir.join(BROWSER_SOCKET);
     let listener = UnixListener::bind(&browser).unwrap();
     let runtime = services.socket("preview");
@@ -604,7 +591,7 @@ fn generated_preview_identity_supports_runtime_tls_and_is_deployment_specific() 
     let deploy = |name| {
         let root = temp.path().join(name).join("cluster");
         fs::create_dir_all(&root).unwrap();
-        Services::install(&root, &bundle, REPO, None, &[]).unwrap()
+        Services::install_control(&root, &bundle, REPO, worker_target(), &[], None).unwrap()
     };
     let first = deploy("first");
     let second = deploy("second");

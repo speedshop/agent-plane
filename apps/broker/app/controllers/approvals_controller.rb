@@ -3,7 +3,7 @@
 require "cgi"
 require "json"
 
-class ApprovalsController < ActionController::API
+class ApprovalsController < ApplicationController
   MAX_BODY_BYTES = 65_536
   DECIDE_KEYS = AccessRequestsController::DECIDE_KEYS
 

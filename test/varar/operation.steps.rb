@@ -68,7 +68,7 @@ module OperationSteps
         "An operator with an existing Nomad cluster runs `ap install --nomad <nomad-config.json>` using a temporary operator ACL token."
       ],
       status: :implemented,
-      files: ["ap/src/existing.rs", "ap/src/nomad.rs"],
+      files: ["ap/src/existing.rs", "ap/src/services.rs"],
       note: "`ap install --nomad` installs control-plane jobs onto an existing Nomad cluster."
     ),
     Rule.new(

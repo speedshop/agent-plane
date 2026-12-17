@@ -141,6 +141,13 @@ jobs:
                 blackbox_e2e=true
                 blackbox_kvm=true
                 ;;
+              lib/agent_plane_shared/*)
+                rails_broker=true
+                rails_dispatcher=true
+                e2e=true
+                blackbox_e2e=true
+                blackbox_kvm=true
+                ;;
               gateways/*|script/lint_go_gateways.go)
                 go=true
                 e2e=true
@@ -158,6 +165,14 @@ jobs:
                 ;;
               harnesses/adapter/*)
                 adapter=true
+                rails_dispatcher=true
+                e2e=true
+                blackbox_e2e=true
+                blackbox_kvm=true
+                ;;
+              harnesses/shared/*)
+                h_codex=true
+                h_agy=true
                 blackbox_e2e=true
                 blackbox_kvm=true
                 ;;
@@ -392,15 +407,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version-file: gateways/preview/go.mod
-          cache-dependency-path: |
-            gateways/model/go.sum
-            gateways/preview/go.sum
+          go-version-file: gateways/go.mod
+          cache-dependency-path: gateways/go.sum
       - run: go run script/lint_go_gateways.go
-      - run: (cd gateways/model && go test ./...)
-      - run: (cd gateways/preview && go test ./...)
-      - run: (cd gateways/egress && go test ./...)
-      - run: (cd gateways/mcp && go test ./...)
+      - run: (cd gateways && go test ./...)
 
   pi:
     name: Pi Harness Sandbox Tests
@@ -469,7 +479,8 @@ jobs:
       - name: Build ${{ matrix.harness }} harness image
         uses: docker/build-push-action@v6
         with:
-          context: harnesses/${{ matrix.harness }}
+          context: ${{ (matrix.harness == 'codex' || matrix.harness == 'agy') && 'harnesses' || format('harnesses/{0}', matrix.harness) }}
+          file: harnesses/${{ matrix.harness }}/Dockerfile
           load: true
           tags: ap-harness-integration-${{ matrix.harness }}:ci
           cache-from: type=gha,scope=harness-${{ matrix.harness }}
@@ -507,10 +518,8 @@ jobs:
       - uses: jdx/mise-action@v2
       - uses: actions/setup-go@v5
         with:
-          go-version-file: gateways/preview/go.mod
-          cache-dependency-path: |
-            gateways/model/go.sum
-            gateways/preview/go.sum
+          go-version-file: gateways/go.mod
+          cache-dependency-path: gateways/go.sum
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Cache Bundler gems
@@ -682,15 +691,17 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/ap-kvm/harnesses
-          key: ap-kvm-harnesses-v1-${{ hashFiles('harnesses/pi/**', 'harnesses/claude/**', 'harnesses/codex/**') }}
+          key: ap-kvm-harnesses-v1-${{ hashFiles('harnesses/pi/**', 'harnesses/claude/**', 'harnesses/codex/**', 'harnesses/shared/**') }}
       - name: Build and export harness OCI image archives (pi, claude, codex)
         if: steps.cache-harness-tars.outputs.cache-hit != 'true'
         run: |
           mkdir -p "$HOME/.cache/ap-kvm/harnesses"
-          for h in pi claude codex; do
+          for h in pi claude; do
             docker build -t "ap-kvm-harness-${h}:ci" "harnesses/${h}"
             docker save "ap-kvm-harness-${h}:ci" -o "$HOME/.cache/ap-kvm/harnesses/${h}.tar"
           done
+          docker build -t "ap-kvm-harness-codex:ci" -f harnesses/codex/Dockerfile harnesses
+          docker save "ap-kvm-harness-codex:ci" -o "$HOME/.cache/ap-kvm/harnesses/codex.tar"
       - name: Build black-box Compose images
         uses: docker/bake-action@v6
         with:
