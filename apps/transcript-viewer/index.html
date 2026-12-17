@@ -1,0 +1,982 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agent Plane Transcript</title>
+  <meta name="description" content="Zero-backend viewer for Agent Plane session transcripts.">
+  <meta name="referrer" content="no-referrer">
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #faf9f6;
+      --surface: #ffffff;
+      --surface-2: #f3f1ec;
+      --border: #e4e0d8;
+      --border-strong: #cfc9bc;
+      --text: #1c1b18;
+      --text-muted: #656057;
+      --accent: #1d4ed8;
+      --accent-soft: #eff4ff;
+      --user-bg: #f0f4ff;
+      --user-border: #c7d7fe;
+      --tool-bg: #f6f5f1;
+      --think-bg: #f8f6f2;
+      --code-bg: #1e1e24;
+      --code-text: #eceef2;
+      --ok: #15803d;
+      --ok-bg: #dcfce7;
+      --err: #b91c1c;
+      --err-bg: #fee2e2;
+      --diff-add-bg: #dcfce7;
+      --diff-add-text: #14532d;
+      --diff-del-bg: #fee2e2;
+      --diff-del-text: #7f1d1d;
+      --shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+      --radius: 10px;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        --bg: #111215;
+        --surface: #181a1f;
+        --surface-2: #20232a;
+        --border: #2a2e38;
+        --border-strong: #3b4150;
+        --text: #eceef2;
+        --text-muted: #98a0b3;
+        --accent: #60a5fa;
+        --accent-soft: #172554;
+        --user-bg: #172033;
+        --user-border: #283c63;
+        --tool-bg: #1c1f26;
+        --think-bg: #191b22;
+        --code-bg: #0d0e12;
+        --code-text: #e6e8ee;
+        --ok: #4ade80;
+        --ok-bg: #143322;
+        --err: #f87171;
+        --err-bg: #3b1719;
+        --diff-add-bg: #132d1e;
+        --diff-add-text: #86efac;
+        --diff-del-bg: #361618;
+        --diff-del-text: #fca5a5;
+        --shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+      }
+    }
+
+    :root[data-theme="dark"] {
+      --bg: #111215;
+      --surface: #181a1f;
+      --surface-2: #20232a;
+      --border: #2a2e38;
+      --border-strong: #3b4150;
+      --text: #eceef2;
+      --text-muted: #98a0b3;
+      --accent: #60a5fa;
+      --accent-soft: #172554;
+      --user-bg: #172033;
+      --user-border: #283c63;
+      --tool-bg: #1c1f26;
+      --think-bg: #191b22;
+      --code-bg: #0d0e12;
+      --code-text: #e6e8ee;
+      --ok: #4ade80;
+      --ok-bg: #143322;
+      --err: #f87171;
+      --err-bg: #3b1719;
+      --diff-add-bg: #132d1e;
+      --diff-add-text: #86efac;
+      --diff-del-bg: #361618;
+      --diff-del-text: #fca5a5;
+      --shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+    }
+
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); font-family: var(--font-sans); line-height: 1.6; -webkit-font-smoothing: antialiased; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    code, pre { font-family: var(--font-mono); }
+
+    .topbar {
+      position: sticky; top: 0; z-index: 20;
+      background: color-mix(in srgb, var(--bg) 90%, transparent);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner {
+      max-width: 960px; margin: 0 auto; padding: 10px 20px;
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    }
+    .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 14px; color: var(--text); }
+    .brand-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--accent); display: inline-block; }
+    .topbar-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+    button, .btn {
+      font-family: var(--font-sans); font-size: 13px; font-weight: 500;
+      padding: 6px 11px; border-radius: 7px; border: 1px solid var(--border);
+      background: var(--surface); color: var(--text); cursor: pointer;
+      display: inline-flex; align-items: center; gap: 6px;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    button:hover, .btn:hover { border-color: var(--border-strong); background: var(--surface-2); text-decoration: none; }
+    button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+    button.primary:hover { filter: brightness(1.06); background: var(--accent); }
+    button.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+
+    .container { max-width: 960px; margin: 0 auto; padding: 24px 20px 80px; }
+
+    /* Landing */
+    .landing {
+      max-width: 640px; margin: 48px auto; padding: 32px;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow);
+    }
+    .landing h1 { margin: 0 0 8px; font-size: 22px; letter-spacing: -0.02em; }
+    .landing p { margin: 0 0 20px; color: var(--text-muted); font-size: 14px; }
+    .input-row { display: flex; gap: 8px; margin-bottom: 14px; }
+    .input-row input {
+      flex: 1; padding: 9px 12px; font-size: 14px; border-radius: 8px;
+      border: 1px solid var(--border); background: var(--bg); color: var(--text);
+      font-family: var(--font-mono);
+    }
+    .dropzone {
+      border: 1.5px dashed var(--border-strong); border-radius: 10px;
+      padding: 28px 20px; text-align: center; color: var(--text-muted); font-size: 14px;
+      background: var(--surface-2); cursor: pointer; transition: border-color 0.15s, background 0.15s;
+    }
+    .dropzone.dragover { border-color: var(--accent); background: var(--accent-soft); color: var(--text); }
+    .privacy-note {
+      margin-top: 18px; padding: 10px 12px; border-radius: 8px;
+      background: var(--surface-2); color: var(--text-muted); font-size: 12.5px;
+    }
+
+    /* Status / Error */
+    .status-box {
+      max-width: 640px; margin: 48px auto; padding: 20px 24px;
+      background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+    }
+    .status-box.error { border-color: var(--err); background: var(--err-bg); color: var(--err); }
+
+    /* Session header */
+    .session-header {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+      padding: 20px 22px; margin-bottom: 16px; box-shadow: var(--shadow);
+    }
+    .session-title { margin: 0 0 10px; font-size: 20px; letter-spacing: -0.02em; line-height: 1.3; }
+    .meta-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 12.5px; color: var(--text-muted); }
+    .pill {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 3px 9px; border-radius: 999px; border: 1px solid var(--border);
+      background: var(--surface-2); color: var(--text); font-family: var(--font-mono); font-size: 12px;
+    }
+    .pill.muted { color: var(--text-muted); }
+
+    /* Controls */
+    .controls {
+      display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+      margin-bottom: 18px; padding: 10px 12px;
+      background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+    }
+    .controls input[type="search"] {
+      flex: 1; min-width: 180px; padding: 6px 10px; font-size: 13px;
+      border-radius: 7px; border: 1px solid var(--border); background: var(--bg); color: var(--text);
+    }
+    .controls select {
+      padding: 6px 10px; font-size: 13px; border-radius: 7px;
+      border: 1px solid var(--border); background: var(--bg); color: var(--text); max-width: 240px;
+    }
+
+    /* Turns */
+    .timeline { display: flex; flex-direction: column; gap: 16px; }
+
+    .turn {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+      padding: 16px 20px; box-shadow: var(--shadow);
+    }
+    .turn.user { background: var(--user-bg); border-color: var(--user-border); }
+    .turn-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      margin-bottom: 10px; font-size: 12px; color: var(--text-muted);
+    }
+    .role-badge { font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; font-size: 11px; color: var(--text); }
+    .turn.user .role-badge { color: var(--accent); }
+
+    .turn-body { display: flex; flex-direction: column; gap: 12px; }
+    .turn-foot {
+      margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--border);
+      display: flex; gap: 12px; flex-wrap: wrap; font-size: 11.5px; color: var(--text-muted); font-family: var(--font-mono);
+    }
+
+    /* Markdown prose */
+    .prose { font-size: 14.5px; word-wrap: break-word; overflow-wrap: anywhere; }
+    .prose > *:first-child { margin-top: 0; }
+    .prose > *:last-child { margin-bottom: 0; }
+    .prose p { margin: 0 0 10px; }
+    .prose h1, .prose h2, .prose h3, .prose h4 { margin: 16px 0 8px; line-height: 1.3; letter-spacing: -0.01em; }
+    .prose h1 { font-size: 19px; }
+    .prose h2 { font-size: 17px; }
+    .prose h3 { font-size: 15px; }
+    .prose ul, .prose ol { margin: 0 0 10px; padding-left: 22px; }
+    .prose li { margin: 3px 0; }
+    .prose blockquote {
+      margin: 10px 0; padding: 4px 14px; border-left: 3px solid var(--border-strong); color: var(--text-muted);
+    }
+    .prose code {
+      font-size: 0.88em; padding: 1.5px 5px; border-radius: 5px;
+      background: var(--surface-2); border: 1px solid var(--border);
+    }
+    .prose pre {
+      margin: 10px 0; padding: 12px 14px; border-radius: 8px;
+      background: var(--code-bg); color: var(--code-text); overflow-x: auto; font-size: 12.5px; line-height: 1.5;
+    }
+    .prose pre code { background: none; border: none; padding: 0; color: inherit; font-size: inherit; }
+    .prose table { border-collapse: collapse; margin: 10px 0; width: 100%; font-size: 13px; }
+    .prose th, .prose td { border: 1px solid var(--border); padding: 6px 10px; text-align: left; }
+    .prose th { background: var(--surface-2); }
+
+    /* Thinking */
+    details.thinking {
+      background: var(--think-bg); border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px;
+    }
+    details.thinking > summary {
+      cursor: pointer; font-size: 12.5px; color: var(--text-muted); font-weight: 500; user-select: none;
+    }
+    .thinking-body {
+      margin-top: 8px; font-size: 13px; color: var(--text-muted); white-space: pre-wrap; font-family: var(--font-sans);
+    }
+
+    /* Tool calls */
+    details.tool-card {
+      background: var(--tool-bg); border: 1px solid var(--border); border-radius: 8px; overflow: hidden;
+    }
+    details.tool-card > summary {
+      cursor: pointer; list-style: none; padding: 8px 12px;
+      display: flex; align-items: center; gap: 8px; font-size: 12.5px; user-select: none;
+    }
+    details.tool-card > summary::-webkit-details-marker { display: none; }
+    .tool-chev { color: var(--text-muted); font-size: 11px; transition: transform 0.15s; display: inline-block; }
+    details.tool-card[open] .tool-chev { transform: rotate(90deg); }
+    .tool-name {
+      font-family: var(--font-mono); font-weight: 600; font-size: 12px;
+      padding: 1px 6px; border-radius: 5px; background: var(--surface); border: 1px solid var(--border);
+    }
+    .tool-summary {
+      font-family: var(--font-mono); font-size: 12px; color: var(--text-muted);
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1;
+    }
+    .tool-status {
+      font-family: var(--font-mono); font-size: 11px; font-weight: 600;
+      padding: 1px 7px; border-radius: 999px;
+    }
+    .tool-status.ok { background: var(--ok-bg); color: var(--ok); }
+    .tool-status.err { background: var(--err-bg); color: var(--err); }
+    .tool-detail { border-top: 1px solid var(--border); padding: 10px 12px; display: flex; flex-direction: column; gap: 10px; }
+    .tool-section-label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); margin-bottom: 4px; }
+    .tool-pre {
+      margin: 0; padding: 10px 12px; border-radius: 6px;
+      background: var(--code-bg); color: var(--code-text);
+      font-size: 12px; line-height: 1.45; overflow-x: auto; max-height: 420px; overflow-y: auto; white-space: pre-wrap; word-break: break-word;
+    }
+    .diff-block { font-family: var(--font-mono); font-size: 12px; border-radius: 6px; overflow: hidden; border: 1px solid var(--border); }
+    .diff-del { background: var(--diff-del-bg); color: var(--diff-del-text); padding: 8px 10px; white-space: pre-wrap; word-break: break-word; }
+    .diff-add { background: var(--diff-add-bg); color: var(--diff-add-text); padding: 8px 10px; white-space: pre-wrap; word-break: break-word; border-top: 1px solid var(--border); }
+
+    .error-banner {
+      padding: 10px 12px; border-radius: 8px; background: var(--err-bg); color: var(--err);
+      font-family: var(--font-mono); font-size: 12.5px; white-space: pre-wrap;
+    }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#" id="homeLink"><span class="brand-dot"></span>Agent Plane Transcript</a>
+      <div class="topbar-actions">
+        <button id="copyLinkBtn" class="hidden" type="button">Copy link</button>
+        <button id="downloadBtn" class="hidden" type="button">Download JSON</button>
+        <button id="loadAnotherBtn" class="hidden" type="button">Open another</button>
+        <button id="themeBtn" type="button" title="Toggle theme">Theme</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container" id="app"></main>
+
+  <script>
+    (() => {
+      const app = document.getElementById('app');
+      const copyLinkBtn = document.getElementById('copyLinkBtn');
+      const downloadBtn = document.getElementById('downloadBtn');
+      const loadAnotherBtn = document.getElementById('loadAnotherBtn');
+      const themeBtn = document.getElementById('themeBtn');
+      const homeLink = document.getElementById('homeLink');
+
+      let currentDoc = null;
+      let currentSourceLabel = null;
+      let showThinking = true;
+
+      // Theme toggle
+      const savedTheme = localStorage.getItem('ap_transcript_theme');
+      if (savedTheme === 'light' || savedTheme === 'dark') {
+        document.documentElement.setAttribute('data-theme', savedTheme);
+      }
+      themeBtn.addEventListener('click', () => {
+        const cur = document.documentElement.getAttribute('data-theme');
+        const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+        const next = cur ? (cur === 'dark' ? 'light' : 'dark') : (prefersDark ? 'light' : 'dark');
+        document.documentElement.setAttribute('data-theme', next);
+        localStorage.setItem('ap_transcript_theme', next);
+      });
+
+      homeLink.addEventListener('click', (e) => {
+        e.preventDefault();
+        history.pushState(null, '', window.location.pathname);
+        renderLanding();
+      });
+
+      loadAnotherBtn.addEventListener('click', () => {
+        history.pushState(null, '', window.location.pathname);
+        renderLanding();
+      });
+
+      copyLinkBtn.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(window.location.href);
+          const prev = copyLinkBtn.textContent;
+          copyLinkBtn.textContent = 'Copied!';
+          setTimeout(() => { copyLinkBtn.textContent = prev; }, 1400);
+        } catch {
+          prompt('Copy transcript link:', window.location.href);
+        }
+      });
+
+      downloadBtn.addEventListener('click', () => {
+        if (!currentDoc) return;
+        const blob = new Blob([JSON.stringify(currentDoc, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        const sid = currentDoc.session?.id || 'session';
+        a.download = `transcript-${sid.slice(0, 12)}.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+      });
+
+      function escapeHtml(str) {
+        return String(str ?? '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      }
+
+      function safeHref(raw) {
+        try {
+          const u = new URL(raw, window.location.origin);
+          if (u.protocol === 'http:' || u.protocol === 'https:' || u.protocol === 'mailto:') {
+            return u.href;
+          }
+        } catch {}
+        return null;
+      }
+
+      function renderInlineMarkdown(escaped) {
+        // Inline code first so contents aren't formatted
+        const codes = [];
+        let s = escaped.replace(/`([^`\n]+)`/g, (_, code) => {
+          codes.push(`<code>${code}</code>`);
+          return `\u0000CODE${codes.length - 1}\u0000`;
+        });
+        // Links [label](url)
+        s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, url) => {
+          const unescapedUrl = url.replace(/&amp;/g, '&');
+          const href = safeHref(unescapedUrl);
+          if (!href) return `${label} (${url})`;
+          return `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+        });
+        // Bold & italic
+        s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+        s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
+        s = s.replace(/\u0000CODE(\d+)\u0000/g, (_, idx) => codes[Number(idx)]);
+        return s;
+      }
+
+      function renderMarkdown(rawText) {
+        const text = String(rawText ?? '').replace(/\r\n/g, '\n');
+        const lines = text.split('\n');
+        const out = [];
+        let i = 0;
+
+        while (i < lines.length) {
+          const line = lines[i];
+
+          // Fenced code block
+          const fence = line.match(/^```([a-zA-Z0-9_+-]*)\s*$/);
+          if (fence) {
+            const lang = fence[1] || '';
+            const codeLines = [];
+            i++;
+            while (i < lines.length && !lines[i].match(/^```\s*$/)) {
+              codeLines.push(lines[i]);
+              i++;
+            }
+            if (i < lines.length) i++;
+            out.push(`<pre><code${lang ? ` data-lang="${escapeHtml(lang)}"` : ''}>${escapeHtml(codeLines.join('\n'))}</code></pre>`);
+            continue;
+          }
+
+          // Blank line
+          if (!line.trim()) {
+            i++;
+            continue;
+          }
+
+          // Heading
+          const heading = line.match(/^(#{1,4})\s+(.+)$/);
+          if (heading) {
+            const lvl = heading[1].length;
+            out.push(`<h${lvl}>${renderInlineMarkdown(escapeHtml(heading[2]))}</h${lvl}>`);
+            i++;
+            continue;
+          }
+
+          // Blockquote
+          if (line.startsWith('>')) {
+            const qLines = [];
+            while (i < lines.length && lines[i].startsWith('>')) {
+              qLines.push(lines[i].replace(/^>\s?/, ''));
+              i++;
+            }
+            out.push(`<blockquote>${renderInlineMarkdown(escapeHtml(qLines.join('\n')).replace(/\n/g, '<br>'))}</blockquote>`);
+            continue;
+          }
+
+          // Unordered list
+          if (/^\s*[-*+]\s+/.test(line)) {
+            const items = [];
+            while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
+              items.push(`<li>${renderInlineMarkdown(escapeHtml(lines[i].replace(/^\s*[-*+]\s+/, '')))}</li>`);
+              i++;
+            }
+            out.push(`<ul>${items.join('')}</ul>`);
+            continue;
+          }
+
+          // Ordered list
+          if (/^\s*\d+\.\s+/.test(line)) {
+            const items = [];
+            while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+              items.push(`<li>${renderInlineMarkdown(escapeHtml(lines[i].replace(/^\s*\d+\.\s+/, '')))}</li>`);
+              i++;
+            }
+            out.push(`<ol>${items.join('')}</ol>`);
+            continue;
+          }
+
+          // Paragraph
+          const pLines = [];
+          while (
+            i < lines.length &&
+            lines[i].trim() &&
+            !lines[i].match(/^```/) &&
+            !lines[i].match(/^#{1,4}\s+/) &&
+            !lines[i].startsWith('>') &&
+            !/^\s*[-*+]\s+/.test(lines[i]) &&
+            !/^\s*\d+\.\s+/.test(lines[i])
+          ) {
+            pLines.push(lines[i]);
+            i++;
+          }
+          out.push(`<p>${renderInlineMarkdown(escapeHtml(pLines.join('\n')).replace(/\n/g, '<br>'))}</p>`);
+        }
+
+        return out.join('\n');
+      }
+
+      function normalizeTranscript(raw) {
+        if (!raw || typeof raw !== 'object') {
+          throw new Error('Transcript must be a JSON object.');
+        }
+        if (raw.schema === 'agent-plane.transcript.v1' && Array.isArray(raw.entries)) {
+          return raw;
+        }
+        // Fallback: raw GET /v1/sessions/:id/transcript payload
+        if (Array.isArray(raw.entries)) {
+          return {
+            schema: 'agent-plane.transcript.v1',
+            exported_at: null,
+            session: { id: raw.session_id || 'unknown' },
+            entries: raw.entries.map((e, idx) => {
+              const payload = e.payload || {};
+              if (e.kind === 'user_prompt') {
+                return {
+                  seq: e.sequence ?? idx,
+                  kind: 'user_prompt',
+                  created_at: e.created_at,
+                  prompt: payload.prompt || payload.text || '',
+                  model: payload.model,
+                  thinking_level: payload.thinking_level
+                };
+              }
+              if (e.kind === 'assistant_message') {
+                const blocks = Array.isArray(payload.blocks) ? payload.blocks : [];
+                if (!blocks.length) {
+                  if (payload.text) blocks.push({ type: 'text', text: payload.text });
+                  for (const tc of (payload.tool_calls || [])) {
+                    blocks.push({ type: 'tool_call', ...tc });
+                  }
+                }
+                return {
+                  seq: e.sequence ?? idx,
+                  kind: 'assistant_turn',
+                  created_at: e.created_at,
+                  blocks,
+                  usage: payload.usage,
+                  model: payload.model,
+                  harness: payload.harness
+                };
+              }
+              return { seq: e.sequence ?? idx, kind: e.kind || 'entry', created_at: e.created_at, payload };
+            })
+          };
+        }
+        throw new Error('Unrecognized transcript JSON format (expected schema "agent-plane.transcript.v1").');
+      }
+
+      function formatTime(iso) {
+        if (!iso) return '';
+        const d = new Date(iso);
+        if (Number.isNaN(d.getTime())) return String(iso);
+        return d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+      }
+
+      function formatInt(n) {
+        if (typeof n !== 'number' || Number.isNaN(n)) return '0';
+        return n.toLocaleString();
+      }
+
+      function repoUrl(repo) {
+        if (!repo) return null;
+        if (/^https?:\/\//.test(repo)) return repo.replace(/\.git$/, '');
+        if (/^github\.com\//.test(repo)) return `https://${repo.replace(/\.git$/, '')}`;
+        if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) return `https://github.com/${repo}`;
+        return null;
+      }
+
+      function summarizeTool(block) {
+        const tool = block.tool || 'tool';
+        const args = block.args && typeof block.args === 'object' ? block.args : {};
+        if (tool === 'bash' || tool === 'shell' || tool === 'run_command') {
+          const cmd = args.command || args.cmd || args.CommandLine || '';
+          const firstLine = String(cmd).split('\n')[0];
+          return firstLine ? `$ ${firstLine}` : '';
+        }
+        if (tool === 'read' || tool === 'write' || tool === 'edit') {
+          return String(args.path || args.file_path || args.Path || '');
+        }
+        const keys = Object.keys(args);
+        if (!keys.length) return '';
+        const firstVal = args[keys[0]];
+        if (typeof firstVal === 'string') return `${keys[0]}=${firstVal.slice(0, 80)}`;
+        return JSON.stringify(args).slice(0, 90);
+      }
+
+      function formatOutput(val) {
+        if (val == null) return '';
+        if (typeof val === 'string') return val;
+        return JSON.stringify(val, null, 2);
+      }
+
+      function pairBlocks(blocks) {
+        const resultByCallId = new Map();
+        const consumedResultIndices = new Set();
+        blocks.forEach((b, idx) => {
+          if (b && b.type === 'tool_result' && b.call_id && !resultByCallId.has(b.call_id)) {
+            resultByCallId.set(b.call_id, { block: b, idx });
+          }
+        });
+
+        const items = [];
+        for (let i = 0; i < blocks.length; i++) {
+          const b = blocks[i];
+          if (!b) continue;
+          if (b.type === 'tool_result' && consumedResultIndices.has(i)) continue;
+          if (b.type === 'tool_call') {
+            let matched = null;
+            if (b.call_id && resultByCallId.has(b.call_id)) {
+              const entry = resultByCallId.get(b.call_id);
+              matched = entry.block;
+              consumedResultIndices.add(entry.idx);
+            } else if (blocks[i + 1] && blocks[i + 1].type === 'tool_result' && !blocks[i + 1].call_id) {
+              matched = blocks[i + 1];
+              consumedResultIndices.add(i + 1);
+            }
+            items.push({ type: 'tool_pair', call: b, result: matched });
+          } else {
+            items.push(b);
+          }
+        }
+        return items;
+      }
+
+      function renderToolCard(call, result) {
+        const label = call.toolkit ? `${call.toolkit}/${call.tool || 'tool'}` : (call.tool || 'tool');
+        const summary = summarizeTool(call);
+        const isErr = Boolean(result && result.is_error);
+        const statusHtml = result
+          ? `<span class="tool-status ${isErr ? 'err' : 'ok'}">${isErr ? 'error' : 'ok'}</span>`
+          : '';
+
+        const args = call.args && typeof call.args === 'object' ? call.args : null;
+        let argsHtml = '';
+        if (args) {
+          const oldStr = args.old_string ?? args.oldText ?? args.Target;
+          const newStr = args.new_string ?? args.newText ?? args.Replacement;
+          if (call.tool === 'edit' && typeof oldStr === 'string' && typeof newStr === 'string') {
+            const pathStr = args.path || args.file_path || args.Path || '';
+            argsHtml = `
+              <div>
+                <div class="tool-section-label">Edit ${escapeHtml(pathStr)}</div>
+                <div class="diff-block">
+                  <div class="diff-del">- ${escapeHtml(oldStr)}</div>
+                  <div class="diff-add">+ ${escapeHtml(newStr)}</div>
+                </div>
+              </div>`;
+          } else {
+            argsHtml = `
+              <div>
+                <div class="tool-section-label">Arguments</div>
+                <pre class="tool-pre">${escapeHtml(JSON.stringify(args, null, 2))}</pre>
+              </div>`;
+          }
+        }
+
+        const outText = result ? formatOutput(result.output) : '';
+        const resultHtml = result
+          ? `<div>
+              <div class="tool-section-label">${isErr ? 'Error output' : 'Output'}</div>
+              <pre class="tool-pre">${escapeHtml(outText || '(empty)')}</pre>
+            </div>`
+          : '';
+
+        return `
+          <details class="tool-card">
+            <summary>
+              <span class="tool-chev">&#9654;</span>
+              <span class="tool-name">${escapeHtml(label)}</span>
+              <span class="tool-summary">${escapeHtml(summary)}</span>
+              ${statusHtml}
+            </summary>
+            <div class="tool-detail">
+              ${argsHtml}
+              ${resultHtml}
+            </div>
+          </details>`;
+      }
+
+      function renderTranscript(doc, sourceLabel) {
+        currentDoc = doc;
+        currentSourceLabel = sourceLabel || null;
+        copyLinkBtn.classList.remove('hidden');
+        downloadBtn.classList.remove('hidden');
+        loadAnotherBtn.classList.remove('hidden');
+
+        const s = doc.session || {};
+        const firstPromptEntry = (doc.entries || []).find(e => e.kind === 'user_prompt');
+        const fallbackTitle = firstPromptEntry?.prompt
+          ? firstPromptEntry.prompt.split('\n')[0].slice(0, 90)
+          : `Session ${(s.id || '').slice(0, 12)}`;
+        const title = s.title || fallbackTitle;
+        document.title = `${title} · Agent Plane Transcript`;
+
+        const pills = [];
+        if (s.repository) {
+          const url = repoUrl(s.repository);
+          pills.push(url
+            ? `<a class="pill" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(s.repository)}</a>`
+            : `<span class="pill">${escapeHtml(s.repository)}</span>`);
+        }
+        if (s.project) pills.push(`<span class="pill">project: ${escapeHtml(s.project)}</span>`);
+        if (s.harness) pills.push(`<span class="pill">harness: ${escapeHtml(s.harness)}</span>`);
+        if (s.model) pills.push(`<span class="pill">${escapeHtml(s.model)}</span>`);
+        if (s.thinking_level) pills.push(`<span class="pill">thinking: ${escapeHtml(s.thinking_level)}</span>`);
+        if (s.usage) {
+          const u = s.usage;
+          const parts = [];
+          if (u.input_tokens) parts.push(`${formatInt(u.input_tokens)} in`);
+          if (u.output_tokens) parts.push(`${formatInt(u.output_tokens)} out`);
+          if (u.cache_read_tokens) parts.push(`${formatInt(u.cache_read_tokens)} cached`);
+          if (typeof u.cost_usd === 'number' && u.cost_usd > 0) parts.push(`$${u.cost_usd.toFixed(4)}`);
+          if (parts.length) pills.push(`<span class="pill muted">${escapeHtml(parts.join(' · '))}</span>`);
+        }
+        if (s.created_at) pills.push(`<span class="pill muted">${escapeHtml(formatTime(s.created_at))}</span>`);
+        if (s.id) pills.push(`<span class="pill muted" title="Session ID">${escapeHtml(s.id.slice(0, 12))}</span>`);
+
+        const promptOptions = [];
+        const turnsHtml = (doc.entries || []).map((entry, idx) => {
+          const anchor = `turn-${idx}`;
+          if (entry.kind === 'user_prompt') {
+            const preview = String(entry.prompt || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+            promptOptions.push(`<option value="${anchor}">#${promptOptions.length + 1} ${escapeHtml(preview || '(prompt)')}</option>`);
+            return `
+              <article class="turn user" id="${anchor}" data-searchable="${escapeHtml((entry.prompt || '').toLowerCase())}">
+                <div class="turn-head">
+                  <span class="role-badge">User</span>
+                  <span>${escapeHtml(formatTime(entry.created_at))}</span>
+                </div>
+                <div class="turn-body">
+                  <div class="prose">${renderMarkdown(entry.prompt || '')}</div>
+                </div>
+              </article>`;
+          }
+
+          if (entry.kind === 'assistant_turn') {
+            const paired = pairBlocks(entry.blocks || []);
+            const bodyParts = paired.map(item => {
+              if (item.type === 'thinking') {
+                const chars = (item.text || '').length;
+                return `
+                  <details class="thinking${showThinking ? '' : ' hidden'}">
+                    <summary>Thinking (${formatInt(chars)} chars)</summary>
+                    <div class="thinking-body">${escapeHtml(item.text || '')}</div>
+                  </details>`;
+              }
+              if (item.type === 'text') {
+                return `<div class="prose">${renderMarkdown(item.text || '')}</div>`;
+              }
+              if (item.type === 'tool_pair') {
+                return renderToolCard(item.call, item.result);
+              }
+              if (item.type === 'tool_result') {
+                return renderToolCard({ tool: item.tool || 'tool', toolkit: item.toolkit }, item);
+              }
+              if (item.type === 'error') {
+                return `<div class="error-banner">${escapeHtml(item.message || 'Error')}</div>`;
+              }
+              return '';
+            }).join('\n');
+
+            const u = entry.usage;
+            const footParts = [];
+            if (entry.harness) footParts.push(entry.harness);
+            if (entry.model) footParts.push(entry.model);
+            if (u) {
+              if (u.input_tokens) footParts.push(`in: ${formatInt(u.input_tokens)}`);
+              if (u.output_tokens) footParts.push(`out: ${formatInt(u.output_tokens)}`);
+              if (u.cache_read_tokens) footParts.push(`cache: ${formatInt(u.cache_read_tokens)}`);
+            }
+            const footHtml = footParts.length ? `<div class="turn-foot">${footParts.map(p => `<span>${escapeHtml(p)}</span>`).join('')}</div>` : '';
+            const searchBlob = JSON.stringify(entry.blocks || []).toLowerCase();
+
+            return `
+              <article class="turn assistant" id="${anchor}" data-searchable="${escapeHtml(searchBlob)}">
+                <div class="turn-head">
+                  <span class="role-badge">Assistant</span>
+                  <span>${escapeHtml(formatTime(entry.created_at))}</span>
+                </div>
+                <div class="turn-body">${bodyParts || '<div class="prose"><em>(empty turn)</em></div>'}</div>
+                ${footHtml}
+              </article>`;
+          }
+
+          return `
+            <article class="turn" id="${anchor}" data-searchable="${escapeHtml(JSON.stringify(entry).toLowerCase())}">
+              <div class="turn-head">
+                <span class="role-badge">${escapeHtml(entry.kind || 'entry')}</span>
+                <span>${escapeHtml(formatTime(entry.created_at))}</span>
+              </div>
+              <pre class="tool-pre">${escapeHtml(JSON.stringify(entry.payload || entry, null, 2))}</pre>
+            </article>`;
+        }).join('\n');
+
+        app.innerHTML = `
+          <section class="session-header">
+            <h1 class="session-title">${escapeHtml(title)}</h1>
+            <div class="meta-row">${pills.join('')}</div>
+          </section>
+          <section class="controls">
+            <input type="search" id="searchInput" placeholder="Filter turns by text or tool output...">
+            ${promptOptions.length > 1 ? `<select id="jumpSelect"><option value="">Jump to prompt (${promptOptions.length})...</option>${promptOptions.join('')}</select>` : ''}
+            <button type="button" id="expandToolsBtn">Expand tools</button>
+            <button type="button" id="toggleThinkingBtn" class="${showThinking ? 'active' : ''}">Thinking</button>
+          </section>
+          <section class="timeline" id="timeline">${turnsHtml || '<div class="status-box">No transcript entries in this session.</div>'}</section>
+        `;
+
+        const searchInput = document.getElementById('searchInput');
+        searchInput.addEventListener('input', () => {
+          const q = searchInput.value.trim().toLowerCase();
+          document.querySelectorAll('#timeline > article.turn').forEach(el => {
+            const hay = el.getAttribute('data-searchable') || '';
+            el.classList.toggle('hidden', Boolean(q) && !hay.includes(q));
+          });
+        });
+
+        const jumpSelect = document.getElementById('jumpSelect');
+        if (jumpSelect) {
+          jumpSelect.addEventListener('change', () => {
+            if (!jumpSelect.value) return;
+            const target = document.getElementById(jumpSelect.value);
+            if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            jumpSelect.value = '';
+          });
+        }
+
+        let toolsExpanded = false;
+        const expandToolsBtn = document.getElementById('expandToolsBtn');
+        expandToolsBtn.addEventListener('click', () => {
+          toolsExpanded = !toolsExpanded;
+          document.querySelectorAll('details.tool-card').forEach(d => { d.open = toolsExpanded; });
+          expandToolsBtn.textContent = toolsExpanded ? 'Collapse tools' : 'Expand tools';
+          expandToolsBtn.classList.toggle('active', toolsExpanded);
+        });
+
+        const toggleThinkingBtn = document.getElementById('toggleThinkingBtn');
+        toggleThinkingBtn.addEventListener('click', () => {
+          showThinking = !showThinking;
+          document.querySelectorAll('details.thinking').forEach(d => d.classList.toggle('hidden', !showThinking));
+          toggleThinkingBtn.classList.toggle('active', showThinking);
+        });
+      }
+
+      function renderStatus(message, isError = false) {
+        app.innerHTML = `<div class="status-box${isError ? ' error' : ''}">${escapeHtml(message)}</div>`;
+      }
+
+      function renderLanding() {
+        currentDoc = null;
+        document.title = 'Agent Plane Transcript';
+        copyLinkBtn.classList.add('hidden');
+        downloadBtn.classList.add('hidden');
+        loadAnotherBtn.classList.add('hidden');
+
+        app.innerHTML = `
+          <section class="landing">
+            <h1>Agent Plane Transcript Viewer</h1>
+            <p>View any <code>agent-plane.transcript.v1</code> JSON file from a GitHub Gist, a public URL, or your local disk.</p>
+            <form id="loadForm" class="input-row">
+              <input id="sourceInput" type="text" placeholder="GitHub Gist ID or https://...transcript.json" autocomplete="off" spellcheck="false">
+              <button class="primary" type="submit">Open</button>
+            </form>
+            <div id="dropzone" class="dropzone" tabindex="0">
+              Drop a local <code>transcript.json</code> file here, or click to choose a file
+              <input id="fileInput" type="file" accept=".json,application/json" class="hidden">
+            </div>
+            <div class="privacy-note">
+              Zero-backend static viewer. Transcripts are fetched directly by your browser and never sent to or stored by this site.
+            </div>
+          </section>
+        `;
+
+        const form = document.getElementById('loadForm');
+        const sourceInput = document.getElementById('sourceInput');
+        form.addEventListener('submit', (e) => {
+          e.preventDefault();
+          const val = sourceInput.value.trim();
+          if (!val) return;
+          if (/^[0-9a-f]{20,64}$/i.test(val)) {
+            window.location.hash = `gist=${val}`;
+          } else {
+            const gistMatch = val.match(/gist\.github\.com\/(?:[^/]+\/)?([0-9a-f]{20,64})/i);
+            if (gistMatch) {
+              window.location.hash = `gist=${gistMatch[1]}`;
+            } else {
+              window.location.hash = `url=${encodeURIComponent(val)}`;
+            }
+          }
+        });
+
+        const dropzone = document.getElementById('dropzone');
+        const fileInput = document.getElementById('fileInput');
+        const handleFile = async (file) => {
+          if (!file) return;
+          try {
+            const text = await file.text();
+            const doc = normalizeTranscript(JSON.parse(text));
+            renderTranscript(doc, file.name);
+          } catch (err) {
+            renderStatus(`Could not load local file: ${err.message}`, true);
+          }
+        };
+        dropzone.addEventListener('click', () => fileInput.click());
+        fileInput.addEventListener('change', () => handleFile(fileInput.files[0]));
+        dropzone.addEventListener('dragover', (e) => { e.preventDefault(); dropzone.classList.add('dragover'); });
+        dropzone.addEventListener('dragleave', () => dropzone.classList.remove('dragover'));
+        dropzone.addEventListener('drop', (e) => {
+          e.preventDefault();
+          dropzone.classList.remove('dragover');
+          handleFile(e.dataTransfer.files[0]);
+        });
+      }
+
+      async function loadFromGist(gistId) {
+        renderStatus(`Loading transcript from GitHub Gist ${gistId}...`);
+        const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, {
+          headers: { Accept: 'application/vnd.github+json' }
+        });
+        if (!res.ok) {
+          throw new Error(`GitHub Gist API returned HTTP ${res.status}`);
+        }
+        const gist = await res.json();
+        const files = Object.values(gist.files || {});
+        const target = files.find(f => f.filename && f.filename.endsWith('.json')) || files[0];
+        if (!target) {
+          throw new Error('Gist contains no files.');
+        }
+        let content = target.content;
+        if (target.truncated && target.raw_url) {
+          const rawRes = await fetch(target.raw_url);
+          if (!rawRes.ok) throw new Error(`Failed to fetch full gist file (HTTP ${rawRes.status})`);
+          content = await rawRes.text();
+        }
+        const doc = normalizeTranscript(JSON.parse(content));
+        renderTranscript(doc, `gist:${gistId}`);
+      }
+
+      async function loadFromUrl(rawUrl) {
+        const parsed = new URL(rawUrl);
+        if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+          throw new Error('Only http:// and https:// URLs are supported.');
+        }
+        renderStatus(`Loading transcript from ${parsed.hostname}...`);
+        const res = await fetch(parsed.href);
+        if (!res.ok) {
+          throw new Error(`Transcript URL returned HTTP ${res.status}`);
+        }
+        const doc = normalizeTranscript(await res.json());
+        renderTranscript(doc, parsed.href);
+      }
+
+      async function route() {
+        const hash = window.location.hash.replace(/^#/, '').trim();
+        if (!hash) {
+          renderLanding();
+          return;
+        }
+        try {
+          if (hash.startsWith('gist=')) {
+            await loadFromGist(decodeURIComponent(hash.slice(5)));
+          } else if (hash.startsWith('url=')) {
+            await loadFromUrl(decodeURIComponent(hash.slice(4)));
+          } else if (/^[0-9a-f]{20,64}$/i.test(hash)) {
+            await loadFromGist(hash);
+          } else if (/^https?:\/\//i.test(hash)) {
+            await loadFromUrl(hash);
+          } else {
+            renderStatus('Invalid transcript link. Expected #gist=<id> or #url=<https://...>.', true);
+          }
+        } catch (err) {
+          renderStatus(`Failed to load transcript: ${err.message}`, true);
+        }
+      }
+
+      window.addEventListener('hashchange', route);
+      route();
+    })();
+  </script>
+</body>
+</html>

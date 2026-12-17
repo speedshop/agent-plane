@@ -195,6 +195,34 @@ fn handle_connection(mut stream: TcpStream, recorded: &Arc<Mutex<Vec<(String, St
             })
             .to_string(),
         ),
+        ("GET", p) if p == format!("/v1/sessions/{SESSION_ID}/transcript/export") => (
+            "200 OK",
+            json!({
+                "schema": "agent-plane.transcript.v1",
+                "exported_at": "2026-12-17T00:00:00Z",
+                "session": {
+                    "id": SESSION_ID,
+                    "title": "Demo export",
+                    "repository": REPO,
+                    "harness": "claude"
+                },
+                "entries": [
+                    {
+                        "seq": 0,
+                        "kind": "user_prompt",
+                        "prompt": "Explain the architecture"
+                    },
+                    {
+                        "seq": 1,
+                        "kind": "assistant_turn",
+                        "blocks": [
+                            {"type": "text", "text": "The plane separates control and compute."}
+                        ]
+                    }
+                ]
+            })
+            .to_string(),
+        ),
         ("POST", p) if p == format!("/v1/sessions/{SESSION_ID}/end") => (
             "200 OK",
             json!({
@@ -346,4 +374,94 @@ fn cli_supports_common_session_ops_start_list_inspect_transcript_and_end() {
             && p == &format!("/v1/sessions/{SESSION_ID}/end")
             && b.contains("done_testing")
     }));
+}
+
+#[test]
+fn cli_exports_and_shares_canonical_single_file_transcript() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let recorded: Arc<Mutex<Vec<(String, String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorded_srv = Arc::clone(&recorded);
+
+    let server = thread::spawn(move || {
+        for _ in 0..3 {
+            if let Ok((stream, _)) = listener.accept() {
+                handle_connection(stream, &recorded_srv);
+            }
+        }
+    });
+
+    let home = setup_home(&format!("http://{addr}"));
+
+    // 1. Export to stdout
+    let export_out = ap_cmd(home.path(), &["transcript", SESSION_ID, "--export"])
+        .output()
+        .unwrap();
+    assert!(
+        export_out.status.success(),
+        "ap transcript --export failed: {}",
+        String::from_utf8_lossy(&export_out.stderr)
+    );
+    let exported: Value = serde_json::from_slice(&export_out.stdout).unwrap();
+    assert_eq!(exported["schema"], "agent-plane.transcript.v1");
+    assert_eq!(exported["session"]["title"], "Demo export");
+    assert_eq!(exported["entries"].as_array().unwrap().len(), 2);
+
+    // 2. Export to file via -o
+    let out_file = home.path().join("exported.json");
+    let file_out = ap_cmd(
+        home.path(),
+        &["transcript", SESSION_ID, "-o", out_file.to_str().unwrap()],
+    )
+    .output()
+    .unwrap();
+    assert!(
+        file_out.status.success(),
+        "ap transcript -o failed: {}",
+        String::from_utf8_lossy(&file_out.stderr)
+    );
+    let written: Value = serde_json::from_str(&fs::read_to_string(&out_file).unwrap()).unwrap();
+    assert_eq!(written["schema"], "agent-plane.transcript.v1");
+
+    // 3. Share via gh stub
+    let gh_stub = home.path().join("gh-stub");
+    let captured_stdin = home.path().join("gist-stdin.json");
+    fs::write(
+        &gh_stub,
+        format!(
+            "#!/bin/sh\ncat > \"{}\"\necho \"https://gist.github.com/nateberkopec/0123456789abcdef0123456789abcdef\"\n",
+            captured_stdin.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&gh_stub, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let share_out = ap_cmd(
+        home.path(),
+        &[
+            "share",
+            SESSION_ID,
+            "--viewer",
+            "https://transcripts.speedshop.co/",
+            "--json",
+        ],
+    )
+    .env("AP_GH_BIN", &gh_stub)
+    .output()
+    .unwrap();
+    assert!(
+        share_out.status.success(),
+        "ap share failed: {}",
+        String::from_utf8_lossy(&share_out.stderr)
+    );
+    let shared: Value = serde_json::from_slice(&share_out.stdout).unwrap();
+    assert_eq!(shared["gist_id"], "0123456789abcdef0123456789abcdef");
+    assert_eq!(
+        shared["viewer_url"],
+        "https://transcripts.speedshop.co#gist=0123456789abcdef0123456789abcdef"
+    );
+    let piped: Value = serde_json::from_str(&fs::read_to_string(&captured_stdin).unwrap()).unwrap();
+    assert_eq!(piped["schema"], "agent-plane.transcript.v1");
+
+    server.join().unwrap();
 }

@@ -123,6 +123,13 @@ class InvocationBridgeTest < ActionDispatch::IntegrationTest
           assert_equal "Hello from #{spec[:harness]}!", entries[1].dig("payload", "text")
           assert_equal 1, entries[1].dig("payload", "tool_calls").size
           assert_equal "edit", entries[1].dig("payload", "tool_calls", 0, "tool")
+          blocks = entries[1].dig("payload", "blocks")
+          assert_kind_of Array, blocks
+          assert_includes blocks.map { |b| b["type"] }, "tool_call"
+          assert_includes blocks.map { |b| b["type"] }, "tool_result"
+          assert_includes blocks.map { |b| b["type"] }, "text"
+          assert_equal spec[:in_tok], entries[1].dig("payload", "usage", "input_tokens")
+          assert_equal spec[:out_tok], entries[1].dig("payload", "usage", "output_tokens")
 
           # Verify raw SQLite rows contain NO plaintext of prompt or assistant reply
           raw_ciphertexts = ActiveRecord::Base.connection.select_values(

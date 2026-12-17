@@ -27,7 +27,7 @@ use clap::Parser;
 use cli::{
     CatalogSubcommand, Cli, Commands, CredentialSubcommand, EndArgs, InspectArgs, ModelsSubcommand,
     PolicySubcommand, PreviewSubcommand, PromptArgs, ProposalsSubcommand, RouteSubcommand,
-    SessionsSubcommand, TranscriptArgs, WorkspaceSubcommand,
+    SessionsSubcommand, ShareArgs, TranscriptArgs, WorkspaceSubcommand,
 };
 use std::{
     env,
@@ -181,6 +181,7 @@ fn run_main(raw_args: Vec<String>) -> Result<ExitCode> {
                 }
                 Some(SessionsSubcommand::Inspect(a)) => parse_inspect(a),
                 Some(SessionsSubcommand::Transcript(a)) => parse_transcript(a),
+                Some(SessionsSubcommand::Share(a)) => parse_share(a),
                 Some(SessionsSubcommand::Prompt(a)) => parse_prompt(a),
                 Some(SessionsSubcommand::End(a)) => parse_end(a),
             };
@@ -201,6 +202,10 @@ fn run_main(raw_args: Vec<String>) -> Result<ExitCode> {
         }
         Commands::Transcript(args) => {
             let cmd = parse_transcript(&args);
+            return client::session(&home, uid, cmd);
+        }
+        Commands::Share(args) => {
+            let cmd = parse_share(&args);
             return client::session(&home, uid, cmd);
         }
         Commands::Prompt(args) => {
@@ -511,8 +516,37 @@ fn parse_transcript(args: &TranscriptArgs) -> client::SessionCommand<'_> {
     if !client::valid_id(&args.session_id) {
         cli::exit_usage_error(Some("transcript"), "invalid SESSION_ID");
     }
+    if args.share && (args.export || args.output.is_some()) {
+        cli::exit_usage_error(Some("transcript"), "cannot combine --share with --export/--output");
+    }
+    if args.share {
+        return client::SessionCommand::ShareTranscript {
+            id: &args.session_id,
+            viewer: args.viewer.as_deref(),
+            public: args.public,
+            json: args.json,
+        };
+    }
+    if args.export || args.output.is_some() {
+        return client::SessionCommand::ExportTranscript {
+            id: &args.session_id,
+            output: args.output.as_deref(),
+        };
+    }
     client::SessionCommand::Transcript {
         id: &args.session_id,
+        json: args.json,
+    }
+}
+
+fn parse_share(args: &ShareArgs) -> client::SessionCommand<'_> {
+    if !client::valid_id(&args.session_id) {
+        cli::exit_usage_error(Some("share"), "invalid SESSION_ID");
+    }
+    client::SessionCommand::ShareTranscript {
+        id: &args.session_id,
+        viewer: args.viewer.as_deref(),
+        public: args.public,
         json: args.json,
     }
 }

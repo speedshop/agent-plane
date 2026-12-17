@@ -24,6 +24,7 @@ use std::{
 use uuid::Uuid;
 
 const SESSIONS: &str = "/v1/sessions";
+const DEFAULT_TRANSCRIPT_VIEWER_URL: &str = "https://transcripts.speedshop.co";
 const DEFERRED_LOCK: &str = "session-deferred.lock";
 const MAX_RESUME_CHOICES: usize = 100;
 const MAX_RESUME_INPUT_BYTES: usize = 32;
@@ -269,6 +270,16 @@ pub enum SessionCommand<'a> {
     },
     Transcript {
         id: &'a str,
+        json: bool,
+    },
+    ExportTranscript {
+        id: &'a str,
+        output: Option<&'a Path>,
+    },
+    ShareTranscript {
+        id: &'a str,
+        viewer: Option<&'a str>,
+        public: bool,
         json: bool,
     },
     Prompt {
@@ -861,6 +872,104 @@ fn read_transcript(dispatcher: &Dispatcher, id: &str, as_json: bool) -> Result<(
     Ok(())
 }
 
+fn fetch_transcript_export(dispatcher: &Dispatcher, id: &str) -> Result<serde_json::Value> {
+    let path = format!("{SESSIONS}/{id}/transcript/export");
+    let doc: serde_json::Value = read_response(dispatcher.get(&path, WAIT_LIMIT))
+        .map_err(|error| error.for_operation("transcript export"))?;
+    let schema = doc
+        .get("schema")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    ensure!(
+        schema == "agent-plane.transcript.v1",
+        "Dispatcher returned unexpected transcript schema: {schema}"
+    );
+    Ok(doc)
+}
+
+fn export_transcript(dispatcher: &Dispatcher, id: &str, output: Option<&Path>) -> Result<()> {
+    let doc = fetch_transcript_export(dispatcher, id)?;
+    let serialized = format!("{}\n", serde_json::to_string_pretty(&doc)?);
+    if let Some(dest) = output {
+        std::fs::write(dest, serialized.as_bytes())
+            .with_context(|| format!("failed to write transcript to {}", dest.display()))?;
+    } else {
+        let mut stdout = io::stdout().lock();
+        super::write_output(&mut stdout, &serialized)?;
+    }
+    Ok(())
+}
+
+fn share_transcript(
+    dispatcher: &Dispatcher,
+    id: &str,
+    viewer: Option<&str>,
+    public: bool,
+    as_json: bool,
+) -> Result<()> {
+    let doc = fetch_transcript_export(dispatcher, id)?;
+    let serialized = format!("{}\n", serde_json::to_string_pretty(&doc)?);
+    let title = doc
+        .pointer("/session/title")
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.trim().is_empty());
+    let desc = match title {
+        Some(t) => format!("Agent Plane transcript: {t}"),
+        None => format!("Agent Plane transcript {id}"),
+    };
+
+    let gh_bin = std::env::var("AP_GH_BIN").unwrap_or_else(|_| "gh".to_string());
+    let mut cmd = std::process::Command::new(&gh_bin);
+    cmd.args(["gist", "create", "--filename", "transcript.json", "--desc", &desc]);
+    if public {
+        cmd.arg("--public");
+    }
+    cmd.arg("-");
+    cmd.stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+
+    let mut child = cmd
+        .spawn()
+        .with_context(|| format!("failed to spawn `{gh_bin}` to publish GitHub Gist"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(serialized.as_bytes())?;
+    }
+    let out = child.wait_with_output()?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        bail!("gh gist create failed: {stderr}");
+    }
+    let gist_url = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let gist_id = gist_url
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("unexpected gh gist create output: {gist_url}"))?
+        .to_string();
+
+    let env_viewer = std::env::var("AP_TRANSCRIPT_VIEWER_URL").ok();
+    let base = viewer
+        .or(env_viewer.as_deref())
+        .unwrap_or(DEFAULT_TRANSCRIPT_VIEWER_URL)
+        .trim_end_matches('/');
+    let viewer_url = format!("{base}#gist={gist_id}");
+
+    let mut stdout = io::stdout().lock();
+    if as_json {
+        let payload = json!({
+            "session_id": id,
+            "gist_id": gist_id,
+            "gist_url": gist_url,
+            "viewer_url": viewer_url,
+        });
+        writeln!(stdout, "{}", serde_json::to_string_pretty(&payload)?)?;
+    } else {
+        writeln!(stdout, "{viewer_url}")?;
+    }
+    Ok(())
+}
+
 fn end_session(
     dispatcher: &Dispatcher,
     id: &str,
@@ -1349,6 +1458,19 @@ pub fn session(home: &Path, uid: u32, command: SessionCommand<'_>) -> Result<Exi
         }
         SessionCommand::Transcript { id, json } => {
             read_transcript(&Dispatcher::open(&home, &config)?, id, json)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        SessionCommand::ExportTranscript { id, output } => {
+            export_transcript(&Dispatcher::open(&home, &config)?, id, output)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        SessionCommand::ShareTranscript {
+            id,
+            viewer,
+            public,
+            json,
+        } => {
+            share_transcript(&Dispatcher::open(&home, &config)?, id, viewer, public, json)?;
             return Ok(ExitCode::SUCCESS);
         }
         SessionCommand::End { id, reason, json } => {

@@ -269,7 +269,8 @@ pub fn render_top_level_help(home: Option<&Path>, color: bool) -> String {
     entry(&mut out, "sessions", "List sessions (--json)");
     entry(&mut out, "resume [SESSION_ID]", "Attach to or resume a session");
     entry(&mut out, "inspect <SESSION_ID>", "Show session metadata and status");
-    entry(&mut out, "transcript <SESSION_ID>", "Read session transcript");
+    entry(&mut out, "transcript <SESSION_ID>", "Read or export session transcript");
+    entry(&mut out, "share <SESSION_ID>", "Share session transcript via viewer URL");
     entry(&mut out, "prompt <SESSION_ID>", "Send a prompt to a running session");
     entry(&mut out, "end <SESSION_ID>", "End a session");
     entry(&mut out, "suspend | discard <ID>", "Suspend an active or discard a deferred session");

@@ -76,8 +76,11 @@ pub enum Commands {
     /// Show session metadata and status
     Inspect(InspectArgs),
 
-    /// Read a session's transcript
+    /// Read, export, or share a session's transcript
     Transcript(TranscriptArgs),
+
+    /// Share a session transcript via GitHub Gist and print a viewer link
+    Share(ShareArgs),
 
     /// Send a prompt to a running session
     Prompt(PromptArgs),
@@ -288,8 +291,11 @@ pub enum SessionsSubcommand {
     },
     /// Show session metadata and status
     Inspect(InspectArgs),
-    /// Read a session's transcript
+    /// Read, export, or share a session's transcript
     Transcript(TranscriptArgs),
+
+    /// Share a session transcript via GitHub Gist and print a viewer link
+    Share(ShareArgs),
     /// Send a prompt to a running session
     Prompt(PromptArgs),
     /// End a session
@@ -350,6 +356,45 @@ pub struct TranscriptArgs {
     /// Session ID
     #[arg(value_name = "SESSION_ID")]
     pub session_id: String,
+
+    /// Output as JSON
+    #[arg(long)]
+    pub json: bool,
+
+    /// Export canonical single-file agent-plane.transcript.v1 JSON
+    #[arg(long)]
+    pub export: bool,
+
+    /// Write exported transcript JSON to a file (implies --export)
+    #[arg(short = 'o', long = "output", value_name = "PATH")]
+    pub output: Option<PathBuf>,
+
+    /// Publish single-file transcript to a GitHub Gist and print viewer URL
+    #[arg(long)]
+    pub share: bool,
+
+    /// Override transcript viewer base URL (default: AP_TRANSCRIPT_VIEWER_URL or https://transcripts.speedshop.co)
+    #[arg(long, value_name = "URL")]
+    pub viewer: Option<String>,
+
+    /// Create a public GitHub Gist instead of a secret gist (only with --share)
+    #[arg(long)]
+    pub public: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct ShareArgs {
+    /// Session ID
+    #[arg(value_name = "SESSION_ID")]
+    pub session_id: String,
+
+    /// Override transcript viewer base URL (default: AP_TRANSCRIPT_VIEWER_URL or https://transcripts.speedshop.co)
+    #[arg(long, value_name = "URL")]
+    pub viewer: Option<String>,
+
+    /// Create a public GitHub Gist instead of a secret gist
+    #[arg(long)]
+    pub public: bool,
 
     /// Output as JSON
     #[arg(long)]

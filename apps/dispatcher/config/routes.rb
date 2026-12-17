@@ -39,7 +39,9 @@ Rails.application.routes.draw do
       post "client_tools/:call_id", on: :member, to: "client_tools#create", constraints: {call_id: /[A-Za-z0-9._-]{1,128}/}
       post :state_hooks, on: :member, to: "session_state_hooks#create"
       resources :access_requests, only: %i[index create], controller: "session_access_requests"
-      resource :transcript, only: %i[show create], controller: "session_transcripts"
+      resource :transcript, only: %i[show create], controller: "session_transcripts" do
+        get :export
+      end
       resource :state, only: %i[show create], controller: "session_states"
       resource :usage, only: %i[show create], controller: "session_usages"
       resources :attachments, only: :create, controller: "session_attachments"

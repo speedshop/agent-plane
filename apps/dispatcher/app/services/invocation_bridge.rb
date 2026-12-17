@@ -233,6 +233,8 @@ class InvocationBridge
 
       accumulated_text = +""
       accumulated_tool_calls = []
+      accumulated_tool_results = []
+      accumulated_blocks = []
       saw_completion = false
 
       adapter_out_r.each_line do |raw_line|
@@ -261,10 +263,51 @@ class InvocationBridge
 
         case event_type
         when *STREAMED_EVENT_TYPES
-          accumulated_text << payload["text"] if event_type == "text_delta" && payload["text"].is_a?(String)
-          accumulated_tool_calls << payload if event_type == "tool_call"
           if event_type == "error" && payload["message"].is_a?(String)
             payload = payload.merge("message" => ErrorPresenter.sanitize(payload["message"]))
+          end
+          case event_type
+          when "text_delta"
+            if payload["text"].is_a?(String) && !payload["text"].empty?
+              accumulated_text << payload["text"]
+              if accumulated_blocks.last && accumulated_blocks.last["type"] == "text"
+                accumulated_blocks.last["text"] << payload["text"]
+              else
+                accumulated_blocks << {"type" => "text", "text" => payload["text"].dup}
+              end
+            end
+          when "thinking_delta"
+            if payload["text"].is_a?(String) && !payload["text"].empty?
+              if accumulated_blocks.last && accumulated_blocks.last["type"] == "thinking"
+                accumulated_blocks.last["text"] << payload["text"]
+              else
+                accumulated_blocks << {"type" => "thinking", "text" => payload["text"].dup}
+              end
+            end
+          when "tool_call"
+            accumulated_tool_calls << payload
+            accumulated_blocks << {
+              "type" => "tool_call",
+              "call_id" => payload["call_id"],
+              "tool" => payload["tool"],
+              "toolkit" => payload["toolkit"],
+              "args" => payload["args"]
+            }.compact
+          when "tool_result"
+            accumulated_tool_results << payload
+            accumulated_blocks << {
+              "type" => "tool_result",
+              "call_id" => payload["call_id"],
+              "tool" => payload["tool"],
+              "toolkit" => payload["toolkit"],
+              "output" => payload["output"],
+              "is_error" => payload["is_error"]
+            }.compact
+          when "error"
+            accumulated_blocks << {
+              "type" => "error",
+              "message" => payload["message"]
+            }.compact
           end
           with_db_connection do
             SessionEvent.append!(
@@ -319,8 +362,13 @@ class InvocationBridge
                 "invocation_id" => invocation.invocation_id,
                 "role" => "assistant",
                 "text" => accumulated_text,
-                "tool_calls" => accumulated_tool_calls
-              }
+                "tool_calls" => accumulated_tool_calls,
+                "tool_results" => accumulated_tool_results,
+                "blocks" => accumulated_blocks,
+                "usage" => (payload["usage"].is_a?(Hash) && payload["usage"].any? ? payload["usage"] : nil),
+                "model" => invocation.model,
+                "harness" => placement.harness
+              }.compact
             )
 
             SessionTranscript.append!(

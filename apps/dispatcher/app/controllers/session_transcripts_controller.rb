@@ -56,6 +56,19 @@ class SessionTranscriptsController < OperatorController
     }
   end
 
+  def export
+    return render_error("invalid_request", 400) unless request.query_string.empty?
+
+    has_records = scoped_entries.exists? || scoped_durable_entries.exists?
+    return render_error("unknown_session", 404) unless session_readable?(session_id, has_records: has_records)
+
+    render json: TranscriptExporter.export(
+      owner: @owner,
+      broker_id: configuration.broker_id,
+      session_id: session_id
+    )
+  end
+
   private
 
   def session_id

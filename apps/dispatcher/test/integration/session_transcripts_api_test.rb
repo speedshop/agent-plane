@@ -140,6 +140,131 @@ class SessionTranscriptsApiTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "exports canonical agent-plane.transcript.v1 JSON with blocks, legacy event reconstruction, and post-archive readability" do
+    with_broker(unix: true) do
+      export_path = "/v1/sessions/#{SESSION_ID}/transcript/export"
+
+      get export_path
+      assert_response :unauthorized
+
+      get export_path, headers: AUTH
+      assert_response :not_found
+
+      placement = create_running_session
+      SessionUsage.record_delta!(
+        owner: "operator",
+        broker_id: "test-broker",
+        session_id: SESSION_ID,
+        deltas: {"input_tokens" => 120, "output_tokens" => 45, "cache_read_tokens" => 30, "cost_usd_micros" => 500, "request_count" => 2}
+      )
+
+      # Turn 1: legacy transcript entry (no blocks/tool_results) backed by SessionEvent stream
+      inv1 = "1" * 32
+      TranscriptEntry.append!(
+        owner: "operator",
+        broker_id: "test-broker",
+        session_id: SESSION_ID,
+        kind: "user_prompt",
+        payload: {"invocation_id" => inv1, "role" => "user", "prompt" => "Check git status", "model" => "anthropic/claude-sonnet-4-5"}
+      )
+      SessionEvent.append_batch!(
+        placement: placement,
+        entries: [
+          {event_type: "thread_title", invocation_id: inv1, payload: {"title" => "Fix markdown 404"}},
+          {event_type: "thinking_delta", invocation_id: inv1, payload: {"text" => "Let me inspect "}},
+          {event_type: "thinking_delta", invocation_id: inv1, payload: {"text" => "the repo."}},
+          {event_type: "text_delta", invocation_id: inv1, payload: {"text" => "Running "}},
+          {event_type: "text_delta", invocation_id: inv1, payload: {"text" => "git status."}},
+          {event_type: "tool_call", invocation_id: inv1, payload: {"call_id" => "call_1", "tool" => "bash", "args" => {"command" => "git status"}}},
+          {event_type: "tool_result", invocation_id: inv1, payload: {"call_id" => "call_1", "tool" => "bash", "output" => "On branch main", "is_error" => false}},
+          {event_type: "text_delta", invocation_id: inv1, payload: {"text" => "All clean."}},
+          {event_type: "invocation_complete", invocation_id: inv1, payload: {"usage" => {"input_tokens" => 50, "output_tokens" => 20}}}
+        ]
+      )
+      TranscriptEntry.append!(
+        owner: "operator",
+        broker_id: "test-broker",
+        session_id: SESSION_ID,
+        kind: "assistant_message",
+        payload: {
+          "invocation_id" => inv1,
+          "role" => "assistant",
+          "text" => "Running git status.All clean.",
+          "tool_calls" => [{"call_id" => "call_1", "tool" => "bash", "args" => {"command" => "git status"}}]
+        }
+      )
+
+      # Turn 2: modern transcript entry with structured blocks and usage already persisted
+      inv2 = "2" * 32
+      TranscriptEntry.append!(
+        owner: "operator",
+        broker_id: "test-broker",
+        session_id: SESSION_ID,
+        kind: "user_prompt",
+        payload: {"invocation_id" => inv2, "role" => "user", "prompt" => "Ship it"}
+      )
+      TranscriptEntry.append!(
+        owner: "operator",
+        broker_id: "test-broker",
+        session_id: SESSION_ID,
+        kind: "assistant_message",
+        payload: {
+          "invocation_id" => inv2,
+          "role" => "assistant",
+          "text" => "Done!",
+          "blocks" => [
+            {"type" => "tool_call", "call_id" => "call_2", "tool" => "edit", "args" => {"path" => "app.rb"}},
+            {"type" => "tool_result", "call_id" => "call_2", "tool" => "edit", "output" => "updated app.rb", "is_error" => false},
+            {"type" => "text", "text" => "Done!"}
+          ],
+          "usage" => {"input_tokens" => 70, "output_tokens" => 25}
+        }
+      )
+
+      get export_path, headers: AUTH
+      assert_response :ok
+      assert_equal "no-store", response.headers["Cache-Control"]
+      body = response.parsed_body
+
+      assert_equal "agent-plane.transcript.v1", body["schema"]
+      assert body["exported_at"].present?
+      assert_equal SESSION_ID, body.dig("session", "id")
+      assert_equal "Fix markdown 404", body.dig("session", "title")
+      assert_equal "test-project", body.dig("session", "project")
+      assert_equal "owner/repo", body.dig("session", "repository")
+      assert_equal "pi", body.dig("session", "harness")
+      assert_equal "anthropic/claude-sonnet-4-5", body.dig("session", "model")
+      assert_equal 120, body.dig("session", "usage", "input_tokens")
+      assert_equal 45, body.dig("session", "usage", "output_tokens")
+
+      entries = body["entries"]
+      assert_equal 4, entries.size
+      assert_equal %w[user_prompt assistant_turn user_prompt assistant_turn], entries.map { |e| e["kind"] }
+
+      # Turn 1 reconstructed interleaved blocks from SessionEvent
+      turn1_blocks = entries[1]["blocks"]
+      assert_equal %w[thinking text tool_call tool_result text], turn1_blocks.map { |b| b["type"] }
+      assert_equal "Let me inspect the repo.", turn1_blocks[0]["text"]
+      assert_equal "Running git status.", turn1_blocks[1]["text"]
+      assert_equal "bash", turn1_blocks[2]["tool"]
+      assert_equal "On branch main", turn1_blocks[3]["output"]
+      assert_equal "All clean.", turn1_blocks[4]["text"]
+      assert_equal 50, entries[1].dig("usage", "input_tokens")
+
+      # Turn 2 uses persisted blocks directly
+      turn2_blocks = entries[3]["blocks"]
+      assert_equal %w[tool_call tool_result text], turn2_blocks.map { |b| b["type"] }
+      assert_equal "updated app.rb", turn2_blocks[1]["output"]
+      assert_equal "Done!", turn2_blocks[2]["text"]
+
+      # Survives HostedPlacement deletion (archived session)
+      HostedPlacement.where(session_id: SESSION_ID).delete_all
+      get export_path, headers: AUTH
+      assert_response :ok
+      assert_equal 4, response.parsed_body["entries"].size
+    end
+  end
+
   private
 
   def create_running_session
