@@ -381,7 +381,9 @@ class IdentityTokensAndGatewayExchangeTest < PlacementsTest
     assert_equal true, response.parsed_body["authorized"]
     assert_equal session_a, response.parsed_body["session_id"]
     assert_equal "mcp-gateway", response.parsed_body["gateway"]
-    assert_equal "Bearer sentry-secret-value-123", response.parsed_body["authorization"]
+    assert_equal true, response.parsed_body["credential_configured"]
+    refute response.parsed_body.key?("authorization")
+    refute_includes response.body, "sentry-secret-value-123"
 
     # 2. Compromised gateway forwards an ungranted tool on sentry -> 403 grant_denied
     post "/v1/mcp/authorize", params: JSON.generate(

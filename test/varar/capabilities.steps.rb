@@ -166,17 +166,22 @@ module CapabilitiesSteps
         "When a gateway acts for a session, it exchanges the session's token for a broker token naming both the session and the gateway, and the broker requires both to be allowed.",
         "A gateway can act only for sessions currently calling it, and only until their tokens expire."
       ],
-      status: :failing,
+      status: :implemented,
       files: [
         "apps/broker/app/models/service_identity.rb",
         "apps/broker/app/models/identity_token.rb",
         "apps/broker/app/services/identity_token_service.rb",
         "apps/broker/app/controllers/tokens_controller.rb",
+        "apps/broker/app/controllers/inference_controller.rb",
+        "apps/broker/app/controllers/mcp_controller.rb",
         "apps/broker/test/integration/identity_tokens_and_gateway_exchange_test.rb",
+        "apps/broker/test/integration/broker_credential_boundary_test.rb",
+        "gateways/model/routing/routing.go",
         "gateways/model/routing/spec_contradictions_test.go",
+        "gateways/mcp/mcp.go",
         "gateways/mcp/spec_contradictions_test.go"
       ],
-      note: "CONTRADICTION: MCP gateway uses static gateway_token instead of dual-principal token exchange, and Model gateway /v1/route/* trusts unauthenticated X-Agent-Plane-Session-Id/X-Agent-Plane-Harness-Id headers with static BrokerToken."
+      note: "MCP gateway requires a registered ap_svc_ ServiceIdentity and exchanges caller tokens via POST /v1/tokens/exchange for dual-principal broker tokens; Model gateway exchanges ap_id_ session tokens via /v1/tokens/exchange and rejects unauthenticated session/harness headers."
     ),
     Rule.new(
       id: "CAP-BROKER-HOLDS-CREDENTIALS",
@@ -185,13 +190,18 @@ module CapabilitiesSteps
         "The access broker holds every credential, issues and closes identities, and keeps grants and access requests.",
         "No credential is stored in a template, a catalog, or a repository."
       ],
-      status: :failing,
+      status: :implemented,
       files: [
+        "apps/broker/app/services/sealed_secret.rb",
+        "apps/broker/app/services/model_route_resolver.rb",
         "apps/broker/app/services/inference_route.rb",
-        "apps/broker/app/models/harness_lease.rb",
+        "apps/broker/app/controllers/inference_controller.rb",
+        "apps/broker/app/controllers/mcp_controller.rb",
+        "apps/broker/app/controllers/stand_ins_controller.rb",
+        "apps/broker/test/integration/broker_credential_boundary_test.rb",
         "apps/broker/test/integration/spec_contradictions_test.rb"
       ],
-      note: "CONTRADICTION: Broker discloses raw upstream credentials to Model, MCP, and Egress gateways instead of keeping them inside the broker."
+      note: "All upstream credentials remain sealed inside Access Broker via SealedSecret and are never returned to Model, MCP, or Egress gateways."
     ),
     Rule.new(
       id: "CAP-BROKER-CREDENTIAL-INJECTION",
@@ -200,13 +210,18 @@ module CapabilitiesSteps
         "It uses credentials on an identity's behalf, within that identity's grants, by injecting them into upstream requests.",
         "Traffic that does not go through the broker still reaches the network, without credentials."
       ],
-      status: :failing,
+      status: :implemented,
       files: [
+        "apps/broker/app/services/sealed_secret.rb",
         "apps/broker/app/services/inference_route.rb",
         "apps/broker/app/services/inference_stream.rb",
+        "apps/broker/app/controllers/inference_controller.rb",
+        "apps/broker/app/controllers/mcp_controller.rb",
+        "apps/broker/app/controllers/stand_ins_controller.rb",
+        "apps/broker/test/integration/broker_credential_boundary_test.rb",
         "apps/broker/test/integration/spec_contradictions_test.rb"
       ],
-      note: "CONTRADICTION: ModelRouteResolver, McpController#authorize, and StandInsController#egress return raw upstream credentials to gateways instead of injecting them in the broker."
+      note: "Broker injects upstream credentials on egress via /v1/inference/egress, /v1/mcp/proxy, and /v1/stand_ins/proxy using SealedSecret and redacts accidental secret disclosure."
     ),
     Rule.new(
       id: "CAP-IDENTITY-CLOSE-ONE-MINUTE",
@@ -282,14 +297,16 @@ module CapabilitiesSteps
         "The sandbox's upstream traffic for that capability passes through the broker, which verifies the active sandbox identity, swaps the stand-in for the real credential on egress, and records the request.",
         "A stand-in grant does not invent a custom HTTP action vocabulary or path parser in the broker: the upstream credential's own scope is its limit."
       ],
-      status: :failing,
+      status: :implemented,
       files: [
         "apps/broker/app/models/stand_in.rb",
         "apps/broker/app/controllers/stand_ins_controller.rb",
+        "apps/broker/test/integration/broker_credential_boundary_test.rb",
         "apps/broker/test/integration/spec_contradictions_test.rb",
+        "gateways/egress/egress.go",
         "gateways/egress/spec_contradictions_test.go"
       ],
-      note: "CONTRADICTION: StandInsController#egress returns raw upstream secrets to gateways/egress instead of proxying through Broker and never records an AuditLog entry."
+      note: "Egress gateway proxies stand-in requests through Broker POST /v1/stand_ins/proxy; Broker verifies sandbox identity/attestation, injects real credentials on egress via SealedSecret, never returns raw secrets, and records AuditLog entries."
     ),
     Rule.new(
       id: "CAP-MINTED-DOWNSCOPED-CREDENTIALS",
@@ -658,16 +675,18 @@ module CapabilitiesSteps
         "Instead of returning the refusal, the gateway may hold the call while the session's access request is decided, then retry it.",
         "A session's token reaches only its template's toolkits and cannot manage the gateway."
       ],
-      status: :failing,
+      status: :implemented,
       files: [
         "gateways/mcp/mcp.go",
         "apps/broker/app/controllers/mcp_controller.rb",
+        "apps/broker/app/services/mcp_gateway_authorization_service.rb",
         "apps/broker/app/services/oauth_connection_manager.rb",
-        "test/e2e/mcp_gateway_and_cutover_e2e_test.rb",
+        "apps/broker/test/integration/broker_credential_boundary_test.rb",
         "apps/broker/test/integration/spec_contradictions_test.rb",
-        "gateways/mcp/spec_contradictions_test.go"
+        "gateways/mcp/spec_contradictions_test.go",
+        "test/e2e/mcp_gateway_and_cutover_e2e_test.rb"
       ],
-      note: "CONTRADICTION: Broker McpController#authorize returns raw upstream authorization headers to gateways/mcp, which calls upstream MCP servers directly."
+      note: "MCP gateway holds no upstream credentials, exchanges caller tokens for dual-principal broker tokens, and proxies all upstream MCP traffic through Broker POST /v1/mcp/proxy where Broker enforces grants and injects credentials via SealedSecret."
     ),
     Rule.new(
       id: "CAP-MCP-SCHEMA-VALIDATION",
@@ -707,16 +726,19 @@ module CapabilitiesSteps
         "The model gateway holds no provider credential or subscription login.",
         "It reaches inference providers through the access broker on the calling session's behalf, injecting credentials on egress and redacting accidental key disclosure."
       ],
-      status: :failing,
+      status: :implemented,
       files: [
         "gateways/model/main.go",
+        "gateways/model/routing/routing.go",
         "apps/broker/app/controllers/inference_controller.rb",
+        "apps/broker/app/services/model_route_resolver.rb",
         "apps/broker/app/services/inference_route.rb",
         "apps/broker/app/services/inference_stream.rb",
+        "apps/broker/test/integration/broker_credential_boundary_test.rb",
         "apps/broker/test/integration/spec_contradictions_test.rb",
         "gateways/model/routing/spec_contradictions_test.go"
       ],
-      note: "CONTRADICTION: Broker ModelRouteResolver returns raw auth_header to gateways/model, which calls inference providers directly instead of proxying through Broker."
+      note: "Model gateway never receives raw auth_header and proxies /v1/route/* through Broker POST /v1/inference/egress (and /v1/harnesses/* through /v1/inference/*), where Broker injects credentials via SealedSecret and redacts accidental secret disclosure."
     ),
     Rule.new(
       id: "CAP-MODEL-ROUTE-API-AND-MULTI-HARNESS",

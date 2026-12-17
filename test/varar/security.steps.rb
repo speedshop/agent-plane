@@ -15,16 +15,22 @@ module SecuritySteps
         "Credentials live only in the access broker, apart from the dynamic secrets in promise 3.",
         "None is stored in a template, the template catalog, a repository, a sandbox, a harness host, a harness's context, a gateway, the dispatcher or the provisioner."
       ],
-      status: :failing,
+      status: :implemented,
       files: [
+        "apps/broker/app/services/sealed_secret.rb",
+        "apps/broker/app/services/model_route_resolver.rb",
         "apps/broker/app/services/inference_route.rb#L1-L40",
         "apps/broker/app/services/broker_settings.rb#L1-L40",
+        "apps/broker/app/controllers/inference_controller.rb",
+        "apps/broker/app/controllers/mcp_controller.rb",
+        "apps/broker/app/controllers/stand_ins_controller.rb",
+        "apps/broker/test/integration/broker_credential_boundary_test.rb",
         "apps/broker/test/integration/spec_contradictions_test.rb",
         "gateways/model/routing/spec_contradictions_test.go",
         "gateways/mcp/spec_contradictions_test.go",
         "gateways/egress/spec_contradictions_test.go"
       ],
-      note: "CONTRADICTION: Broker returns raw upstream credentials (auth_header / authorization) to Model, MCP, and Egress gateways, which call upstream providers directly."
+      note: "Upstream credentials stay sealed inside Access Broker and are never returned to Model, MCP, or Egress gateways; enforced by SealedSecret and poka-yoke linter checks."
     ),
     Rule.new(
       id: "SEC-P02-IDENTITY-ONLY-SECRET",
@@ -43,16 +49,21 @@ module SecuritySteps
       sentences: [
         "A brokered credential is injected into the upstream request and never returned to the caller."
       ],
-      status: :failing,
+      status: :implemented,
       files: [
+        "apps/broker/app/services/sealed_secret.rb",
         "apps/broker/app/services/inference_route.rb",
         "apps/broker/app/services/inference_stream.rb",
+        "apps/broker/app/controllers/inference_controller.rb",
+        "apps/broker/app/controllers/mcp_controller.rb",
+        "apps/broker/app/controllers/stand_ins_controller.rb",
+        "apps/broker/test/integration/broker_credential_boundary_test.rb",
         "apps/broker/test/integration/spec_contradictions_test.rb",
         "gateways/model/routing/spec_contradictions_test.go",
         "gateways/mcp/spec_contradictions_test.go",
         "gateways/egress/spec_contradictions_test.go"
       ],
-      note: "CONTRADICTION: Broker's ModelRouteResolver, McpController#authorize, and StandInsController#egress return raw upstream credentials to gateways instead of injecting them in the broker."
+      note: "Broker injects upstream credentials on egress via /v1/inference/egress, /v1/mcp/proxy, and /v1/stand_ins/proxy using SealedSecret and redacts any accidental secret disclosure."
     ),
     Rule.new(
       id: "SEC-P04-IDENTITY-LIFECYCLE",
@@ -207,14 +218,17 @@ module SecuritySteps
       sentences: [
         "If a compromised gateway forwards the call anyway, the access broker refuses it, because no grant covers it."
       ],
-      status: :failing,
+      status: :implemented,
       files: [
         "apps/broker/app/services/mcp_gateway_authorization_service.rb",
         "apps/broker/app/controllers/mcp_controller.rb",
+        "apps/broker/app/controllers/inference_controller.rb",
+        "apps/broker/app/controllers/stand_ins_controller.rb",
         "apps/broker/test/integration/identity_tokens_and_gateway_exchange_test.rb",
+        "apps/broker/test/integration/broker_credential_boundary_test.rb",
         "apps/broker/test/integration/spec_contradictions_test.rb"
       ],
-      note: "CONTRADICTION: Broker hands raw upstream credentials to Model, MCP, and Egress gateways, so a compromised gateway can call upstream APIs directly without Broker refusal."
+      note: "Because gateways never receive raw upstream credentials and must proxy through Broker with dual-principal tokens, any ungranted or revoked call forwarded by a compromised gateway is refused by Broker."
     ),
     Rule.new(
       id: "SEC-P16-RATE-LIMIT-AND-EXPIRY",

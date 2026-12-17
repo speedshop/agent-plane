@@ -297,7 +297,9 @@ class McpAuthorizeAndEncryptionTest < PlacementsTest
     assert_equal true, auth_body["authorized"]
     assert_equal "linear", auth_body["toolkit"]
     assert_equal "https://mcp.linear.app/sse", auth_body["upstream_url"]
-    assert_equal "Bearer mcp_oauth_live_token", auth_body["authorization"]
+    assert_equal true, auth_body["credential_configured"]
+    refute auth_body.key?("authorization")
+    refute_includes response.body, "mcp_oauth_live_token"
     assert_equal ["linear_*", "list_teams"], auth_body["allowed_tools"]
     assert_equal ["linear_delete_*"], auth_body["forbidden_tools"]
 
@@ -364,7 +366,9 @@ class McpAuthorizeAndEncryptionTest < PlacementsTest
       params: JSON.generate(mcp_token: sentry_mcp_token, toolkit: "sentry", method: "tools/call", tool_name: "sentry_get_issue"),
       headers: headers(@gateway_token)
     assert_response :ok
-    assert_equal "Token sentry_static_secret_xyz", response.parsed_body["authorization"]
+    assert_equal true, response.parsed_body["credential_configured"]
+    refute response.parsed_body.key?("authorization")
+    refute_includes response.body, "sentry_static_secret_xyz"
 
     # Revoking the underlying connection causes authorize to fail closed with 403
     post "/v1/connections/acme-sentry-static/revoke", headers: headers

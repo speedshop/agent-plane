@@ -237,8 +237,21 @@ class SandboxInstructionsAndSetupTest < PlacementsTest
         params: JSON.generate(mcp_token: mcp_token, toolkit: "sandbox", method: "initialize"),
         headers: headers(@gateway_token)
       assert_response :ok
+      assert_equal true, response.parsed_body["credential_configured"]
+      refute response.parsed_body.key?("authorization")
 
-      cap_token = response.parsed_body.fetch("authorization").delete_prefix("Bearer ")
+      _svc, svc_token = ServiceIdentity.register!(service_id: "mcp-gateway-instr-#{SecureRandom.hex(4)}", service_kind: "mcp-gateway", compartment: "lab", allowed_audiences: ["broker"])
+      exchanged_1, _raw = IdentityTokenService.exchange!(gateway_token: svc_token, session_token: mcp_token, target_audience: "broker")
+      internal_1 = McpGatewayAuthorizationService.authorize_internal!(
+        exchanged_token: exchanged_1,
+        server: "sandbox",
+        method: "initialize",
+        mcp_token_raw: mcp_token,
+        settings: BrokerSettings.current
+      )
+      cap_header = nil
+      internal_1.fetch("sealed_authorization").expose { |raw| cap_header = raw }
+      cap_token = cap_header.delete_prefix("Bearer ")
       claims = SandboxCapabilityToken.verify(cap_token)
       assert_not_nil claims
       assert_equal network_policy, claims["network"]
@@ -264,8 +277,20 @@ class SandboxInstructionsAndSetupTest < PlacementsTest
         params: JSON.generate(mcp_token: minimal_token, toolkit: "sandbox", method: "initialize"),
         headers: headers(@gateway_token)
       assert_response :ok
+      assert_equal true, response.parsed_body["credential_configured"]
+      refute response.parsed_body.key?("authorization")
 
-      minimal_cap = response.parsed_body.fetch("authorization").delete_prefix("Bearer ")
+      exchanged_2, _raw = IdentityTokenService.exchange!(gateway_token: svc_token, session_token: minimal_token, target_audience: "broker")
+      internal_2 = McpGatewayAuthorizationService.authorize_internal!(
+        exchanged_token: exchanged_2,
+        server: "sandbox",
+        method: "initialize",
+        mcp_token_raw: minimal_token,
+        settings: BrokerSettings.current
+      )
+      minimal_header = nil
+      internal_2.fetch("sealed_authorization").expose { |raw| minimal_header = raw }
+      minimal_cap = minimal_header.delete_prefix("Bearer ")
       minimal_claims = SandboxCapabilityToken.verify(minimal_cap)
       assert_not_nil minimal_claims
       assert_equal "base", minimal_claims["snapshot_status"]

@@ -69,7 +69,12 @@ class InferenceRoute
 
     def initialize(route:, resolved:, model_id:)
       raw_url = resolved["upstream_url"]
-      auth_header = resolved["auth_header"]
+      auth_header = nil
+      if resolved["sealed_auth_header"].is_a?(SealedSecret)
+        resolved["sealed_auth_header"].expose { |raw| auth_header = raw }
+      else
+        auth_header = resolved["auth_header"]
+      end
       raise ArgumentError, "Missing upstream URL or auth header" if raw_url.to_s.strip.empty? || auth_header.to_s.strip.empty?
 
       route_name = resolved["route_name"]

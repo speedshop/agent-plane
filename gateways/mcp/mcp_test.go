@@ -26,7 +26,7 @@ func TestHealthEndpoint(t *testing.T) {
 
 	h, err := mcp.NewHandler(mcp.Config{
 		BrokerURL:   broker.URL,
-		BrokerToken: "broker-health-test-token",
+		BrokerToken: "ap_svc_broker_health_test_token",
 		Logger:      log.New(io.Discard, "", 0),
 	})
 	if err != nil {
@@ -58,69 +58,69 @@ func TestHealthEndpoint(t *testing.T) {
 	}
 }
 
-func TestInitializeAndToolsCallForwardingAndNoSecretLeak(t *testing.T) {
+func TestInitializeAndToolsCallDualPrincipalProxyAndNoSecretLeak(t *testing.T) {
 	const (
-		brokerToken    = "broker-mcp-service-token-0123456789"
+		serviceToken   = "ap_svc_mcp_gateway_service_token_0123456789"
 		mcpToken       = "ap_mcp_session_toolkit_token_0123456789"
-		upstreamSecret = "upstream-bearer-credential-example-987654"
+		exchangedToken = "ap_id_dual_principal_mcp_broker_token_987654"
 	)
 
 	var seenMethods []string
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			t.Errorf("expected POST to upstream, got %s", r.Method)
-		}
-		if got := r.Header.Get("Authorization"); got != "Bearer "+upstreamSecret {
-			t.Errorf("upstream got wrong Authorization: %q", got)
-		}
-		if got := r.Header.Get("Accept"); got != "application/json, text/event-stream" {
-			t.Errorf("upstream got wrong Accept header: %q", got)
-		}
-		var req map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			t.Fatalf("decode upstream rpc: %v", err)
-		}
-		method, _ := req["method"].(string)
-		seenMethods = append(seenMethods, method)
-
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Mcp-Session-Id", "upstream-sess-1")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"jsonrpc": "2.0",
-			"id":      req["id"],
-			"result":  map[string]any{"ok": true, "method": method},
-		})
-	}))
-	defer upstream.Close()
-
-	var brokerCalls []map[string]string
+	var exchangeCount atomic.Int32
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/v1/mcp/authorize" {
+		switch r.URL.Path {
+		case "/v1/tokens/exchange":
+			exchangeCount.Add(1)
+			if got := r.Header.Get("Authorization"); got != "Bearer "+serviceToken {
+				t.Errorf("exchange got wrong service token: %q", got)
+			}
+			var req map[string]string
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Fatalf("decode exchange body: %v", err)
+			}
+			if req["session_token"] != mcpToken || req["target_audience"] != "broker" {
+				t.Errorf("unexpected exchange payload: %+v", req)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{"token": exchangedToken})
+		case "/v1/mcp/proxy":
+			if got := r.Header.Get("Authorization"); got != "Bearer "+exchangedToken {
+				t.Errorf("proxy must present dual-principal exchanged token, got %q", got)
+			}
+			if got := r.Header.Get("X-Agent-Plane-Toolkit"); got != "sentry" {
+				t.Errorf("proxy got wrong toolkit: %q", got)
+			}
+			if got := r.Header.Get("X-Agent-Plane-Mcp-Token"); got != mcpToken {
+				t.Errorf("proxy got wrong mcp token header: %q", got)
+			}
+			var req map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Fatalf("decode proxy rpc: %v", err)
+			}
+			method, _ := req["method"].(string)
+			seenMethods = append(seenMethods, method)
+
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Mcp-Session-Id", "upstream-sess-1")
+			w.Header().Set("X-Agent-Plane-Allowed-Tools", `["list_*","get_issue"]`)
+			w.Header().Set("X-Agent-Plane-Forbidden-Tools", `["delete_*"]`)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req["id"],
+				"result":  map[string]any{"ok": true, "method": method},
+			})
+		default:
 			t.Errorf("unexpected broker request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
 		}
-		if got := r.Header.Get("Authorization"); got != "Bearer "+brokerToken {
-			t.Errorf("broker got wrong service token: %q", got)
-		}
-		var req map[string]string
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			t.Fatalf("decode broker body: %v", err)
-		}
-		brokerCalls = append(brokerCalls, req)
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"authorized":      true,
-			"upstream_url":    upstream.URL,
-			"authorization":   "Bearer " + upstreamSecret,
-			"allowed_tools":   []string{"list_*", "get_issue"},
-			"forbidden_tools": []string{"delete_*"},
-		})
 	}))
 	defer broker.Close()
 
 	var logs bytes.Buffer
 	h, err := mcp.NewHandler(mcp.Config{
 		BrokerURL:   broker.URL,
-		BrokerToken: brokerToken,
+		BrokerToken: serviceToken,
 		Logger:      log.New(&logs, "", 0),
 	})
 	if err != nil {
@@ -158,17 +158,14 @@ func TestInitializeAndToolsCallForwardingAndNoSecretLeak(t *testing.T) {
 	}
 
 	if !slices.Equal(seenMethods, []string{"initialize", "notifications/initialized", "tools/call"}) {
-		t.Fatalf("unexpected upstream methods: %v", seenMethods)
+		t.Fatalf("unexpected proxied methods: %v", seenMethods)
 	}
-	if len(brokerCalls) != 3 {
-		t.Fatalf("expected 3 broker calls, got %d", len(brokerCalls))
-	}
-	if brokerCalls[2]["mcp_token"] != mcpToken || brokerCalls[2]["toolkit"] != "sentry" || brokerCalls[2]["method"] != "tools/call" || brokerCalls[2]["tool_name"] != "list_issues" {
-		t.Fatalf("unexpected broker tools/call payload: %+v", brokerCalls[2])
+	if exchangeCount.Load() != 3 {
+		t.Fatalf("expected 3 token exchanges, got %d", exchangeCount.Load())
 	}
 
 	logged := logs.String()
-	for _, secret := range []string{brokerToken, mcpToken, upstreamSecret} {
+	for _, secret := range []string{serviceToken, mcpToken, exchangedToken} {
 		if strings.Contains(logged, secret) {
 			t.Fatalf("logs leaked secret %q: %s", secret, logged)
 		}
@@ -177,28 +174,10 @@ func TestInitializeAndToolsCallForwardingAndNoSecretLeak(t *testing.T) {
 
 func TestToolsListFilteringGlobsWildcardsAndForbidden(t *testing.T) {
 	const (
-		brokerToken = "broker-filter-test-token"
-		mcpToken    = "ap_mcp_filter_test_token_abcdef"
+		serviceToken   = "ap_svc_broker_filter_test_token"
+		mcpToken       = "ap_mcp_filter_test_token_abcdef"
+		exchangedToken = "ap_id_exchanged_filter_token_123"
 	)
-
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"jsonrpc": "2.0",
-			"id":      1,
-			"result": map[string]any{
-				"tools": []map[string]any{
-					{"name": "list_issues", "description": "List issues"},
-					{"name": "list_projects", "description": "List projects"},
-					{"name": "get_issue", "description": "Get issue"},
-					{"name": "delete_issue", "description": "Delete issue"},
-					{"name": "resolve_issue", "description": "Resolve issue"},
-					{"name": "list_secrets", "description": "Forbidden list"},
-				},
-			},
-		})
-	}))
-	defer upstream.Close()
 
 	cases := []struct {
 		name      string
@@ -220,8 +199,8 @@ func TestToolsListFilteringGlobsWildcardsAndForbidden(t *testing.T) {
 		},
 		{
 			name:      "empty allowed fails closed",
-			allowed:   nil,
-			forbidden: nil,
+			allowed:   []string{},
+			forbidden: []string{},
 			want:      []string{},
 		},
 	}
@@ -229,19 +208,37 @@ func TestToolsListFilteringGlobsWildcardsAndForbidden(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/tokens/exchange" {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusCreated)
+					_ = json.NewEncoder(w).Encode(map[string]any{"token": exchangedToken})
+					return
+				}
+				allowedJSON, _ := json.Marshal(tc.allowed)
+				forbiddenJSON, _ := json.Marshal(tc.forbidden)
 				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("X-Agent-Plane-Allowed-Tools", string(allowedJSON))
+				w.Header().Set("X-Agent-Plane-Forbidden-Tools", string(forbiddenJSON))
 				_ = json.NewEncoder(w).Encode(map[string]any{
-					"authorized":      true,
-					"upstream_url":    upstream.URL,
-					"allowed_tools":   tc.allowed,
-					"forbidden_tools": tc.forbidden,
+					"jsonrpc": "2.0",
+					"id":      1,
+					"result": map[string]any{
+						"tools": []map[string]any{
+							{"name": "list_issues", "description": "List issues"},
+							{"name": "list_projects", "description": "List projects"},
+							{"name": "get_issue", "description": "Get issue"},
+							{"name": "delete_issue", "description": "Delete issue"},
+							{"name": "resolve_issue", "description": "Resolve issue"},
+							{"name": "list_secrets", "description": "Forbidden list"},
+						},
+					},
 				})
 			}))
 			defer broker.Close()
 
 			h, err := mcp.NewHandler(mcp.Config{
 				BrokerURL:   broker.URL,
-				BrokerToken: brokerToken,
+				BrokerToken: serviceToken,
 				Logger:      log.New(io.Discard, "", 0),
 			})
 			if err != nil {
@@ -286,25 +283,23 @@ func TestToolsListFilteringGlobsWildcardsAndForbidden(t *testing.T) {
 }
 
 func TestToolsListSSEFiltering(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = w.Write([]byte("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[{\"name\":\"read_note\"},{\"name\":\"delete_note\"}]}}\n\n"))
-	}))
-	defer upstream.Close()
-
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"authorized":      true,
-			"upstream_url":    upstream.URL,
-			"allowed_tools":   []string{"read_*"},
-			"forbidden_tools": []string{"delete_*"},
-		})
+		if r.URL.Path == "/v1/tokens/exchange" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{"token": "ap_id_sse_exchanged_123"})
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("X-Agent-Plane-Allowed-Tools", `["read_*"]`)
+		w.Header().Set("X-Agent-Plane-Forbidden-Tools", `["delete_*"]`)
+		_, _ = w.Write([]byte("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[{\"name\":\"read_note\"},{\"name\":\"delete_note\"}]}}\n\n"))
 	}))
 	defer broker.Close()
 
 	h, err := mcp.NewHandler(mcp.Config{
 		BrokerURL:   broker.URL,
-		BrokerToken: "broker-sse-token",
+		BrokerToken: "ap_svc_broker_sse_token",
 		Logger:      log.New(io.Discard, "", 0),
 	})
 	if err != nil {
@@ -337,23 +332,19 @@ func TestBrokerOverUnixSocket(t *testing.T) {
 	}
 	defer ln.Close()
 
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"ok":true}}`))
-	}))
-	defer upstream.Close()
-
 	brokerSrv := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != "/v1/mcp/authorize" {
+			switch r.URL.Path {
+			case "/v1/tokens/exchange":
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(map[string]any{"token": "ap_id_unix_exchanged_123"})
+			case "/v1/mcp/proxy":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"ok":true}}`))
+			default:
 				http.NotFound(w, r)
-				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"authorized":    true,
-				"upstream_url":  upstream.URL,
-				"allowed_tools": []string{"*"},
-			})
 		}),
 	}
 	go func() { _ = brokerSrv.Serve(ln) }()
@@ -361,7 +352,7 @@ func TestBrokerOverUnixSocket(t *testing.T) {
 
 	h, err := mcp.NewHandler(mcp.Config{
 		BrokerURL:   "unix://" + sockPath,
-		BrokerToken: "broker-unix-mcp-token",
+		BrokerToken: "ap_svc_broker_unix_mcp_token",
 		Logger:      log.New(io.Discard, "", 0),
 	})
 	if err != nil {
@@ -382,21 +373,20 @@ func TestBrokerOverUnixSocket(t *testing.T) {
 	}
 }
 
-func TestFailsClosedOnBadAuthBrokerRefusalUnreachableAndForbiddenTool(t *testing.T) {
+func TestFailsClosedOnBadAuthBrokerRefusalAndUnreachable(t *testing.T) {
 	const (
-		brokerToken = "broker-fail-closed-mcp-token"
-		mcpToken    = "ap_mcp_fail_closed_token_12345"
+		serviceToken = "ap_svc_broker_fail_closed_mcp_token"
+		mcpToken     = "ap_mcp_fail_closed_token_12345"
 	)
-
-	var upstreamHits atomic.Int32
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		upstreamHits.Add(1)
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer upstream.Close()
 
 	// 1. Broker refuses with 403
 	refusingBroker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/tokens/exchange" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{"token": "ap_id_refusal_exchanged"})
+			return
+		}
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte(`{"error":"tool_not_granted"}`))
 	}))
@@ -405,7 +395,7 @@ func TestFailsClosedOnBadAuthBrokerRefusalUnreachableAndForbiddenTool(t *testing
 	var logs bytes.Buffer
 	h, err := mcp.NewHandler(mcp.Config{
 		BrokerURL:   refusingBroker.URL,
-		BrokerToken: brokerToken,
+		BrokerToken: serviceToken,
 		Logger:      log.New(&logs, "", 0),
 	})
 	if err != nil {
@@ -452,44 +442,14 @@ func TestFailsClosedOnBadAuthBrokerRefusalUnreachableAndForbiddenTool(t *testing
 		t.Fatalf("mcp token leaked in response or logs")
 	}
 
-	// 2. Broker returns authorized=true, but tool is in forbidden_tools -> 403 defense-in-depth
-	forbiddingBroker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"authorized":      true,
-			"upstream_url":    upstream.URL,
-			"allowed_tools":   []string{"*"},
-			"forbidden_tools": []string{"delete_*"},
-		})
-	}))
-	defer forbiddingBroker.Close()
-
-	hForbid, _ := mcp.NewHandler(mcp.Config{
-		BrokerURL:   forbiddingBroker.URL,
-		BrokerToken: brokerToken,
-		Logger:      log.New(io.Discard, "", 0),
-	})
-	gwForbid := httptest.NewServer(hForbid)
-	defer gwForbid.Close()
-
-	req, _ = http.NewRequest(http.MethodPost, gwForbid.URL+"/mcp/sentry", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"delete_issue"}}`))
-	req.Header.Set("Authorization", "Bearer "+mcpToken)
-	resp, err = http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("Do forbid: %v", err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("expected 403 for forbidden tool, got %d", resp.StatusCode)
-	}
-
-	// 3. Unreachable broker -> 502
+	// 2. Unreachable broker -> 502
 	deadBroker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	deadURL := deadBroker.URL
 	deadBroker.Close()
 
 	hDead, _ := mcp.NewHandler(mcp.Config{
 		BrokerURL:   deadURL,
-		BrokerToken: brokerToken,
+		BrokerToken: serviceToken,
 		Logger:      log.New(io.Discard, "", 0),
 	})
 	gwDead := httptest.NewServer(hDead)
@@ -505,13 +465,9 @@ func TestFailsClosedOnBadAuthBrokerRefusalUnreachableAndForbiddenTool(t *testing
 	if resp.StatusCode != http.StatusBadGateway {
 		t.Fatalf("expected 502 when broker unreachable, got %d", resp.StatusCode)
 	}
-
-	if upstreamHits.Load() != 0 {
-		t.Fatalf("upstream should never have been contacted, got %d hits", upstreamHits.Load())
-	}
 }
 
-func TestDoesNotFollowUpstreamRedirects(t *testing.T) {
+func TestDoesNotFollowBrokerRedirects(t *testing.T) {
 	var evilHits atomic.Int32
 	evil := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		evilHits.Add(1)
@@ -519,23 +475,20 @@ func TestDoesNotFollowUpstreamRedirects(t *testing.T) {
 	}))
 	defer evil.Close()
 
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, evil.URL+"/steal", http.StatusFound)
-	}))
-	defer upstream.Close()
-
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"authorized":    true,
-			"upstream_url":  upstream.URL,
-			"authorization": "Bearer upstream-secret-do-not-redirect",
-		})
+		if r.URL.Path == "/v1/tokens/exchange" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{"token": "ap_id_redirect_exchanged"})
+			return
+		}
+		http.Redirect(w, r, evil.URL+"/steal", http.StatusFound)
 	}))
 	defer broker.Close()
 
 	h, err := mcp.NewHandler(mcp.Config{
 		BrokerURL:   broker.URL,
-		BrokerToken: "broker-redirect-test-token",
+		BrokerToken: "ap_svc_broker_redirect_test_token",
 		Logger:      log.New(io.Discard, "", 0),
 	})
 	if err != nil {
@@ -566,9 +519,9 @@ func TestDoesNotFollowUpstreamRedirects(t *testing.T) {
 
 func TestUnifiedSandboxCapabilityRoutingAndToolFiltering(t *testing.T) {
 	const (
-		brokerToken         = "broker-sandbox-service-token-0123456789"
-		sessionMcpToken     = "ap_mcp_sandbox_session_token_abcdef123456"
-		provisionerAuthCred = "Bearer ap_prov_minted_sandbox_cap_987654"
+		serviceToken    = "ap_svc_broker_sandbox_service_token_0123456789"
+		sessionMcpToken = "ap_mcp_sandbox_session_token_abcdef123456"
+		exchangedToken  = "ap_id_sandbox_exchanged_token_987654"
 	)
 
 	allSandboxTools := []string{
@@ -583,11 +536,23 @@ func TestUnifiedSandboxCapabilityRoutingAndToolFiltering(t *testing.T) {
 		"read_sandbox_artifact",
 	}
 
-	var upstreamCalls []string
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := r.Header.Get("Authorization"); got != provisionerAuthCred {
-			t.Errorf("upstream got wrong Authorization: %q", got)
+	var brokerToolkits []string
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/tokens/exchange" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{"token": exchangedToken})
+			return
 		}
+		if r.URL.Path != "/v1/mcp/proxy" {
+			http.NotFound(w, r)
+			return
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer "+exchangedToken {
+			t.Errorf("broker proxy got wrong Authorization: %q", got)
+		}
+		brokerToolkits = append(brokerToolkits, r.Header.Get("X-Agent-Plane-Toolkit"))
+
 		var req struct {
 			ID     any    `json:"id"`
 			Method string `json:"method"`
@@ -596,19 +561,22 @@ func TestUnifiedSandboxCapabilityRoutingAndToolFiltering(t *testing.T) {
 			} `json:"params"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			t.Fatalf("decode upstream rpc: %v", err)
+			t.Fatalf("decode proxy rpc: %v", err)
 		}
+
+		allowedJSON, _ := json.Marshal(allSandboxTools)
 		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Agent-Plane-Allowed-Tools", string(allowedJSON))
+		w.Header().Set("X-Agent-Plane-Forbidden-Tools", `["cancel_sandbox"]`)
+
 		switch req.Method {
 		case "initialize":
-			upstreamCalls = append(upstreamCalls, "initialize")
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"jsonrpc": "2.0",
 				"id":      req.ID,
 				"result":  map[string]any{"protocolVersion": "2025-03-26"},
 			})
 		case "tools/list":
-			upstreamCalls = append(upstreamCalls, "tools/list")
 			tools := make([]map[string]any, 0, len(allSandboxTools))
 			for _, name := range allSandboxTools {
 				tools = append(tools, map[string]any{"name": name, "description": "sandbox tool " + name})
@@ -619,7 +587,11 @@ func TestUnifiedSandboxCapabilityRoutingAndToolFiltering(t *testing.T) {
 				"result":  map[string]any{"tools": tools},
 			})
 		case "tools/call":
-			upstreamCalls = append(upstreamCalls, "tools/call:"+req.Params.Name)
+			if req.Params.Name == "cancel_sandbox" || req.Params.Name == "destroy_host" {
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": "grant_denied"})
+				return
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"jsonrpc": "2.0",
 				"id":      req.ID,
@@ -631,47 +603,12 @@ func TestUnifiedSandboxCapabilityRoutingAndToolFiltering(t *testing.T) {
 			t.Errorf("unexpected method: %s", req.Method)
 		}
 	}))
-	defer upstream.Close()
-
-	var brokerToolkits []string
-	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/mcp/authorize" {
-			http.NotFound(w, r)
-			return
-		}
-		if got := r.Header.Get("Authorization"); got != "Bearer "+brokerToken {
-			t.Errorf("broker got wrong Authorization: %q", got)
-		}
-		var req map[string]string
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			t.Fatalf("decode broker req: %v", err)
-		}
-		brokerToolkits = append(brokerToolkits, req["toolkit"])
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"authorized":    true,
-			"upstream_url":  upstream.URL,
-			"authorization": provisionerAuthCred,
-			"allowed_tools": []string{
-				"create_sandbox",
-				"list_sandboxes",
-				"cancel_sandbox",
-				"exec",
-				"read_file",
-				"write_file",
-				"wait_sandbox",
-				"sandbox_logs",
-				"read_sandbox_artifact",
-			},
-			"forbidden_tools": []string{"cancel_sandbox"},
-		})
-	}))
 	defer broker.Close()
 
 	var logs bytes.Buffer
 	h, err := mcp.NewHandler(mcp.Config{
 		BrokerURL:   broker.URL,
-		BrokerToken: brokerToken,
+		BrokerToken: serviceToken,
 		Logger:      log.New(&logs, "", 0),
 	})
 	if err != nil {
@@ -745,13 +682,13 @@ func TestUnifiedSandboxCapabilityRoutingAndToolFiltering(t *testing.T) {
 		}
 	}
 
-	// 4. Forbidden tool is denied with 403 and never forwarded to upstream
+	// 4. Forbidden tool is denied by Broker with 403
 	resp, _ = postSandbox(`{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"cancel_sandbox","arguments":{"sandbox_id":"sbx-1"}}}`)
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 for forbidden cancel_sandbox, got %d", resp.StatusCode)
 	}
 
-	// 5. Unlisted tool is denied with 403 and never forwarded to upstream
+	// 5. Unlisted tool is denied by Broker with 403
 	resp, _ = postSandbox(`{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"destroy_host","arguments":{}}}`)
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 for unlisted tool, got %d", resp.StatusCode)
@@ -762,11 +699,8 @@ func TestUnifiedSandboxCapabilityRoutingAndToolFiltering(t *testing.T) {
 			t.Fatalf("expected broker toolkit=sandbox, got %q", tk)
 		}
 	}
-	if slices.Contains(upstreamCalls, "tools/call:cancel_sandbox") || slices.Contains(upstreamCalls, "tools/call:destroy_host") {
-		t.Fatalf("denied sandbox tools must not reach upstream: %v", upstreamCalls)
-	}
 	logged := logs.String()
-	for _, secret := range []string{brokerToken, sessionMcpToken, provisionerAuthCred} {
+	for _, secret := range []string{serviceToken, sessionMcpToken, exchangedToken} {
 		if strings.Contains(logged, secret) {
 			t.Fatalf("logs leaked secret %q", secret)
 		}

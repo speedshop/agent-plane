@@ -229,11 +229,20 @@ class McpGatewayAndCutoverE2ETest < Minitest::Test
   end
 
   def start_mcp_gateway!
+    st, svc = broker_json("POST", "/v1/services", {
+      service_id: "mcp-gateway",
+      service_kind: "mcp-gateway",
+      compartment: @compartment,
+      allowed_audiences: ["broker"]
+    }, token: @dispatcher_token)
+    raise "failed to register mcp-gateway service identity: #{st} #{svc.inspect}" unless st == 201
+
+    @mcp_service_token = svc.fetch("token")
     log_path = File.join(@tmpdir, "mcp-gateway.log")
     pid = Process.spawn({
       "MCP_LISTEN_ADDR" => "unix://#{@mcp_sock}",
       "MCP_BROKER_URL" => "unix://#{@broker_sock}",
-      "MCP_BROKER_TOKEN" => @gateway_token
+      "MCP_BROKER_TOKEN" => @mcp_service_token
     }, self.class.mcp_binary, out: log_path, err: log_path)
     @pids << pid
     ready = wait_until(10) { File.socket?(@mcp_sock) }

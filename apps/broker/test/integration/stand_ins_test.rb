@@ -391,7 +391,9 @@ class StandInsTest < PlacementsTest
     assert_equal "no-store", response.headers["Cache-Control"]
     body = response.parsed_body
     assert_equal true, body["authorized"]
-    assert_equal "Bearer #{minted_secret}", body["authorization"]
+    assert_equal true, body["credential_configured"]
+    refute body.key?("authorization")
+    refute_includes response.body, minted_secret
     assert_equal minted_expires_at, body["expires_at"]
     assert_equal "acme/web-app", body["repository"]
     assert_equal "acme-gh-app", body["connection_name"]
@@ -534,7 +536,10 @@ class StandInsTest < PlacementsTest
       ),
       headers: headers
     assert_response :ok
-    assert_equal "Bearer github_pat_bound_secret_value", response.parsed_body["authorization"]
+    assert_equal true, response.parsed_body["authorized"]
+    assert_equal true, response.parsed_body["credential_configured"]
+    refute response.parsed_body.key?("authorization")
+    refute_includes response.body, "github_pat_bound_secret_value"
 
     # 4. Read-only identity_check with blank repository succeeds for repo-scoped stand-in (used by gh auth status)
     post "/v1/stand_ins/egress",
@@ -546,6 +551,7 @@ class StandInsTest < PlacementsTest
       headers: headers
     assert_response :ok
     assert_equal "acme/web-app", response.parsed_body["repository"]
+    refute response.parsed_body.key?("authorization")
 
     # 5. identity_check cannot bypass repository scoping when a different repository is requested
     post "/v1/stand_ins/egress",

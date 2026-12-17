@@ -64,7 +64,9 @@ class ModelRouteResolutionTest < PlacementsTest
     post "/v1/inference/resolve", params: body, headers: headers(@gateway_token)
     assert_response :ok
     assert_equal "openrouter-api", response.parsed_body["route_name"]
-    assert_equal "Authorization: Bearer #{@openrouter_key}", response.parsed_body["auth_header"]
+    assert_equal true, response.parsed_body["credential_configured"]
+    refute response.parsed_body.key?("auth_header")
+    refute_includes response.body, @openrouter_key
   end
 
   test "resolves by priority with failover via exclude_routes and returns 429 routes_exhausted when depleted" do
@@ -109,7 +111,9 @@ class ModelRouteResolutionTest < PlacementsTest
     assert_equal ["claude"], first["allowed_harnesses"]
     assert_equal 10, first["priority"]
     assert_equal "https://api.anthropic.com/v1/messages", first["upstream_url"]
-    assert_equal "Authorization: Bearer #{@claude_oauth}", first["auth_header"]
+    assert_equal true, first["credential_configured"]
+    refute first.key?("auth_header")
+    refute_includes response.body, @claude_oauth
 
     # Failover past claude-sub -> anthropic-api (x-api-key)
     post_resolve(harness: "claude", model_id: "claude-opus-4-6", inference_policy: "unrestricted", exclude_routes: ["claude-sub"])
@@ -120,7 +124,9 @@ class ModelRouteResolutionTest < PlacementsTest
     assert_equal "api_key", second["billing"]
     assert_equal "api_key", second["auth_mode"]
     assert_equal "https://anthropic.example.test/v1/messages", second["upstream_url"]
-    assert_equal "x-api-key: #{@anthropic_key}", second["auth_header"]
+    assert_equal true, second["credential_configured"]
+    refute second.key?("auth_header")
+    refute_includes response.body, @anthropic_key
     assert_equal 20, second["priority"]
 
     # Failover past both -> openrouter-api (Authorization: Bearer)
@@ -128,7 +134,9 @@ class ModelRouteResolutionTest < PlacementsTest
     assert_response :ok
     third = response.parsed_body
     assert_equal "openrouter-api", third["route_name"]
-    assert_equal "Authorization: Bearer #{@openrouter_key}", third["auth_header"]
+    assert_equal true, third["credential_configured"]
+    refute third.key?("auth_header")
+    refute_includes response.body, @openrouter_key
     assert_equal 30, third["priority"]
 
     # All eligible routes excluded -> 429 routes_exhausted
@@ -265,7 +273,9 @@ class ModelRouteResolutionTest < PlacementsTest
     post_resolve(harness_id: lease.harness_id)
     assert_response :ok
     assert_equal "anthropic-api", response.parsed_body["route_name"]
-    assert_equal "x-api-key: #{@anthropic_key}", response.parsed_body["auth_header"]
+    assert_equal true, response.parsed_body["credential_configured"]
+    refute response.parsed_body.key?("auth_header")
+    refute_includes response.body, @anthropic_key
 
     # Resolve by session_id also works
     post_resolve(session_id: session_id)

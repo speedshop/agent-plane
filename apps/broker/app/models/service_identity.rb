@@ -46,8 +46,35 @@ class ServiceIdentity < ActiveRecord::Base
     token_hash = digest(raw_token)
     return nil unless token_hash
 
+    existing = find_by(token_digest: token_hash)
+    return existing if existing
+
+    bootstrap_from_env(raw_token, token_hash)
+  end
+
+  def self.bootstrap_from_env(raw_token, token_hash)
+    env_token = ENV["BROKER_MCP_SERVICE_TOKEN"].to_s.strip
+    return nil unless env_token.start_with?(TOKEN_PREFIX)
+    return nil unless ActiveSupport::SecurityUtils.secure_compare(env_token, raw_token)
+    return nil if exists?(service_id: "mcp-gateway")
+
+    compartment = begin
+      BrokerSettings.current.compartment
+    rescue StandardError
+      "default"
+    end
+    create!(
+      service_id: "mcp-gateway",
+      service_kind: "mcp-gateway",
+      compartment: compartment,
+      token_digest: token_hash,
+      allowed_audiences_json: JSON.generate(["broker"]),
+      status: "active"
+    )
+  rescue ActiveRecord::RecordNotUnique
     find_by(token_digest: token_hash)
   end
+  private_class_method :bootstrap_from_env
 
   def self.normalize_audiences(audiences)
     list = audiences.nil? ? ["broker"] : audiences

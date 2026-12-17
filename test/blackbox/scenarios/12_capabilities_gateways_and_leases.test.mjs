@@ -912,7 +912,9 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
         assert.equal(authOk.status, 200, `expected 200 for granted tool, got ${authOk.status}: ${authOk.text}`);
         assert.equal(authOk.json.authorized, true);
         assert.equal(authOk.json.upstream_url, upstreamUrl);
-        assert.equal(authOk.json.authorization, `Bearer ${upstreamSecret}`);
+        assert.equal(authOk.json.credential_configured, true);
+        assert.equal(authOk.json.authorization, undefined, "broker must never return raw MCP upstream credentials to gateways");
+        assert.ok(!authOk.text.includes(upstreamSecret), "upstream secret must not appear in /v1/mcp/authorize response");
 
         // 5. Broker refuses ungranted tool, explicitly forbidden tool, and wrong toolkit.
         const authUngranted = await httpRequest(`${target.urls.broker}/v1/mcp/authorize`, {

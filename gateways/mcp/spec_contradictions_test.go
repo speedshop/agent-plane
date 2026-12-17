@@ -7,23 +7,17 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"sync/atomic"
 	"testing"
 
 	"github.com/speedshop/agent-plane/gateways/mcp"
 )
 
-// Skipped-for-CI regression tests tracking direct spec contradictions in MCP Gateway.
-// Each test is linked to its corresponding `:failing` Varar rule in test/varar/*.steps.rb.
-// Remove `t.Skip(...)` as each contradiction is fixed and flip the Varar rule back to `:implemented`.
+// Regression tests verifying MCP Gateway adheres to the Broker credential boundary
+// and dual-principal token exchange invariants.
 
 // CAP-MCP-GATEWAY-ENFORCEMENT, SEC-P01-CREDENTIALS-IN-BROKER, SEC-P03-BROKERED-INJECTION
 func TestMcpGatewayDoesNotCallUpstreamDirectlyWithRawCredentials(t *testing.T) {
-	if os.Getenv("RUN_VARAR_FAILING") != "1" {
-		t.Skip("TRACKED IN VARAR (CAP-MCP-GATEWAY-ENFORCEMENT, SEC-P01-CREDENTIALS-IN-BROKER, SEC-P03-BROKERED-INJECTION): MCP gateway receives raw upstream authorization headers from Broker and calls upstream MCP servers directly")
-	}
-
 	var directUpstreamHits atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		directUpstreamHits.Add(1)
@@ -72,10 +66,6 @@ func TestMcpGatewayDoesNotCallUpstreamDirectlyWithRawCredentials(t *testing.T) {
 
 // CAP-GATEWAY-TOKEN-EXCHANGE
 func TestMcpGatewayUsesDualPrincipalTokenExchangeInsteadOfStaticGatewayToken(t *testing.T) {
-	if os.Getenv("RUN_VARAR_FAILING") != "1" {
-		t.Skip("TRACKED IN VARAR (CAP-GATEWAY-TOKEN-EXCHANGE): MCP gateway authenticates to Broker using a static gateway_token rather than dual-principal token exchange")
-	}
-
 	var sawStaticToken atomic.Bool
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") == "Bearer static-gateway-token" {

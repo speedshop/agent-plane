@@ -93,8 +93,22 @@ class UnifiedSandboxCapabilityTest < PlacementsTest
       assert_equal "#{@provider.origin}/mcp/sandbox", auth_body["upstream_url"]
       assert_equal ["sandbox_*"], auth_body["allowed_tools"]
       assert_equal ["sandbox_admin_*"], auth_body["forbidden_tools"]
+      assert_equal true, auth_body["credential_configured"]
+      refute auth_body.key?("authorization"), "broker must never return raw authorization headers to gateways"
 
-      auth_header = auth_body.fetch("authorization")
+      # Verify Broker internally mints the signed SandboxCapabilityToken for broker-proxied egress
+      _svc, svc_token = ServiceIdentity.register!(service_id: "mcp-gateway-sbx-#{SecureRandom.hex(4)}", service_kind: "mcp-gateway", compartment: "lab", allowed_audiences: ["broker"])
+      exchanged_record, _raw = IdentityTokenService.exchange!(gateway_token: svc_token, session_token: mcp_token, target_audience: "broker")
+      internal_decision = McpGatewayAuthorizationService.authorize_internal!(
+        exchanged_token: exchanged_record,
+        server: "sandbox",
+        tool: "sandbox_run",
+        method: "tools/call",
+        mcp_token_raw: mcp_token,
+        settings: BrokerSettings.current
+      )
+      auth_header = nil
+      internal_decision.fetch("sealed_authorization").expose { |raw| auth_header = raw }
       assert auth_header.start_with?("Bearer v1.")
       cap_token = auth_header.delete_prefix("Bearer ")
 

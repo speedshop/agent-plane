@@ -10,7 +10,7 @@ class McpGatewayAuthorizationService
     end
   end
 
-  def self.authorize!(exchanged_token:, server:, tool: nil, method: nil, claimed_session_id: nil, mcp_token_raw: nil, arguments: nil, arguments_sha256: nil, settings: nil)
+  def self.authorize!(exchanged_token:, server:, tool: nil, method: nil, claimed_session_id: nil, mcp_token_raw: nil, arguments: nil, arguments_sha256: nil, settings: nil, include_sealed_auth: false)
     new(settings: settings).authorize!(
       exchanged_token: exchanged_token,
       server: server,
@@ -19,15 +19,20 @@ class McpGatewayAuthorizationService
       claimed_session_id: claimed_session_id,
       mcp_token_raw: mcp_token_raw,
       arguments: arguments,
-      arguments_sha256: arguments_sha256
+      arguments_sha256: arguments_sha256,
+      include_sealed_auth: include_sealed_auth
     )
+  end
+
+  def self.authorize_internal!(**kwargs)
+    authorize!(**kwargs, include_sealed_auth: true)
   end
 
   def initialize(settings: nil)
     @settings = settings || BrokerSettings.current
   end
 
-  def authorize!(exchanged_token:, server:, tool: nil, method: nil, claimed_session_id: nil, mcp_token_raw: nil, arguments: nil, arguments_sha256: nil)
+  def authorize!(exchanged_token:, server:, tool: nil, method: nil, claimed_session_id: nil, mcp_token_raw: nil, arguments: nil, arguments_sha256: nil, include_sealed_auth: false)
     unless exchanged_token.is_a?(IdentityToken) && exchanged_token.dual_principal? && exchanged_token.session_id.present?
       refuse!("gateway_exchange_required", http_status: 403, session_id: exchanged_token&.session_id, actor: exchanged_token&.act_as_gateway || "gateway", server: server, tool: tool)
     end
@@ -60,7 +65,7 @@ class McpGatewayAuthorizationService
     pinned = ActiveRecord::Base.connection.data_source_exists?("pinned_session_policies") ?
       PinnedSessionPolicy.find_by(session_id: session_id) : nil
 
-    if pinned
+    if pinned && !mcp_token&.plane_provided?
       allowed_tools, forbidden_tools, mcp_grant = enforce_pinned_grants!(
         pinned: pinned,
         server: server,
@@ -89,16 +94,23 @@ class McpGatewayAuthorizationService
       refuse!("grant_denied", http_status: 403, session_id: session_id, actor: gateway_id, server: server, tool: tool, detail: "no grant covers this MCP call")
     end
 
-    upstream_url = mcp_token&.upstream_url || mcp_grant["upstream_url"]
-    connection_name = mcp_token&.connection_name || mcp_grant["connection"]
+    upstream_url = nil
     authorization = nil
 
-    if connection_name.present? && ActiveRecord::Base.connection.data_source_exists?("connections")
-      connection = Connection.active.find_by(name: connection_name, compartment: exchanged_token.compartment)
-      connection ||= Connection.active.find_by(name: connection_name, compartment: @settings.compartment) if @settings
-      if connection
-        upstream_url ||= connection.metadata["upstream_url"]
-        authorization = resolve_upstream_authorization!(connection)
+    if mcp_token&.plane_provided?
+      upstream_url = mcp_token.upstream_url
+      authorization = mint_plane_capability_authorization(mcp_token)
+    else
+      upstream_url = McpToken.env_upstream_url(server) || mcp_token&.upstream_url || mcp_grant["upstream_url"]
+      connection_name = mcp_token&.connection_name || mcp_grant["connection"]
+
+      if connection_name.present? && ActiveRecord::Base.connection.data_source_exists?("connections")
+        connection = Connection.active.find_by(name: connection_name, compartment: exchanged_token.compartment)
+        connection ||= Connection.active.find_by(name: connection_name, compartment: @settings.compartment) if @settings
+        if connection
+          upstream_url ||= connection.metadata["upstream_url"]
+          authorization = resolve_upstream_authorization!(connection)
+        end
       end
     end
 
@@ -127,10 +139,11 @@ class McpGatewayAuthorizationService
       "toolkit" => server,
       "tool" => tool,
       "allowed_tools" => allowed_tools,
-      "forbidden_tools" => forbidden_tools
+      "forbidden_tools" => forbidden_tools,
+      "credential_configured" => authorization.present?
     }
     result["upstream_url"] = upstream_url if upstream_url.present?
-    result["authorization"] = authorization if authorization.present?
+    result["sealed_authorization"] = authorization.present? ? SealedSecret.new(authorization) : nil if include_sealed_auth
     result
   end
 
@@ -221,6 +234,38 @@ class McpGatewayAuthorizationService
     patterns.any? do |pattern|
       pattern == "*" || pattern == tool_name || File.fnmatch?(pattern, tool_name, File::FNM_DOTMATCH)
     end
+  end
+
+  def mint_plane_capability_authorization(mcp_token)
+    now = Time.now.to_i
+    grant = mcp_token.sandbox_grant
+    snapshot_status = grant["snapshot_status"].is_a?(String) && !grant["snapshot_status"].strip.empty? ? grant["snapshot_status"] : "base"
+    cap_payload = {
+      "session_id" => mcp_token.session_id,
+      "toolkit" => mcp_token.toolkit,
+      "compartment" => grant["compartment"].presence || mcp_token.compartment,
+      "project" => grant["project"].presence || @settings&.project,
+      "template" => grant["template"].presence,
+      "repository" => grant["repository"].presence || @settings&.repository,
+      "default_sandbox_id" => grant["default_sandbox_id"],
+      "max_cpus" => grant["max_cpus"] || BrokerSettings::CPU_RANGE.max,
+      "max_memory_mib" => grant["max_memory_mib"] || BrokerSettings::MEMORY_RANGE.max,
+      "max_concurrent" => grant["max_concurrent"] || 4,
+      "allowed_features" => Array(grant["allowed_features"]),
+      "snapshot_status" => snapshot_status,
+      "can_propose_catalog_change" => grant["can_propose_catalog_change"] == true,
+      "broker_id" => @settings&.broker_id,
+      "iat" => now,
+      "exp" => now + SandboxCapabilityToken::DEFAULT_TTL_SECONDS
+    }
+    cap_payload["network"] = grant["network"] if grant["network"].is_a?(Hash) || grant["network"].is_a?(String)
+    cap_payload["requestable"] = grant["requestable"] if grant["requestable"].is_a?(Hash)
+    cap_payload["allowed_tools"] = mcp_token.allowed_tools if mcp_token.toolkit == McpToken::DISPATCHER_TOOLKIT || mcp_token.toolkit == McpToken::UI_TOOLKIT
+    cap_secret = if mcp_token.toolkit == McpToken::DISPATCHER_TOOLKIT || mcp_token.toolkit == McpToken::UI_TOOLKIT
+      @settings&.dispatcher_token.presence
+    end
+    cap_token = SandboxCapabilityToken.mint(cap_payload, secret: cap_secret)
+    "Bearer #{cap_token}"
   end
 
   def resolve_upstream_authorization!(connection)

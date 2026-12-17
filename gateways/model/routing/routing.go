@@ -55,15 +55,16 @@ type ResolveRequest struct {
 }
 
 // ResolvedRoute is returned by Broker POST /v1/inference/resolve.
+// Raw upstream credentials are never returned to gateways; Broker injects them on egress.
 type ResolvedRoute struct {
-	RouteName        string   `json:"route_name"`
-	Provider         string   `json:"provider"`
-	Billing          string   `json:"billing"`
-	UpstreamURL      string   `json:"upstream_url"`
-	AuthHeader       string   `json:"auth_header"`
-	AuthMode         string   `json:"auth_mode"`
-	AllowedHarnesses []string `json:"allowed_harnesses"`
-	Priority         int      `json:"priority"`
+	RouteName            string   `json:"route_name"`
+	Provider             string   `json:"provider"`
+	Billing              string   `json:"billing"`
+	UpstreamURL          string   `json:"upstream_url"`
+	CredentialConfigured bool     `json:"credential_configured,omitempty"`
+	AuthMode             string   `json:"auth_mode"`
+	AllowedHarnesses     []string `json:"allowed_harnesses"`
+	Priority             int      `json:"priority"`
 }
 
 // ResolveError represents an explicit HTTP rejection from Broker /v1/inference/resolve.
@@ -145,24 +146,25 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) (ResolvedRou
 	return resolved, nil
 }
 
-// Handler dynamically resolves routes via Broker and forwards requests to the resolved upstream,
-// performing single-hop failover on upstream HTTP 429 responses.
+// Handler forwards model inference requests through Access Broker's /v1/inference/egress
+// endpoint (with dual-principal token exchange when a session identity token is presented)
+// so raw upstream credentials never leave Broker.
 type Handler struct {
-	resolver       *Resolver
-	upstreamClient *http.Client
-	maxBodyBytes   int64
+	resolver           *Resolver
+	brokerEgressClient *http.Client
+	maxBodyBytes       int64
 }
 
-// NewHandler constructs a dynamic upstream routing HTTP handler.
+// NewHandler constructs a broker-proxied model routing HTTP handler.
 func NewHandler(cfg Config) (*Handler, error) {
 	resolver, err := NewResolver(cfg)
 	if err != nil {
 		return nil, err
 	}
 
-	upstreamClient := cfg.UpstreamClient
-	if upstreamClient == nil {
-		upstreamClient = newStreamingHTTPClient(245 * time.Second)
+	egressClient := cfg.BrokerClient
+	if egressClient == nil {
+		egressClient = newStreamingBrokerClient(cfg.BrokerSocket, 245*time.Second)
 	}
 
 	maxBody := cfg.MaxBodyBytes
@@ -171,23 +173,40 @@ func NewHandler(cfg Config) (*Handler, error) {
 	}
 
 	return &Handler{
-		resolver:       resolver,
-		upstreamClient: upstreamClient,
-		maxBodyBytes:   maxBody,
+		resolver:           resolver,
+		brokerEgressClient: egressClient,
+		maxBodyBytes:       maxBody,
 	}, nil
 }
 
-// ServeHTTP resolves a model route, forwards the request to the upstream, and retries the winning route on 429.
+// ServeHTTP authenticates the caller, exchanges session identity tokens for a dual-principal
+// broker token when applicable, forwards the request to Broker /v1/inference/egress, and
+// retries the winning route on transient 429 responses.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed")
 		return
 	}
 
+	callerBearer := extractBearerToken(r.Header.Get("Authorization"))
+
 	// Refuse spoofed session/harness identity headers when no bearer identity token is presented.
 	if (strings.TrimSpace(r.Header.Get("X-Agent-Plane-Session-Id")) != "" ||
 		strings.TrimSpace(r.Header.Get("X-Agent-Plane-Harness-Id")) != "") &&
-		!strings.HasPrefix(strings.TrimSpace(r.Header.Get("Authorization")), "Bearer ") {
+		callerBearer == "" {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+
+	egressBearer := h.resolver.token
+	if strings.HasPrefix(callerBearer, "ap_id_") {
+		exchanged, status, code := h.exchangeToken(r.Context(), callerBearer)
+		if code != "" {
+			writeError(w, status, code)
+			return
+		}
+		egressBearer = exchanged
+	} else if strings.HasPrefix(h.resolver.token, "ap_svc_") {
 		writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
@@ -204,19 +223,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resolved, err := h.resolver.Resolve(r.Context(), resolveReq)
-	if err != nil {
-		handleResolveError(w, err)
-		return
+	routeKind := routePathKind(r.URL.Path, "")
+	if routeKind == "" {
+		routeKind = "chat/completions"
 	}
-	if !canForward(resolved) {
-		writeError(w, http.StatusForbidden, "route_not_allowed")
-		return
-	}
+	normalizedBody := NormalizeThinkingBody(routeKind, body)
 
-	resp, err := h.forward(r.Context(), r, resolved, body)
+	resp, err := h.forwardViaBroker(r.Context(), r, resolveReq, routeKind, egressBearer, normalizedBody)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "upstream_unavailable")
+		writeError(w, http.StatusBadGateway, "broker_unavailable")
 		return
 	}
 
@@ -238,15 +253,107 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		resp, err = h.forward(r.Context(), r, resolved, body)
+		resp, err = h.forwardViaBroker(r.Context(), r, resolveReq, routeKind, egressBearer, normalizedBody)
 		if err != nil {
-			writeError(w, http.StatusBadGateway, "upstream_unavailable")
+			writeError(w, http.StatusBadGateway, "broker_unavailable")
 			return
 		}
 	}
 	defer resp.Body.Close()
 
-	relayResponse(w, resp, resolved.RouteName)
+	relayResponse(w, resp, resp.Header.Get("X-Agent-Plane-Route"))
+}
+
+func extractBearerToken(header string) string {
+	trimmed := strings.TrimSpace(header)
+	if len(trimmed) > 7 && strings.EqualFold(trimmed[:7], "Bearer ") {
+		return strings.TrimSpace(trimmed[7:])
+	}
+	return ""
+}
+
+func (h *Handler) exchangeToken(ctx context.Context, sessionToken string) (string, int, string) {
+	payload, err := json.Marshal(map[string]string{
+		"session_token":   sessionToken,
+		"target_audience": "broker",
+	})
+	if err != nil {
+		return "", http.StatusBadGateway, "marshal_error"
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.resolver.brokerURL+"/v1/tokens/exchange", bytes.NewReader(payload))
+	if err != nil {
+		return "", http.StatusBadGateway, "broker_request_error"
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Authorization", "Bearer "+h.resolver.token)
+
+	resp, err := h.resolver.client.Do(req)
+	if err != nil {
+		return "", http.StatusBadGateway, "broker_unavailable"
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResolveBodyBytes+1))
+	if err != nil || len(body) > maxResolveBodyBytes {
+		return "", http.StatusBadGateway, "invalid_broker_response"
+	}
+
+	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
+		var errPayload struct {
+			Error string `json:"error"`
+		}
+		_ = json.Unmarshal(body, &errPayload)
+		code := errPayload.Error
+		if code == "" {
+			code = "unauthorized"
+		}
+		status := resp.StatusCode
+		if status != http.StatusUnauthorized && status != http.StatusForbidden {
+			status = http.StatusBadGateway
+		}
+		return "", status, code
+	}
+
+	var parsed struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil || !strings.HasPrefix(parsed.Token, "ap_id_") {
+		return "", http.StatusBadGateway, "invalid_broker_response"
+	}
+	return parsed.Token, http.StatusOK, ""
+}
+
+func (h *Handler) forwardViaBroker(ctx context.Context, incoming *http.Request, meta ResolveRequest, routeKind, bearer string, body []byte) (*http.Response, error) {
+	headers := map[string]string{
+		"X-Agent-Plane-Route-Path": routeKind,
+	}
+	if meta.Harness != "" {
+		headers["X-Agent-Plane-Harness"] = meta.Harness
+	}
+	if meta.ModelID != "" {
+		headers["X-Agent-Plane-Model"] = meta.ModelID
+	}
+	if meta.InferencePolicy != "" {
+		headers["X-Agent-Plane-Inference-Policy"] = meta.InferencePolicy
+	}
+	if meta.Compartment != "" {
+		headers["X-Agent-Plane-Compartment"] = meta.Compartment
+	}
+	if meta.HarnessID != "" {
+		headers["X-Agent-Plane-Harness-Id"] = meta.HarnessID
+	}
+	if meta.SessionID != "" {
+		headers["X-Agent-Plane-Session-Id"] = meta.SessionID
+	}
+	for _, header := range []string{"Accept", "Anthropic-Version", "Anthropic-Beta"} {
+		if value := incoming.Header.Get(header); value != "" {
+			headers[header] = value
+		}
+	}
+
+	return PostBrokerWithRetry(ctx, h.brokerEgressClient, h.resolver.brokerURL+"/v1/inference/egress", body, bearer, headers, -1, 0)
 }
 
 func parseRetryAfterDelay(raw string, attempt int) time.Duration {
@@ -369,43 +476,14 @@ func NormalizeThinkingBody(route string, body []byte) []byte {
 	return encoded
 }
 
-func (h *Handler) forward(ctx context.Context, incoming *http.Request, route ResolvedRoute, body []byte) (*http.Response, error) {
-	body = NormalizeThinkingBody(routePathKind(incoming.URL.Path, route.UpstreamURL), body)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, route.UpstreamURL, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-
-	req.Header.Set("Content-Type", "application/json")
-	for _, header := range []string{"Accept", "Anthropic-Version", "Anthropic-Beta"} {
-		if value := incoming.Header.Get(header); value != "" {
-			req.Header.Set(header, value)
-		}
-	}
-
-	if (route.Provider == "anthropic" || route.Provider == "claude" || route.Provider == "claude-code") && req.Header.Get("Anthropic-Version") == "" {
-		req.Header.Set("Anthropic-Version", "2023-06-01")
-	}
-
-	if route.AuthHeader != "" {
-		if name, value, ok := strings.Cut(route.AuthHeader, ":"); ok {
-			name = strings.TrimSpace(name)
-			value = strings.TrimSpace(value)
-			if name != "" && value != "" {
-				req.Header.Set(name, value)
-			}
-		}
-	}
-
-	return h.upstreamClient.Do(req)
-}
-
 func relayResponse(w http.ResponseWriter, resp *http.Response, routeName string) {
 	if contentType := resp.Header.Get("Content-Type"); contentType != "" {
 		w.Header().Set("Content-Type", contentType)
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Agent-Plane-Route", routeName)
+	if routeName != "" {
+		w.Header().Set("X-Agent-Plane-Route", routeName)
+	}
 	w.WriteHeader(resp.StatusCode)
 
 	mediaType := strings.TrimSpace(strings.SplitN(resp.Header.Get("Content-Type"), ";", 2)[0])
@@ -433,15 +511,6 @@ func relayResponse(w http.ResponseWriter, resp *http.Response, routeName string)
 	}
 
 	_, _ = io.Copy(w, resp.Body)
-}
-
-func handleResolveError(w http.ResponseWriter, err error) {
-	var resolveErr *ResolveError
-	if errors.As(err, &resolveErr) {
-		writeError(w, resolveErr.StatusCode, resolveErr.Code)
-		return
-	}
-	writeError(w, http.StatusBadGateway, "broker_unavailable")
 }
 
 func writeError(w http.ResponseWriter, status int, code string) {
@@ -475,7 +544,7 @@ func newHTTPClient(unixSocket string, timeout time.Duration) *http.Client {
 	}
 }
 
-func newStreamingHTTPClient(headerTimeout time.Duration) *http.Client {
+func newStreamingBrokerClient(unixSocket string, headerTimeout time.Duration) *http.Client {
 	dialer := &net.Dialer{Timeout: 10 * time.Second}
 	transport := &http.Transport{
 		DisableCompression:     true,
@@ -484,6 +553,11 @@ func newStreamingHTTPClient(headerTimeout time.Duration) *http.Client {
 		DialContext:            dialer.DialContext,
 		TLSHandshakeTimeout:    10 * time.Second,
 		ResponseHeaderTimeout:  headerTimeout,
+	}
+	if unixSocket != "" {
+		transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return dialer.DialContext(ctx, "unix", unixSocket)
+		}
 	}
 	return &http.Client{
 		Transport: transport,

@@ -6,7 +6,6 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -14,16 +13,11 @@ import (
 	"github.com/speedshop/agent-plane/gateways/egress"
 )
 
-// Skipped-for-CI regression tests tracking direct spec contradictions in Egress Gateway.
-// Each test is linked to its corresponding `:failing` Varar rule in test/varar/*.steps.rb.
-// Remove `t.Skip(...)` as each contradiction is fixed and flip the Varar rule back to `:implemented`.
+// Regression tests verifying Egress Gateway proxies through Access Broker without
+// receiving or injecting raw upstream secrets.
 
 // CAP-SANDBOX-STAND-INS, SEC-P01-CREDENTIALS-IN-BROKER, SEC-P03-BROKERED-INJECTION
 func TestEgressGatewayDoesNotReceiveRawUpstreamSecretsFromBroker(t *testing.T) {
-	if os.Getenv("RUN_VARAR_FAILING") != "1" {
-		t.Skip("TRACKED IN VARAR (CAP-SANDBOX-STAND-INS, SEC-P01-CREDENTIALS-IN-BROKER, SEC-P03-BROKERED-INJECTION): Egress gateway receives raw upstream authorization secrets from Broker /v1/stand_ins/egress and calls upstream directly")
-	}
-
 	var upstreamSawRawSecretFromGateway atomic.Bool
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") == "Bearer raw-upstream-secret" {
@@ -59,6 +53,7 @@ func TestEgressGatewayDoesNotReceiveRawUpstreamSecretsFromBroker(t *testing.T) {
 		t.Fatalf("NewRequest: %v", err)
 	}
 	req.Header.Set("Authorization", "Bearer ap_si_test_stand_in")
+	req.Header.Set("X-Agent-Plane-Sandbox-Attestation", "test-attestation")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("Do: %v", err)

@@ -36,7 +36,7 @@ class ModelRouteResolver
     @env = env || settings.route_env || {}
   end
 
-  def resolve!(harness: nil, model_id: nil, inference_policy: nil, compartment: nil, exclude_routes: nil, harness_id: nil, session_id: nil, template: nil, allowed_routes: nil)
+  def resolve!(harness: nil, model_id: nil, inference_policy: nil, compartment: nil, exclude_routes: nil, harness_id: nil, session_id: nil, template: nil, allowed_routes: nil, include_sealed_auth: false)
     excluded = normalize_exclude_routes(exclude_routes)
     ordered_routes = normalize_allowed_routes(allowed_routes)
 
@@ -93,18 +93,25 @@ class ModelRouteResolver
     provider = route["provider"] || route["inference_provider"]
     billing = route["billing"]
     auth_mode = winner[:auth_mode]
+    raw_auth_header = resolve_auth_header(winner[:name], provider, auth_mode)
 
-    {
+    result = {
       "route_name" => winner[:name],
       "provider" => provider,
       "billing" => billing,
       "upstream_url" => resolve_upstream_url(winner[:name], provider, route, auth_mode),
       "upstream_model" => resolve_upstream_model(winner[:name], provider, winner[:upstream_model] || model_id),
-      "auth_header" => resolve_auth_header(winner[:name], provider, auth_mode),
+      "credential_configured" => raw_auth_header.present?,
       "auth_mode" => auth_mode,
       "allowed_harnesses" => winner[:allowed_harnesses],
       "priority" => winner[:priority]
     }
+    result["sealed_auth_header"] = raw_auth_header ? SealedSecret.new(raw_auth_header) : nil if include_sealed_auth
+    result
+  end
+
+  def resolve_internal!(**kwargs)
+    resolve!(**kwargs, include_sealed_auth: true)
   end
 
   private

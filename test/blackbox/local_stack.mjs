@@ -143,6 +143,7 @@ export async function startLocalStack(options = {}) {
         BROKER_DISPATCHER_TOKEN: stack.tokens.dispatcher,
         BROKER_PROVISIONER_TOKEN: stack.tokens.broker,
         BROKER_GATEWAY_TOKEN: stack.tokens.gateway,
+        BROKER_MCP_SERVICE_TOKEN: stack.tokens.mcpService,
         BROKER_RUNTIME_ID: stack.runtime_id,
         BROKER_PROVISIONER_URL: stack.urls.provisioner,
         BROKER_DISPATCHER_URL: stack.urls.dispatcher,

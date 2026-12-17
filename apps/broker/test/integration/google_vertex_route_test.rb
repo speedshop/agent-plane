@@ -90,7 +90,9 @@ class GoogleVertexRouteTest < PlacementsTest
         assert_equal "google-vertex", resolved["provider"]
         assert_equal "#{origin}#{VERTEX_CHAT_PATH}", resolved["upstream_url"]
         assert_equal "google/gemini-4-neon", resolved["upstream_model"]
-        assert_equal "Authorization: Bearer #{token_1}", resolved["auth_header"]
+        assert_equal true, resolved["credential_configured"]
+        refute resolved.key?("auth_header")
+        refute_includes response.body, token_1
 
         lease = launch_harness(
           project: "acme/app",

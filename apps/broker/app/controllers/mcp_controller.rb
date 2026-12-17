@@ -1,11 +1,15 @@
+require "net/http"
+require "uri"
+
 class McpController < ActionController::API
   MAX_BODY_BYTES = 32_768
+  MAX_PROXY_BODY_BYTES = 4 * 1024 * 1024
   CREATE_KEYS = %w[session_id compartment toolkit connection_name upstream_url allowed_tools forbidden_tools ttl_seconds sandbox_grant metadata].freeze
   AUTHORIZE_KEYS = %w[mcp_token toolkit server method tool_name tool session_id arguments arguments_sha256].freeze
 
   before_action :set_no_store
   before_action :authenticate_dispatcher, only: %i[create_token revoke_session]
-  before_action :authenticate_gateway_or_dispatcher, only: %i[authorize]
+  before_action :authenticate_gateway_or_dispatcher, only: %i[authorize proxy]
 
   def create_token
     payload = read_json
@@ -200,14 +204,15 @@ class McpController < ActionController::API
         authorized: true,
         toolkit: mcp_token.toolkit,
         upstream_url: mcp_token.upstream_url,
-        authorization: "Bearer #{cap_token}",
+        credential_configured: true,
         allowed_tools: mcp_token.allowed_tools,
         forbidden_tools: mcp_token.forbidden_tools
       }
     end
 
     connection = mcp_token.resolve_connection!
-    authorization = resolve_upstream_authorization!(connection)
+    # Verify connection credential is resolvable without returning raw secrets to gateways.
+    resolve_upstream_authorization!(connection)
 
     Rails.logger.info(
       "mcp authorized session_id=#{mcp_token.session_id} toolkit=#{mcp_token.toolkit} method=#{payload["method"]} connection=#{connection.name} compartment=#{mcp_token.compartment}"
@@ -231,7 +236,7 @@ class McpController < ActionController::API
       authorized: true,
       toolkit: mcp_token.toolkit,
       upstream_url: McpToken.env_upstream_url(mcp_token.toolkit) || mcp_token.upstream_url,
-      authorization: authorization,
+      credential_configured: true,
       allowed_tools: mcp_token.allowed_tools,
       forbidden_tools: mcp_token.forbidden_tools
     }
@@ -245,6 +250,111 @@ class McpController < ActionController::API
   rescue GithubAppMinter::MintError => e
     Rails.logger.warn("mcp github token mint failed error=#{e.message}")
     refuse("credential_mint_failed", 502)
+  end
+
+  def proxy
+    unless @exchanged_token&.dual_principal?
+      return refuse("gateway_exchange_required", 403)
+    end
+
+    toolkit = request.headers["X-Agent-Plane-Toolkit"].to_s.strip
+    return refuse("invalid_request", 400) if toolkit.empty?
+
+    mcp_token_raw = request.headers["X-Agent-Plane-Mcp-Token"].to_s.strip.presence
+    raw_body = request.body.read(MAX_PROXY_BODY_BYTES + 1)
+    if raw_body.nil? || raw_body.empty? || raw_body.bytesize > MAX_PROXY_BODY_BYTES
+      return refuse("invalid_request", 400)
+    end
+
+    rpc = begin
+      JSON.parse(raw_body, allow_duplicate_key: false, max_nesting: 64)
+    rescue JSON::ParserError
+      return refuse("invalid_request", 400)
+    end
+    unless rpc.is_a?(Hash) && rpc["method"].is_a?(String) && !rpc["method"].strip.empty?
+      return refuse("invalid_request", 400)
+    end
+
+    rpc_method = rpc["method"].strip
+    tool_name = nil
+    arguments = nil
+    if rpc_method == "tools/call"
+      params = rpc["params"]
+      unless params.is_a?(Hash) && params["name"].is_a?(String) && !params["name"].strip.empty?
+        return refuse("invalid_request", 400)
+      end
+      tool_name = params["name"].strip
+      arguments = params["arguments"] if params["arguments"].is_a?(Hash)
+    end
+
+    decision = McpGatewayAuthorizationService.authorize_internal!(
+      exchanged_token: @exchanged_token,
+      server: toolkit,
+      tool: tool_name,
+      method: rpc_method,
+      mcp_token_raw: mcp_token_raw,
+      arguments: arguments,
+      settings: @settings
+    )
+
+    upstream_url = decision["upstream_url"].to_s.strip
+    uri = URI.parse(upstream_url)
+    unless (uri.is_a?(URI::HTTP) || uri.is_a?(URI::HTTPS)) && uri.hostname.present? && !uri.userinfo
+      return refuse("invalid_upstream_url", 502)
+    end
+
+    http = Net::HTTP.new(uri.host, uri.port)
+    http.use_ssl = uri.scheme == "https"
+    http.open_timeout = 10
+    http.read_timeout = 30
+
+    upstream_req = Net::HTTP::Post.new(uri.request_uri)
+    upstream_req["Content-Type"] = request.headers["Content-Type"].presence || "application/json"
+    upstream_req["Accept"] = "application/json, text/event-stream"
+    if request.headers["Mcp-Session-Id"].present?
+      upstream_req["Mcp-Session-Id"] = request.headers["Mcp-Session-Id"]
+    end
+
+    raw_secret_for_redaction = nil
+    sealed_auth = decision["sealed_authorization"]
+    if sealed_auth.is_a?(SealedSecret)
+      sealed_auth.expose do |raw_auth|
+        upstream_req["Authorization"] = raw_auth
+        token_part = raw_auth.sub(/\A\S+\s+/, "").strip
+        raw_secret_for_redaction = token_part if token_part.bytesize >= 8
+      end
+    end
+    upstream_req.body = raw_body
+
+    upstream_resp = http.request(upstream_req)
+    resp_body = upstream_resp.body.to_s
+    if raw_secret_for_redaction.present? && resp_body.include?(raw_secret_for_redaction)
+      resp_body = resp_body.gsub(raw_secret_for_redaction, "[REDACTED]")
+    end
+
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Mcp-Session-Id"] = upstream_resp["mcp-session-id"] if upstream_resp["mcp-session-id"].present?
+    response.headers["X-Agent-Plane-Allowed-Tools"] = JSON.generate(Array(decision["allowed_tools"]))
+    response.headers["X-Agent-Plane-Forbidden-Tools"] = JSON.generate(Array(decision["forbidden_tools"]))
+    content_type = upstream_resp["content-type"].presence || "application/json"
+    render body: resp_body, status: upstream_resp.code.to_i, content_type: content_type
+  rescue McpGatewayAuthorizationService::Refusal => e
+    body = {error: e.code}
+    body[:detail] = e.detail if e.detail
+    render json: body, status: e.http_status
+  rescue Connection::NotFound
+    refuse("connection_unavailable", 403)
+  rescue Connection::DecryptionError
+    refuse("secret_decryption_failed", 500)
+  rescue OauthConnectionManager::OauthError => e
+    Rails.logger.warn("mcp proxy oauth token resolution failed error=#{e.message}")
+    refuse("oauth_token_error", 502)
+  rescue GithubAppMinter::MintError => e
+    Rails.logger.warn("mcp proxy github token mint failed error=#{e.message}")
+    refuse("credential_mint_failed", 502)
+  rescue URI::InvalidURIError, SocketError, SystemCallError, IOError, Timeout::Error, OpenSSL::SSL::SSLError => e
+    Rails.logger.warn("mcp proxy upstream error: #{e.class}")
+    refuse("upstream_unavailable", 502)
   end
 
   private

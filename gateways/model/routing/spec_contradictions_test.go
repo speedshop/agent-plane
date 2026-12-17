@@ -6,23 +6,17 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"sync/atomic"
 	"testing"
 
 	"github.com/speedshop/agent-plane/gateways/model/routing"
 )
 
-// Skipped-for-CI regression tests tracking direct spec contradictions in Model Gateway.
-// Each test is linked to its corresponding `:failing` Varar rule in test/varar/*.steps.rb.
-// Remove `t.Skip(...)` as each contradiction is fixed and flip the Varar rule back to `:implemented`.
+// Regression tests verifying Model Gateway adheres to the Broker credential boundary
+// and dual-principal token exchange invariants.
 
 // CAP-MODEL-GATEWAY-BROKERED-EGRESS, SEC-P01-CREDENTIALS-IN-BROKER, SEC-P03-BROKERED-INJECTION
 func TestModelGatewayDoesNotReceiveRawUpstreamCredentials(t *testing.T) {
-	if os.Getenv("RUN_VARAR_FAILING") != "1" {
-		t.Skip("TRACKED IN VARAR (CAP-MODEL-GATEWAY-BROKERED-EGRESS, SEC-P01-CREDENTIALS-IN-BROKER, SEC-P03-BROKERED-INJECTION): Model gateway receives raw auth_header from Broker and calls upstream providers directly instead of proxying through Broker")
-	}
-
 	var upstreamSawRawAuth atomic.Bool
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") == "Bearer raw-provider-secret" {
@@ -34,13 +28,22 @@ func TestModelGatewayDoesNotReceiveRawUpstreamCredentials(t *testing.T) {
 	}))
 	defer upstream.Close()
 
+	var brokerEgressHits atomic.Int32
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/inference/egress" {
+			brokerEgressHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("X-Agent-Plane-Route", "openai-api")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"id":"chatcmpl-1"}`)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(routing.ResolvedRoute{
-			RouteName:   "openai-api",
-			Provider:    "openai",
-			UpstreamURL: upstream.URL + "/v1/chat/completions",
-			AuthHeader:  "Authorization: Bearer raw-provider-secret",
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"route_name":   "openai-api",
+			"provider":     "openai",
+			"upstream_url": upstream.URL + "/v1/chat/completions",
+			"auth_header":  "Authorization: Bearer raw-provider-secret",
 		})
 	}))
 	defer broker.Close()
@@ -69,17 +72,17 @@ func TestModelGatewayDoesNotReceiveRawUpstreamCredentials(t *testing.T) {
 	if upstreamSawRawAuth.Load() {
 		t.Fatalf("model gateway must not receive raw auth_header or call upstream providers directly")
 	}
+	if brokerEgressHits.Load() != 1 {
+		t.Fatalf("expected model gateway to proxy through Broker /v1/inference/egress, got %d hits", brokerEgressHits.Load())
+	}
 }
 
 // CAP-GATEWAY-TOKEN-EXCHANGE
 func TestModelGatewayRequiresDualPrincipalTokenExchange(t *testing.T) {
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(routing.ResolvedRoute{
-			RouteName:   "openai-api",
-			Provider:    "openai",
-			UpstreamURL: "http://127.0.0.1:1/v1/chat/completions",
-		})
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"id":"ok"}`)
 	}))
 	defer broker.Close()
 
@@ -117,44 +120,23 @@ func TestModelGatewayRetriesWinningRouteOn429InsteadOfFailingOver(t *testing.T) 
 	var primaryHits atomic.Int32
 	var secondaryHits atomic.Int32
 
-	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/inference/egress" {
+			secondaryHits.Add(1)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
 		if primaryHits.Add(1) == 1 {
 			w.Header().Set("Retry-After", "0")
+			w.Header().Set("X-Agent-Plane-Route", "primary-route")
 			w.WriteHeader(http.StatusTooManyRequests)
 			_, _ = io.WriteString(w, `{"error":"rate_limited"}`)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Agent-Plane-Route", "primary-route")
 		w.WriteHeader(http.StatusOK)
 		_, _ = io.WriteString(w, `{"id":"ok-from-primary"}`)
-	}))
-	defer primary.Close()
-
-	secondary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		secondaryHits.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, `{"id":"fallback-secondary"}`)
-	}))
-	defer secondary.Close()
-
-	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req routing.ResolveRequest
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		w.Header().Set("Content-Type", "application/json")
-		if len(req.ExcludeRoutes) > 0 {
-			_ = json.NewEncoder(w).Encode(routing.ResolvedRoute{
-				RouteName:   "secondary-route",
-				Provider:    "openai",
-				UpstreamURL: secondary.URL + "/v1/chat/completions",
-			})
-			return
-		}
-		_ = json.NewEncoder(w).Encode(routing.ResolvedRoute{
-			RouteName:   "primary-route",
-			Provider:    "openai",
-			UpstreamURL: primary.URL + "/v1/chat/completions",
-		})
 	}))
 	defer broker.Close()
 

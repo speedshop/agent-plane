@@ -355,6 +355,43 @@ end
   end
 end
 
+# 24. Broker must never return raw upstream credentials (`auth_header` / `authorization`) to gateways in HTTP JSON responses.
+{
+  "apps/broker/app/services/model_route_resolver.rb" => /"auth_header"\s*=>/,
+  "apps/broker/app/services/mcp_gateway_authorization_service.rb" => /result\["authorization"\]\s*=/,
+  "apps/broker/app/controllers/mcp_controller.rb" => /\bauthorization:\s*(?:authorization|"Bearer )/,
+  "apps/broker/app/controllers/stand_ins_controller.rb" => /response_payload\[:authorization\]\s*=/
+}.each do |file, forbidden_pattern|
+  next unless File.file?(file)
+
+  File.readlines(file, chomp: true).each_with_index do |line, idx|
+    lineno = idx + 1
+    next if line.lstrip.start_with?("#")
+
+    if line.match?(forbidden_pattern)
+      errors << "#{file}:#{lineno}: Broker must never return raw upstream credentials to gateways (inject credentials inside Broker egress via SealedSecret)"
+    end
+  end
+end
+
+# 25. Go gateways must proxy through Broker egress endpoints and never receive raw upstream auth headers.
+{
+  "gateways/model/routing/routing.go" => /json:"auth_header/,
+  "gateways/mcp/mcp.go" => /json:"authorization/,
+  "gateways/egress/egress.go" => /json:"authorization/
+}.each do |file, forbidden_pattern|
+  next unless File.file?(file)
+
+  File.readlines(file, chomp: true).each_with_index do |line, idx|
+    lineno = idx + 1
+    next if line.lstrip.start_with?("//")
+
+    if line.match?(forbidden_pattern)
+      errors << "#{file}:#{lineno}: gateway must not deserialize raw upstream credentials from Broker (proxy through Broker egress instead)"
+    end
+  end
+end
+
 unless errors.empty?
   errors.each { |e| warn "poka-yoke error: #{e}" }
   exit 1

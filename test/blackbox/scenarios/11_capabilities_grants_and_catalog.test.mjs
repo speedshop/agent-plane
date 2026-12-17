@@ -543,22 +543,45 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
       assert.equal(authzRes.status, 200, `Broker /v1/mcp/authorize for sandbox toolkit failed: ${authzRes.text}`);
       assert.equal(authzRes.json.authorized, true);
       assert.match(authzRes.json.upstream_url, /\/mcp\/sandbox$/);
-      assert.match(authzRes.json.authorization, /^Bearer /);
-      const capAuthHeader = authzRes.json.authorization;
+      assert.equal(authzRes.json.credential_configured, true);
+      assert.equal(authzRes.json.authorization, undefined, "Broker must never return raw authorization headers to gateways");
 
-      // 4. Provisioner /mcp/sandbox rejects unauthenticated requests (401) and accepts Broker-minted capability token.
+      // 4. Provisioner /mcp/sandbox rejects unauthenticated requests (401) and accepts Broker-proxied calls with dual-principal exchange.
       const unauthMcp = await httpRequest(`${target.urls.provisioner}/mcp/sandbox`, {
         method: "POST",
         body: { jsonrpc: "2.0", id: 1, method: "tools/list" },
       });
       assert.equal(unauthMcp.status, 401, `expected 401 on /mcp/sandbox without capability token, got ${unauthMcp.status}`);
 
-      const listToolsRes = await httpRequest(`${target.urls.provisioner}/mcp/sandbox`, {
+      const svcId = `mcp-gw-sbx-${crypto.randomBytes(4).toString("hex")}`;
+      const svcRes = await httpRequest(`${target.urls.broker}/v1/services`, {
         method: "POST",
-        headers: { Authorization: capAuthHeader },
+        headers: dispHeaders,
+        body: {
+          service_id: svcId,
+          service_kind: "mcp-gateway",
+          compartment: target.compartment,
+          allowed_audiences: ["broker"],
+        },
+      });
+      assert.equal(svcRes.status, 201, `register mcp-gateway service failed: ${svcRes.text}`);
+      const exchRes = await httpRequest(`${target.urls.broker}/v1/tokens/exchange`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${svcRes.json.token}` },
+        body: { session_token: sandboxMcpToken, target_audience: "broker" },
+      });
+      assert.equal(exchRes.status, 201, `exchange sandbox mcp token failed: ${exchRes.text}`);
+
+      const listToolsRes = await httpRequest(`${target.urls.broker}/v1/mcp/proxy`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${exchRes.json.token}`,
+          "X-Agent-Plane-Toolkit": "sandbox",
+          "X-Agent-Plane-Mcp-Token": sandboxMcpToken,
+        },
         body: { jsonrpc: "2.0", id: 2, method: "tools/list" },
       });
-      assert.equal(listToolsRes.status, 200, `Provisioner /mcp/sandbox tools/list failed: ${listToolsRes.text}`);
+      assert.equal(listToolsRes.status, 200, `Broker /v1/mcp/proxy -> Provisioner /mcp/sandbox tools/list failed: ${listToolsRes.text}`);
       const toolNames = (listToolsRes.json?.result?.tools || []).map((tool) => tool.name);
       assert.ok(toolNames.length > 0, `expected sandbox tools from /mcp/sandbox, got ${listToolsRes.text}`);
 
@@ -788,7 +811,7 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         assert.equal(sandboxSelfEgress.json.authorized, true);
         assert.equal(sandboxSelfEgress.json.authorization, undefined, "sandbox must not receive raw upstream credential");
 
-        // Calling egress as the Broker egress proxy -> Broker injects the real secret on egress!
+        // Calling egress as the Broker egress proxy -> Broker authorizes without returning raw secret!
         const proxyEgress = await httpRequest(`${target.urls.broker}/v1/stand_ins/egress`, {
           method: "POST",
           headers: dispHeaders,
@@ -798,8 +821,11 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
             sandbox_attestation: siRes.json.sandbox_attestation,
           },
         });
-        assert.equal(proxyEgress.status, 200, `egress proxy swap failed: ${proxyEgress.text}`);
-        assert.equal(proxyEgress.json.authorization, `Bearer ${rawConnSecret}`);
+        assert.equal(proxyEgress.status, 200, `egress proxy check failed: ${proxyEgress.text}`);
+        assert.equal(proxyEgress.json.authorized, true);
+        assert.equal(proxyEgress.json.credential_configured, true);
+        assert.equal(proxyEgress.json.authorization, undefined, "broker must never return raw upstream secrets to gateways");
+        assert.ok(!proxyEgress.text.includes(rawConnSecret), "raw upstream secret must not appear in broker egress response");
       }
     );
   });
@@ -1154,7 +1180,10 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
           },
         });
         assert.equal(swapOk.status, 200);
-        assert.equal(swapOk.json.authorization, `Bearer ${realPat}`);
+        assert.equal(swapOk.json.authorized, true);
+        assert.equal(swapOk.json.credential_configured, true);
+        assert.equal(swapOk.json.authorization, undefined, "broker must never return raw PAT to gateways");
+        assert.ok(!swapOk.text.includes(realPat), "raw PAT must not appear in broker egress response");
 
         const swapWrongRepo = await httpRequest(`${target.urls.broker}/v1/stand_ins/egress`, {
           method: "POST",
@@ -1304,7 +1333,10 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
           },
         });
         assert.equal(mintEgress.status, 200, `github_app stand-in egress mint failed: ${mintEgress.text}`);
-        assert.equal(mintEgress.json.authorization, `Bearer ${mintedToken}`);
+        assert.equal(mintEgress.json.authorized, true);
+        assert.equal(mintEgress.json.credential_configured, true);
+        assert.equal(mintEgress.json.authorization, undefined, "broker must never return raw minted token to gateways");
+        assert.ok(!mintEgress.text.includes(mintedToken), "minted token must not appear in broker egress response");
         assert.deepEqual(mintEgress.json.repositories, ["Hello-World"]);
         assert.deepEqual(mintEgress.json.permissions, { contents: "write", pull_requests: "write" });
 

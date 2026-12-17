@@ -19,6 +19,8 @@ import (
 
 const (
 	mcpTokenPrefix   = "ap_mcp_"
+	idTokenPrefix    = "ap_id_"
+	svcTokenPrefix   = "ap_svc_"
 	maxRequestBytes  = 4 << 20
 	maxBrokerRespLen = 256 << 10
 	maxToolsListLen  = 8 << 20
@@ -47,11 +49,11 @@ type Config struct {
 }
 
 type handler struct {
-	brokerEndpoint string
-	brokerToken    string
-	brokerClient   *http.Client
-	upstreamClient *http.Client
-	logger         *log.Logger
+	brokerExchangeEndpoint string
+	brokerProxyEndpoint    string
+	brokerToken            string
+	brokerClient           *http.Client
+	logger                 *log.Logger
 }
 
 type rpcEnvelope struct {
@@ -65,22 +67,9 @@ type toolCallParams struct {
 	Name string `json:"name"`
 }
 
-type brokerAuthorizeRequest struct {
-	MCPToken string `json:"mcp_token"`
-	Toolkit  string `json:"toolkit"`
-	Method   string `json:"method"`
-	ToolName string `json:"tool_name,omitempty"`
-}
-
-type brokerAuthorizeResponse struct {
-	Authorized     bool     `json:"authorized"`
-	UpstreamURL    string   `json:"upstream_url"`
-	Authorization  string   `json:"authorization,omitempty"`
-	AllowedTools   []string `json:"allowed_tools,omitempty"`
-	ForbiddenTools []string `json:"forbidden_tools,omitempty"`
-}
-
-// NewHandler builds a fail-closed Streamable HTTP MCP gateway handler.
+// NewHandler builds a fail-closed Streamable HTTP MCP gateway handler that
+// exchanges caller tokens for dual-principal broker tokens and proxies all
+// upstream MCP traffic through Access Broker so raw credentials never leave Broker.
 func NewHandler(cfg Config) (http.Handler, error) {
 	if strings.TrimSpace(cfg.BrokerURL) == "" {
 		return nil, errors.New("broker URL is required")
@@ -89,23 +78,9 @@ func NewHandler(cfg Config) (http.Handler, error) {
 		return nil, errors.New("broker token is required")
 	}
 
-	brokerEndpoint, brokerClient, err := configureBrokerClient(cfg.BrokerURL, cfg.BrokerClient)
+	brokerBase, brokerClient, err := configureBrokerClient(cfg.BrokerURL, cfg.BrokerClient)
 	if err != nil {
 		return nil, err
-	}
-
-	upstreamClient := cfg.UpstreamClient
-	if upstreamClient == nil {
-		upstreamClient = &http.Client{
-			Timeout: defaultTimeout,
-			Transport: &http.Transport{
-				Proxy:                 nil,
-				ResponseHeaderTimeout: defaultTimeout,
-			},
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		}
 	}
 
 	logger := cfg.Logger
@@ -114,11 +89,11 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	}
 
 	return &handler{
-		brokerEndpoint: brokerEndpoint,
-		brokerToken:    cfg.BrokerToken,
-		brokerClient:   brokerClient,
-		upstreamClient: upstreamClient,
-		logger:         logger,
+		brokerExchangeEndpoint: brokerBase + "/v1/tokens/exchange",
+		brokerProxyEndpoint:    brokerBase + "/v1/mcp/proxy",
+		brokerToken:            cfg.BrokerToken,
+		brokerClient:           brokerClient,
+		logger:                 logger,
 	}, nil
 }
 
@@ -147,7 +122,7 @@ func configureBrokerClient(rawURL string, override *http.Client) (string, *http.
 				},
 			}
 		}
-		return "http://localhost/v1/mcp/authorize", client, nil
+		return "http://localhost", client, nil
 	}
 
 	parsed, err := url.Parse(rawURL)
@@ -155,7 +130,7 @@ func configureBrokerClient(rawURL string, override *http.Client) (string, *http.
 		return "", nil, fmt.Errorf("invalid broker URL: %q", rawURL)
 	}
 	basePath := strings.TrimRight(parsed.Path, "/")
-	endpoint := fmt.Sprintf("%s://%s%s/v1/mcp/authorize", parsed.Scheme, parsed.Host, basePath)
+	base := fmt.Sprintf("%s://%s%s", parsed.Scheme, parsed.Host, basePath)
 
 	client := override
 	if client == nil {
@@ -170,7 +145,7 @@ func configureBrokerClient(rawURL string, override *http.Client) (string, *http.
 			},
 		}
 	}
-	return endpoint, client, nil
+	return base, client, nil
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -197,9 +172,15 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	mcpToken, ok := extractMCPToken(r.Header.Get("Authorization"))
+	callerToken, ok := extractCallerToken(r.Header.Get("Authorization"))
 	if !ok {
 		h.logger.Printf("mcp denied toolkit=%s reason=missing_or_invalid_token", toolkit)
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+
+	if !strings.HasPrefix(h.brokerToken, svcTokenPrefix) {
+		h.logger.Printf("mcp denied toolkit=%s reason=service_identity_required", toolkit)
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
@@ -223,7 +204,6 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	toolName := ""
 	if env.Method == "tools/call" {
 		var params toolCallParams
 		if err := json.Unmarshal(env.Params, &params); err != nil || strings.TrimSpace(params.Name) == "" {
@@ -231,70 +211,64 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
-		toolName = strings.TrimSpace(params.Name)
 	}
 
-	decision, statusCode, err := h.authorizeWithBroker(r.Context(), brokerAuthorizeRequest{
-		MCPToken: mcpToken,
-		Toolkit:  toolkit,
-		Method:   env.Method,
-		ToolName: toolName,
-	})
+	exchangedToken, statusCode, err := h.exchangeCallerToken(r.Context(), callerToken)
 	if err != nil {
 		h.logger.Printf("mcp denied toolkit=%s method=%s status=%d reason=%s", toolkit, env.Method, statusCode, err.Error())
 		http.Error(w, strings.ToLower(http.StatusText(statusCode)), statusCode)
 		return
 	}
 
-	if env.Method == "tools/call" {
-		if matchesAny(toolName, decision.ForbiddenTools) {
-			h.logger.Printf("mcp denied toolkit=%s method=%s tool=%s reason=tool_forbidden", toolkit, env.Method, toolName)
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
-		if decision.AllowedTools != nil && !matchesAny(toolName, decision.AllowedTools) {
-			h.logger.Printf("mcp denied toolkit=%s method=%s tool=%s reason=tool_not_allowed", toolkit, env.Method, toolName)
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
-	}
-
-	upstreamURL, err := validateUpstreamURL(decision.UpstreamURL)
-	if err != nil {
-		h.logger.Printf("mcp failed toolkit=%s method=%s status=502 reason=invalid_upstream_url", toolkit, env.Method)
-		http.Error(w, "bad gateway", http.StatusBadGateway)
-		return
-	}
-
-	upstreamReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, upstreamURL.String(), bytes.NewReader(rawBody))
+	proxyReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, h.brokerProxyEndpoint, bytes.NewReader(rawBody))
 	if err != nil {
 		h.logger.Printf("mcp failed toolkit=%s method=%s status=502 reason=build_request", toolkit, env.Method)
 		http.Error(w, "bad gateway", http.StatusBadGateway)
 		return
 	}
-	upstreamReq.ContentLength = int64(len(rawBody))
+	proxyReq.ContentLength = int64(len(rawBody))
 
-	copySafeHeaders(upstreamReq.Header, r.Header)
-	upstreamReq.Header.Del("Authorization")
-	upstreamReq.Header.Del("Proxy-Authorization")
-	if upstreamReq.Header.Get("Content-Type") == "" {
-		upstreamReq.Header.Set("Content-Type", "application/json")
+	copySafeHeaders(proxyReq.Header, r.Header)
+	proxyReq.Header.Del("Authorization")
+	proxyReq.Header.Del("Proxy-Authorization")
+	proxyReq.Header.Del("X-Agent-Plane-Toolkit")
+	proxyReq.Header.Del("X-Agent-Plane-Mcp-Token")
+	if proxyReq.Header.Get("Content-Type") == "" {
+		proxyReq.Header.Set("Content-Type", "application/json")
 	}
-	upstreamReq.Header.Set("Accept", "application/json, text/event-stream")
-	if strings.TrimSpace(decision.Authorization) != "" {
-		upstreamReq.Header.Set("Authorization", decision.Authorization)
+	proxyReq.Header.Set("Accept", "application/json, text/event-stream")
+	proxyReq.Header.Set("Authorization", "Bearer "+exchangedToken)
+	proxyReq.Header.Set("X-Agent-Plane-Toolkit", toolkit)
+	if strings.HasPrefix(callerToken, mcpTokenPrefix) {
+		proxyReq.Header.Set("X-Agent-Plane-Mcp-Token", callerToken)
 	}
 
-	resp, err := h.upstreamClient.Do(upstreamReq)
+	resp, err := h.brokerClient.Do(proxyReq)
 	if err != nil {
-		h.logger.Printf("mcp failed toolkit=%s method=%s status=502 reason=upstream_unreachable", toolkit, env.Method)
+		h.logger.Printf("mcp failed toolkit=%s method=%s status=502 reason=broker_unreachable", toolkit, env.Method)
 		http.Error(w, "bad gateway", http.StatusBadGateway)
 		return
 	}
 	defer resp.Body.Close()
 
-	if env.Method == "tools/list" && resp.StatusCode == http.StatusOK {
-		h.writeFilteredToolsList(w, resp, toolkit, decision.AllowedTools, decision.ForbiddenTools)
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		h.logger.Printf("mcp denied toolkit=%s method=%s status=403 reason=broker_refused", toolkit, env.Method)
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+
+	var allowedTools, forbiddenTools []string
+	if rawAllowed := resp.Header.Get("X-Agent-Plane-Allowed-Tools"); rawAllowed != "" {
+		_ = json.Unmarshal([]byte(rawAllowed), &allowedTools)
+	}
+	if rawForbidden := resp.Header.Get("X-Agent-Plane-Forbidden-Tools"); rawForbidden != "" {
+		_ = json.Unmarshal([]byte(rawForbidden), &forbiddenTools)
+	}
+	resp.Header.Del("X-Agent-Plane-Allowed-Tools")
+	resp.Header.Del("X-Agent-Plane-Forbidden-Tools")
+
+	if env.Method == "tools/list" && resp.StatusCode == http.StatusOK && allowedTools != nil {
+		h.writeFilteredToolsList(w, resp, toolkit, allowedTools, forbiddenTools)
 		return
 	}
 
@@ -493,7 +467,7 @@ func isSafeSlug(s string) bool {
 	return true
 }
 
-func extractMCPToken(header string) (string, bool) {
+func extractCallerToken(header string) (string, bool) {
 	if header == "" {
 		return "", false
 	}
@@ -505,7 +479,9 @@ func extractMCPToken(header string) (string, bool) {
 		return "", false
 	}
 	token := strings.TrimSpace(parts[1])
-	if !strings.HasPrefix(token, mcpTokenPrefix) || len(token) <= len(mcpTokenPrefix) {
+	validPrefix := (strings.HasPrefix(token, mcpTokenPrefix) && len(token) > len(mcpTokenPrefix)) ||
+		(strings.HasPrefix(token, idTokenPrefix) && len(token) > len(idTokenPrefix))
+	if !validPrefix {
 		return "", false
 	}
 	if strings.ContainsAny(token, " \t\r\n") {
@@ -514,23 +490,18 @@ func extractMCPToken(header string) (string, bool) {
 	return token, true
 }
 
-func validateUpstreamURL(raw string) (*url.URL, error) {
-	parsed, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return nil, errors.New("invalid upstream URL")
-	}
-	return parsed, nil
-}
-
-func (h *handler) authorizeWithBroker(ctx context.Context, authReq brokerAuthorizeRequest) (brokerAuthorizeResponse, int, error) {
-	payload, err := json.Marshal(authReq)
+func (h *handler) exchangeCallerToken(ctx context.Context, callerToken string) (string, int, error) {
+	payload, err := json.Marshal(map[string]string{
+		"session_token":   callerToken,
+		"target_audience": "broker",
+	})
 	if err != nil {
-		return brokerAuthorizeResponse{}, http.StatusBadGateway, errors.New("marshal_error")
+		return "", http.StatusBadGateway, errors.New("marshal_error")
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.brokerEndpoint, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.brokerExchangeEndpoint, bytes.NewReader(payload))
 	if err != nil {
-		return brokerAuthorizeResponse{}, http.StatusBadGateway, errors.New("broker_request_error")
+		return "", http.StatusBadGateway, errors.New("broker_request_error")
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
@@ -538,31 +509,29 @@ func (h *handler) authorizeWithBroker(ctx context.Context, authReq brokerAuthori
 
 	resp, err := h.brokerClient.Do(req)
 	if err != nil {
-		return brokerAuthorizeResponse{}, http.StatusBadGateway, errors.New("broker_unreachable")
+		return "", http.StatusBadGateway, errors.New("broker_unreachable")
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBrokerRespLen))
 	if err != nil {
-		return brokerAuthorizeResponse{}, http.StatusBadGateway, errors.New("broker_read_error")
+		return "", http.StatusBadGateway, errors.New("broker_read_error")
 	}
 
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return brokerAuthorizeResponse{}, http.StatusForbidden, errors.New("broker_refused")
+		return "", http.StatusForbidden, errors.New("broker_refused")
 	}
-	if resp.StatusCode != http.StatusOK {
-		return brokerAuthorizeResponse{}, http.StatusBadGateway, fmt.Errorf("broker_http_%d", resp.StatusCode)
-	}
-
-	var parsed brokerAuthorizeResponse
-	if err := json.Unmarshal(body, &parsed); err != nil {
-		return brokerAuthorizeResponse{}, http.StatusBadGateway, errors.New("broker_invalid_json")
-	}
-	if !parsed.Authorized || strings.TrimSpace(parsed.UpstreamURL) == "" {
-		return brokerAuthorizeResponse{}, http.StatusForbidden, errors.New("broker_unauthorized")
+	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
+		return "", http.StatusBadGateway, fmt.Errorf("broker_http_%d", resp.StatusCode)
 	}
 
-	return parsed, http.StatusOK, nil
+	var parsed struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil || !strings.HasPrefix(parsed.Token, idTokenPrefix) {
+		return "", http.StatusBadGateway, errors.New("broker_invalid_json")
+	}
+	return parsed.Token, http.StatusOK, nil
 }
 
 func copySafeHeaders(dst, src http.Header) {

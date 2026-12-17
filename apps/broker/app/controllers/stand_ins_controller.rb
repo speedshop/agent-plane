@@ -1,7 +1,13 @@
+require "base64"
+require "net/http"
+require "uri"
+
 class StandInsController < ActionController::API
   MAX_BODY_BYTES = 32_768
+  MAX_PROXY_BODY_BYTES = 16 * 1024 * 1024
   CREATE_KEYS = %w[sandbox_id session_id compartment env_var connection_name repository ttl_seconds].freeze
   EGRESS_KEYS = %w[repository stand_in_token host sandbox_attestation identity_check].freeze
+  ALLOWED_PROXY_METHODS = %w[GET POST PUT PATCH DELETE HEAD OPTIONS].freeze
 
   before_action :set_no_store
   before_action :authenticate_dispatcher, only: %i[create revoke]
@@ -114,8 +120,9 @@ class StandInsController < ActionController::API
     }
 
     if egress_proxy
+      # Verify the backing credential is resolvable/mintable without returning raw secrets.
       credential = resolve_egress_credential!(connection, repository: target_repository)
-      response_payload[:authorization] = credential.fetch(:authorization)
+      response_payload[:credential_configured] = true
       response_payload[:expires_at] = credential[:expires_at]
       response_payload[:repositories] = credential[:repositories] if credential.key?(:repositories)
       response_payload[:permissions] = credential[:permissions] if credential.key?(:permissions)
@@ -123,7 +130,7 @@ class StandInsController < ActionController::API
 
     AuditLog.record!(
       event_type: "request",
-      session_id: nil,
+      session_id: @stand_in.session_id,
       actor: @stand_in.sandbox_id,
       capability: "stand_in",
       action: "egress",
@@ -147,6 +154,116 @@ class StandInsController < ActionController::API
   rescue GithubAppMinter::MintError => e
     Rails.logger.warn("stand_in egress mint failed sandbox_id=#{@stand_in&.sandbox_id} error=#{e.message}")
     refuse("credential_mint_failed", 502)
+  end
+
+  def proxy
+    candidate = bearer_token
+    unless egress_service_token?(candidate)
+      response.headers["WWW-Authenticate"] = "Bearer"
+      return refuse("unauthorized", 401)
+    end
+
+    stand_in_candidate = request.headers["X-Agent-Plane-Stand-In-Token"].to_s.strip
+    return unless authenticate_stand_in_token(stand_in_candidate)
+
+    attestation = request.headers["X-Agent-Plane-Sandbox-Attestation"].to_s.strip
+    return unless verify_sandbox_attestation(attestation)
+
+    target_repository = request.headers["X-Agent-Plane-Repository"].to_s.strip.presence
+    identity_check = request.headers["X-Agent-Plane-Identity-Check"].to_s.strip == "true" && target_repository.blank?
+    unless identity_check || @stand_in.repository_allowed?(target_repository)
+      return refuse("repository_not_authorized", 403)
+    end
+    effective_repository = target_repository || @stand_in.repository
+
+    target_method = request.headers["X-Agent-Plane-Target-Method"].to_s.strip.upcase
+    return refuse("invalid_request", 400) unless ALLOWED_PROXY_METHODS.include?(target_method)
+
+    target_url = request.headers["X-Agent-Plane-Target-URL"].to_s.strip
+    uri = URI.parse(target_url)
+    unless (uri.is_a?(URI::HTTP) || uri.is_a?(URI::HTTPS)) && uri.hostname.present? && !uri.userinfo
+      return refuse("invalid_upstream_url", 400)
+    end
+
+    raw_body = request.body.read(MAX_PROXY_BODY_BYTES + 1)
+    if raw_body && raw_body.bytesize > MAX_PROXY_BODY_BYTES
+      return refuse("invalid_request", 413)
+    end
+
+    connection = @stand_in.resolve_connection!
+    credential = resolve_egress_credential!(connection, repository: effective_repository)
+    sealed_auth = credential.fetch(:sealed_authorization)
+    auth_mode = request.headers["X-Agent-Plane-Auth-Mode"].to_s.strip.downcase
+
+    http = Net::HTTP.new(uri.host, uri.port)
+    http.use_ssl = uri.scheme == "https"
+    http.open_timeout = 10
+    http.read_timeout = 30
+
+    req_class = Net::HTTP.const_get(target_method.capitalize)
+    upstream_req = req_class.new(uri.request_uri)
+    %w[Content-Type Accept User-Agent Git-Protocol If-None-Match If-Modified-Since].each do |header|
+      val = request.headers[header]
+      upstream_req[header] = val if val.present?
+    end
+
+    raw_secret_for_redaction = nil
+    sealed_auth.expose do |raw_auth|
+      token_part = raw_auth.sub(/\ABearer\s+/i, "").strip
+      raw_secret_for_redaction = token_part if token_part.bytesize >= 8
+      upstream_req["Authorization"] = if auth_mode == "basic"
+        "Basic #{Base64.strict_encode64("x-access-token:#{token_part}")}"
+      else
+        raw_auth
+      end
+    end
+    upstream_req.body = raw_body if raw_body && !raw_body.empty?
+
+    upstream_resp = http.request(upstream_req)
+    resp_body = upstream_resp.body.to_s
+    if raw_secret_for_redaction.present? && resp_body.include?(raw_secret_for_redaction)
+      resp_body = resp_body.gsub(raw_secret_for_redaction, "[REDACTED]")
+    end
+
+    AuditLog.record!(
+      event_type: "request",
+      session_id: @stand_in.session_id,
+      actor: @stand_in.sandbox_id,
+      capability: "stand_in",
+      action: "egress_proxy",
+      outcome: "allowed",
+      details: {
+        sandbox_id: @stand_in.sandbox_id,
+        compartment: @stand_in.compartment,
+        env_var: @stand_in.env_var,
+        repository: effective_repository,
+        connection_name: connection.name,
+        service: connection.service,
+        method: target_method,
+        host: uri.host,
+        status: upstream_resp.code.to_i
+      }.compact
+    )
+
+    Rails.logger.info(
+      "stand_in egress proxied sandbox_id=#{@stand_in.sandbox_id} env_var=#{@stand_in.env_var} connection=#{connection.name} status=#{upstream_resp.code}"
+    )
+
+    response.headers["Cache-Control"] = "no-store"
+    %w[Location ETag Last-Modified WWW-Authenticate X-RateLimit-Remaining].each do |header|
+      val = upstream_resp[header]
+      response.headers[header] = val if val.present?
+    end
+    content_type = upstream_resp["content-type"].presence || "application/octet-stream"
+    render body: resp_body, status: upstream_resp.code.to_i, content_type: content_type
+  rescue Connection::NotFound
+    refuse("connection_unavailable", 403)
+  rescue GithubAppMinter::MintError => e
+    Rails.logger.warn("stand_in egress proxy mint failed sandbox_id=#{@stand_in&.sandbox_id} error=#{e.message}")
+    refuse("credential_mint_failed", 502)
+  rescue URI::InvalidURIError, SocketError, SystemCallError, IOError, Timeout::Error, OpenSSL::SSL::SSLError => e
+    Rails.logger.warn("stand_in egress proxy upstream error: #{e.class}")
+    refuse("upstream_unavailable", 502)
   end
 
   def revoke
@@ -182,6 +299,10 @@ class StandInsController < ActionController::API
   def egress_service_token?(candidate)
     return false unless candidate.is_a?(String) && !candidate.empty?
 
+    if candidate.start_with?(ServiceIdentity::TOKEN_PREFIX)
+      svc = ServiceIdentity.authenticate(candidate)
+      return svc&.active? && svc.service_kind == "egress-gateway" && svc.allows_audience?("broker")
+    end
     return true if @settings.egress_token && ActiveSupport::SecurityUtils.secure_compare(@settings.egress_token, candidate)
     ActiveSupport::SecurityUtils.secure_compare(@settings.dispatcher_token, candidate)
   end
@@ -260,7 +381,7 @@ class StandInsController < ActionController::API
         api_base_url: minted.fetch(:api_base_url)
       )
       {
-        authorization: "Bearer #{minted.fetch(:token)}",
+        sealed_authorization: SealedSecret.new("Bearer #{minted.fetch(:token)}"),
         expires_at: minted[:expires_at],
         repositories: minted[:repositories],
         permissions: minted[:permissions]
@@ -270,7 +391,7 @@ class StandInsController < ActionController::API
       raise Connection::NotFound, "connection secret missing" if raw_secret.blank?
 
       {
-        authorization: "Bearer #{raw_secret}",
+        sealed_authorization: SealedSecret.new("Bearer #{raw_secret}"),
         expires_at: @stand_in.expires_at.utc.iso8601
       }
     end

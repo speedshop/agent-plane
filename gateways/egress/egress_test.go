@@ -2,7 +2,6 @@ package egress_test
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"io"
 	"log"
@@ -17,57 +16,37 @@ import (
 	"github.com/speedshop/agent-plane/gateways/egress"
 )
 
-func TestBearerStandInSwapAndNoSecretLeak(t *testing.T) {
+func TestBearerStandInProxiesThroughBrokerAndNoSecretLeak(t *testing.T) {
 	const (
 		brokerToken  = "broker-egress-service-token-0123456789abcdef"
 		standInToken = "ap_si_test_bearer_token_abcdef0123456789"
-		mintedSecret = "ghs_minted_installation_secret_9876543210"
 	)
 
 	var brokerCalled atomic.Bool
-	var upstreamCalled atomic.Bool
-
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		upstreamCalled.Store(true)
-		if r.Method != http.MethodPost || r.URL.Path != "/repos/acme/web-app/pulls" {
-			t.Errorf("unexpected upstream request: %s %s", r.Method, r.URL.Path)
-		}
-		if got := r.Header.Get("Authorization"); got != "Bearer "+mintedSecret {
-			t.Errorf("upstream got wrong Authorization header: %q", got)
-		}
-		body, _ := io.ReadAll(r.Body)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusCreated)
-		_, _ = w.Write([]byte(`{"number":42,"echo":` + string(body) + `}`))
-	}))
-	defer upstream.Close()
-
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		brokerCalled.Store(true)
-		if r.Method != http.MethodPost || r.URL.Path != "/v1/stand_ins/egress" {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/stand_ins/proxy" {
 			t.Errorf("unexpected broker request: %s %s", r.Method, r.URL.Path)
 		}
 		if got := r.Header.Get("Authorization"); got != "Bearer "+brokerToken {
 			t.Errorf("broker got wrong service token: %q", got)
 		}
-		var req map[string]string
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			t.Fatalf("decode broker body: %v", err)
+		if got := r.Header.Get("X-Agent-Plane-Stand-In-Token"); got != standInToken {
+			t.Errorf("expected stand_in_token %q, got %q", standInToken, got)
 		}
-		if req["stand_in_token"] != standInToken {
-			t.Errorf("expected stand_in_token %q, got %q", standInToken, req["stand_in_token"])
+		if got := r.Header.Get("X-Agent-Plane-Repository"); got != "acme/web-app" {
+			t.Errorf("expected repository acme/web-app, got %q", got)
 		}
-		if req["repository"] != "acme/web-app" {
-			t.Errorf("expected repository acme/web-app, got %q", req["repository"])
+		if got := r.Header.Get("X-Agent-Plane-Target-Method"); got != http.MethodPost {
+			t.Errorf("expected target method POST, got %q", got)
 		}
+		if got := r.Header.Get("X-Agent-Plane-Auth-Mode"); got != "bearer" {
+			t.Errorf("expected auth mode bearer, got %q", got)
+		}
+		body, _ := io.ReadAll(r.Body)
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"authorized":      true,
-			"authorization":   "Bearer " + mintedSecret,
-			"expires_at":      "2026-12-14T06:00:00Z",
-			"repository":      "acme/web-app",
-			"connection_name": "acme-github",
-		})
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"number":42,"echo":` + string(body) + `}`))
 	}))
 	defer broker.Close()
 
@@ -75,7 +54,7 @@ func TestBearerStandInSwapAndNoSecretLeak(t *testing.T) {
 	h, err := egress.NewHandler(egress.Config{
 		BrokerURL:   broker.URL,
 		BrokerToken: brokerToken,
-		UpstreamURL: upstream.URL,
+		UpstreamURL: "https://api.github.com",
 		Logger:      log.New(&logs, "", 0),
 	})
 	if err != nil {
@@ -102,47 +81,28 @@ func TestBearerStandInSwapAndNoSecretLeak(t *testing.T) {
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("expected 201, got %d: %s", resp.StatusCode, string(respBody))
 	}
-	if !brokerCalled.Load() || !upstreamCalled.Load() {
-		t.Fatalf("expected both broker and upstream to be called")
+	if !brokerCalled.Load() {
+		t.Fatalf("expected broker /v1/stand_ins/proxy to be called")
 	}
 	if strings.Contains(logs.String(), standInToken) {
 		t.Fatalf("logs leaked stand-in token: %s", logs.String())
 	}
-	if strings.Contains(logs.String(), mintedSecret) {
-		t.Fatalf("logs leaked minted secret: %s", logs.String())
-	}
 }
 
-func TestEgressRequiresAndStripsSandboxAttestation(t *testing.T) {
+func TestEgressRequiresSandboxAttestation(t *testing.T) {
 	const (
 		brokerToken  = "broker-egress-service-token-attestation"
 		standInToken = "ap_si_attestation_test_token_0123456789"
 		attestation  = "eyJhbGciOiJFZERTQSIsInR5cCI6ImFwLWVncmVzcytqd3QifQ.eyJzdWIiOiJzYngtaWRlbnRpdHkifQ.c2ln"
-		mintedSecret = "ghs_test_secret_0000000000"
 	)
-
-	var upstreamCalled atomic.Bool
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		upstreamCalled.Store(true)
-		if got := r.Header.Get("X-Agent-Plane-Sandbox-Attestation"); got != "" {
-			t.Errorf("attestation header leaked to upstream: %q", got)
-		}
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer upstream.Close()
 
 	var brokerCalled atomic.Bool
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		brokerCalled.Store(true)
-		var req map[string]string
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		if req["sandbox_attestation"] != attestation {
-			t.Errorf("expected sandbox_attestation %q, got %q", attestation, req["sandbox_attestation"])
+		if got := r.Header.Get("X-Agent-Plane-Sandbox-Attestation"); got != attestation {
+			t.Errorf("expected sandbox_attestation %q, got %q", attestation, got)
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"authorized":    true,
-			"authorization": "Bearer " + mintedSecret,
-		})
+		w.WriteHeader(http.StatusOK)
 	}))
 	defer broker.Close()
 
@@ -150,7 +110,7 @@ func TestEgressRequiresAndStripsSandboxAttestation(t *testing.T) {
 	h, err := egress.NewHandler(egress.Config{
 		BrokerURL:   broker.URL,
 		BrokerToken: brokerToken,
-		UpstreamURL: upstream.URL,
+		UpstreamURL: "https://api.github.com",
 		Logger:      log.New(&logs, "", 0),
 	})
 	if err != nil {
@@ -170,11 +130,11 @@ func TestEgressRequiresAndStripsSandboxAttestation(t *testing.T) {
 	if respNoAttest.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 without attestation, got %d", respNoAttest.StatusCode)
 	}
-	if brokerCalled.Load() || upstreamCalled.Load() {
-		t.Fatalf("expected broker and upstream not to be called without attestation")
+	if brokerCalled.Load() {
+		t.Fatalf("expected broker not to be called without attestation")
 	}
 
-	// With X-Agent-Plane-Sandbox-Attestation: forwards to broker, strips before upstream
+	// With X-Agent-Plane-Sandbox-Attestation: forwards to broker /v1/stand_ins/proxy
 	reqAttest, _ := http.NewRequest(http.MethodGet, proxy.URL+"/repos/acme/web-app", nil)
 	reqAttest.Header.Set("Authorization", "Bearer "+standInToken)
 	reqAttest.Header.Set("X-Agent-Plane-Sandbox-Attestation", attestation)
@@ -186,45 +146,35 @@ func TestEgressRequiresAndStripsSandboxAttestation(t *testing.T) {
 	if respAttest.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 with attestation, got %d", respAttest.StatusCode)
 	}
-	if !brokerCalled.Load() || !upstreamCalled.Load() {
-		t.Fatalf("expected broker and upstream to be called with attestation")
+	if !brokerCalled.Load() {
+		t.Fatalf("expected broker to be called with attestation")
 	}
 	if strings.Contains(logs.String(), attestation) {
 		t.Fatalf("logs leaked sandbox attestation: %s", logs.String())
 	}
 }
 
-func TestBasicAuthGitPushSwap(t *testing.T) {
+func TestBasicAuthGitPushProxiesThroughBroker(t *testing.T) {
 	const (
 		brokerToken  = "broker-egress-service-token-basic-0123456789"
 		standInToken = "ap_si_git_push_token_0123456789abcdef"
-		mintedSecret = "ghs_git_push_minted_token_xyz789"
 	)
 
-	expectedBasic := "Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+mintedSecret))
-
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := r.Header.Get("Authorization"); got != expectedBasic {
-			t.Errorf("expected Basic auth %q, got %q", expectedBasic, got)
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/stand_ins/proxy" {
+			t.Errorf("unexpected path: %s", r.URL.Path)
+		}
+		if got := r.Header.Get("X-Agent-Plane-Stand-In-Token"); got != standInToken {
+			t.Errorf("wrong stand_in_token: %q", got)
+		}
+		if got := r.Header.Get("X-Agent-Plane-Repository"); got != "acme/web-app" {
+			t.Errorf("expected derived repo acme/web-app, got %q", got)
+		}
+		if got := r.Header.Get("X-Agent-Plane-Auth-Mode"); got != "basic" {
+			t.Errorf("expected auth mode basic, got %q", got)
 		}
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok-pack"))
-	}))
-	defer upstream.Close()
-
-	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req map[string]string
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		if req["stand_in_token"] != standInToken {
-			t.Errorf("wrong stand_in_token: %q", req["stand_in_token"])
-		}
-		if req["repository"] != "acme/web-app" {
-			t.Errorf("expected derived repo acme/web-app, got %q", req["repository"])
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"authorized":    true,
-			"authorization": "Bearer " + mintedSecret,
-		})
 	}))
 	defer broker.Close()
 
@@ -232,7 +182,7 @@ func TestBasicAuthGitPushSwap(t *testing.T) {
 	h, err := egress.NewHandler(egress.Config{
 		BrokerURL:   broker.URL,
 		BrokerToken: brokerToken,
-		UpstreamURL: upstream.URL,
+		UpstreamURL: "https://github.com",
 		Logger:      log.New(&logs, "", 0),
 	})
 	if err != nil {
@@ -253,7 +203,7 @@ func TestBasicAuthGitPushSwap(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200, got %d", resp.StatusCode)
 	}
-	if strings.Contains(logs.String(), standInToken) || strings.Contains(logs.String(), mintedSecret) {
+	if strings.Contains(logs.String(), standInToken) {
 		t.Fatalf("logs leaked credentials: %s", logs.String())
 	}
 }
@@ -262,7 +212,6 @@ func TestBrokerOverUnixSocket(t *testing.T) {
 	const (
 		brokerToken  = "broker-unix-token-0123456789abcdef0123456789"
 		standInToken = "ap_si_unix_socket_token_0123456789"
-		mintedSecret = "ghs_unix_minted_secret_0123456789"
 	)
 
 	sockPath := filepath.Join(t.TempDir(), "broker.sock")
@@ -274,32 +223,20 @@ func TestBrokerOverUnixSocket(t *testing.T) {
 
 	brokerSrv := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != "/v1/stand_ins/egress" {
+			if r.URL.Path != "/v1/stand_ins/proxy" {
 				http.NotFound(w, r)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"authorized":    true,
-				"authorization": "Bearer " + mintedSecret,
-			})
+			w.WriteHeader(http.StatusOK)
 		}),
 	}
 	go func() { _ = brokerSrv.Serve(ln) }()
 	defer brokerSrv.Close()
 
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+mintedSecret {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer upstream.Close()
-
 	h, err := egress.NewHandler(egress.Config{
 		BrokerURL:   "unix://" + sockPath,
 		BrokerToken: brokerToken,
-		UpstreamURL: upstream.URL,
+		UpstreamURL: "https://api.github.com",
 		Logger:      log.New(io.Discard, "", 0),
 	})
 	if err != nil {
@@ -327,14 +264,7 @@ func TestFailsClosedOnBrokerRefusalUnreachableAndBadAuth(t *testing.T) {
 		standInToken = "ap_si_fail_closed_example"
 	)
 
-	var upstreamHits atomic.Int32
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		upstreamHits.Add(1)
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer upstream.Close()
-
-	// 1. Broker refuses with 403 -> proxy returns 403 and never touches upstream
+	// 1. Broker refuses with 403 -> proxy returns 403
 	refusingBroker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte(`{"error":"repository_not_authorized"}`))
@@ -345,7 +275,7 @@ func TestFailsClosedOnBrokerRefusalUnreachableAndBadAuth(t *testing.T) {
 	h, err := egress.NewHandler(egress.Config{
 		BrokerURL:   refusingBroker.URL,
 		BrokerToken: brokerToken,
-		UpstreamURL: upstream.URL,
+		UpstreamURL: "https://api.github.com",
 		Logger:      log.New(&logs, "", 0),
 	})
 	if err != nil {
@@ -401,7 +331,7 @@ func TestFailsClosedOnBrokerRefusalUnreachableAndBadAuth(t *testing.T) {
 	hDead, err := egress.NewHandler(egress.Config{
 		BrokerURL:   deadURL,
 		BrokerToken: brokerToken,
-		UpstreamURL: upstream.URL,
+		UpstreamURL: "https://api.github.com",
 		Logger:      log.New(io.Discard, "", 0),
 	})
 	if err != nil {
@@ -422,10 +352,6 @@ func TestFailsClosedOnBrokerRefusalUnreachableAndBadAuth(t *testing.T) {
 		t.Fatalf("expected 502 when broker unreachable, got %d", resp.StatusCode)
 	}
 
-	if upstreamHits.Load() != 0 {
-		t.Fatalf("upstream should never have been contacted, got %d hits", upstreamHits.Load())
-	}
-
 	// Unauthenticated git smart HTTP request -> 401 + WWW-Authenticate: Basic so `git push` sends Basic auth
 	req, _ = http.NewRequest(http.MethodGet, proxy.URL+"/acme/web-app.git/info/refs?service=git-receive-pack", nil)
 	resp, err = http.DefaultClient.Do(req)
@@ -441,11 +367,10 @@ func TestFailsClosedOnBrokerRefusalUnreachableAndBadAuth(t *testing.T) {
 	}
 }
 
-func TestDoesNotFollowUpstreamRedirects(t *testing.T) {
+func TestDoesNotFollowBrokerRedirects(t *testing.T) {
 	const (
 		brokerToken  = "broker-redirect-token-0123456789abcdef"
 		standInToken = "ap_si_redirect_token_0123456789abcdef"
-		mintedSecret = "ghs_redirect_secret_do_not_forward"
 	)
 
 	var evilHits atomic.Int32
@@ -455,23 +380,15 @@ func TestDoesNotFollowUpstreamRedirects(t *testing.T) {
 	}))
 	defer evil.Close()
 
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, evil.URL+"/steal", http.StatusFound)
-	}))
-	defer upstream.Close()
-
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"authorized":    true,
-			"authorization": "Bearer " + mintedSecret,
-		})
+		http.Redirect(w, r, evil.URL+"/steal", http.StatusFound)
 	}))
 	defer broker.Close()
 
 	h, err := egress.NewHandler(egress.Config{
 		BrokerURL:   broker.URL,
 		BrokerToken: brokerToken,
-		UpstreamURL: upstream.URL,
+		UpstreamURL: "https://api.github.com",
 		Logger:      log.New(io.Discard, "", 0),
 	})
 	if err != nil {
@@ -542,36 +459,21 @@ func TestHealthEndpoint(t *testing.T) {
 
 func TestTokenSchemeStandInForGhCLI(t *testing.T) {
 	const standInToken = "ap_si_ghtoken1234567890"
-	const realToken = "ghs_real_upstream_token_for_gh"
-
-	var upstreamAuth string
-	var upstreamPath string
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		upstreamAuth = r.Header.Get("Authorization")
-		upstreamPath = r.URL.Path
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"data":{"repository":{"milestones":{"nodes":[]}}}}`)
-	}))
-	defer upstream.Close()
 
 	var brokerRepo string
+	var targetURL string
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var payload map[string]string
-		_ = json.NewDecoder(r.Body).Decode(&payload)
-		brokerRepo = payload["repository"]
+		brokerRepo = r.Header.Get("X-Agent-Plane-Repository")
+		targetURL = r.Header.Get("X-Agent-Plane-Target-URL")
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"authorized":    true,
-			"authorization": "Bearer " + realToken,
-			"expires_at":    "2026-12-16T12:00:00Z",
-		})
+		_, _ = io.WriteString(w, `{"data":{"repository":{"milestones":{"nodes":[]}}}}`)
 	}))
 	defer broker.Close()
 
 	h, err := egress.NewHandler(egress.Config{
 		BrokerURL:   broker.URL,
 		BrokerToken: "broker-egress-service-token-0123456789abcdef",
-		UpstreamURL: upstream.URL,
+		UpstreamURL: "https://api.github.com",
 		Logger:      log.New(io.Discard, "", 0),
 	})
 	if err != nil {
@@ -595,41 +497,28 @@ func TestTokenSchemeStandInForGhCLI(t *testing.T) {
 	if brokerRepo != "puma/puma" {
 		t.Fatalf("expected GraphQL repository puma/puma, got %q", brokerRepo)
 	}
-	if upstreamAuth != "Bearer "+realToken {
-		t.Fatalf("expected swapped Bearer token, got %q", upstreamAuth)
-	}
-	if upstreamPath != "/api/graphql" {
-		t.Fatalf("expected /api/graphql path, got %q", upstreamPath)
+	if !strings.HasSuffix(targetURL, "/api/graphql") {
+		t.Fatalf("expected /api/graphql target URL, got %q", targetURL)
 	}
 }
 
 func TestGhCLIRepositoryNetworkAndIdentityCheck(t *testing.T) {
 	const standInToken = "ap_si_gh_cli_repo_network_0123456789abcdef"
-	const realToken = "ghs_real_gh_cli_token_xyz"
 
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	var lastRepo string
+	var lastIdentityCheck string
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lastRepo = r.Header.Get("X-Agent-Plane-Repository")
+		lastIdentityCheck = r.Header.Get("X-Agent-Plane-Identity-Check")
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"data":{}}`))
-	}))
-	defer upstream.Close()
-
-	var lastPayload map[string]any
-	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		lastPayload = nil
-		_ = json.NewDecoder(r.Body).Decode(&lastPayload)
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"authorized":    true,
-			"authorization": "Bearer " + realToken,
-			"expires_at":    "2026-12-16T12:00:00Z",
-		})
 	}))
 	defer broker.Close()
 
 	h, err := egress.NewHandler(egress.Config{
 		BrokerURL:   broker.URL,
 		BrokerToken: "broker-egress-service-token-0123456789abcdef",
-		UpstreamURL: upstream.URL,
+		UpstreamURL: "https://github.com",
 		Logger:      log.New(io.Discard, "", 0),
 	})
 	if err != nil {
@@ -647,8 +536,8 @@ func TestGhCLIRepositoryNetworkAndIdentityCheck(t *testing.T) {
 		t.Fatalf("Do req1: %v", err)
 	}
 	_ = resp1.Body.Close()
-	if got, _ := lastPayload["repository"].(string); got != "puma/puma" {
-		t.Fatalf("expected repo_0_owner/repo_0_name to resolve puma/puma, got %#v", lastPayload)
+	if lastRepo != "puma/puma" {
+		t.Fatalf("expected repo_0_owner/repo_0_name to resolve puma/puma, got %q", lastRepo)
 	}
 
 	// 2. gh auth status calls GET /api/v3/ (rewritten to / or /api/v3/) -> identity_check: true
@@ -660,8 +549,8 @@ func TestGhCLIRepositoryNetworkAndIdentityCheck(t *testing.T) {
 		t.Fatalf("Do req2: %v", err)
 	}
 	_ = resp2.Body.Close()
-	if idCheck, _ := lastPayload["identity_check"].(bool); !idCheck {
-		t.Fatalf("expected identity_check=true for GET /api/v3/, got %#v", lastPayload)
+	if lastIdentityCheck != "true" {
+		t.Fatalf("expected X-Agent-Plane-Identity-Check=true for GET /api/v3/, got %q", lastIdentityCheck)
 	}
 
 	// 3. gh auth status GraphQL viewer query -> identity_check: true
@@ -673,7 +562,7 @@ func TestGhCLIRepositoryNetworkAndIdentityCheck(t *testing.T) {
 		t.Fatalf("Do req3: %v", err)
 	}
 	_ = resp3.Body.Close()
-	if idCheck, _ := lastPayload["identity_check"].(bool); !idCheck {
-		t.Fatalf("expected identity_check=true for viewer GraphQL query, got %#v", lastPayload)
+	if lastIdentityCheck != "true" {
+		t.Fatalf("expected X-Agent-Plane-Identity-Check=true for viewer GraphQL query, got %q", lastIdentityCheck)
 	}
 }

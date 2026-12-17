@@ -1,5 +1,9 @@
+require "net/http"
+require "uri"
+
 class InferenceController < ActionController::API
   RESOLVE_KEYS = %w[harness model_id inference_policy compartment exclude_routes harness_id session_id template allowed_routes].freeze
+  MAX_EGRESS_RESPONSE_BYTES = 16 * 1024 * 1024
 
   before_action :authenticate_gateway, except: :resolve
   before_action :authenticate_gateway_or_dispatcher, only: :resolve
@@ -109,12 +113,148 @@ class InferenceController < ActionController::API
     forward("responses")
   end
 
+  def egress
+    data = read_json(8 * 1024 * 1024)
+    route_path = request.headers["X-Agent-Plane-Route-Path"].to_s.strip
+    harness = request.headers["X-Agent-Plane-Harness"].to_s.strip.presence
+    model_id = request.headers["X-Agent-Plane-Model"].to_s.strip.presence || (data["model"].is_a?(String) ? data["model"] : nil)
+    inference_policy = request.headers["X-Agent-Plane-Inference-Policy"].to_s.strip.presence
+    compartment = request.headers["X-Agent-Plane-Compartment"].to_s.strip.presence
+    harness_id = request.headers["X-Agent-Plane-Harness-Id"].to_s.strip.presence
+    session_id = request.headers["X-Agent-Plane-Session-Id"].to_s.strip.presence
+
+    lease_session_id = session_id
+    if @exchanged_token
+      if session_id.present? && session_id != @exchanged_token.session_id
+        return refuse("session_mismatch", 403)
+      end
+      session_id = @exchanged_token.session_id
+      compartment = @exchanged_token.compartment
+      lease_session_id = if LaunchAuthorization::OPERATION_ID.match?(session_id) &&
+          ActiveRecord::Base.connection.data_source_exists?("harness_leases") &&
+          HarnessLease.where(session_id: session_id).exists?
+        session_id
+      end
+    end
+
+    @harness = harness_id if harness_id.is_a?(String) && LaunchAuthorization::OPERATION_ID.match?(harness_id)
+    @audit_session_id = session_id if session_id.is_a?(String)
+
+    resolved = ModelRouteResolver.new(@settings).resolve_internal!(
+      harness: harness,
+      model_id: model_id,
+      inference_policy: inference_policy,
+      compartment: compartment,
+      harness_id: harness_id,
+      session_id: lease_session_id
+    )
+
+    if resolved["auth_mode"] == "host_auth" || resolved["upstream_url"].to_s.strip.empty?
+      return refuse("route_not_allowed", 403)
+    end
+
+    kind = case route_path
+    when "messages" then "messages"
+    when "responses" then "responses"
+    else
+      url = resolved["upstream_url"].to_s
+      if url.end_with?("/messages")
+        "messages"
+      elsif url.end_with?("/responses")
+        "responses"
+      else
+        ""
+      end
+    end
+    normalize_thinking!(kind, data) unless kind.empty?
+
+    uri = URI.parse(resolved["upstream_url"].to_s.strip)
+    unless (uri.is_a?(URI::HTTP) || uri.is_a?(URI::HTTPS)) && uri.hostname.present? && !uri.userinfo
+      return refuse("invalid_upstream_url", 502)
+    end
+
+    http = Net::HTTP.new(uri.host, uri.port)
+    http.use_ssl = uri.scheme == "https"
+    http.open_timeout = 10
+    http.read_timeout = 245
+
+    upstream_req = Net::HTTP::Post.new(uri.request_uri)
+    upstream_req["Content-Type"] = "application/json"
+    %w[Accept Anthropic-Version Anthropic-Beta].each do |header|
+      val = request.headers[header]
+      upstream_req[header] = val if val.present?
+    end
+    if ModelRouteResolver::ANTHROPIC_API_KEY_PROVIDERS.include?(resolved["provider"]) && upstream_req["Anthropic-Version"].blank?
+      upstream_req["Anthropic-Version"] = "2023-06-01"
+    end
+
+    raw_secret_for_redaction = nil
+    sealed_auth = resolved["sealed_auth_header"]
+    if sealed_auth.is_a?(SealedSecret)
+      sealed_auth.expose do |raw_header|
+        name, value = raw_header.split(":", 2)
+        if name.present? && value.present?
+          upstream_req[name.strip] = value.strip
+          token_part = value.strip.delete_prefix("Bearer ").strip
+          raw_secret_for_redaction = token_part if token_part.bytesize >= 8
+        end
+      end
+    end
+
+    upstream_req.body = JSON.generate(data)
+
+    upstream_resp = http.request(upstream_req)
+    resp_body = upstream_resp.body.to_s
+    if raw_secret_for_redaction.present? && resp_body.include?(raw_secret_for_redaction)
+      resp_body = resp_body.gsub(raw_secret_for_redaction, "[REDACTED]")
+    end
+
+    AuditLog.record!(
+      event_type: "request",
+      session_id: resolved_audit_session_id,
+      actor: @exchanged_token&.act_as_gateway || "gateway",
+      capability: "inference",
+      action: "egress",
+      outcome: "allowed",
+      details: {
+        harness: harness,
+        model_id: model_id,
+        route: resolved["route_name"],
+        status: upstream_resp.code.to_i,
+        dual_principal: @exchanged_token.present?
+      }.compact
+    )
+
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Agent-Plane-Route"] = resolved["route_name"]
+    response.headers["Retry-After"] = upstream_resp["retry-after"] if upstream_resp["retry-after"].present?
+    content_type = upstream_resp["content-type"].presence || "application/json"
+    render body: resp_body, status: upstream_resp.code.to_i, content_type: content_type
+  rescue URI::InvalidURIError, SocketError, SystemCallError, IOError, Timeout::Error, OpenSSL::SSL::SSLError => e
+    Rails.logger.warn("inference egress upstream error: #{e.class}")
+    refuse("upstream_unavailable", 502)
+  end
+
   private
 
   def authenticate_gateway
     response.headers["Cache-Control"] = "no-store"
     @settings = BrokerSettings.current
     candidate = /\ABearer (\S+)\z/i.match(request.authorization.to_s)&.[](1)
+    if candidate&.start_with?(IdentityToken::TOKEN_PREFIX)
+      begin
+        token = IdentityTokenService.verify!(candidate, expected_audience: "broker")
+        @audit_session_id = token.session_id
+        return refuse("gateway_exchange_required", 403) unless token.dual_principal?
+        @exchanged_token = token
+        return
+      rescue IdentityTokenService::Error => e
+        response.headers["WWW-Authenticate"] = "Bearer" if e.http_status == 401
+        return refuse(e.code, e.http_status)
+      end
+    elsif candidate&.start_with?(ServiceIdentity::TOKEN_PREFIX)
+      return refuse("gateway_exchange_required", 403)
+    end
     return if candidate && @settings.gateway_token && ActiveSupport::SecurityUtils.secure_compare(candidate, @settings.gateway_token)
 
     refuse("unauthorized", 401)
@@ -124,6 +264,20 @@ class InferenceController < ActionController::API
     response.headers["Cache-Control"] = "no-store"
     @settings = BrokerSettings.current
     candidate = /\ABearer (\S+)\z/i.match(request.authorization.to_s)&.[](1)
+    if candidate&.start_with?(IdentityToken::TOKEN_PREFIX)
+      begin
+        token = IdentityTokenService.verify!(candidate, expected_audience: "broker")
+        @audit_session_id = token.session_id
+        return refuse("gateway_exchange_required", 403) unless token.dual_principal?
+        @exchanged_token = token
+        return
+      rescue IdentityTokenService::Error => e
+        response.headers["WWW-Authenticate"] = "Bearer" if e.http_status == 401
+        return refuse(e.code, e.http_status)
+      end
+    elsif candidate&.start_with?(ServiceIdentity::TOKEN_PREFIX)
+      return refuse("gateway_exchange_required", 403)
+    end
     if candidate
       return if @settings.gateway_token && ActiveSupport::SecurityUtils.secure_compare(candidate, @settings.gateway_token)
       return if @settings.dispatcher_token && ActiveSupport::SecurityUtils.secure_compare(candidate, @settings.dispatcher_token)

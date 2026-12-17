@@ -9,9 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -20,62 +18,29 @@ import (
 
 var testBrokerToken = strings.Repeat("a", 64)
 
-func TestDynamicForwardingAnthropicAndOpenAI(t *testing.T) {
-	var anthropicAuth, anthropicVersion, anthropicIncomingBearer string
-	anthropicUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		anthropicAuth = r.Header.Get("X-Api-Key")
-		anthropicVersion = r.Header.Get("Anthropic-Version")
-		anthropicIncomingBearer = r.Header.Get("Authorization")
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, "event: message_start\ndata: {\"type\":\"message_start\"}\n\n")
-		_, _ = io.WriteString(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
-	}))
-	defer anthropicUpstream.Close()
-
-	var openAIAuth string
-	openAIUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		openAIAuth = r.Header.Get("Authorization")
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, `{"id":"chatcmpl-1","object":"chat.completion"}`)
-	}))
-	defer openAIUpstream.Close()
-
+func TestBrokerProxiedForwardingAnthropicAndOpenAI(t *testing.T) {
+	var seenAnthropicBearer, seenAnthropicPath, seenOpenAIPath string
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/inference/resolve" || r.Header.Get("Authorization") != "Bearer "+testBrokerToken {
+		if r.URL.Path != "/v1/inference/egress" || r.Header.Get("Authorization") != "Bearer "+testBrokerToken {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		var req routing.ResolveRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		switch req.ModelID {
+		modelID := r.Header.Get("X-Agent-Plane-Model")
+		switch modelID {
 		case "claude-opus-4-6":
-			_ = json.NewEncoder(w).Encode(routing.ResolvedRoute{
-				RouteName:        "anthropic-api",
-				Provider:         "anthropic",
-				Billing:          "api_key",
-				UpstreamURL:      anthropicUpstream.URL + "/v1/messages",
-				AuthHeader:       "x-api-key: sk-ant-test-key",
-				AuthMode:         "api_key",
-				AllowedHarnesses: []string{"claude", "pi"},
-				Priority:         10,
-			})
+			seenAnthropicBearer = r.Header.Get("Authorization")
+			seenAnthropicPath = r.Header.Get("X-Agent-Plane-Route-Path")
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.Header().Set("X-Agent-Plane-Route", "anthropic-api")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, "event: message_start\ndata: {\"type\":\"message_start\"}\n\n")
+			_, _ = io.WriteString(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
 		case "gpt-5":
-			_ = json.NewEncoder(w).Encode(routing.ResolvedRoute{
-				RouteName:        "openai-api",
-				Provider:         "openai",
-				Billing:          "api_key",
-				UpstreamURL:      openAIUpstream.URL + "/v1/chat/completions",
-				AuthHeader:       "Authorization: Bearer sk-openai-test-key",
-				AuthMode:         "api_key",
-				AllowedHarnesses: []string{"pi", "codex"},
-				Priority:         10,
-			})
+			seenOpenAIPath = r.Header.Get("X-Agent-Plane-Route-Path")
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("X-Agent-Plane-Route", "openai-api")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"id":"chatcmpl-1","object":"chat.completion"}`)
 		default:
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = io.WriteString(w, `{"error":"route_not_allowed"}`)
@@ -93,7 +58,7 @@ func TestDynamicForwardingAnthropicAndOpenAI(t *testing.T) {
 	gw := httptest.NewServer(handler)
 	defer gw.Close()
 
-	// 1. Anthropic SSE forwarding (strips client Authorization, injects x-api-key + Anthropic-Version)
+	// 1. Anthropic SSE forwarding through Broker /v1/inference/egress (never leaks client Authorization)
 	req, err := http.NewRequest(http.MethodPost, gw.URL+"/v1/route/messages", strings.NewReader(`{"model":"claude-opus-4-6","stream":true,"messages":[]}`))
 	if err != nil {
 		t.Fatal(err)
@@ -115,20 +80,17 @@ func TestDynamicForwardingAnthropicAndOpenAI(t *testing.T) {
 	if resp.Header.Get("X-Agent-Plane-Route") != "anthropic-api" {
 		t.Fatalf("expected route anthropic-api, got %q", resp.Header.Get("X-Agent-Plane-Route"))
 	}
-	if anthropicAuth != "sk-ant-test-key" {
-		t.Fatalf("expected x-api-key sk-ant-test-key, got %q", anthropicAuth)
+	if seenAnthropicBearer != "Bearer "+testBrokerToken {
+		t.Fatalf("client Authorization leaked or broker token missing: %q", seenAnthropicBearer)
 	}
-	if anthropicIncomingBearer != "" {
-		t.Fatalf("client Authorization header leaked to upstream: %q", anthropicIncomingBearer)
-	}
-	if anthropicVersion != "2023-06-01" {
-		t.Fatalf("expected Anthropic-Version 2023-06-01, got %q", anthropicVersion)
+	if seenAnthropicPath != "messages" {
+		t.Fatalf("expected route path messages, got %q", seenAnthropicPath)
 	}
 	if !strings.Contains(string(body), "message_stop") {
 		t.Fatalf("expected SSE body to contain message_stop, got %q", string(body))
 	}
 
-	// 2. OpenAI JSON forwarding (injects Authorization: Bearer)
+	// 2. OpenAI JSON forwarding through Broker /v1/inference/egress
 	req2, err := http.NewRequest(http.MethodPost, gw.URL+"/v1/route/chat/completions", strings.NewReader(`{"model":"gpt-5","messages":[]}`))
 	if err != nil {
 		t.Fatal(err)
@@ -149,79 +111,109 @@ func TestDynamicForwardingAnthropicAndOpenAI(t *testing.T) {
 	if resp2.Header.Get("X-Agent-Plane-Route") != "openai-api" {
 		t.Fatalf("expected route openai-api, got %q", resp2.Header.Get("X-Agent-Plane-Route"))
 	}
-	if openAIAuth != "Bearer sk-openai-test-key" {
-		t.Fatalf("expected Bearer sk-openai-test-key, got %q", openAIAuth)
+	if seenOpenAIPath != "chat/completions" {
+		t.Fatalf("expected route path chat/completions, got %q", seenOpenAIPath)
 	}
 	if !strings.Contains(string(body2), "chatcmpl-1") {
 		t.Fatalf("unexpected OpenAI body: %s", string(body2))
 	}
 }
 
-func TestPriorityFailoverOn429AndRoutesExhausted(t *testing.T) {
-	var primaryHits atomic.Int32
-	primaryUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		primaryHits.Add(1)
-		w.WriteHeader(http.StatusTooManyRequests)
-		_, _ = io.WriteString(w, `{"error":"rate_limited"}`)
-	}))
-	defer primaryUpstream.Close()
+func TestDualPrincipalTokenExchangeOnModelGateway(t *testing.T) {
+	const (
+		serviceToken   = "ap_svc_model_gateway_service_token_0123456789"
+		sessionToken   = "ap_id_session_model_token_0123456789abcdef"
+		exchangedToken = "ap_id_dual_principal_model_broker_token_999"
+	)
 
-	var fallbackHits atomic.Int32
-	var fallbackAuth string
-	var fallbackBody string
-	fallbackUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fallbackHits.Add(1)
-		fallbackAuth = r.Header.Get("X-Api-Key")
-		raw, _ := io.ReadAll(r.Body)
-		fallbackBody = string(raw)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, `{"id":"msg-fallback","ok":true}`)
-	}))
-	defer fallbackUpstream.Close()
-
-	var mu sync.Mutex
-	var resolveCalls []routing.ResolveRequest
-	exhaustAfterPrimary := false
+	var exchangeCalled atomic.Bool
+	var egressAuth string
 
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req routing.ResolveRequest
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		switch r.URL.Path {
+		case "/v1/tokens/exchange":
+			exchangeCalled.Store(true)
+			if r.Header.Get("Authorization") != "Bearer "+serviceToken {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["session_token"] != sessionToken || body["target_audience"] != "broker" {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{"token": exchangedToken})
+		case "/v1/inference/egress":
+			egressAuth = r.Header.Get("Authorization")
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("X-Agent-Plane-Route", "openai-api")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"id":"chatcmpl-dual"}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer broker.Close()
 
-		mu.Lock()
-		resolveCalls = append(resolveCalls, req)
-		exhaust := exhaustAfterPrimary
-		mu.Unlock()
+	handler, err := routing.NewHandler(routing.Config{
+		BrokerURL:   broker.URL,
+		BrokerToken: serviceToken,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw := httptest.NewServer(handler)
+	defer gw.Close()
 
-		w.Header().Set("Content-Type", "application/json")
-		if !slices.Contains(req.ExcludeRoutes, "claude-sub") {
-			_ = json.NewEncoder(w).Encode(routing.ResolvedRoute{
-				RouteName:        "claude-sub",
-				Provider:         "claude",
-				Billing:          "subscription",
-				UpstreamURL:      primaryUpstream.URL + "/v1/messages",
-				AuthHeader:       "Authorization: Bearer oauth-primary",
-				AuthMode:         "first_party_passthrough",
-				AllowedHarnesses: []string{"claude"},
-				Priority:         10,
-			})
+	// Without caller ap_id_ token, service-identity gateway refuses 401
+	reqNoAuth, _ := http.NewRequest(http.MethodPost, gw.URL+"/v1/route/chat/completions", strings.NewReader(`{"model":"gpt-5","messages":[]}`))
+	reqNoAuth.Header.Set("Content-Type", "application/json")
+	respNoAuth, err := http.DefaultClient.Do(reqNoAuth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respNoAuth.Body.Close()
+	if respNoAuth.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without caller identity token, got %d", respNoAuth.StatusCode)
+	}
+
+	// With caller ap_id_ token, gateway exchanges for dual-principal token and forwards to /v1/inference/egress
+	req, _ := http.NewRequest(http.MethodPost, gw.URL+"/v1/route/chat/completions", strings.NewReader(`{"model":"gpt-5","messages":[]}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+sessionToken)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 with dual-principal exchange, got %d: %s", resp.StatusCode, string(body))
+	}
+	if !exchangeCalled.Load() {
+		t.Fatalf("expected /v1/tokens/exchange to be called")
+	}
+	if egressAuth != "Bearer "+exchangedToken {
+		t.Fatalf("expected /v1/inference/egress to receive exchanged token, got %q", egressAuth)
+	}
+}
+
+func TestRetriesWinningRouteOn429WithoutFailingOver(t *testing.T) {
+	var primaryHits atomic.Int32
+
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/inference/egress" {
+			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		if exhaust {
-			w.WriteHeader(http.StatusTooManyRequests)
-			_, _ = io.WriteString(w, `{"error":"routes_exhausted"}`)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(routing.ResolvedRoute{
-			RouteName:        "anthropic-fallback",
-			Provider:         "anthropic",
-			Billing:          "api_key",
-			UpstreamURL:      fallbackUpstream.URL + "/v1/messages",
-			AuthHeader:       "x-api-key: sk-ant-fallback",
-			AuthMode:         "api_key",
-			AllowedHarnesses: []string{"claude", "pi"},
-			Priority:         20,
-		})
+		primaryHits.Add(1)
+		w.Header().Set("Retry-After", "0")
+		w.Header().Set("X-Agent-Plane-Route", "claude-sub")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, `{"error":"rate_limited"}`)
 	}))
 	defer broker.Close()
 
@@ -235,7 +227,6 @@ func TestPriorityFailoverOn429AndRoutesExhausted(t *testing.T) {
 	gw := httptest.NewServer(handler)
 	defer gw.Close()
 
-	// 1. Primary returns 429 -> gateway retries the winning route without spilling over to fallback
 	payload := `{"model":"claude-opus-4-6","messages":[{"role":"user","content":"hello"}]}`
 	req, _ := http.NewRequest(http.MethodPost, gw.URL+"/v1/route/messages", strings.NewReader(payload))
 	req.Header.Set("Content-Type", "application/json")
@@ -254,48 +245,14 @@ func TestPriorityFailoverOn429AndRoutesExhausted(t *testing.T) {
 	if resp.Header.Get("X-Agent-Plane-Route") != "claude-sub" {
 		t.Fatalf("expected winning route claude-sub, got %q", resp.Header.Get("X-Agent-Plane-Route"))
 	}
-	if primaryHits.Load() < 2 || fallbackHits.Load() != 0 {
-		t.Fatalf("expected >=2 primary hits and 0 fallback hits, got %d and %d", primaryHits.Load(), fallbackHits.Load())
+	if primaryHits.Load() != 3 {
+		t.Fatalf("expected 3 attempts (initial + 2 retries), got %d", primaryHits.Load())
 	}
-	_ = fallbackAuth
-	_ = fallbackBody
-	_ = exhaustAfterPrimary
-
-	mu.Lock()
-	if len(resolveCalls) != 1 {
-		mu.Unlock()
-		t.Fatalf("expected 1 resolve call (no cross-route failover on 429), got %+v", resolveCalls)
-	}
-	mu.Unlock()
 }
 
 func TestFailClosedOnRouteNotAllowedAndHostAuth(t *testing.T) {
-	var upstreamHits atomic.Int32
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		upstreamHits.Add(1)
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer upstream.Close()
-
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req routing.ResolveRequest
-		_ = json.NewDecoder(r.Body).Decode(&req)
 		w.Header().Set("Content-Type", "application/json")
-
-		if req.Harness == "agy" {
-			_ = json.NewEncoder(w).Encode(routing.ResolvedRoute{
-				RouteName:        "agy-sub",
-				Provider:         "agy",
-				Billing:          "subscription",
-				UpstreamURL:      "",
-				AuthHeader:       "",
-				AuthMode:         "host_auth",
-				AllowedHarnesses: []string{"agy"},
-				Priority:         10,
-			})
-			return
-		}
-
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = io.WriteString(w, `{"error":"route_not_allowed"}`)
 	}))
@@ -311,7 +268,6 @@ func TestFailClosedOnRouteNotAllowedAndHostAuth(t *testing.T) {
 	gw := httptest.NewServer(handler)
 	defer gw.Close()
 
-	// 1. Policy/harness rejection -> 403 route_not_allowed, upstream untouched
 	req, _ := http.NewRequest(http.MethodPost, gw.URL+"/v1/route/chat/completions", bytes.NewBufferString(`{"model":"claude-opus-4-6","messages":[]}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Agent-Plane-Harness", "pi")
@@ -330,35 +286,9 @@ func TestFailClosedOnRouteNotAllowedAndHostAuth(t *testing.T) {
 	if !strings.Contains(string(body), `"route_not_allowed"`) {
 		t.Fatalf("expected route_not_allowed error, got %s", string(body))
 	}
-
-	// 2. host_auth route cannot be forwarded through gateway -> 403 route_not_allowed
-	req2, _ := http.NewRequest(http.MethodPost, gw.URL+"/v1/route/chat/completions", bytes.NewBufferString(`{"model":"gemini-2-5-pro","messages":[]}`))
-	req2.Header.Set("Content-Type", "application/json")
-	req2.Header.Set("X-Agent-Plane-Harness", "agy")
-
-	resp2, err := http.DefaultClient.Do(req2)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body2, _ := io.ReadAll(resp2.Body)
-	_ = resp2.Body.Close()
-
-	if resp2.StatusCode != http.StatusForbidden {
-		t.Fatalf("expected 403 for host_auth, got %d: %s", resp2.StatusCode, string(body2))
-	}
-	if upstreamHits.Load() != 0 {
-		t.Fatalf("upstream should never be called on rejected routes, got %d hits", upstreamHits.Load())
-	}
 }
 
-func TestUnixSocketBrokerResolution(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, `{"ok":true}`)
-	}))
-	defer upstream.Close()
-
+func TestUnixSocketBrokerEgress(t *testing.T) {
 	tmpDir, err := os.MkdirTemp("/tmp", "ap-gw-*")
 	if err != nil {
 		t.Fatalf("mkdirtemp failed: %v", err)
@@ -373,17 +303,14 @@ func TestUnixSocketBrokerResolution(t *testing.T) {
 
 	brokerSrv := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1/inference/egress" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(routing.ResolvedRoute{
-				RouteName:        "unix-route",
-				Provider:         "openai",
-				Billing:          "api_key",
-				UpstreamURL:      upstream.URL + "/v1/chat/completions",
-				AuthHeader:       "Authorization: Bearer sk-unix",
-				AuthMode:         "api_key",
-				AllowedHarnesses: []string{"pi"},
-				Priority:         10,
-			})
+			w.Header().Set("X-Agent-Plane-Route", "unix-route")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"ok":true}`)
 		}),
 	}
 	go func() { _ = brokerSrv.Serve(ln) }()
@@ -416,42 +343,23 @@ func TestUnixSocketBrokerResolution(t *testing.T) {
 
 func TestThinkingDisplayAndReasoningSummaryInjection(t *testing.T) {
 	var capturedAnthropic map[string]any
-	anthropicUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewDecoder(r.Body).Decode(&capturedAnthropic)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"msg_1"}`))
-	}))
-	defer anthropicUpstream.Close()
-
 	var capturedResponses map[string]any
-	responsesUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewDecoder(r.Body).Decode(&capturedResponses)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"resp_1"}`))
-	}))
-	defer responsesUpstream.Close()
 
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req routing.ResolveRequest
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		w.Header().Set("Content-Type", "application/json")
-		if strings.HasPrefix(req.ModelID, "claude") {
-			_ = json.NewEncoder(w).Encode(routing.ResolvedRoute{
-				RouteName:   "anthropic-api",
-				Provider:    "anthropic",
-				UpstreamURL: anthropicUpstream.URL + "/v1/messages",
-				AuthMode:    "api_key",
-				AuthHeader:  "x-api-key: sk-ant-test",
-			})
+		if r.URL.Path != "/v1/inference/egress" {
+			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(routing.ResolvedRoute{
-			RouteName:   "openai-api",
-			Provider:    "openai",
-			UpstreamURL: responsesUpstream.URL + "/v1/responses",
-			AuthMode:    "api_key",
-			AuthHeader:  "Authorization: Bearer sk-oai-test",
-		})
+		w.Header().Set("Content-Type", "application/json")
+		if r.Header.Get("X-Agent-Plane-Route-Path") == "messages" {
+			_ = json.NewDecoder(r.Body).Decode(&capturedAnthropic)
+			w.Header().Set("X-Agent-Plane-Route", "anthropic-api")
+			_, _ = w.Write([]byte(`{"id":"msg_1"}`))
+			return
+		}
+		_ = json.NewDecoder(r.Body).Decode(&capturedResponses)
+		w.Header().Set("X-Agent-Plane-Route", "openai-api")
+		_, _ = w.Write([]byte(`{"id":"resp_1"}`))
 	}))
 	defer broker.Close()
 

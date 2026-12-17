@@ -2,7 +2,6 @@ package routing_test
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -50,19 +49,17 @@ func TestBrokerRetryRecoversFrom502And503WithBodyReplay(t *testing.T) {
 			return
 		}
 
+		if r.URL.Path != "/v1/inference/egress" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(routing.ResolvedRoute{
-			RouteName:        "openai-api",
-			Provider:         "openai",
-			Billing:          "api_key",
-			UpstreamURL:      upstream.URL + "/v1/chat/completions",
-			AuthHeader:       "Authorization: Bearer sk-retry-test",
-			AuthMode:         "api_key",
-			AllowedHarnesses: []string{"pi"},
-			Priority:         10,
-		})
+		w.Header().Set("X-Agent-Plane-Route", "openai-api")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"id":"chatcmpl-retry-ok"}`)
 	}))
 	defer broker.Close()
+	_ = upstream
 
 	t.Setenv("GATEWAY_BROKER_RETRY_WINDOW_MS", "5000")
 

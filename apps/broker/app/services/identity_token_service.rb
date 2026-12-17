@@ -206,25 +206,47 @@ class IdentityTokenService
     raise GatewayNotAllowed.new("gateway not allowed for target audience", code: "gateway_audience_not_allowed") unless gateway.allows_audience?(target_audience)
 
     session_tok = IdentityToken.authenticate(session_token)
-    raise InvalidToken.new("invalid session token", code: "invalid_session_token") unless session_tok
-    raise IdentityClosed if session_tok.revoked?
-    raise TokenExpired if session_tok.expired?(at: at)
-    raise InvalidRequest.new("cannot exchange an already exchanged token", code: "cannot_exchange_dual_principal_token") if session_tok.dual_principal?
-    raise InvalidAudience.new("session token was not issued for this gateway", code: "invalid_audience") unless session_tok.audience == gateway.service_id
-    raise IdentityClosed unless identity_active?(session_tok.identity_type, session_tok.identity_id)
+    if session_tok
+      raise IdentityClosed if session_tok.revoked?
+      raise TokenExpired if session_tok.expired?(at: at)
+      raise InvalidRequest.new("cannot exchange an already exchanged token", code: "cannot_exchange_dual_principal_token") if session_tok.dual_principal?
+      raise InvalidAudience.new("session token was not issued for this gateway", code: "invalid_audience") unless session_tok.audience == gateway.service_id
+      raise IdentityClosed unless identity_active?(session_tok.identity_type, session_tok.identity_id)
 
-    effective_session_id = session_tok.session_id || (session_tok.identity_type == "session" ? session_tok.identity_id : nil)
-    if effective_session_id.present?
-      raise IdentityClosed unless identity_active?("session", effective_session_id)
+      effective_session_id = session_tok.session_id || (session_tok.identity_type == "session" ? session_tok.identity_id : nil)
+      if effective_session_id.present?
+        raise IdentityClosed unless identity_active?("session", effective_session_id)
+      end
+
+      source_identity_type = session_tok.identity_type
+      source_identity_id = session_tok.identity_id
+      source_compartment = session_tok.compartment
+      source_expires_at = session_tok.expires_at
+      source_token_id = session_tok.token_id
+    elsif gateway.service_kind == "mcp-gateway" && session_token.is_a?(String) && session_token.start_with?(McpToken::TOKEN_PREFIX)
+      mcp_tok = McpToken.authenticate(session_token)
+      raise InvalidToken.new("invalid session token", code: "invalid_session_token") unless mcp_tok
+      raise IdentityClosed if mcp_tok.revoked?
+      raise TokenExpired if mcp_tok.expired?
+      raise IdentityClosed unless identity_active?("session", mcp_tok.session_id)
+
+      effective_session_id = mcp_tok.session_id
+      source_identity_type = "session"
+      source_identity_id = mcp_tok.session_id
+      source_compartment = mcp_tok.compartment
+      source_expires_at = mcp_tok.expires_at
+      source_token_id = "mcp_#{mcp_tok.id}"
+    else
+      raise InvalidToken.new("invalid session token", code: "invalid_session_token")
     end
 
-    expires_at = [session_tok.expires_at, at + ttl.seconds].min
+    expires_at = [source_expires_at, at + ttl.seconds].min
 
     exchanged_record, raw_exchanged_token = mint_token!(
-      identity_type: session_tok.identity_type,
-      identity_id: session_tok.identity_id,
+      identity_type: source_identity_type,
+      identity_id: source_identity_id,
       session_id: effective_session_id,
-      compartment: session_tok.compartment,
+      compartment: source_compartment,
       audience: target_audience,
       act_as_gateway: gateway.service_id,
       expires_at: expires_at
@@ -239,10 +261,10 @@ class IdentityTokenService
       outcome: "allowed",
       details: {
         token_id: exchanged_record.token_id,
-        source_token_id: session_tok.token_id,
+        source_token_id: source_token_id,
         gateway: gateway.service_id,
-        identity_type: session_tok.identity_type,
-        identity_id: session_tok.identity_id,
+        identity_type: source_identity_type,
+        identity_id: source_identity_id,
         target_audience: target_audience,
         expires_at: expires_at.utc.iso8601(6)
       }

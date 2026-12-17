@@ -187,7 +187,8 @@ class SelfHostingE2ETest < Minitest::Test
     }, token: @gateway_token)
     assert_equal 200, st, "primary route resolve failed: #{r1.inspect}\nbroker.log:\n#{File.read(File.join(@tmpdir, "broker.log")).lines.last(30).join}"
     assert_equal "anthropic-zdr", r1["route_name"]
-    assert_equal "x-api-key: sk-ant-zdr-real", r1["auth_header"]
+    assert_equal true, r1["credential_configured"]
+    refute r1.key?("auth_header"), "broker must never return raw auth_header to gateways"
 
     st, r2 = broker_json("POST", "/v1/inference/resolve", {
       harness: "claude", model_id: "claude-sonnet-4-5", inference_policy: "zero_data_retention",
@@ -195,7 +196,8 @@ class SelfHostingE2ETest < Minitest::Test
     }, token: @gateway_token)
     assert_equal 200, st, "failover route resolve failed: #{r2.inspect}"
     assert_equal "openrouter-zdr", r2["route_name"]
-    assert_equal "Authorization: Bearer sk-or-zdr-real", r2["auth_header"]
+    assert_equal true, r2["credential_configured"]
+    refute r2.key?("auth_header"), "broker must never return raw auth_header to gateways"
 
     # First-party Claude pass-through rejects non-claude harness
     st, r_bad = broker_json("POST", "/v1/inference/resolve", {

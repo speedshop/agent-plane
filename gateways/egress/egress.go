@@ -50,29 +50,12 @@ type Config struct {
 }
 
 type handler struct {
-	brokerEndpoint string
-	brokerToken    string
-	upstreamBase   *url.URL
-	allowedHosts   map[string]struct{}
-	brokerClient   *http.Client
-	upstreamClient *http.Client
-	logger         *log.Logger
-}
-
-type brokerEgressRequest struct {
-	StandInToken       string `json:"stand_in_token"`
-	Repository         string `json:"repository,omitempty"`
-	Host               string `json:"host,omitempty"`
-	SandboxAttestation string `json:"sandbox_attestation,omitempty"`
-	IdentityCheck      bool   `json:"identity_check,omitempty"`
-}
-
-type brokerEgressResponse struct {
-	Authorized    bool   `json:"authorized"`
-	Authorization string `json:"authorization"`
-	ExpiresAt     string `json:"expires_at"`
-	Repository    string `json:"repository"`
-	Connection    string `json:"connection_name"`
+	brokerProxyEndpoint string
+	brokerToken         string
+	upstreamBase        *url.URL
+	allowedHosts        map[string]struct{}
+	brokerClient        *http.Client
+	logger              *log.Logger
 }
 
 type authInfo struct {
@@ -80,7 +63,9 @@ type authInfo struct {
 	token string
 }
 
-// NewHandler builds a fail-closed HTTP stand-in egress proxy handler.
+// NewHandler builds a fail-closed HTTP stand-in egress proxy handler that
+// forwards all requests through Access Broker /v1/stand_ins/proxy so raw
+// upstream credentials never leave Broker.
 func NewHandler(cfg Config) (http.Handler, error) {
 	if strings.TrimSpace(cfg.BrokerURL) == "" {
 		return nil, errors.New("broker URL is required")
@@ -89,7 +74,7 @@ func NewHandler(cfg Config) (http.Handler, error) {
 		return nil, errors.New("broker token is required")
 	}
 
-	brokerEndpoint, brokerClient, err := configureBrokerClient(cfg.BrokerURL, cfg.BrokerClient)
+	brokerProxyEndpoint, brokerClient, err := configureBrokerClient(cfg.BrokerURL, cfg.BrokerClient)
 	if err != nil {
 		return nil, err
 	}
@@ -115,33 +100,18 @@ func NewHandler(cfg Config) (http.Handler, error) {
 		}
 	}
 
-	upstreamClient := cfg.UpstreamClient
-	if upstreamClient == nil {
-		upstreamClient = &http.Client{
-			Timeout: defaultTimeout,
-			Transport: &http.Transport{
-				Proxy:                 nil,
-				ResponseHeaderTimeout: defaultTimeout,
-			},
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		}
-	}
-
 	logger := cfg.Logger
 	if logger == nil {
 		logger = log.Default()
 	}
 
 	return &handler{
-		brokerEndpoint: brokerEndpoint,
-		brokerToken:    cfg.BrokerToken,
-		upstreamBase:   upstreamBase,
-		allowedHosts:   allowed,
-		brokerClient:   brokerClient,
-		upstreamClient: upstreamClient,
-		logger:         logger,
+		brokerProxyEndpoint: brokerProxyEndpoint,
+		brokerToken:         cfg.BrokerToken,
+		upstreamBase:        upstreamBase,
+		allowedHosts:        allowed,
+		brokerClient:        brokerClient,
+		logger:              logger,
 	}, nil
 }
 
@@ -170,7 +140,7 @@ func configureBrokerClient(rawURL string, override *http.Client) (string, *http.
 				},
 			}
 		}
-		return "http://localhost/v1/stand_ins/egress", client, nil
+		return "http://localhost/v1/stand_ins/proxy", client, nil
 	}
 
 	parsed, err := url.Parse(rawURL)
@@ -178,7 +148,7 @@ func configureBrokerClient(rawURL string, override *http.Client) (string, *http.
 		return "", nil, fmt.Errorf("invalid broker URL: %q", rawURL)
 	}
 	basePath := strings.TrimRight(parsed.Path, "/")
-	endpoint := fmt.Sprintf("%s://%s%s/v1/stand_ins/egress", parsed.Scheme, parsed.Host, basePath)
+	endpoint := fmt.Sprintf("%s://%s%s/v1/stand_ins/proxy", parsed.Scheme, parsed.Host, basePath)
 
 	client := override
 	if client == nil {
@@ -235,14 +205,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	repo, identityCheck := extractRepositoryOrIdentity(r, targetURL.Path)
-	cred, statusCode, err := h.authorizeWithBroker(r.Context(), auth.token, repo, targetHost, attestation, identityCheck)
-	if err != nil {
-		h.logger.Printf("egress denied method=%s host=%s status=%d reason=%s", r.Method, targetHost, statusCode, err.Error())
-		http.Error(w, strings.ToLower(http.StatusText(statusCode)), statusCode)
-		return
-	}
 
-	upstreamReq, err := http.NewRequestWithContext(r.Context(), r.Method, targetURL.String(), r.Body)
+	upstreamReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, h.brokerProxyEndpoint, r.Body)
 	if err != nil {
 		h.logger.Printf("egress failed method=%s host=%s status=502 reason=build_request", r.Method, targetHost)
 		http.Error(w, "bad gateway", http.StatusBadGateway)
@@ -254,16 +218,34 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	upstreamReq.Header.Del("Authorization")
 	upstreamReq.Header.Del("Proxy-Authorization")
 	upstreamReq.Header.Del("X-Agent-Plane-Repository")
+	upstreamReq.Header.Del("X-Agent-Plane-Identity-Check")
 	upstreamReq.Header.Del(sandboxAttestationHeader)
-	upstreamReq.Header.Set("Authorization", formatUpstreamAuth(auth.mode, cred.Authorization))
+	upstreamReq.Header.Set("Authorization", "Bearer "+h.brokerToken)
+	upstreamReq.Header.Set("X-Agent-Plane-Target-URL", targetURL.String())
+	upstreamReq.Header.Set("X-Agent-Plane-Target-Method", r.Method)
+	upstreamReq.Header.Set("X-Agent-Plane-Auth-Mode", auth.mode)
+	upstreamReq.Header.Set("X-Agent-Plane-Stand-In-Token", auth.token)
+	upstreamReq.Header.Set(sandboxAttestationHeader, attestation)
+	if repo != "" {
+		upstreamReq.Header.Set("X-Agent-Plane-Repository", repo)
+	}
+	if identityCheck {
+		upstreamReq.Header.Set("X-Agent-Plane-Identity-Check", "true")
+	}
 
-	resp, err := h.upstreamClient.Do(upstreamReq)
+	resp, err := h.brokerClient.Do(upstreamReq)
 	if err != nil {
-		h.logger.Printf("egress failed method=%s host=%s status=502 reason=upstream_unreachable", r.Method, targetHost)
+		h.logger.Printf("egress failed method=%s host=%s status=502 reason=broker_unreachable", r.Method, targetHost)
 		http.Error(w, "bad gateway", http.StatusBadGateway)
 		return
 	}
 	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		h.logger.Printf("egress denied method=%s host=%s status=403 reason=broker_refused", r.Method, targetHost)
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 
 	copySafeHeaders(w.Header(), resp.Header)
 	w.WriteHeader(resp.StatusCode)
@@ -481,68 +463,6 @@ var graphqlInlineRepoRe = regexp.MustCompile(`repository\s*\(\s*owner\s*:\s*"([^
 
 func validRepoPart(s string) bool {
 	return s != "" && s != "." && s != ".." && !strings.ContainsAny(s, "/\\ \t\r\n")
-}
-
-func (h *handler) authorizeWithBroker(ctx context.Context, standInToken, repo, host, attestation string, identityCheck bool) (brokerEgressResponse, int, error) {
-	payload, err := json.Marshal(brokerEgressRequest{
-		StandInToken:       standInToken,
-		Repository:         repo,
-		Host:               host,
-		SandboxAttestation: attestation,
-		IdentityCheck:      identityCheck,
-	})
-	if err != nil {
-		return brokerEgressResponse{}, http.StatusBadGateway, errors.New("marshal_error")
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.brokerEndpoint, bytes.NewReader(payload))
-	if err != nil {
-		return brokerEgressResponse{}, http.StatusBadGateway, errors.New("broker_request_error")
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Authorization", "Bearer "+h.brokerToken)
-
-	resp, err := h.brokerClient.Do(req)
-	if err != nil {
-		return brokerEgressResponse{}, http.StatusBadGateway, errors.New("broker_unreachable")
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBrokerRespLen))
-	if err != nil {
-		return brokerEgressResponse{}, http.StatusBadGateway, errors.New("broker_read_error")
-	}
-
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return brokerEgressResponse{}, http.StatusForbidden, errors.New("broker_refused")
-	}
-	if resp.StatusCode != http.StatusOK {
-		return brokerEgressResponse{}, http.StatusBadGateway, fmt.Errorf("broker_http_%d", resp.StatusCode)
-	}
-
-	var parsed brokerEgressResponse
-	if err := json.Unmarshal(body, &parsed); err != nil {
-		return brokerEgressResponse{}, http.StatusBadGateway, errors.New("broker_invalid_json")
-	}
-	if !parsed.Authorized || strings.TrimSpace(parsed.Authorization) == "" {
-		return brokerEgressResponse{}, http.StatusForbidden, errors.New("broker_unauthorized")
-	}
-
-	return parsed, http.StatusOK, nil
-}
-
-func formatUpstreamAuth(mode, brokerAuthorization string) string {
-	if mode != "basic" {
-		return brokerAuthorization
-	}
-
-	raw := strings.TrimSpace(brokerAuthorization)
-	if len(raw) >= 7 && strings.EqualFold(raw[:7], "Bearer ") {
-		raw = strings.TrimSpace(raw[7:])
-	}
-	encoded := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + raw))
-	return "Basic " + encoded
 }
 
 func copySafeHeaders(dst, src http.Header) {

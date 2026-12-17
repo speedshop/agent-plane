@@ -47,8 +47,6 @@ class BrokerSpecContradictionsTest < PlacementsTest
   # CAP-BROKER-HOLDS-CREDENTIALS, CAP-BROKER-CREDENTIAL-INJECTION, CAP-MODEL-GATEWAY-BROKERED-EGRESS,
   # SEC-P01-CREDENTIALS-IN-BROKER, SEC-P03-BROKERED-INJECTION, SEC-P15-COMPROMISED-GATEWAY-REFUSAL
   test "model route resolution does not return raw upstream credentials to the model gateway" do
-    skip "TRACKED IN VARAR (CAP-BROKER-HOLDS-CREDENTIALS, CAP-BROKER-CREDENTIAL-INJECTION, SEC-P01-CREDENTIALS-IN-BROKER, SEC-P03-BROKERED-INJECTION, SEC-P15-COMPROMISED-GATEWAY-REFUSAL): ModelRouteResolver returns raw auth_header to the model gateway instead of injecting credentials in the broker" unless ENV["RUN_VARAR_FAILING"] == "1"
-
     ModelRoute.create!(
       name: "anthropic-api",
       compartment: "lab",
@@ -68,8 +66,6 @@ class BrokerSpecContradictionsTest < PlacementsTest
   # CAP-BROKER-HOLDS-CREDENTIALS, CAP-BROKER-CREDENTIAL-INJECTION, CAP-MCP-GATEWAY-ENFORCEMENT,
   # SEC-P01-CREDENTIALS-IN-BROKER, SEC-P03-BROKERED-INJECTION, SEC-P15-COMPROMISED-GATEWAY-REFUSAL
   test "MCP authorization does not return raw upstream authorization headers to the MCP gateway" do
-    skip "TRACKED IN VARAR (CAP-BROKER-HOLDS-CREDENTIALS, CAP-BROKER-CREDENTIAL-INJECTION, CAP-MCP-GATEWAY-ENFORCEMENT, SEC-P01-CREDENTIALS-IN-BROKER, SEC-P03-BROKERED-INJECTION, SEC-P15-COMPROMISED-GATEWAY-REFUSAL): McpController#authorize returns raw upstream authorization header to MCP gateway" unless ENV["RUN_VARAR_FAILING"] == "1"
-
     upstream_secret = "test_upstream_mcp_credential_#{SecureRandom.hex(8)}"
     Connection.create!(
       name: "sentry-mcp",
@@ -138,8 +134,6 @@ class BrokerSpecContradictionsTest < PlacementsTest
 
   # CAP-SANDBOX-STAND-INS, SEC-P03-BROKERED-INJECTION
   test "stand-in egress exchange does not return raw upstream secrets and records an immutable audit log entry" do
-    skip "TRACKED IN VARAR (CAP-SANDBOX-STAND-INS, CAP-IMMUTABLE-AUDIT-LOG, SEC-P03-BROKERED-INJECTION, SEC-P25-IMMUTABLE-AUDIT-LOG): StandInsController#egress returns raw upstream secrets to the egress gateway and never calls AuditLog.record!" unless ENV["RUN_VARAR_FAILING"] == "1"
-
     raw_secret = "test_stand_in_upstream_secret_#{SecureRandom.hex(8)}"
     Connection.create!(
       name: "acme-github",
