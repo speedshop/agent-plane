@@ -352,7 +352,7 @@ async fn supervise(mut config: Config, key: VerifyingKey, id: &str, signed: Stri
         } else {
             None
         };
-        if config.sandbox_base || lease.command.is_none() || pinned_commit.is_some() {
+        if config.sandbox_base || lease.requires_standalone() || pinned_commit.is_some() {
             return Ok(Completion::exited(
                 workspace::standalone(&job, &config, &lease, scope.as_deref(), pinned_commit)
                     .await?,

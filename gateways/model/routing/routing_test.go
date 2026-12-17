@@ -426,4 +426,32 @@ func TestThinkingDisplayAndReasoningSummaryInjection(t *testing.T) {
 	if reasoning4["summary"] != "detailed" {
 		t.Fatalf("expected reasoning.summary=auto to be upgraded to detailed, got %#v", capturedResponses["reasoning"])
 	}
+
+	// 5. Anthropic with explicit display="updates" (Claude Code 2.1.334+ default for sonnet-5-5) -> upgraded to "summarized"
+	capturedAnthropic = nil
+	req5, _ := http.NewRequest(http.MethodPost, gw.URL+"/v1/route/messages", strings.NewReader(`{"model":"claude-sonnet-5-5","stream":true,"thinking":{"type":"adaptive","display":"updates"},"messages":[]}`))
+	req5.Header.Set("Content-Type", "application/json")
+	resp5, err := http.DefaultClient.Do(req5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp5.Body.Close()
+	thinking5, _ := capturedAnthropic["thinking"].(map[string]any)
+	if thinking5["display"] != "summarized" {
+		t.Fatalf("expected thinking.display=updates to be upgraded to summarized, got %#v", capturedAnthropic["thinking"])
+	}
+
+	// 6. OpenAI Responses with summary="concise" -> upgraded to "detailed"
+	capturedResponses = nil
+	req6, _ := http.NewRequest(http.MethodPost, gw.URL+"/v1/route/responses", strings.NewReader(`{"model":"gpt-6.3-astra","stream":true,"reasoning":{"effort":"medium","summary":"concise"},"input":"hi"}`))
+	req6.Header.Set("Content-Type", "application/json")
+	resp6, err := http.DefaultClient.Do(req6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp6.Body.Close()
+	reasoning6, _ := capturedResponses["reasoning"].(map[string]any)
+	if reasoning6["summary"] != "detailed" {
+		t.Fatalf("expected reasoning.summary=concise to be upgraded to detailed, got %#v", capturedResponses["reasoning"])
+	}
 }

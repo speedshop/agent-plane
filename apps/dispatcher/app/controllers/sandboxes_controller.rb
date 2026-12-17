@@ -94,7 +94,9 @@ class SandboxesController < OperatorController
   end
 
   def index
-    render json: {sandboxes: operations.confirmed.order(:id).map(&:snapshot)}
+    records = operations.confirmed.order(:id).to_a
+    SandboxOperation.reconcile_active!(records, broker: broker)
+    render json: {sandboxes: records.map(&:snapshot)}
   end
 
   def workspaces
@@ -106,6 +108,7 @@ class SandboxesController < OperatorController
       page.pop
       next_after = page.last.id
     end
+    SandboxOperation.reconcile_active!(page, broker: broker)
     render json: {workspaces: page.map(&:sandbox_metadata), next_after: next_after}
   end
 

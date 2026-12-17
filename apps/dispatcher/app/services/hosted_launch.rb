@@ -79,10 +79,13 @@ class HostedLaunch
           resolved: resolved,
           harness: harness,
           model_id: model,
-          thinking_level: claims["thinking_level"]
+          thinking_level: claims["thinking_level"],
+          models_dev: ModelsDevCatalog.default
         )
       rescue TemplateCatalog::InvalidModelSelection => error
-        raise unless error.code == "unknown_model"
+        retryable = error.code == "unknown_model" ||
+          (error.code == "invalid_thinking_level" && configuration.catalog.models.empty?)
+        raise unless retryable
 
         discovery = BrokerClient.new(configuration).discover_models(compartment: resolved.compartment)
         raise unless discovery
@@ -93,7 +96,8 @@ class HostedLaunch
           model_id: model,
           thinking_level: claims["thinking_level"],
           active_routes: discovery["routes"],
-          discovered_models: discovery["models"]
+          discovered_models: discovery["models"],
+          models_dev: ModelsDevCatalog.default
         )
       end
     elsif claims.key?("thinking_level") && !TemplateCatalog::DEFAULT_THINKING_LEVELS.include?(claims["thinking_level"])

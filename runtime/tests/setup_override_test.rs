@@ -255,3 +255,52 @@ fn guest_hook_runs_catalog_script_when_repo_lacks_hook_without_dirtying_repo() {
     assert_eq!(out.status.code(), Some(17));
     assert_eq!(git_status_porcelain(repo.path()), "");
 }
+
+#[tokio::test]
+async fn command_lease_with_catalog_setup_or_gh_standin_requires_standalone_path() {
+    let key = SigningKey::from_bytes(&[19u8; 32]);
+    let verifying = key.verifying_key();
+    let now = now_secs();
+
+    let base_cmd = json!({
+        "aud": "runtime-test",
+        "jti": "3".repeat(32),
+        "sub": "4".repeat(32),
+        "iat": now - 1,
+        "exp": now + 60,
+        "repository": "speedshop/speedshop",
+        "cpus": 1,
+        "memory_mib": 512,
+        "command": "gh --version"
+    });
+
+    // Plain command lease without setup/resume/skip_setup/gh-standin can use machine::run.
+    let plain = Lease::verify(&sign_lease(&key, &base_cmd), &verifying, "runtime-test")
+        .await
+        .expect("plain command lease");
+    assert!(!plain.requires_standalone());
+
+    // Command lease with catalog setup_script must route to workspace::standalone.
+    let mut with_setup = base_cmd.clone();
+    with_setup["setup_script"] = json!("#!/bin/sh\napt-get install -y gh\n");
+    let lease_setup = Lease::verify(&sign_lease(&key, &with_setup), &verifying, "runtime-test")
+        .await
+        .expect("setup command lease");
+    assert!(lease_setup.requires_standalone());
+
+    // Command lease with catalog resume_script must route to workspace::standalone.
+    let mut with_resume = base_cmd.clone();
+    with_resume["resume_script"] = json!("#!/bin/sh\necho resume\n");
+    let lease_resume = Lease::verify(&sign_lease(&key, &with_resume), &verifying, "runtime-test")
+        .await
+        .expect("resume command lease");
+    assert!(lease_resume.requires_standalone());
+
+    // Command lease with skip_setup=true must route to workspace::standalone.
+    let mut with_skip = base_cmd.clone();
+    with_skip["skip_setup"] = json!(true);
+    let lease_skip = Lease::verify(&sign_lease(&key, &with_skip), &verifying, "runtime-test")
+        .await
+        .expect("skip_setup command lease");
+    assert!(lease_skip.requires_standalone());
+}

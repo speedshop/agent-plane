@@ -98,6 +98,10 @@ pub fn command(job: &Path, smolvm: &Path) -> Command {
 }
 
 pub async fn run(job: &Path, config: &crate::Config, lease: Lease) -> Result<Output> {
+    ensure!(
+        !lease.requires_standalone(),
+        "lease requires workspace::standalone and cannot run via machine::run"
+    );
     let image = config.sandbox_image()?;
     let command = lease.command.as_deref().context("missing command")?;
     let deadline = UNIX_EPOCH + Duration::from_secs(lease.exp);

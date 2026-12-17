@@ -219,7 +219,8 @@ class TemplateCatalog
     ))
   end
 
-  def validate_model_selection(resolved:, harness:, model_id: nil, thinking_level: nil, active_routes: nil, discovered_models: nil)
+  def validate_model_selection(resolved:, harness:, model_id: nil, thinking_level: nil, active_routes: nil, discovered_models: nil, models_dev: nil)
+    entries = build_models_dev_entries(models_dev, active_routes: active_routes, discovered_models: discovered_models)
     self.class.unwrap!(ApCatalogClient.call(
       "validate_model_selection",
       {
@@ -229,7 +230,8 @@ class TemplateCatalog
         "model_id" => model_id,
         "thinking_level" => thinking_level,
         "active_routes" => active_routes,
-        "discovered_models" => discovered_models
+        "discovered_models" => discovered_models,
+        "models_dev_entries" => entries
       }
     ))
   end

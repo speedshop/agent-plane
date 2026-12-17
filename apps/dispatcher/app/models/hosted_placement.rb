@@ -4,6 +4,8 @@ class HostedPlacement < ActiveRecord::Base
   ARCHIVED = "archived".freeze
   TERMINAL_STATUSES = %w[suspended exited expired].freeze
   TRANSITIONAL_STATUSES = %w[starting stopping].freeze
+  RECONCILABLE_STATUSES = %w[starting running stopping].freeze
+  STALE_RUNNING_RECONCILE_AFTER = 30.seconds
   STATUS_ADVANCES = {
     "starting" => %w[running stopping archived] + TERMINAL_STATUSES,
     "running" => %w[stopping archived] + TERMINAL_STATUSES,
@@ -99,19 +101,30 @@ class HostedPlacement < ActiveRecord::Base
     TRANSITIONAL_STATUSES.include?(status) && !archived? && !ended? && harness_id.present?
   end
 
-  def self.reconcile_transitional!(records, broker:)
+  def reconcilable?(now: Time.current, force_running: false)
+    return false if archived? || ended? || harness_id.blank?
+    return true if TRANSITIONAL_STATUSES.include?(status)
+    return false unless status == "running"
+
+    force_running || updated_at.nil? || updated_at <= now - STALE_RUNNING_RECONCILE_AFTER
+  end
+
+  def self.reconcile_transitional!(records, broker:, force_running: false)
     return records unless broker
 
+    now = Time.current
     Array(records).each do |record|
-      next unless record.transitional?
+      next unless record.reconcilable?(now: now, force_running: force_running)
 
       begin
         record.record_result!(broker.show_harness(record.harness_id))
+      rescue BrokerClient::NotFound
+        record.record_result!("harness_id" => record.harness_id, "status" => "expired")
       rescue BrokerClient::Unconfirmed => error
-        Rails.logger.warn("Skipped transitional status reconciliation for session=#{record.session_id} harness=#{record.harness_id}: #{error.message}")
+        Rails.logger.warn("Skipped status reconciliation for session=#{record.session_id} harness=#{record.harness_id}: #{error.message}")
         break if error.retryable
       rescue BrokerClient::RequestRejected, Conflict => error
-        Rails.logger.warn("Skipped transitional status reconciliation for session=#{record.session_id} harness=#{record.harness_id}: #{error.message}")
+        Rails.logger.warn("Skipped status reconciliation for session=#{record.session_id} harness=#{record.harness_id}: #{error.message}")
       end
     end
     records

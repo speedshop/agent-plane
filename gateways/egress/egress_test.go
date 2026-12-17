@@ -565,4 +565,37 @@ func TestGhCLIRepositoryNetworkAndIdentityCheck(t *testing.T) {
 	if lastIdentityCheck != "true" {
 		t.Fatalf("expected X-Agent-Plane-Identity-Check=true for viewer GraphQL query, got %q", lastIdentityCheck)
 	}
+
+	// 4. gh issue list / gh pr list GraphQL search query with variables.query = "repo:puma/puma is:issue state:open"
+	lastRepo = ""
+	lastIdentityCheck = ""
+	req4, _ := http.NewRequest(http.MethodPost, proxy.URL+"/api/graphql", strings.NewReader(`{"query":"query IssueSearch($query:String!){search(type:ISSUE,query:$query,first:2){nodes{... on Issue{number}}}}","variables":{"query":"repo:puma/puma is:issue state:open"}}`))
+	req4.Header.Set("Authorization", "token "+standInToken)
+	req4.Header.Set("X-Agent-Plane-Sandbox-Attestation", "test-attestation-gh")
+	resp4, err := http.DefaultClient.Do(req4)
+	if err != nil {
+		t.Fatalf("Do req4: %v", err)
+	}
+	_ = resp4.Body.Close()
+	if lastRepo != "puma/puma" {
+		t.Fatalf("expected search query repo:puma/puma to resolve puma/puma, got %q", lastRepo)
+	}
+
+	// 5. gh 2.23+ runs read-only GraphQL schema introspection (__type / __schema) before `gh issue list`
+	lastRepo = ""
+	lastIdentityCheck = ""
+	req5, _ := http.NewRequest(http.MethodPost, proxy.URL+"/api/graphql", strings.NewReader(`{"query":"query Issue_fields{Issue: __type(name: \"Issue\"){fields(includeDeprecated: true){name}}}"}`))
+	req5.Header.Set("Authorization", "token "+standInToken)
+	req5.Header.Set("X-Agent-Plane-Sandbox-Attestation", "test-attestation-gh")
+	resp5, err := http.DefaultClient.Do(req5)
+	if err != nil {
+		t.Fatalf("Do req5: %v", err)
+	}
+	_ = resp5.Body.Close()
+	if resp5.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK for GraphQL __type introspection, got %d", resp5.StatusCode)
+	}
+	if lastIdentityCheck != "true" {
+		t.Fatalf("expected X-Agent-Plane-Identity-Check=true for GraphQL __type introspection, got %q", lastIdentityCheck)
+	}
 }

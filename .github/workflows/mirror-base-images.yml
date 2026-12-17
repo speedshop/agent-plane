@@ -1,0 +1,47 @@
+name: Mirror Base Images to GHCR
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 6 * * 1"
+  push:
+    branches: [main]
+    paths:
+      - "script/base-images.txt"
+      - ".github/workflows/mirror-base-images.yml"
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: mirror-base-images
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    name: Mirror base images to ghcr.io/speedshop
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install skopeo
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends skopeo
+
+      - name: Log in to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GHCR_TOKEN" | skopeo login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Mirror images
+        run: |
+          set -euo pipefail
+          while read -r src dst; do
+            [[ -z "$src" || "$src" == \#* ]] && continue
+            echo "::group::Mirror $src -> $dst"
+            skopeo copy --all --preserve-digests --retry-times 3 "docker://$src" "docker://$dst"
+            echo "::endgroup::"
+          done < script/base-images.txt

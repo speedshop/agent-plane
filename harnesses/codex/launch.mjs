@@ -9,7 +9,14 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const LOOPBACK_URL_RE = /^http:\/\/(?:127\.\d+\.\d+\.\d+|\[::1\])(?::[0-9]+)?(?:\/[A-Za-z0-9_./~-]*)?$/;
 const MCP_SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const TOML_BARE_KEY_RE = /^[A-Za-z0-9_-]+$/;
+const REASONING_EFFORT_RE = /^[a-z][a-z0-9_-]{0,31}$/;
 const LOCAL_API_PLACEHOLDER = 'local-bridge-placeholder';
+
+function normalizeReasoningEffort(raw) {
+  if (typeof raw !== 'string') return null;
+  const level = raw.trim().toLowerCase();
+  return REASONING_EFFORT_RE.test(level) ? level : null;
+}
 
 const [mode = 'tui', ...extra] = process.argv.slice(2);
 if (
@@ -71,7 +78,7 @@ function readSession() {
     mcpServers: normalizedServers,
     project: typeof project === 'string' ? project : null,
     repository: typeof repository === 'string' ? repository : null,
-    thinkingLevel: typeof thinkingLevel === 'string' ? thinkingLevel : null,
+    thinkingLevel: normalizeReasoningEffort(thinkingLevel),
   };
 }
 
@@ -192,10 +199,10 @@ const codexFlags = [
   '-c', 'features.skip_host_skill_discovery=true',
   '-m', session.modelId,
 ];
-if (session.thinkingLevel && ['low', 'medium', 'high', 'xhigh'].includes(session.thinkingLevel)) {
+if (session.thinkingLevel) {
   codexFlags.push(
     '-c', `model_reasoning_effort=${JSON.stringify(session.thinkingLevel)}`,
-    '-c', 'model_reasoning_summary="detailed"',
+    '-c', `model_reasoning_summary=${session.thinkingLevel === 'none' || session.thinkingLevel === 'off' ? '"auto"' : '"detailed"'}`,
   );
 } else {
   codexFlags.push('-c', 'model_reasoning_summary="auto"');
@@ -257,15 +264,6 @@ if (mode === 'tui') {
       rmSync(runtime, { recursive: true, force: true });
       process.exit(signal === 'SIGINT' ? 130 : signal === 'SIGTERM' ? 143 : 1);
     });
-  }
-
-  const CODEX_REASONING_EFFORTS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh']);
-
-  function normalizeReasoningEffort(raw) {
-    if (typeof raw !== 'string') return null;
-    const level = raw.trim().toLowerCase();
-    if (level === 'max') return 'xhigh';
-    return CODEX_REASONING_EFFORTS.has(level) ? level : null;
   }
 
   function isCancelCommand(parsed) {
@@ -348,10 +346,10 @@ if (mode === 'tui') {
         '-m', activeModel,
       ];
       const effectiveThinkingLevel = thinkingLevel || session.thinkingLevel;
-      if (effectiveThinkingLevel && ['low', 'medium', 'high', 'xhigh'].includes(effectiveThinkingLevel)) {
+      if (effectiveThinkingLevel) {
         baseFlags.push(
           '-c', `model_reasoning_effort=${JSON.stringify(effectiveThinkingLevel)}`,
-          '-c', 'model_reasoning_summary="detailed"',
+          '-c', `model_reasoning_summary=${effectiveThinkingLevel === 'none' || effectiveThinkingLevel === 'off' ? '"auto"' : '"detailed"'}`,
         );
       } else {
         baseFlags.push('-c', 'model_reasoning_summary="auto"');

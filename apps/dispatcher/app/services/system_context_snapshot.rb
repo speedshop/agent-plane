@@ -1,6 +1,7 @@
 require "digest"
 require "fileutils"
 require "open3"
+require "yaml"
 
 class SystemContextSnapshot
   SANDBOX_INSTRUCTIONS = "You are running a hosted Agent Plane session. Use the sandbox MCP tools (mcp__sandbox) for shell and filesystem operations. Repository files live under /workspace/repo in the remote sandbox, not in /work.".freeze
@@ -26,6 +27,40 @@ class SystemContextSnapshot
 
   def self.build(placement:, configuration: nil, require_catalog: false)
     new(placement: placement, configuration: configuration, require_catalog: require_catalog).build
+  end
+
+  def self.discover_skills(catalog, resolved)
+    return [] unless catalog && resolved
+
+    instance = new(placement: nil, configuration: nil, require_catalog: false)
+    raw_template = instance.send(:catalog_template_hash, catalog, resolved)
+    skills_content = instance.send(:resolve_skills_content, catalog, resolved, raw_template)
+    skills_content.keys.sort.map do |name|
+      entry = {"name" => name}
+      desc = parse_skill_description(skills_content[name])
+      entry["description"] = desc if desc && !desc.empty?
+      entry
+    end
+  rescue StandardError
+    []
+  end
+
+  def self.parse_skill_description(markdown)
+    return nil unless markdown.is_a?(String)
+    return nil unless markdown.start_with?("---")
+
+    rest = markdown.byteslice(3..)
+    end_idx = rest&.index(/\r?\n---(?:\r?\n|\z)/)
+    return nil unless end_idx
+
+    frontmatter = rest.byteslice(0, end_idx)
+    parsed = YAML.safe_load(frontmatter, permitted_classes: [], aliases: false)
+    return nil unless parsed.is_a?(Hash)
+
+    desc = parsed["description"]
+    desc.is_a?(String) ? desc.strip.gsub(/\s+/, " ") : nil
+  rescue StandardError
+    nil
   end
 
   def self.git_cache_mutex = @mutex

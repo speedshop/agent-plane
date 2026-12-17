@@ -386,6 +386,46 @@ class ModelsApiTest < ActionDispatch::IntegrationTest
     FileUtils.rm_rf(canonical_dir) if canonical_dir
   end
 
+  test "SWARM4-014: GET /v1/models includes resolved template skills with name and description" do
+    FileUtils.mkdir_p(File.join(@catalog_dir, "templates", "scratch", "skills", "grill-me"))
+    File.write(File.join(@catalog_dir, "templates", "scratch", "skills", "grill-me", "SKILL.md"), <<~MD)
+      ---
+      name: grill-me
+      description: A relentless interview to sharpen a plan or design.
+      disable-model-invocation: true
+      ---
+
+      # Grill Me
+      Interview the user relentlessly.
+    MD
+    FileUtils.mkdir_p(File.join(@catalog_dir, "templates", "scratch", "skills", "pr"))
+    File.write(File.join(@catalog_dir, "templates", "scratch", "skills", "pr", "SKILL.md"), <<~MD)
+      ---
+      name: pr
+      description: "Use when writing a PR body."
+      ---
+
+      # PR
+      Write concise PR bodies.
+    MD
+    git(@catalog_dir, "add", ".")
+    git(@catalog_dir, "commit", "-m", "add scratch skills")
+    rev2 = git(@catalog_dir, "rev-parse", "HEAD").strip
+
+    configure("http://127.0.0.1:4567",
+      "DISPATCHER_CATALOG_PATH" => @catalog_dir,
+      "DISPATCHER_POLICY_REVISION" => rev2)
+
+    get "/v1/models?project=scratch&harness=pi", headers: AUTH
+    assert_response :ok
+    skills = response.parsed_body["skills"]
+    assert_kind_of Array, skills
+    assert_equal [
+      {"name" => "grill-me", "description" => "A relentless interview to sharpen a plan or design."},
+      {"name" => "pr", "description" => "Use when writing a PR body."}
+    ], skills
+  end
+
   private
 
   def sign_hosted(claims)

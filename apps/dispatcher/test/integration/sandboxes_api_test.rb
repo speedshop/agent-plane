@@ -893,6 +893,38 @@ class SandboxesApiTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "reconciles stale running and starting workspaces against Broker on GET /v1/workspaces" do
+    with_broker do
+      reply 200, sandbox("running")
+      submit(sign(workspace_claims))
+      assert_response :ok
+      @broker_requests.pop(true)
+      SandboxOperation.sole.update_columns(updated_at: 2.minutes.ago)
+
+      reply 200, sandbox("expired")
+      get WORKSPACES_PATH, headers: AUTH
+      assert_response :ok
+      assert_equal "expired", response.parsed_body.fetch("workspaces").sole.fetch("status")
+      assert_equal "expired", SandboxOperation.sole.status
+    end
+  end
+
+  test "marks orphaned stale workspaces expired on Broker 502 provisioner_unconfirmed without aborting reconciliation" do
+    with_broker do
+      reply 200, sandbox("running")
+      submit(sign(workspace_claims))
+      assert_response :ok
+      @broker_requests.pop(true)
+      SandboxOperation.sole.update_columns(updated_at: 2.minutes.ago)
+
+      reply 502, {"error" => "provisioner_unconfirmed"}
+      get WORKSPACES_PATH, headers: AUTH
+      assert_response :ok
+      assert_equal "expired", response.parsed_body.fetch("workspaces").sole.fetch("status")
+      assert_equal "expired", SandboxOperation.sole.status
+    end
+  end
+
   private
 
   def submit(token)

@@ -539,6 +539,130 @@ class ModelDiscoveryTest < PlacementsTest
     end
   end
 
+  test "discovers per-model thinking_levels from codex supported_reasoning_levels and structured models.dev reasoning_options" do
+    codex_url = start_stub_server do |_path, _headers|
+      [200, JSON.generate(models: [
+        {
+          slug: "gpt-6.3-astra",
+          visibility: "list",
+          supported_in_api: true,
+          supported_reasoning_levels: [
+            {effort: "low", description: "Fast"},
+            {effort: "medium", description: "Balanced"},
+            {effort: "high", description: "Deep"},
+            {effort: "xhigh", description: "Extra high"},
+            {effort: "max", description: "Maximum"},
+            {effort: "ultra", description: "Ultra"},
+            {effort: "persistent", description: "Keep working"}
+          ]
+        }
+      ])]
+    end
+
+    models_dev = ModelsDevCatalog.new(data: {
+      "openai" => {
+        "models" => {
+          "gpt-6.3-astra" => {
+            "family" => "gpt-astra",
+            "reasoning" => true,
+            "reasoning_options" => [
+              {"type" => "effort", "values" => %w[low medium high xhigh max]}
+            ]
+          }
+        }
+      },
+      "anthropic" => {
+        "models" => {
+          "claude-opus-5-5" => {
+            "family" => "claude-opus",
+            "reasoning" => true,
+            "reasoning_options" => [
+              {"type" => "toggle"},
+              {"type" => "effort", "values" => %w[low medium high xhigh max]}
+            ]
+          }
+        }
+      },
+      "google" => {
+        "models" => {
+          "gemini-3.8-flash" => {
+            "family" => "gemini-3",
+            "reasoning" => true,
+            "reasoning_options" => [
+              {"type" => "effort", "values" => %w[low medium high]}
+            ]
+          }
+        }
+      }
+    })
+
+    Dir.mktmpdir do |dir|
+      FileUtils.mkdir_p(File.join(dir, "templates"))
+      File.write(File.join(dir, "routes.yml"), <<~YAML)
+        chatgpt:
+          provider: openai
+          inference_provider: openai
+          auth_mode: oauth_egress
+          priority: 10
+          allowed_harnesses: [codex, pi]
+          inference_policies: [unrestricted]
+        claude-code:
+          provider: claude-code
+          inference_provider: anthropic
+          auth_mode: oauth_egress
+          priority: 10
+          allowed_harnesses: [claude, pi]
+          inference_policies: [unrestricted]
+        agy:
+          provider: agy
+          inference_provider: google
+          models_providers: [google]
+          auth_mode: host_auth
+          priority: 10
+          allowed_harnesses: [agy]
+          inference_policies: [unrestricted]
+      YAML
+      File.write(File.join(dir, "templates/default.yml"), <<~YAML)
+        name: default
+        scope: reusable
+        inference_policy: unrestricted
+        harnesses: [codex, claude, agy, pi]
+        model: gpt-6.3-astra
+        model_set: ["*"]
+      YAML
+      File.write(File.join(dir, "projects.yml"), <<~YAML)
+        default_template: default
+        projects:
+          - name: scratch
+            compartment: lab
+            inference_policy: unrestricted
+            repositories: []
+            default_template: default
+      YAML
+
+      env = @env.merge(
+        "BROKER_CATALOG_PATH" => dir,
+        "BROKER_CATALOG_REVISION" => "local",
+        "BROKER_ROUTE_CHATGPT_MODELS_URL" => codex_url,
+        "BROKER_ROUTE_CHATGPT_OAUTH_TOKEN" => "oauth-test-token"
+      )
+      settings = BrokerSettings.new(env)
+      result = ModelDiscovery.new(settings, env: env, models_dev: models_dev).discover(compartment: "lab")
+
+      astra = result["models"].find { |m| m["id"] == "gpt-6.3-astra" && m["route"] == "chatgpt" }
+      assert astra, "expected gpt-6.3-astra on chatgpt route"
+      assert_equal %w[low medium high xhigh max ultra persistent], astra["thinking_levels"]
+
+      opus = result["models"].find { |m| m["id"] == "claude-opus-5-5" && m["route"] == "claude-code" }
+      assert opus, "expected claude-opus-5-5 on claude-code route"
+      assert_equal %w[low medium high xhigh max], opus["thinking_levels"]
+
+      flash = result["models"].find { |m| m["id"] == "gemini-3.8-flash" && m["route"] == "agy" }
+      assert flash, "expected gemini-3.8-flash on agy route"
+      assert_equal %w[low medium high], flash["thinking_levels"]
+    end
+  end
+
   private
 
   def start_stub_server(&handler)

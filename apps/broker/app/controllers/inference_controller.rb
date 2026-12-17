@@ -329,13 +329,12 @@ class InferenceController < ActionController::API
     when "messages"
       thinking = data["thinking"]
       if thinking.is_a?(Hash) && %w[adaptive enabled].include?(thinking["type"]) &&
-          (thinking["display"].to_s.strip.empty? || thinking["display"] == "omitted")
+          thinking["display"].to_s.strip != "summarized"
         thinking["display"] = "summarized"
       end
     when "responses"
       reasoning = data["reasoning"]
-      if reasoning.is_a?(Hash) &&
-          (reasoning["summary"].to_s.strip.empty? || reasoning["summary"] == "auto")
+      if reasoning.is_a?(Hash) && reasoning["summary"].to_s.strip != "detailed"
         reasoning["summary"] = "detailed"
       end
     end

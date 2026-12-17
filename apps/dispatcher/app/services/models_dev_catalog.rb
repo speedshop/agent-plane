@@ -140,7 +140,7 @@ class ModelsDevCatalog
     out["release_date"] = raw["release_date"].to_s if raw["release_date"].is_a?(String) && !raw["release_date"].empty?
     out["reasoning"] = raw["reasoning"] if raw["reasoning"] == true || raw["reasoning"] == false
     if raw["reasoning_options"].is_a?(Array) && !raw["reasoning_options"].empty?
-      opts = raw["reasoning_options"].select { |v| v.is_a?(String) && !v.strip.empty? }
+      opts = extract_reasoning_options(raw["reasoning_options"])
       out["reasoning_options"] = opts unless opts.empty?
     end
     out["tool_call"] = raw["tool_call"] if raw["tool_call"] == true || raw["tool_call"] == false
@@ -148,6 +148,29 @@ class ModelsDevCatalog
     out["limit"] = raw["limit"] if raw["limit"].is_a?(Hash) && !raw["limit"].empty?
     out["cost"] = raw["cost"] if raw["cost"].is_a?(Hash) && !raw["cost"].empty?
     out.empty? ? nil : out
+  end
+
+  def extract_reasoning_options(raw_options)
+    values = []
+    raw_options.each do |entry|
+      if entry.is_a?(String)
+        cleaned = entry.strip
+        values << cleaned unless cleaned.empty?
+      elsif entry.is_a?(Hash)
+        next unless entry["type"].nil? || entry["type"].to_s == "effort"
+
+        raw_vals = entry["values"]
+        next unless raw_vals.is_a?(Array)
+
+        raw_vals.each do |v|
+          next unless v.is_a?(String)
+
+          cleaned = v.strip
+          values << cleaned unless cleaned.empty?
+        end
+      end
+    end
+    values.uniq
   end
 
   def load_catalog

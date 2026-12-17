@@ -194,6 +194,9 @@ fn dispatch(op: &str, params: &JsonValue) -> Result<JsonValue, CatalogError> {
                 .get("discovered_models")
                 .and_then(JsonValue::as_array)
                 .map(Vec::as_slice);
+            let models_dev_entries = params
+                .get("models_dev_entries")
+                .and_then(JsonValue::as_object);
             validate_model_selection(
                 &snapshot,
                 &resolved,
@@ -202,6 +205,7 @@ fn dispatch(op: &str, params: &JsonValue) -> Result<JsonValue, CatalogError> {
                 opt_str(params, "thinking_level"),
                 active_routes,
                 discovered_models,
+                models_dev_entries,
             )
         }
         "verify_binding" => {

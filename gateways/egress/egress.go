@@ -409,13 +409,19 @@ func extractRepositoryOrIdentity(r *http.Request, reqPath string) (string, bool)
 					if indexedRepo := extractIndexedGraphQLRepo(gql.Variables); indexedRepo != "" {
 						return indexedRepo, false
 					}
+					// gh issue list / gh pr list use GraphQL search with variables.query containing repo:owner/name
+					if searchQuery, ok := gql.Variables["query"].(string); ok {
+						if searchRepo := extractSearchQueryRepo(searchQuery); searchRepo != "" {
+							return searchRepo, false
+						}
+					}
 				}
 				if m := graphqlInlineRepoRe.FindStringSubmatch(gql.Query); len(m) == 3 {
 					if validRepoPart(m[1]) && validRepoPart(m[2]) {
 						return m[1] + "/" + m[2], false
 					}
 				}
-				if isReadOnlyViewerGraphQL(gql.Query) {
+				if isReadOnlyMetadataGraphQL(gql.Query) {
 					return "", true
 				}
 			}
@@ -446,12 +452,35 @@ func extractIndexedGraphQLRepo(vars map[string]any) string {
 	return resolved
 }
 
-func isReadOnlyViewerGraphQL(query string) bool {
+var graphqlSearchRepoRe = regexp.MustCompile(`(?i)\brepo:([^\s"'/]+)/([^\s"'/]+)`)
+
+func extractSearchQueryRepo(query string) string {
+	matches := graphqlSearchRepoRe.FindAllStringSubmatch(query, -1)
+	if len(matches) == 0 {
+		return ""
+	}
+	resolved := ""
+	for _, m := range matches {
+		if len(m) != 3 || !validRepoPart(m[1]) || !validRepoPart(m[2]) {
+			return ""
+		}
+		candidate := m[1] + "/" + m[2]
+		if resolved != "" && resolved != candidate {
+			return ""
+		}
+		resolved = candidate
+	}
+	return resolved
+}
+
+func isReadOnlyMetadataGraphQL(query string) bool {
 	lower := strings.ToLower(query)
-	if !strings.Contains(lower, "viewer") {
+	isViewer := strings.Contains(lower, "viewer")
+	isIntrospection := strings.Contains(lower, "__type") || strings.Contains(lower, "__schema")
+	if !isViewer && !isIntrospection {
 		return false
 	}
-	for _, forbidden := range []string{"mutation", "repository", "organization"} {
+	for _, forbidden := range []string{"mutation", "repository", "organization", "search("} {
 		if strings.Contains(lower, forbidden) {
 			return false
 		}
