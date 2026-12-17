@@ -172,6 +172,10 @@ if File.file?(inference_stream_file)
   unless content.include?("ip_families:")
     errors << "#{inference_stream_file}: must configure `ip_families:` on HTTPX Transport so dual-stack upstreams do not fail with ENETUNREACH on IPv4-only Docker hosts"
   end
+  idle_timeout = content[/\bIDLE_TIMEOUT\s*=\s*(\d+)/, 1]&.to_i
+  if idle_timeout.nil? || idle_timeout <= 0 || idle_timeout > 120
+    errors << "#{inference_stream_file}: IDLE_TIMEOUT (#{idle_timeout.inspect}) must be between 1 and 120s so stalled upstream inference streams fail fast and retry"
+  end
 end
 
 # 12. Ban constructing bare https://github.com/{}.git URLs in runtime/src/ outside lease.rs (use Lease::git_clone_urls).

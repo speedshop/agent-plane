@@ -537,6 +537,8 @@ class HarnessesTest < PlacementsTest
   end
 
   test "idle timeout aborts a silently stalled upstream stream" do
+    assert_operator InferenceStream::IDLE_TIMEOUT, :<=, 120,
+      "InferenceStream::IDLE_TIMEOUT (#{InferenceStream::IDLE_TIMEOUT}s) must be <= 120s so stalled upstream calls fail fast and retry"
     lease = start_inference
     original_idle = InferenceStream::IDLE_TIMEOUT
     silence_warnings { InferenceStream.const_set(:IDLE_TIMEOUT, 0.6) }
