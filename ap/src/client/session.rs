@@ -1152,6 +1152,7 @@ fn submit_pending(
 struct LaunchExtras<'a> {
     template: Option<&'a str>,
     args: &'a [String],
+    git_ref: Option<&'a str>,
 }
 
 fn launch(
@@ -1187,6 +1188,9 @@ fn launch_with_extras(
     }
     if !extras.args.is_empty() {
         claims["args"] = json!(extras.args);
+    }
+    if let Some(git_ref) = extras.git_ref {
+        claims["git_ref"] = json!(git_ref);
     }
     claims["jti"] = json!(Uuid::new_v4().simple().to_string());
     claims["lease_seconds"] = json!(LEASE_SECONDS);
@@ -1615,6 +1619,38 @@ pub fn session(home: &Path, uid: u32, command: SessionCommand<'_>) -> Result<Exi
     Ok(ExitCode::SUCCESS)
 }
 
+fn upload_scratch_snapshot(
+    dispatcher: &Dispatcher,
+    session_id: &str,
+    snapshot: &crate::ergonomics::LocalSnapshot,
+) -> Result<String> {
+    #[derive(Deserialize)]
+    struct ScratchReceipt {
+        session_id: String,
+        #[serde(rename = "ref")]
+        git_ref: String,
+    }
+
+    let extra_header = snapshot
+        .branch
+        .as_deref()
+        .map(|branch| ("X-Agent-Plane-Scratch-Branch", branch));
+    let response = dispatcher.post_bytes(
+        &format!("{SESSIONS}/{session_id}/scratch_snapshot"),
+        "application/octet-stream",
+        extra_header,
+        snapshot.bundle.clone(),
+        WAIT_LIMIT,
+    );
+    let receipt: ScratchReceipt =
+        read_response(response).map_err(|error| error.for_operation("scratch snapshot upload"))?;
+    ensure!(
+        receipt.session_id == session_id && receipt.git_ref.starts_with("refs/scratch/"),
+        "Dispatcher returned an invalid scratch snapshot receipt"
+    );
+    Ok(receipt.git_ref)
+}
+
 fn find_last_session(
     dispatcher: &Dispatcher,
     harness: Harness,
@@ -1728,6 +1764,26 @@ pub fn launch_ergonomic(
 
     let id = Uuid::new_v4().simple().to_string();
     writeln!(io::stderr().lock(), "Session: {id}")?;
+    let scratch_ref = if let Some(ref local_dir) = request.local_checkout {
+        if let Some(snapshot) = crate::ergonomics::detect_and_snapshot_local_repo(local_dir)? {
+            let git_ref = upload_scratch_snapshot(&dispatcher, &id, &snapshot)?;
+            let reason = match (snapshot.has_uncommitted, snapshot.has_unpushed) {
+                (true, true) => "uncommitted changes and unpushed commits",
+                (true, false) => "uncommitted changes",
+                (false, true) => "unpushed branch",
+                (false, false) => "local state",
+            };
+            writeln!(
+                io::stderr().lock(),
+                "Snapshotted local working tree ({reason}) -> {git_ref}"
+            )?;
+            Some(git_ref)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let lock = lock_pending(
         &home,
         &format!("session-{id}.lock"),
@@ -1760,6 +1816,7 @@ pub fn launch_ergonomic(
         LaunchExtras {
             template: request.template.as_deref(),
             args: &request.extra_args,
+            git_ref: scratch_ref.as_deref(),
         },
     )?;
     receipt.report()?;

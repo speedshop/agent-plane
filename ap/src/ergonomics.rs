@@ -13,6 +13,7 @@ pub const HARNESSES: &[&str] = &["claude", "pi", "codex", "agy"];
 pub const SCRATCH_PROJECT: &str = "scratch";
 const PLANES_FILENAME: &str = "planes.json";
 const MAX_PLANES_BYTES: u64 = 64 * 1024;
+pub const MAX_SCRATCH_BUNDLE_BYTES: usize = 32 * 1024 * 1024;
 
 pub fn is_harness(name: &str) -> bool {
     HARNESSES.contains(&name)
@@ -82,6 +83,227 @@ pub struct ResolvedLaunch {
     pub model: Option<String>,
     pub continue_session: bool,
     pub extra_args: Vec<String>,
+    pub local_checkout: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LocalSnapshot {
+    pub bundle: Vec<u8>,
+    pub branch: Option<String>,
+    pub has_uncommitted: bool,
+    pub has_unpushed: bool,
+}
+
+fn git_output(dir: &Path, args: &[&str], extra_env: &[(&str, &std::ffi::OsStr)]) -> Result<std::process::Output> {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(dir).args(args);
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
+    cmd.output()
+        .with_context(|| format!("running git {:?}", args))
+}
+
+fn git_stdout(dir: &Path, args: &[&str], extra_env: &[(&str, &std::ffi::OsStr)]) -> Result<String> {
+    let output = git_output(dir, args, extra_env)?;
+    ensure!(
+        output.status.success(),
+        "git {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+fn build_bundle(
+    root: &Path,
+    commit: &str,
+    tmp_dir: &Path,
+    stage_name: &str,
+    bundle_name: &str,
+    git_env: &[(&str, &std::ffi::OsStr)],
+) -> Result<Vec<u8>> {
+    let stage = tmp_dir.join(stage_name);
+    let init = Command::new("git")
+        .args(["init", "--bare", "--quiet"])
+        .arg(&stage)
+        .output()
+        .context("initializing temporary bare git repo")?;
+    ensure!(
+        init.status.success(),
+        "git init --bare failed: {}",
+        String::from_utf8_lossy(&init.stderr).trim()
+    );
+
+    let refspec = format!("{commit}:refs/scratch/upload");
+    let stage_str = stage.to_str().context("non-UTF8 temp path")?;
+    let _ = git_stdout(root, &["push", "--quiet", stage_str, &refspec], git_env)?;
+
+    let bundle_path = tmp_dir.join(bundle_name);
+    let bundle_str = bundle_path.to_str().context("non-UTF8 bundle path")?;
+    let _ = git_stdout(
+        &stage,
+        &["bundle", "create", bundle_str, "refs/scratch/upload"],
+        &[],
+    )?;
+    std::fs::read(&bundle_path).context("reading generated git bundle")
+}
+
+/// Inspect `dir` for a local git checkout with uncommitted changes or an unpushed branch.
+/// If dirty or unpushed, snapshots the working tree (respecting `.gitignore`) into a
+/// self-contained git bundle without mutating the user's `.git` index, objects, or refs.
+pub fn detect_and_snapshot_local_repo(dir: &Path) -> Result<Option<LocalSnapshot>> {
+    let inside = match git_output(dir, &["rev-parse", "--is-inside-work-tree"], &[]) {
+        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim() == "true",
+        _ => return Ok(None),
+    };
+    if !inside {
+        return Ok(None);
+    }
+
+    let root = PathBuf::from(git_stdout(dir, &["rev-parse", "--show-toplevel"], &[])?);
+    let common_dir = PathBuf::from(git_stdout(
+        &root,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        &[],
+    )?);
+
+    let status_out = git_stdout(
+        &root,
+        &["status", "--porcelain=v1", "--untracked-files=normal"],
+        &[],
+    )?;
+    let has_uncommitted = !status_out.is_empty();
+
+    let has_head = git_output(&root, &["rev-parse", "--verify", "--quiet", "HEAD"], &[])?
+        .status
+        .success();
+
+    let branch = git_output(&root, &["symbolic-ref", "--quiet", "--short", "HEAD"], &[])
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+        .filter(|s| !s.is_empty());
+
+    let has_unpushed = if !has_head {
+        false
+    } else {
+        let upstream = git_output(
+            &root,
+            &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
+            &[],
+        )?;
+        if upstream.status.success() {
+            let ahead = git_stdout(&root, &["rev-list", "--count", "@{u}..HEAD"], &[])?;
+            ahead.parse::<u64>().unwrap_or(0) > 0
+        } else {
+            let contained = git_output(&root, &["branch", "-r", "--contains", "HEAD"], &[])?;
+            if contained.status.success() {
+                String::from_utf8_lossy(&contained.stdout).trim().is_empty()
+            } else {
+                true
+            }
+        }
+    };
+
+    if !has_uncommitted && !has_unpushed {
+        return Ok(None);
+    }
+
+    let tmp = tempfile::tempdir().context("creating temporary snapshot directory")?;
+    let tmp_objects = tmp.path().join("objects");
+    std::fs::create_dir_all(&tmp_objects).context("creating temporary git objects directory")?;
+    let tmp_index = tmp.path().join("index");
+    let alt_objects = common_dir.join("objects");
+
+    let author_name = std::ffi::OsStr::new("agent-plane");
+    let author_email = std::ffi::OsStr::new("sandbox@agent-plane.local");
+    let git_env: Vec<(&str, &std::ffi::OsStr)> = vec![
+        ("GIT_INDEX_FILE", tmp_index.as_os_str()),
+        ("GIT_OBJECT_DIRECTORY", tmp_objects.as_os_str()),
+        ("GIT_ALTERNATE_OBJECT_DIRECTORIES", alt_objects.as_os_str()),
+        ("GIT_AUTHOR_NAME", author_name),
+        ("GIT_AUTHOR_EMAIL", author_email),
+        ("GIT_COMMITTER_NAME", author_name),
+        ("GIT_COMMITTER_EMAIL", author_email),
+    ];
+
+    let mut tree_opt: Option<String> = None;
+    let commit = if has_head && !has_uncommitted {
+        git_stdout(&root, &["rev-parse", "HEAD"], &git_env)?
+    } else {
+        if has_head {
+            let _ = git_stdout(&root, &["read-tree", "HEAD"], &git_env)?;
+        }
+        let _ = git_stdout(&root, &["add", "-A"], &git_env)?;
+        let tree = git_stdout(&root, &["write-tree"], &git_env)?;
+        let commit = if has_head {
+            git_stdout(
+                &root,
+                &[
+                    "commit-tree",
+                    &tree,
+                    "-p",
+                    "HEAD",
+                    "-m",
+                    "ap dirty-tree snapshot",
+                ],
+                &git_env,
+            )?
+        } else {
+            git_stdout(
+                &root,
+                &["commit-tree", &tree, "-m", "ap dirty-tree snapshot"],
+                &git_env,
+            )?
+        };
+        tree_opt = Some(tree);
+        commit
+    };
+
+    let mut bundle = build_bundle(
+        &root,
+        &commit,
+        tmp.path(),
+        "stage.git",
+        "snapshot.bundle",
+        &git_env,
+    )?;
+
+    if bundle.len() > MAX_SCRATCH_BUNDLE_BYTES && has_head {
+        // Fall back to a shallow root-commit snapshot of the working tree to stay within budget.
+        let tree = match tree_opt {
+            Some(t) => t,
+            None => git_stdout(&root, &["rev-parse", "HEAD^{tree}"], &git_env)?,
+        };
+        let shallow_commit = git_stdout(
+            &root,
+            &["commit-tree", &tree, "-m", "ap dirty-tree snapshot"],
+            &git_env,
+        )?;
+        bundle = build_bundle(
+            &root,
+            &shallow_commit,
+            tmp.path(),
+            "stage-shallow.git",
+            "snapshot-shallow.bundle",
+            &git_env,
+        )?;
+    }
+
+    ensure!(
+        bundle.len() <= MAX_SCRATCH_BUNDLE_BYTES,
+        "local working tree snapshot ({} bytes) exceeds maximum scratch upload size ({} bytes)",
+        bundle.len(),
+        MAX_SCRATCH_BUNDLE_BYTES
+    );
+
+    Ok(Some(LocalSnapshot {
+        bundle,
+        branch,
+        has_uncommitted,
+        has_unpushed,
+    }))
 }
 
 pub fn parse_github_remote(url: &str) -> Option<String> {
@@ -180,6 +402,7 @@ pub fn resolve_launch(
         },
     };
 
+    let local_checkout = args.repository.is_none().then(|| cwd.to_path_buf());
     let repository = resolve_repository(args.repository.as_deref(), local_config, cwd);
 
     Ok(Some(ResolvedLaunch {
@@ -190,6 +413,7 @@ pub fn resolve_launch(
         model: local_config.and_then(|cfg| cfg.model.clone()),
         continue_session: args.continue_session,
         extra_args: args.extra_args,
+        local_checkout,
     }))
 }
 

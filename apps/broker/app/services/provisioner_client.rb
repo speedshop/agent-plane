@@ -1,3 +1,4 @@
+require "cgi"
 require "httpx"
 
 class ProvisionerClient
@@ -92,6 +93,40 @@ class ProvisionerClient
     !reply.is_a?(HTTPX::ErrorResponse) && reply.status.between?(200, 299)
   rescue StandardError
     false
+  ensure
+    reply&.close
+    session&.close
+  end
+
+  def upload_scratch_snapshot(session_id, bundle_bytes, branch: nil)
+    url = @endpoint.delete_suffix("/sandboxes") + "/sessions/#{CGI.escape(session_id.to_s)}/scratch_snapshot"
+    headers = {
+      "Authorization" => "Bearer #{@token}",
+      "Content-Type" => "application/octet-stream"
+    }
+    headers["X-Agent-Plane-Scratch-Branch"] = branch if branch.is_a?(String) && !branch.strip.empty?
+    session = HTTPX.with(**@transport, debug_redact: true, http1_class: BoundedHttp1,
+      ssl: {alpn_protocols: ["http/1.1"]}, decompress_response_body: false,
+      timeout: {connect_timeout: 3, total_request_timeout: 30}, max_response_body_size: 16_384,
+      headers: {"Accept" => "application/json", "Accept-Encoding" => "identity", "Connection" => "close"})
+    reply = session.request(:post, url, headers: headers, body: bundle_bytes)
+    raise Unconfirmed if reply.is_a?(HTTPX::ErrorResponse)
+
+    unless [200, 201].include?(reply.status)
+      error_code = extract_error_code(reply.to_s)
+      raise Rejected.new(reply.status, error_code) if (400..499).cover?(reply.status)
+      raise Unconfirmed
+    end
+
+    result = CompactJws.parse_json(reply.to_s)
+    unless result.is_a?(Hash) && result["session_id"] == session_id &&
+        result["ref"].is_a?(String) && ScratchSnapshot::REF_PATTERN.match?(result["ref"]) &&
+        result["scratch_git_url"].is_a?(String) && !result["scratch_git_url"].empty?
+      raise Unconfirmed
+    end
+    result
+  rescue JSON::ParserError
+    raise Unconfirmed, cause: nil
   ensure
     reply&.close
     session&.close

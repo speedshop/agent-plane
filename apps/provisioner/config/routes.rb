@@ -15,6 +15,9 @@ Rails.application.routes.draw do
     resources :harnesses, only: %i[create show], constraints: {id: /[0-9a-f]{32}/}
     post "previews", to: "previews#create"
     post "sessions/:session_id/revoke", to: "sessions#revoke", constraints: {session_id: /[^\/]+/}
+    post "sessions/:session_id/scratch_snapshot", to: "sessions#scratch_snapshot", constraints: {session_id: /[^\/]+/}
+    get "sessions/:session_id/scratch_git/:snapshot_id", to: "sessions#scratch_bundle",
+      constraints: {session_id: /[^\/]+/, snapshot_id: /[A-Za-z0-9._-]+/}
     post "managed_sandboxes/reap_idle", to: "managed_sandboxes#reap_idle"
     post "managed_sandboxes/reap_archive", to: "managed_sandboxes#reap_archive"
     post "managed_sandboxes/evict_disk_pressure", to: "managed_sandboxes#evict_disk_pressure"

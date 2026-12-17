@@ -285,8 +285,31 @@ module ClientSteps
       sentences: [
         "When the local git checkout has uncommitted changes or an unpushed branch, `ap <harness>` snapshots the local working tree into the session's plane-internal ephemeral scratch Git store and starts the sandbox on that ref without mounting the host filesystem."
       ],
-      status: :todo,
-      note: "Snapshot dirty local working tree or unpushed branch into the session's ephemeral scratch Git store on `ap <harness>` launch (#206)."
+      status: :implemented,
+      files: [
+        "ap/src/ergonomics.rs",
+        "ap/src/client.rs",
+        "ap/src/client/session.rs",
+        "ap/tests/dirty_tree_launch.rs",
+        "apps/dispatcher/app/controllers/sessions_controller.rb",
+        "apps/dispatcher/app/services/broker_client.rb",
+        "apps/dispatcher/app/services/hosted_launch.rb",
+        "apps/dispatcher/test/integration/dirty_tree_launch_test.rb",
+        "apps/broker/app/controllers/sessions_controller.rb",
+        "apps/broker/app/models/scratch_snapshot.rb",
+        "apps/broker/app/models/sandbox_lease.rb",
+        "apps/broker/app/services/harness_launch.rb",
+        "apps/broker/app/services/workspace_demand.rb",
+        "apps/broker/app/services/provisioner_client.rb",
+        "apps/broker/test/integration/dirty_tree_launch_test.rb",
+        "apps/provisioner/app/services/scratch_git_store.rb",
+        "apps/provisioner/app/controllers/sessions_controller.rb",
+        "apps/provisioner/test/integration/scratch_git_bundle_test.rb",
+        "runtime/src/lease.rs",
+        "runtime/src/workspace.rs",
+        "runtime/tests/unified_sandbox_lease_test.rs"
+      ],
+      note: "Detects uncommitted changes (respecting .gitignore) or unpushed local branches in `ap <harness>`, snapshots into a non-mutating git bundle uploaded via Dispatcher -> Broker -> Provisioner ScratchGitStore, binds `git_ref` in the signed launch and `scratch_git_url` in WorkspaceDemand SandboxLease, and checks out inside the sandbox guest over stdin without host filesystem mounts (#206)."
     )
   ])
 end

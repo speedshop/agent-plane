@@ -222,6 +222,30 @@ class BrokerClient
     body
   end
 
+  def upload_scratch_snapshot(session_id, bundle_bytes, branch: nil)
+    uri = @uri.merge("/v1/sessions/#{CGI.escape(session_id.to_s)}/scratch_snapshot")
+    extra_headers = {"Content-Type" => "application/octet-stream"}
+    extra_headers["X-Agent-Plane-Scratch-Branch"] = branch if branch.is_a?(String) && !branch.strip.empty?
+    status, body = exchange(
+      :post,
+      uri,
+      body: bundle_bytes,
+      extra_headers: extra_headers,
+      timeout: {connect_timeout: 3, total_request_timeout: 30}
+    )
+    if (400..499).cover?(status)
+      error = body["error"].is_a?(String) ? body["error"] : "invalid_scratch_bundle"
+      detail = body["detail"].is_a?(String) ? body["detail"] : nil
+      raise RequestRejected.new(error, status, detail: detail)
+    end
+    unless [200, 201].include?(status) && body["session_id"] == session_id &&
+        body["ref"].is_a?(String) && HostedLaunch::SCRATCH_REF.match?(body["ref"])
+      raise Unconfirmed
+    end
+
+    {"session_id" => session_id, "ref" => body["ref"]}
+  end
+
   private
 
   def harness_result(http_status, body, expected_id: nil, allowed_statuses: HARNESS_STATUSES)

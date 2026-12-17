@@ -79,6 +79,7 @@ async fn legacy_leases_without_unified_sandbox_fields_remain_backwards_compatibl
     )
     .await
     .expect("legacy workspace lease should verify");
+    assert_eq!(ws_lease.effective_scratch_git(), None);
     let ws = ws_lease.workspace.expect("workspace present");
     assert!(ws.artifacts.is_empty());
     assert_eq!(ws.scratch_git_url, None);
@@ -114,6 +115,10 @@ async fn unified_sandbox_lease_accepts_artifacts_scratch_git_url_and_git_ref() {
     let ws_lease = Lease::verify(&sign_lease(&key, &ws_payload), &verifying, "runtime-test")
         .await
         .expect("unified workspace lease should verify");
+    assert_eq!(
+        ws_lease.effective_scratch_git(),
+        Some(("https://scratch.internal.agent-plane/sessions/b.git", "main"))
+    );
     let ws = ws_lease.workspace.expect("workspace present");
     assert_eq!(ws.artifacts, vec!["coverage/**"]);
     assert_eq!(

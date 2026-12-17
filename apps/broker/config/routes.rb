@@ -86,6 +86,7 @@ Rails.application.routes.draw do
     post "sessions/:session_id/approvals/spend", to: "sessions#spend_approval", constraints: {session_id: /[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}/}
     post "sessions/:session_id/reservations", to: "sessions#update_reservations", constraints: {session_id: /[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}/}
     post "sessions/:session_id/revoke", to: "sessions#revoke", constraints: {session_id: /[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}/}
+    post "sessions/:session_id/scratch_snapshot", to: "sessions#scratch_snapshot", constraints: {session_id: /[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}/}
   end
   post "/v1/sandboxes", to: "sandboxes#create"
   post "/v1/sandboxes/child", to: "sandboxes#create_child", format: false

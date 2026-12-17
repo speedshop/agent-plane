@@ -8,7 +8,7 @@ class HarnessLaunch
   MODEL_ID = %r{\A[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,199}\z}
   CLAIMS = %w[aud compartment exp harness iat interface jti lease_seconds model_id policy_revision project repository resume_from sandbox_id session_id].freeze
   ON_DEMAND = (CLAIMS + %w[workspace_seconds]).sort.freeze
-  OPTIONAL_CLAIMS = %w[template thinking_level].freeze
+  OPTIONAL_CLAIMS = %w[git_ref template thinking_level].freeze
   SUSPEND = %w[aud compartment exp iat policy_revision project repository session_id sub].freeze
   CPU = 1
   MEMORY = 1536
@@ -122,6 +122,7 @@ class HarnessLaunch
     unless claims.is_a?(Hash) && keys.include?(claim_keys) && id?(claims["session_id"]) &&
         (!claims.key?("template") || (allow_template && claims["template"].is_a?(String) && !claims["template"].strip.empty?)) &&
         (!claims.key?("thinking_level") || (allow_template && claims["thinking_level"].is_a?(String) && !claims["thinking_level"].strip.empty?)) &&
+        (!claims.key?("git_ref") || (allow_template && claims["git_ref"].is_a?(String) && ScratchSnapshot::REF_PATTERN.match?(claims["git_ref"]))) &&
         claims["aud"] == @settings.broker_id &&
         claims["iat"].is_a?(Integer) && claims["exp"].is_a?(Integer) && (1..window).cover?(claims["exp"] - claims["iat"])
       raise LaunchAuthorization::Invalid
@@ -187,9 +188,15 @@ class HarnessLaunch
       end
 
       raise LaunchAuthorization::Invalid unless claims["iat"] <= now && now < claims["exp"]
+      if claims["git_ref"].present?
+        unless ActiveRecord::Base.connection.data_source_exists?("scratch_snapshots") &&
+            ScratchSnapshot.exists?(session_id: claims.fetch("session_id"), git_ref: claims["git_ref"])
+          raise LaunchAuthorization::Invalid
+        end
+      end
       previous = check_session!(claims, now, pinned: pinned)
       lease = HarnessLease.new(claims.slice("project", "compartment", "repository", "policy_revision", "template",
-        "harness", "interface", "session_id", "model_id", "sandbox_id", "workspace_seconds"))
+        "harness", "interface", "session_id", "model_id", "sandbox_id", "workspace_seconds", "git_ref"))
       lease.assign_attributes(operation_id: claims.fetch("jti"), harness_id: SecureRandom.hex(16),
         launch_digest: digest, runtime_id: @settings.runtime_id, provisioner_url: @settings.provisioner_uri.to_s,
         status: "reserved", cpus: CPU, memory_mib: MEMORY, expires_at: now + claims.fetch("lease_seconds"))

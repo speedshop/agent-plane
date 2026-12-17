@@ -118,13 +118,18 @@ class WorkspaceDemand
       resume_from: prior&.sandbox_id, sandbox_id: id, operation_id: SecureRandom.hex(16),
       launch_digest: @digest,
       cpus: cpus, memory_mib: memory, status: "reserved", expires_at: now + @harness.workspace_seconds)
+    scratch = if prior.nil? && @harness.git_ref.present? && ActiveRecord::Base.connection.data_source_exists?("scratch_snapshots")
+      ScratchSnapshot.find_by(session_id: @harness.session_id, git_ref: @harness.git_ref)
+    end
     lease.sign!(
       @settings,
       now,
       nil,
       network: resolved&.template&.sandbox_network_policy,
       setup_script: resolved&.setup_script,
-      resume_script: resolved&.resume_script
+      resume_script: resolved&.resume_script,
+      scratch_git_url: scratch&.scratch_git_url,
+      git_ref: scratch&.git_ref
     )
   end
 

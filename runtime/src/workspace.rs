@@ -5,13 +5,17 @@ use crate::{
     reservations::{Claim, durable, ending, read_result, supervisor_live},
     status,
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use axum::{
     Json, Router,
+    body::Bytes,
     extract::{DefaultBodyLimit, Path as RoutePath, State},
-    http::{HeaderMap, StatusCode, header::AUTHORIZATION},
+    http::{HeaderMap, Request, StatusCode, header, header::AUTHORIZATION},
     routing::post,
 };
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::client::conn::http1;
+use hyper_util::rt::TokioIo;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -34,16 +38,25 @@ use subtle::ConstantTimeEq;
 use tempfile::{NamedTempFile, TempDir};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    net::UnixListener,
+    net::{TcpStream, UnixListener},
     process::{Child, ChildStdin, ChildStdout, Command},
     sync::{Mutex, RwLock},
-    time::{Instant, sleep},
+    time::{Instant, sleep, timeout},
+};
+use tokio_rustls::{
+    TlsConnector,
+    rustls::{
+        ClientConfig, RootCertStore,
+        crypto::aws_lc_rs::default_provider,
+        pki_types::{CertificateDer, ServerName, pem::PemObject},
+    },
 };
 
 const REPO: &str = "/workspace/repo";
 const SCRIPT: &str = include_str!("tool.py");
 const WORKER_SCRIPT: &str = include_str!("tool_worker.py");
 const MAX_FAILURE_DETAIL_BYTES: usize = 2048;
+const MAX_SCRATCH_BUNDLE_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Debug)]
 pub(crate) struct PrepareFailure {
@@ -568,6 +581,92 @@ impl Guest {
         Ok(())
     }
 
+    async fn checkout_scratch(
+        &self,
+        config: &crate::Config,
+        lease: &Lease,
+        scratch_url: &str,
+        git_ref: &str,
+        existing_repo: bool,
+    ) -> Result<String> {
+        let bundle = fetch_scratch_bundle(scratch_url)
+            .await
+            .context("fetching scratch git bundle")?;
+        let script = if existing_repo {
+            r#"tmp=/tmp/ap-scratch.bundle
+cat > "$tmp"
+trap 'rm -f "$tmp"' EXIT
+git -C /workspace/repo fetch --quiet --force "$tmp" "$1"
+git -C /workspace/repo checkout --quiet --force --detach FETCH_HEAD
+git -C /workspace/repo clean -fd --quiet
+git -C /workspace/repo rev-parse HEAD"#
+        } else {
+            r#"tmp=/tmp/ap-scratch.bundle
+cat > "$tmp"
+trap 'rm -f "$tmp"' EXIT
+mkdir -p /workspace/repo
+git -C /workspace/repo init --quiet
+git -C /workspace/repo fetch --quiet --force "$tmp" "$1"
+git -C /workspace/repo checkout --quiet --force --detach FETCH_HEAD
+git -C /workspace/repo rev-parse HEAD"#
+        };
+        let out = self
+            .exec("/", &["/bin/sh", "-ec", script, "sh", git_ref], bundle)
+            .await?;
+        if out.exit_code != 0 {
+            return Err(PrepareFailure::from_output("scratch checkout", &out, None).into());
+        }
+
+        if lease.repository.contains('/') {
+            let clone_urls = lease.git_clone_urls(config.egress_gateway_url.as_deref())?;
+            let redact_token = lease.git_stand_in_token();
+            let remote_script = r#"if git -C /workspace/repo remote get-url origin >/dev/null 2>&1; then
+    git -C /workspace/repo remote set-url origin "$1"
+else
+    git -C /workspace/repo remote add origin "$1"
+fi"#;
+            let remote = self
+                .exec(
+                    REPO,
+                    &["/bin/sh", "-ec", remote_script, "sh", &clone_urls.github_url],
+                    vec![],
+                )
+                .await?;
+            if remote.exit_code != 0 {
+                return Err(
+                    PrepareFailure::from_output("git remote origin", &remote, redact_token).into(),
+                );
+            }
+            if let Some(base) = clone_urls.auth_base {
+                let instead_of_key = format!("url.{base}/.insteadOf");
+                let cfg = self
+                    .exec(
+                        REPO,
+                        &[
+                            "git",
+                            "-C",
+                            REPO,
+                            "config",
+                            &instead_of_key,
+                            "https://github.com/",
+                        ],
+                        vec![],
+                    )
+                    .await?;
+                if cfg.exit_code != 0 {
+                    return Err(PrepareFailure::from_output(
+                        "git insteadOf configuration",
+                        &cfg,
+                        redact_token,
+                    )
+                    .into());
+                }
+            }
+        }
+
+        checked_commit(out)
+    }
+
     async fn close_file_worker(&self) {
         if let Some(mut worker) = self.file_worker.lock().await.take() {
             drop(worker.stdin);
@@ -781,7 +880,8 @@ printf '%s\n' "$new""#,
         } else {
             None
         };
-        let prefetched = if fresh && base.is_some() {
+        let scratch_git = lease.effective_scratch_git();
+        let prefetched = if fresh && base.is_some() && scratch_git.is_none() {
             let ls_url = lease
                 .git_clone_urls(config.egress_gateway_url.as_deref())
                 .ok()
@@ -797,7 +897,18 @@ printf '%s\n' "$new""#,
             None
         };
         if fresh {
-            let changed = if let Some(commit) = base {
+            let changed = if let Some((scratch_url, git_ref)) = scratch_git {
+                if let Some(commit) = base {
+                    let target = self
+                        .checkout_scratch(config, lease, scratch_url, git_ref, true)
+                        .await?;
+                    crate::scripts::should_rerun_setup(Some(&commit), Some(&target))
+                } else {
+                    self.checkout_scratch(config, lease, scratch_url, git_ref, false)
+                        .await?;
+                    true
+                }
+            } else if let Some(commit) = base {
                 let target = self.refresh(config, lease, prefetched).await?;
                 crate::scripts::should_rerun_setup(Some(&commit), Some(&target))
             } else {
@@ -1604,4 +1715,130 @@ async fn wait_for_suspend(guest: &Guest) -> Result<()> {
             return Ok(());
         }
     }
+}
+
+async fn fetch_scratch_bundle(url: &str) -> Result<Vec<u8>> {
+    let (use_tls, rest) = if let Some(r) = url.strip_prefix("https://") {
+        (true, r)
+    } else if let Some(r) = url.strip_prefix("http://") {
+        (false, r)
+    } else {
+        bail!("unsupported scratch_git_url scheme");
+    };
+    let (authority, path_and_query) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, "/"),
+    };
+    let (host, port) = if let Some(h) = authority.strip_prefix('[') {
+        let end = h
+            .find(']')
+            .context("invalid IPv6 host in scratch_git_url")?;
+        let host = &h[..end];
+        let port = h[end + 1..]
+            .strip_prefix(':')
+            .map(str::parse::<u16>)
+            .transpose()
+            .context("invalid port in scratch_git_url")?
+            .unwrap_or(if use_tls { 443 } else { 80 });
+        (host.to_owned(), port)
+    } else if let Some((h, p)) = authority.rsplit_once(':') {
+        (
+            h.to_owned(),
+            p.parse::<u16>()
+                .context("invalid port in scratch_git_url")?,
+        )
+    } else {
+        (authority.to_owned(), if use_tls { 443 } else { 80 })
+    };
+
+    let req = Request::builder()
+        .method("GET")
+        .uri(path_and_query)
+        .header(header::HOST, authority)
+        .header(header::ACCEPT, "application/octet-stream")
+        .header(header::CONNECTION, "close")
+        .body(Full::new(Bytes::new()))?;
+
+    let tcp = timeout(
+        Duration::from_secs(10),
+        TcpStream::connect((host.as_str(), port)),
+    )
+    .await
+    .context("scratch git connect timeout")??;
+
+    let (status, body) = if use_tls {
+        let mut roots = RootCertStore::empty();
+        for ca_path in [
+            "/etc/ssl/certs/ca-certificates.crt",
+            "/etc/ssl/cert.pem",
+            "/etc/pki/tls/certs/ca-bundle.crt",
+        ] {
+            if let Ok(iter) = CertificateDer::pem_file_iter(ca_path) {
+                for cert in iter.flatten() {
+                    let _ = roots.add(cert);
+                }
+                if !roots.is_empty() {
+                    break;
+                }
+            }
+        }
+        ensure!(
+            !roots.is_empty(),
+            "no system CA certificates found for https scratch_git_url"
+        );
+        let tls_cfg = ClientConfig::builder_with_provider(default_provider().into())
+            .with_safe_default_protocol_versions()?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let connector = TlsConnector::from(Arc::new(tls_cfg));
+        let server_name = ServerName::try_from(host)
+            .map_err(|_| anyhow::anyhow!("invalid TLS server name in scratch_git_url"))?;
+        let tls = timeout(Duration::from_secs(10), connector.connect(server_name, tcp))
+            .await
+            .context("scratch git TLS handshake timeout")??;
+        let (mut sender, conn) = http1::handshake(TokioIo::new(tls)).await?;
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+        let resp = timeout(Duration::from_secs(30), sender.send_request(req))
+            .await
+            .context("scratch git request timeout")??;
+        let status = resp.status();
+        let collected = timeout(
+            Duration::from_secs(30),
+            Limited::new(resp.into_body(), MAX_SCRATCH_BUNDLE_BYTES).collect(),
+        )
+        .await
+        .context("scratch git body read timeout")?
+        .map_err(|e| anyhow::anyhow!("scratch git body read failed: {e}"))?;
+        (status, collected.to_bytes())
+    } else {
+        let (mut sender, conn) = http1::handshake(TokioIo::new(tcp)).await?;
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+        let resp = timeout(Duration::from_secs(30), sender.send_request(req))
+            .await
+            .context("scratch git request timeout")??;
+        let status = resp.status();
+        let collected = timeout(
+            Duration::from_secs(30),
+            Limited::new(resp.into_body(), MAX_SCRATCH_BUNDLE_BYTES).collect(),
+        )
+        .await
+        .context("scratch git body read timeout")?
+        .map_err(|e| anyhow::anyhow!("scratch git body read failed: {e}"))?;
+        (status, collected.to_bytes())
+    };
+
+    ensure!(
+        status == StatusCode::OK,
+        "scratch git bundle fetch returned HTTP {}",
+        status.as_u16()
+    );
+    ensure!(
+        body.starts_with(b"# v2 git bundle\n") || body.starts_with(b"# v3 git bundle\n"),
+        "scratch git endpoint did not return a valid git bundle"
+    );
+    Ok(body.to_vec())
 }

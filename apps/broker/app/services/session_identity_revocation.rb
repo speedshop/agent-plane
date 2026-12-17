@@ -22,12 +22,13 @@ class SessionIdentityRevocation
     revoked_mcp_tokens = revoke_mcp_tokens!(session_id, compartment: compartment, now: now)
     revoked_stand_ins = revoke_stand_ins!(session_id, compartment: compartment)
     revoked_dynamic_secrets = revoke_dynamic_secrets!(session_id, compartment: compartment)
+    revoked_scratch_snapshots = ScratchSnapshot.revoke_session!(session_id)
     cancelled_sandbox_ids = cancel_sandboxes!(session_id, compartment: compartment, include_workspaces: include_workspaces, now: now)
     stopped_harness_ids = stop_harnesses ? stop_harnesses!(session_id, compartment: compartment, now: now) : []
 
     should_notify = case notify_provisioner
     when true then true
-    when :if_children then cancelled_sandbox_ids.any?
+    when :if_children then cancelled_sandbox_ids.any? || revoked_scratch_snapshots > 0
     else false
     end
 

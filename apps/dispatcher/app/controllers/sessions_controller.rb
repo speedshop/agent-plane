@@ -12,6 +12,7 @@ class SessionsController < OperatorController
   FORK_BODY_KEYS = %w[harness model thinking_level].freeze
   ARCHIVE_BODY_KEYS = %w[reason transcript_entries].freeze
   MAX_CONTROL_BODY_BYTES = 16_384
+  MAX_SCRATCH_BUNDLE_BYTES = 32 * 1024 * 1024
 
   before_action :load_launch_token, only: %i[create suspend]
   before_action :load_placement, only: %i[
@@ -71,6 +72,24 @@ class SessionsController < OperatorController
       registry: registry,
       broker: broker
     )
+  end
+
+  def scratch_snapshot
+    return render_error("invalid_request", 400) unless request.query_string.empty?
+    return render_error("invalid_request", 400) unless request.media_type == "application/octet-stream"
+
+    session_id = request.path_parameters.fetch(:id)
+    raw_body = request.body.read(MAX_SCRATCH_BUNDLE_BYTES + 1)
+    return render_error("invalid_request", 400) if raw_body.nil? || raw_body.empty?
+    return render_error("payload_too_large", 413) if raw_body.bytesize > MAX_SCRATCH_BUNDLE_BYTES
+
+    branch = request.headers["X-Agent-Plane-Scratch-Branch"].presence&.to_s
+    result = broker.upload_scratch_snapshot(session_id, raw_body, branch: branch)
+    render json: result, status: :created
+  rescue BrokerClient::RequestRejected => error
+    body = {error: error.message}
+    body[:detail] = error.detail if error.detail
+    render json: body, status: error.status
   end
 
   def show

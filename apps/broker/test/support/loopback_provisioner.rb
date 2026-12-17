@@ -30,7 +30,14 @@ class LoopbackProvisioner
             headers[key.downcase] = value.strip
           end
           body = socket.read(Integer(headers.fetch("content-length", 0)))
-          request = Request.new(method, path, headers, body.empty? ? nil : JSON.parse(body))
+          parsed_body = if body.empty?
+            nil
+          elsif headers["content-type"]&.include?("application/octet-stream")
+            body
+          else
+            JSON.parse(body)
+          end
+          request = Request.new(method, path, headers, parsed_body)
           @requests << request
           reply = @replies.empty? ? default_reply : @replies.pop
           status, content, extra_headers = reply.call(request)

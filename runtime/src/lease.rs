@@ -674,6 +674,20 @@ impl Lease {
         env
     }
 
+    pub fn effective_scratch_git(&self) -> Option<(&str, &str)> {
+        let url = self
+            .workspace
+            .as_ref()
+            .and_then(|w| w.scratch_git_url.as_deref())
+            .or(self.scratch_git_url.as_deref())?;
+        let git_ref = self
+            .workspace
+            .as_ref()
+            .and_then(|w| w.git_ref.as_deref())
+            .or(self.git_ref.as_deref())?;
+        Some((url, git_ref))
+    }
+
     pub fn git_clone_urls(&self, egress_gateway_url: Option<&str>) -> Result<GitCloneUrls> {
         let github_url = format!("https://github.com/{}.git", self.repository);
         let auth_base = match (egress_gateway_url, self.git_stand_in_token()) {

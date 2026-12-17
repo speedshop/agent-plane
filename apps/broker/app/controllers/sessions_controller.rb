@@ -2,6 +2,7 @@ require "json"
 
 class SessionsController < ActionController::API
   MAX_BODY_BYTES = 32_768
+  MAX_SCRATCH_BUNDLE_BYTES = 32 * 1024 * 1024
   WAKE_OR_REPLACE_KEYS = %w[sandbox_grants].freeze
   REPLACE_KEYS = %w[sandbox_grants from_identity_id to_identity_id].freeze
   SPEND_APPROVAL_KEYS = %w[approval_id metadata].freeze
@@ -274,6 +275,45 @@ class SessionsController < ActionController::API
       cancelled_sandbox_ids: result[:cancelled_sandbox_ids],
       stopped_harness_ids: result[:stopped_harness_ids]
     }
+  end
+
+  def scratch_snapshot
+    return refuse("invalid_request", 400) unless request.query_string.empty?
+    return refuse("invalid_request", 400) unless request.media_type == "application/octet-stream"
+
+    session_id = request.path_parameters.fetch(:session_id)
+    raw_body = request.body.read(MAX_SCRATCH_BUNDLE_BYTES + 1)
+    return refuse("invalid_request", 400, session_id: session_id) if raw_body.nil? || raw_body.empty?
+    return refuse("payload_too_large", 413, session_id: session_id) if raw_body.bytesize > MAX_SCRATCH_BUNDLE_BYTES
+
+    branch = request.headers["X-Agent-Plane-Scratch-Branch"].presence&.to_s
+    result = ProvisionerClient.new(@settings).upload_scratch_snapshot(session_id, raw_body, branch: branch)
+
+    ScratchSnapshot.create!(
+      session_id: session_id,
+      git_ref: result.fetch("ref"),
+      scratch_git_url: result.fetch("scratch_git_url"),
+      branch: branch
+    )
+
+    AuditLog.record!(
+      event_type: "request",
+      session_id: session_id,
+      actor: "dispatcher",
+      capability: "scratch_git",
+      action: "upload",
+      outcome: "allowed",
+      details: {git_ref: result.fetch("ref"), branch: branch}.compact
+    )
+
+    render json: {
+      session_id: session_id,
+      ref: result.fetch("ref")
+    }, status: :created
+  rescue ProvisionerClient::Rejected => error
+    refuse(error.error_code || "invalid_scratch_bundle", error.status, session_id: session_id)
+  rescue ProvisionerClient::Unconfirmed
+    refuse("provisioner_unconfirmed", 502, session_id: session_id)
   end
 
   private

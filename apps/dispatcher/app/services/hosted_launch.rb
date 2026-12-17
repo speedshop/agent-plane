@@ -3,7 +3,8 @@ require "digest"
 class HostedLaunch
   CLAIMS = %w[aud compartment exp harness iat interface jti lease_seconds model_id policy_revision project repository resume_from sandbox_id session_id].freeze
   DEMAND_CLAIMS = (CLAIMS + %w[workspace_seconds]).sort.freeze
-  OPTIONAL_CLAIMS = %w[args template thinking_level].freeze
+  OPTIONAL_CLAIMS = %w[args git_ref template thinking_level].freeze
+  SCRATCH_REF = /\Arefs\/scratch\/[A-Za-z0-9._-]{1,128}\z/
   SUSPEND_CLAIMS = %w[aud compartment exp iat policy_revision project repository session_id sub].freeze
   INTERFACES = HarnessAdapterRegistry::INTERFACES
   HARNESSES = HarnessAdapterRegistry::SUPPORTED_HARNESSES
@@ -46,6 +47,12 @@ class HostedLaunch
 
     if claims.key?("thinking_level")
       unless claims["thinking_level"].is_a?(String) && !claims["thinking_level"].strip.empty?
+        raise OperatorJws::Invalid
+      end
+    end
+
+    if claims.key?("git_ref")
+      unless claims["git_ref"].is_a?(String) && SCRATCH_REF.match?(claims["git_ref"])
         raise OperatorJws::Invalid
       end
     end

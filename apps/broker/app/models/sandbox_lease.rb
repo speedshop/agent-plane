@@ -18,7 +18,7 @@ class SandboxLease < ActiveRecord::Base
     end
   end
 
-  def sign!(settings, now, command, network: nil, setup_script: nil, resume_script: nil)
+  def sign!(settings, now, command, network: nil, setup_script: nil, resume_script: nil, scratch_git_url: nil, git_ref: nil)
     claims = {"aud" => runtime_id, "jti" => operation_id, "sub" => sandbox_id, "iat" => now, "exp" => expires_at,
       "repository" => repository, "cpus" => cpus, "memory_mib" => memory_mib}
     claims["network"] = SandboxNetworkPolicy.validate!(network) unless network.nil?
@@ -28,6 +28,8 @@ class SandboxLease < ActiveRecord::Base
       token = settings.workspace_token(session_id, sandbox_id, bound_harness_id)
       workspace_claims = {"session_id" => session_id, "resume_from" => resume_from, "id" => workspace_id,
         "project" => project, "compartment" => compartment, "token_sha256" => Digest::SHA256.hexdigest(token)}
+      workspace_claims["scratch_git_url"] = scratch_git_url if scratch_git_url.present?
+      workspace_claims["git_ref"] = git_ref if git_ref.present?
       git = GitIdentity.for_workspace(settings: settings, lease: self)
       if (stand_in_token = issue_git_stand_in(settings, now))
         git ||= {}
@@ -38,6 +40,8 @@ class SandboxLease < ActiveRecord::Base
       claims["workspace"] = workspace_claims
     else
       claims["command"] = command if command
+      claims["scratch_git_url"] = scratch_git_url if scratch_git_url.present?
+      claims["git_ref"] = git_ref if git_ref.present?
       claims["snapshot"] = {"project" => project, "compartment" => compartment, "build" => snapshot_build?}
       if (stand_in_token = issue_git_stand_in(settings, now))
         claims["git"] = {"stand_in_token" => stand_in_token}

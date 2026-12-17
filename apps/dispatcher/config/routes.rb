@@ -22,6 +22,7 @@ Rails.application.routes.draw do
     post "sessions/lifecycle/sweep", to: "sessions#sweep_lifecycle"
 
     resources :sessions, only: %i[create show index destroy], constraints: {id: /[0-9a-f]{32}/} do
+      post :scratch_snapshot, on: :member
       post :suspend, on: :member
       post :archive, on: :member
       post :pane, on: :member

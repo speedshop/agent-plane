@@ -414,6 +414,27 @@ impl Dispatcher {
             .send()
     }
 
+    pub(crate) fn post_bytes(
+        &self,
+        path: &str,
+        content_type: &str,
+        extra_header: Option<(&str, &str)>,
+        body: Vec<u8>,
+        timeout: Duration,
+    ) -> reqwest::Result<Response> {
+        let mut req = self
+            .client
+            .post(format!("{}{path}", self.origin))
+            .header(AUTHORIZATION, self.authorization.clone())
+            .header(http::header::CONTENT_TYPE, content_type)
+            .timeout(timeout)
+            .body(body);
+        if let Some((name, value)) = extra_header {
+            req = req.header(name, value);
+        }
+        req.send()
+    }
+
     fn submit(&self, path: &str, launch: &str, operation: &str) -> Result<String> {
         let response = self.post(path, json!({ "launch": launch }).to_string());
         let receipt: LaunchReceipt =

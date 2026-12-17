@@ -1,10 +1,16 @@
 require "fileutils"
 require "open3"
+require "openssl"
 require "securerandom"
 require "tmpdir"
 
 class ScratchGitStore
   class Error < StandardError; end
+  class NotFound < Error; end
+
+  MAX_BUNDLE_BYTES = 32 * 1024 * 1024
+  BUNDLE_HEADERS = ["# v2 git bundle\n", "# v3 git bundle\n"].freeze
+  REF_PATTERN = /\Arefs\/scratch\/[A-Za-z0-9._-]+\z/
 
   GIT_IDENTITY_ENV = {
     "GIT_AUTHOR_NAME" => "agent-plane",
@@ -73,6 +79,54 @@ class ScratchGitStore
     end
 
     {ref: ref, bare_repo_path: repo_path}
+  end
+
+  def self.import_bundle!(session_id:, bundle_bytes:, branch: nil)
+    raise Error, "bundle payload is empty" unless bundle_bytes.is_a?(String) && !bundle_bytes.empty?
+    raise Error, "bundle exceeds maximum size" if bundle_bytes.bytesize > MAX_BUNDLE_BYTES
+    unless BUNDLE_HEADERS.any? { |header| bundle_bytes.b.start_with?(header.b) }
+      raise Error, "invalid git bundle header"
+    end
+
+    repo_path = ensure_bare_repo!(session_id)
+    snapshot_id = SecureRandom.hex(12)
+    ref = "refs/scratch/#{snapshot_id}"
+
+    Dir.mktmpdir("ap-scratch-import-") do |tmp_dir|
+      bundle_path = File.join(tmp_dir, "upload.bundle")
+      File.binwrite(bundle_path, bundle_bytes)
+      run_git!({}, "git", "-C", repo_path, "fetch", "--quiet", bundle_path, "refs/scratch/upload:#{ref}")
+    end
+
+    {ref: ref, snapshot_id: snapshot_id, bare_repo_path: repo_path, branch: branch}
+  end
+
+  def self.export_bundle!(session_id:, ref:)
+    repo_path = bare_repo_path(session_id)
+    raise NotFound, "scratch git store not found for session" unless File.exist?(File.join(repo_path, "HEAD"))
+    raise Error, "invalid scratch ref" unless ref.is_a?(String) && REF_PATTERN.match?(ref)
+
+    exists = system("git", "-C", repo_path, "rev-parse", "--verify", "--quiet", ref, out: File::NULL, err: File::NULL)
+    raise NotFound, "scratch ref not found" unless exists
+
+    Dir.mktmpdir("ap-scratch-export-") do |tmp_dir|
+      bundle_path = File.join(tmp_dir, "export.bundle")
+      run_git!({}, "git", "-C", repo_path, "bundle", "create", bundle_path, ref)
+      File.binread(bundle_path)
+    end
+  end
+
+  def self.sign_read_token(session_id:, ref:, secret:)
+    raise Error, "missing signing secret" unless secret.is_a?(String) && !secret.empty?
+
+    OpenSSL::HMAC.hexdigest("SHA256", secret, "ap-scratch-git-v1:#{session_id}:#{ref}")
+  end
+
+  def self.verify_read_token(token, session_id:, ref:, secret:)
+    return false unless token.is_a?(String) && !token.empty? && secret.is_a?(String) && !secret.empty?
+
+    expected = sign_read_token(session_id: session_id, ref: ref, secret: secret)
+    ActiveSupport::SecurityUtils.secure_compare(token, expected)
   end
 
   def self.checkout_snapshot!(session_id:, ref:, target_dir:)
