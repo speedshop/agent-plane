@@ -854,7 +854,7 @@ class SandboxesApiTest < ActionDispatch::IntegrationTest
         # Suspend signed with default client.json bindings (project/compartment/repository differ from acme/web)
         now = Time.now.to_i
         suspend_claims = {
-          "aud" => "broker-1",
+          "aud" => BROKER_ID,
           "sub" => SANDBOX_ID,
           "session_id" => session_id,
           "project" => "default-project",
@@ -864,9 +864,9 @@ class SandboxesApiTest < ActionDispatch::IntegrationTest
           "iat" => now,
           "exp" => now + 60
         }
-        suspend_token = sign(suspend_claims, type: "ap-suspend+jwt")
+        suspend_token = signed_lifecycle("suspend", suspend_claims)
         reply 200, sandbox("suspended")
-        post "#{PATH}/#{SANDBOX_ID}/suspend", params: {launch: suspend_token}, headers: AUTH, as: :json
+        submit_lifecycle("suspend", suspend_token)
         assert_response :ok
         assert_equal "suspended", response.parsed_body["status"]
 
