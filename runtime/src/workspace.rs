@@ -409,10 +409,14 @@ impl Guest {
         ensure!(left > 0, "workspace lease expiring");
         let mut cmd = self.command("exec");
         cmd.args(["-i", "-w", dir, "--timeout", &format!("{left}s")]);
+        let gh_tls = self.gh_tls_proxy.load(Ordering::Acquire);
         for (key, value) in &self.env {
+            if gh_tls && (key == "GH_TOKEN" || key == "GITHUB_TOKEN") {
+                continue;
+            }
             cmd.args(["-e", &format!("{key}={value}")]);
         }
-        if self.gh_tls_proxy.load(Ordering::Acquire) {
+        if gh_tls {
             cmd.args(["-e", "GH_HOST=127.0.0.1:18443"]);
             cmd.args(["-e", "SSL_CERT_FILE=/tmp/ap-gh-ca.pem"]);
             if let Some((_, repo)) = self.env.iter().find(|(k, _)| k == "GH_REPO")
