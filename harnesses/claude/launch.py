@@ -509,6 +509,7 @@ def main():
         "ENABLE_TOOL_SEARCH": "false",
         "HOME": str(home),
         "LANG": "C.UTF-8",
+        "MCP_TOOL_TIMEOUT": "600000",
         "PATH": "/nonexistent",
         "SHELL": "/nonexistent",
         "TERM": "xterm-256color",

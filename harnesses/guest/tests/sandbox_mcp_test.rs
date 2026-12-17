@@ -462,3 +462,84 @@ fn stdio_and_http_sandbox_mcp_execute_tool_calls_concurrently() {
         let _ = fs::remove_dir_all(&dir);
     }
 }
+
+#[test]
+fn stdio_cancelled_notification_aborts_inflight_tool_call() {
+    let dir = temp_dir("stdio-cancel");
+    let sock = dir.join("sandbox.sock");
+    let tok = dir.join("session.token");
+    fs::write(&tok, format!("{TEST_TOKEN}\n")).unwrap();
+    start_mock_sandbox(sock.clone(), TEST_TOKEN);
+    thread::sleep(Duration::from_millis(50));
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ap-harness-guest"))
+        .args([
+            "sandbox-mcp",
+            "--socket",
+            sock.to_str().unwrap(),
+            "--token",
+            tok.to_str().unwrap(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+
+    let send = |stdin: &mut std::process::ChildStdin, val: Value| {
+        writeln!(stdin, "{val}").unwrap();
+        stdin.flush().unwrap();
+    };
+
+    send(
+        &mut stdin,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "tools/call",
+            "params": { "name": "bash", "arguments": { "command": "slow:cancel_me" } }
+        }),
+    );
+    thread::sleep(Duration::from_millis(30));
+    send(
+        &mut stdin,
+        json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/cancelled",
+            "params": { "requestId": 99, "reason": "timed out" }
+        }),
+    );
+    send(
+        &mut stdin,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 100,
+            "method": "tools/call",
+            "params": { "name": "bash", "arguments": { "command": "ok" } }
+        }),
+    );
+    drop(stdin);
+
+    let mut replies = Vec::new();
+    let mut line = String::new();
+    while stdout.read_line(&mut line).unwrap() > 0 {
+        replies.push(serde_json::from_str::<Value>(line.trim()).unwrap());
+        line.clear();
+    }
+    let status = child.wait().unwrap();
+    assert!(status.success());
+
+    assert!(
+        replies.iter().any(|r| r["id"] == 100),
+        "expected follow-up reply for id 100, got {replies:?}"
+    );
+    assert!(
+        !replies.iter().any(|r| r["id"] == 99),
+        "expected cancelled request id 99 to be aborted with no stale reply, got {replies:?}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

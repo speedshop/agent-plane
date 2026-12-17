@@ -48,6 +48,7 @@ function buildConfigToml(modelUrl, enableSandboxMcp, mcpUrl, mcpServers, hasSkil
       '[mcp_servers.sandbox]',
       'command = "/boot-ap/ap-harness-guest"',
       'args = ["sandbox-mcp"]',
+      'tool_timeout_sec = 600',
     );
   }
   if (mcpUrl) {
@@ -59,6 +60,7 @@ function buildConfigToml(modelUrl, enableSandboxMcp, mcpUrl, mcpServers, hasSkil
           '',
           `[mcp_servers.${key}]`,
           `url = ${JSON.stringify(`${base}/${name}`)}`,
+          'tool_timeout_sec = 120',
         );
       }
     } else {
@@ -66,6 +68,7 @@ function buildConfigToml(modelUrl, enableSandboxMcp, mcpUrl, mcpServers, hasSkil
         '',
         '[mcp_servers.agent_plane]',
         `url = ${JSON.stringify(mcpUrl)}`,
+        'tool_timeout_sec = 120',
       );
     }
   }

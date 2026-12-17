@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Map, Value, json};
 use std::{
+    collections::HashMap,
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -21,7 +22,7 @@ const MAX_TOKEN_BYTES: usize = 8192;
 const MAX_MESSAGE_BYTES: usize = 128 * 1024;
 const MAX_OUTPUT_BYTES: usize = 16 * 1024;
 const MAX_ERROR_BODY_BYTES: usize = 4096;
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(240);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
 
 const PROTOCOL_VERSIONS: &[&str] = &[
     "2024-11-05",
@@ -455,6 +456,8 @@ async fn handle_message(config: &Config, message: &Value) -> Option<Value> {
 async fn run_stdio(config: Config) -> Result<ExitCode> {
     let config = Arc::new(config);
     let stdout = Arc::new(Mutex::new(tokio::io::stdout()));
+    let inflight: Arc<Mutex<HashMap<String, tokio::task::AbortHandle>>> =
+        Arc::new(Mutex::new(HashMap::new()));
     let mut reader = BufReader::new(tokio::io::stdin());
     let mut handles = Vec::new();
     let mut line = String::new();
@@ -472,13 +475,32 @@ async fn run_stdio(config: Config) -> Result<ExitCode> {
         let Ok(message) = serde_json::from_str::<Value>(trimmed) else {
             continue;
         };
+        if message.get("method").and_then(Value::as_str) == Some("notifications/cancelled") {
+            if let Some(req_id) = message.get("params").and_then(|p| p.get("requestId"))
+                && !req_id.is_null()
+                && let Some(handle) = inflight.lock().await.remove(&req_id.to_string())
+            {
+                handle.abort();
+            }
+            continue;
+        }
         if handles.len() >= 64 {
             handles.retain(|h: &tokio::task::JoinHandle<()>| !h.is_finished());
         }
+        let req_key = message
+            .get("id")
+            .filter(|id| !id.is_null())
+            .map(Value::to_string);
         let cfg = config.clone();
         let out = stdout.clone();
-        handles.push(tokio::spawn(async move {
-            if let Some(reply) = handle_message(&cfg, &message).await {
+        let inflight_ref = inflight.clone();
+        let req_key_clone = req_key.clone();
+        let join = tokio::spawn(async move {
+            let reply = handle_message(&cfg, &message).await;
+            if let Some(key) = req_key_clone {
+                inflight_ref.lock().await.remove(&key);
+            }
+            if let Some(reply) = reply {
                 let mut wire = reply.to_string();
                 wire.push('\n');
                 let mut guard = out.lock().await;
@@ -486,7 +508,11 @@ async fn run_stdio(config: Config) -> Result<ExitCode> {
                     let _ = guard.flush().await;
                 }
             }
-        }));
+        });
+        if let Some(key) = req_key {
+            inflight.lock().await.insert(key, join.abort_handle());
+        }
+        handles.push(join);
     }
 
     for handle in handles {

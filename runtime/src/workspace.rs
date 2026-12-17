@@ -1252,7 +1252,7 @@ async fn tool(
     }
     let data = serde_json::to_vec(&request).map_err(internal)?;
     let output = guest
-        .exec_with_timeout(REPO, &["python3", "-I", "-S", "-c", SCRIPT], data, 120)
+        .exec_with_timeout(REPO, &["python3", "-I", "-S", "-c", SCRIPT], data, 600)
         .await
         .map_err(internal)?;
     Ok(Json(output))

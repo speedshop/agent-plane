@@ -162,7 +162,7 @@ function extractMcpToolOutput(rpc) {
 export function createSandboxClient(token, options = {}) {
   const {
     socketPath,
-    timeoutMs = 240_000,
+    timeoutMs = 600_000,
     retryWindowMs,
     mcpUrl,
     mcpToken,
