@@ -854,7 +854,7 @@ class SandboxesApiTest < ActionDispatch::IntegrationTest
         # Suspend signed with default client.json bindings (project/compartment/repository differ from acme/web)
         now = Time.now.to_i
         suspend_claims = {
-          "aud" => BROKER_ID,
+          "aud" => launch_claims.fetch("aud"),
           "sub" => SANDBOX_ID,
           "session_id" => session_id,
           "project" => "default-project",
