@@ -13,16 +13,10 @@ class SandboxLaunch
     unless SandboxLease.exists?(operation_id: launch.operation_id)
       launch.authorize!(@settings, Time.now.to_i)
       if launch.resume_from
-        prior = SandboxLease.authorized(@settings).find_by(
-          session_id: launch.session_id,
-          sandbox_id: launch.resume_from,
-          project: launch.project,
-          compartment: launch.compartment,
-          repository: launch.repository
-        )
+        prior = find_prior_workspace(launch)
         raise LaunchAuthorization::Invalid unless prior&.placed_on?(@settings)
         prior.reconcile_successor!(@settings)
-        pending = bound_harness(launch, Time.now.to_i)
+        pending = bound_harness(launch, Time.now.to_i, prior: prior)
         if pending && %w[reserved starting].include?(pending.status)
           pending.confirm!(ProvisionerClient.new(@settings).inspect_harness(pending))
         end
@@ -46,12 +40,28 @@ class SandboxLaunch
 
   private
 
-  def bound_harness(launch, now)
+  def find_prior_workspace(launch, require_resources: false)
+    scope = SandboxLease.authorized(@settings).where(
+      session_id: launch.session_id,
+      sandbox_id: launch.resume_from
+    )
+    unless @settings.catalog
+      scope = scope.where(
+        project: launch.project,
+        compartment: launch.compartment,
+        repository: launch.repository
+      )
+      scope = scope.where(cpus: launch.cpus, memory_mib: launch.memory_mib) if require_resources
+    end
+    scope.first
+  end
+
+  def bound_harness(launch, now, prior: nil)
     HarnessLease.authorized(@settings).where(
       session_id: launch.session_id,
-      project: launch.project,
-      compartment: launch.compartment,
-      repository: launch.repository,
+      project: prior&.project || launch.project,
+      compartment: prior&.compartment || launch.compartment,
+      repository: prior&.repository || launch.repository,
       status: HarnessLease::ACTIVE
     ).where("sandbox_id IS NOT NULL OR workspace_seconds IS NOT NULL").sole
   rescue ActiveRecord::RecordNotFound
@@ -59,27 +69,19 @@ class SandboxLaunch
   end
 
   def workspace_for(launch, sandbox_id)
-    return unless launch.session_id
+    return [nil, nil] unless launch.session_id
     unless launch.resume_from
       raise OperationConflict if SandboxLease.exists?(session_id: launch.session_id)
       raise OperationConflict if HarnessLease.where(session_id: launch.session_id).where.not(workspace_seconds: nil).exists?
-      return sandbox_id
+      return [sandbox_id, nil]
     end
 
-    prior = SandboxLease.authorized(@settings).find_by(
-      session_id: launch.session_id,
-      sandbox_id: launch.resume_from,
-      project: launch.project,
-      compartment: launch.compartment,
-      repository: launch.repository,
-      cpus: launch.cpus,
-      memory_mib: launch.memory_mib
-    )
+    prior = find_prior_workspace(launch, require_resources: true)
     raise LaunchAuthorization::Invalid unless prior&.placed_on?(@settings)
     recoverable = prior.status == "suspended" || (prior.status == "exited" && prior.workspace_ready)
     raise OperationConflict unless recoverable && !prior.successor?
 
-    prior.workspace_id
+    [prior.workspace_id, prior]
   end
 
   def reserve(launch)
@@ -108,9 +110,14 @@ class SandboxLaunch
       end
 
       sandbox_id = SecureRandom.hex(16)
-      workspace_id = workspace_for(launch, sandbox_id)
+      workspace_id, prior = workspace_for(launch, sandbox_id)
+      effective_project = prior&.project || launch.project
+      effective_compartment = prior&.compartment || launch.compartment
+      effective_repository = prior&.repository || launch.repository
+      effective_cpus = prior&.cpus || launch.cpus
+      effective_memory_mib = prior&.memory_mib || launch.memory_mib
       if launch.resume_from
-        harness = bound_harness(launch, now)
+        harness = bound_harness(launch, now, prior: prior)
         raise OperationConflict if harness && harness.status != "running"
         bound_harness_id = harness&.harness_id
       end
@@ -119,9 +126,9 @@ class SandboxLaunch
         session_id: launch.session_id, workspace_id: workspace_id, resume_from: launch.resume_from,
         snapshot_build: launch.snapshot_build?,
         operation_id: launch.operation_id, sandbox_id: sandbox_id, launch_digest: launch.digest,
-        project: launch.project, compartment: launch.compartment, policy_revision: launch.policy_revision,
-        repository: launch.repository, runtime_id: @settings.runtime_id, provisioner_url: @settings.provisioner_uri.to_s,
-        cpus: launch.cpus, memory_mib: launch.memory_mib, status: "reserved", expires_at: now + launch.lease_seconds
+        project: effective_project, compartment: effective_compartment, policy_revision: launch.policy_revision,
+        repository: effective_repository, runtime_id: @settings.runtime_id, provisioner_url: @settings.provisioner_uri.to_s,
+        cpus: effective_cpus, memory_mib: effective_memory_mib, status: "reserved", expires_at: now + launch.lease_seconds
       ).sign!(
         @settings,
         now,

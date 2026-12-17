@@ -15,8 +15,19 @@ class SandboxesController < OperatorController
       raise OperatorJws::Invalid unless launch.fresh?
 
       placement = launch.placement
-      if launch.resume_from && !operations.confirmed.exists?(placement.merge(sandbox_id: launch.resume_from, session_id: launch.session_id))
-        raise OperatorJws::Invalid
+      if launch.resume_from
+        prior_op = if configuration.catalog
+          operations.confirmed.find_by(sandbox_id: launch.resume_from, session_id: launch.session_id)
+        else
+          operations.confirmed.find_by(placement.merge(sandbox_id: launch.resume_from, session_id: launch.session_id))
+        end
+        raise OperatorJws::Invalid unless prior_op
+
+        if configuration.catalog
+          placement = prior_op.slice(*SandboxOperation::PLACEMENT_BINDINGS).merge(
+            "policy_revision" => placement["policy_revision"]
+          )
+        end
       end
 
       operation = operations.create_or_find_by!(operation_id: launch.operation_id) do |record|
@@ -104,7 +115,13 @@ class SandboxesController < OperatorController
     operation = find_sandbox
     return render_error("unknown_sandbox", 404) unless operation
 
-    SandboxLifecycle.verify!(@launch_token, configuration.operator_public_key, action: action, operation: operation)
+    SandboxLifecycle.verify!(
+      @launch_token,
+      configuration.operator_public_key,
+      action: action,
+      operation: operation,
+      configuration: configuration
+    )
     result = broker.lifecycle(action, operation.sandbox_id, @launch_token)
     snapshot = operation.record_result!(result)
     raise BrokerClient::Unconfirmed unless BrokerClient::LIFECYCLE_STATUSES.fetch(action).include?(snapshot["status"])

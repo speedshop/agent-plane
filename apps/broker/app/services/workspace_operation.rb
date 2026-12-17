@@ -11,10 +11,18 @@ class WorkspaceOperation
     type = "ap-#{action}+jwt"
     claims = CompactJws.verify(token, @settings.operator_key, type: type)
     now = Time.now.to_i
+    bindings_valid = if @settings.catalog
+      claims["session_id"] == lease.session_id &&
+        (claims["policy_revision"] == lease.policy_revision ||
+          @settings.catalog.current_revision?(claims["policy_revision"])) &&
+        %w[project compartment repository].all? { |k| claims[k].is_a?(String) && !claims[k].strip.empty? }
+    else
+      claims.slice("session_id", "project", "compartment", "policy_revision", "repository") ==
+        lease.attributes.slice("session_id", "project", "compartment", "policy_revision", "repository")
+    end
     unless claims.is_a?(Hash) && claims.keys.sort == CLAIMS &&
         claims["aud"] == @settings.broker_id && claims["sub"] == lease.sandbox_id &&
-        claims.slice("session_id", "project", "compartment", "policy_revision", "repository") ==
-          lease.attributes.slice("session_id", "project", "compartment", "policy_revision", "repository")
+        bindings_valid
       raise LaunchAuthorization::Invalid
     end
     issued, expiry = claims.values_at("iat", "exp")

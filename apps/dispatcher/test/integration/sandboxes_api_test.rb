@@ -830,6 +830,69 @@ class SandboxesApiTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "catalog mode allows suspend, wake, and archive for non-default catalog workspaces using default client bindings (SWARM4-007, SWARM4-008)" do
+    catalog_dir = Dir.mktmpdir("ap-disp-ws-lifecycle-catalog-")
+    begin
+      rev = init_catalog_git_repo(catalog_dir)
+      with_broker do
+        configure(@broker_url,
+          "DISPATCHER_CATALOG_PATH" => catalog_dir,
+          "DISPATCHER_POLICY_REVISION" => rev)
+
+        session_id = "a" * 32
+        start_claims = launch_claims.except("command").merge(
+          "project" => "acme/web",
+          "compartment" => "acme",
+          "repository" => "acme/web",
+          "policy_revision" => rev,
+          "workspace" => {"session_id" => session_id, "resume_from" => nil}
+        )
+        reply 200, sandbox("running")
+        submit(sign(start_claims))
+        assert_response :ok
+
+        # Suspend signed with default client.json bindings (project/compartment/repository differ from acme/web)
+        now = Time.now.to_i
+        suspend_claims = {
+          "aud" => "broker-1",
+          "sub" => SANDBOX_ID,
+          "session_id" => session_id,
+          "project" => "default-project",
+          "compartment" => "default-compartment",
+          "repository" => "default/repo",
+          "policy_revision" => rev,
+          "iat" => now,
+          "exp" => now + 60
+        }
+        suspend_token = sign(suspend_claims, type: "ap-suspend+jwt")
+        reply 200, sandbox("suspended")
+        post "#{PATH}/#{SANDBOX_ID}/suspend", params: {launch: suspend_token}, headers: AUTH, as: :json
+        assert_response :ok
+        assert_equal "suspended", response.parsed_body["status"]
+
+        # Wake signed with default client.json bindings (inherits prior acme/web placement)
+        wake_claims = launch_claims.except("command").merge(
+          "jti" => "b" * 32,
+          "project" => "default-project",
+          "compartment" => "default-compartment",
+          "repository" => "default/repo",
+          "policy_revision" => rev,
+          "workspace" => {"session_id" => session_id, "resume_from" => SANDBOX_ID}
+        )
+        woken_id = "c" * 32
+        reply 200, {"sandbox_id" => woken_id, "status" => "running"}
+        submit(sign(wake_claims))
+        assert_response :ok
+        woken_op = SandboxOperation.find_by!(sandbox_id: woken_id)
+        assert_equal "acme/web", woken_op.project
+        assert_equal "acme", woken_op.compartment
+        assert_equal "acme/web", woken_op.repository
+      end
+    ensure
+      FileUtils.rm_rf(catalog_dir)
+    end
+  end
+
   private
 
   def submit(token)

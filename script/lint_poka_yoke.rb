@@ -152,6 +152,9 @@ end
   "apps/dispatcher/app/services/hosted_launch.rb" => /configuration\.catalog/,
   "apps/broker/app/services/preview_launch.rb" => /settings\.catalog/,
   "apps/broker/app/services/harness_launch.rb" => /@settings\.catalog/,
+  "apps/broker/app/services/workspace_operation.rb" => /@settings\.catalog/,
+  "apps/broker/app/services/sandbox_cancellation.rb" => /@settings\.catalog/,
+  "apps/broker/app/services/sandbox_launch.rb" => /@settings\.catalog/,
   "apps/broker/app/controllers/sessions_controller.rb" => /@settings\.catalog/
 }.each do |path, required_pattern|
   if File.file?(path) && !File.read(path).match?(required_pattern)

@@ -11,9 +11,16 @@ class SandboxCancellation
   def call(token, lease)
     claims = CompactJws.verify(token, @settings.operator_key, type: TYPE, allow_comments: false)
     now = Time.now.to_i
+    bindings_valid = if @settings.catalog
+      (claims["policy_revision"] == lease.policy_revision ||
+        @settings.catalog.current_revision?(claims["policy_revision"])) &&
+        %w[project compartment repository].all? { |k| claims[k].is_a?(String) && !claims[k].strip.empty? }
+    else
+      claims.slice(*SCOPE) == lease.attributes.slice(*SCOPE)
+    end
     unless claims.is_a?(Hash) && claims.keys.sort == CLAIMS &&
         claims["aud"] == @settings.broker_id && claims["sub"] == lease.sandbox_id &&
-        claims.slice(*SCOPE) == lease.attributes.slice(*SCOPE) &&
+        bindings_valid &&
         (lease.parent_session_id.present? || (lease.session_id.nil? && lease.workspace_id.nil? && !lease.snapshot_build?))
       raise LaunchAuthorization::Invalid
     end

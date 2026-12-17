@@ -22,13 +22,23 @@ class SandboxLifecycle
     end
   end
 
-  def self.verify!(token, key, action:, operation:, now: Time.now.to_i)
+  def self.verify!(token, key, action:, operation:, configuration: nil, now: Time.now.to_i)
     claims = OperatorJws.verify(token, key, type: "ap-#{action}+jwt")
     issued_at, expires_at = claims.values_at("iat", "exp")
-    bindings = operation.slice(*SandboxOperation::PLACEMENT_BINDINGS, "session_id").merge(
-      "aud" => operation.broker_id, "sub" => operation.sandbox_id
-    )
-    unless operation.session_id && claims.keys.sort == CLAIMS && claims.slice(*bindings.keys) == bindings &&
+    bindings_valid = if configuration&.catalog
+      claims["aud"] == operation.broker_id &&
+        claims["sub"] == operation.sandbox_id &&
+        claims["session_id"] == operation.session_id &&
+        (claims["policy_revision"] == operation.policy_revision ||
+          configuration.catalog.current_revision?(claims["policy_revision"])) &&
+        %w[project compartment repository].all? { |k| claims[k].is_a?(String) && !claims[k].strip.empty? }
+    else
+      bindings = operation.slice(*SandboxOperation::PLACEMENT_BINDINGS, "session_id").merge(
+        "aud" => operation.broker_id, "sub" => operation.sandbox_id
+      )
+      claims.slice(*bindings.keys) == bindings
+    end
+    unless operation.session_id && claims.keys.sort == CLAIMS && bindings_valid &&
         OperatorJws.valid_window?(issued_at, expires_at, max_seconds: 60) && issued_at <= now && now < expires_at
       raise OperatorJws::Invalid
     end
