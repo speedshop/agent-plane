@@ -124,6 +124,10 @@ class HarnessContextAndMcpTest < PlacementsTest
     assert_includes tokens.dig("skills", "daily-review").to_s, "Daily Review Skill"
     assert_includes tokens.dig("skills", "weekly-review").to_s, "Weekly Review Skill"
     assert_includes tokens.dig("skills", "weekly-review").to_s, "Review waiting-for"
+
+    sealed_with_thinking = lease.sealed_tokens(settings, template: resolved.template, thinking_level: "high")
+    tokens_with_thinking = unseal(lease, sealed_with_thinking)
+    assert_equal "high", tokens_with_thinking["thinking_level"]
   end
 
   test "BUG-018: missing MCP connection or upstream_url logs a clear warning instead of silently dropping grants.mcp" do

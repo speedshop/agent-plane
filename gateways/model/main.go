@@ -307,6 +307,7 @@ func (g *gateway) ingress(p protocol) http.HandlerFunc {
 			refuse(w, 400)
 			return
 		}
+		routing.NormalizeThinkingRequest(p.route, request)
 		if p.route == "responses" {
 			data, ok := encodeRequest(w, request, model)
 			if !ok {

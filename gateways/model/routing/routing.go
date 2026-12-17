@@ -299,7 +299,78 @@ func canForward(route ResolvedRoute) bool {
 	return strings.TrimSpace(route.UpstreamURL) != ""
 }
 
+func routePathKind(incomingPath, upstreamURL string) string {
+	for _, s := range []string{incomingPath, upstreamURL} {
+		if strings.HasSuffix(s, "/messages") {
+			return "messages"
+		}
+		if strings.HasSuffix(s, "/responses") {
+			return "responses"
+		}
+	}
+	return ""
+}
+
+// NormalizeThinkingRequest ensures Anthropic adaptive/enabled thinking requests
+// include display="summarized" and OpenAI Responses reasoning requests include
+// summary="detailed" unless the caller explicitly specified a value.
+func NormalizeThinkingRequest(route string, request map[string]any) bool {
+	if request == nil {
+		return false
+	}
+	switch route {
+	case "messages":
+		thinking, ok := request["thinking"].(map[string]any)
+		if !ok {
+			return false
+		}
+		kind, _ := thinking["type"].(string)
+		if kind != "adaptive" && kind != "enabled" {
+			return false
+		}
+		if disp, _ := thinking["display"].(string); strings.TrimSpace(disp) != "" {
+			return false
+		}
+		thinking["display"] = "summarized"
+		return true
+	case "responses":
+		reasoning, ok := request["reasoning"].(map[string]any)
+		if !ok {
+			return false
+		}
+		if sum, _ := reasoning["summary"].(string); strings.TrimSpace(sum) != "" {
+			return false
+		}
+		reasoning["summary"] = "detailed"
+		return true
+	default:
+		return false
+	}
+}
+
+// NormalizeThinkingBody applies NormalizeThinkingRequest to a raw JSON request body.
+func NormalizeThinkingBody(route string, body []byte) []byte {
+	if route != "messages" && route != "responses" {
+		return body
+	}
+	var payload map[string]any
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	if err := dec.Decode(&payload); err != nil || payload == nil {
+		return body
+	}
+	if !NormalizeThinkingRequest(route, payload) {
+		return body
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return body
+	}
+	return encoded
+}
+
 func (h *Handler) forward(ctx context.Context, incoming *http.Request, route ResolvedRoute, body []byte) (*http.Response, error) {
+	body = NormalizeThinkingBody(routePathKind(incoming.URL.Path, route.UpstreamURL), body)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, route.UpstreamURL, bytes.NewReader(body))
 	if err != nil {
 		return nil, err

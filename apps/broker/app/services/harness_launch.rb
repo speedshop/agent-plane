@@ -217,7 +217,7 @@ class HarnessLaunch
       payload = lease.attributes.slice("session_id", "project", "compartment", "harness", "interface", "model_id",
         "sandbox_id", "cpus", "memory_mib").merge("aud" => lease.runtime_id, "sub" => lease.harness_id,
           "jti" => lease.operation_id, "iat" => now, "exp" => lease.expires_at,
-          "sealed" => lease.sealed_tokens(@settings, template: template, pinned_policy: pinned, context: context))
+          "sealed" => lease.sealed_tokens(@settings, template: template, pinned_policy: pinned, context: context, thinking_level: claims["thinking_level"]))
       lease.signed_lease = CompactJws.sign(payload, @settings.lease_key, type: "ap-harness+jwt")
       lease.save!
       lease

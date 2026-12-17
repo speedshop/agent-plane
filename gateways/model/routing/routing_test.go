@@ -413,3 +413,81 @@ func TestUnixSocketBrokerResolution(t *testing.T) {
 		t.Fatalf("expected 200 via unix-route, got status=%d route=%q", resp.StatusCode, resp.Header.Get("X-Agent-Plane-Route"))
 	}
 }
+
+func TestThinkingDisplayAndReasoningSummaryInjection(t *testing.T) {
+	var capturedAnthropic map[string]any
+	anthropicUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&capturedAnthropic)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"msg_1"}`))
+	}))
+	defer anthropicUpstream.Close()
+
+	var capturedResponses map[string]any
+	responsesUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&capturedResponses)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"resp_1"}`))
+	}))
+	defer responsesUpstream.Close()
+
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req routing.ResolveRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasPrefix(req.ModelID, "claude") {
+			_ = json.NewEncoder(w).Encode(routing.ResolvedRoute{
+				RouteName:   "anthropic-api",
+				Provider:    "anthropic",
+				UpstreamURL: anthropicUpstream.URL + "/v1/messages",
+				AuthMode:    "api_key",
+				AuthHeader:  "x-api-key: sk-ant-test",
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(routing.ResolvedRoute{
+			RouteName:   "openai-api",
+			Provider:    "openai",
+			UpstreamURL: responsesUpstream.URL + "/v1/responses",
+			AuthMode:    "api_key",
+			AuthHeader:  "Authorization: Bearer sk-oai-test",
+		})
+	}))
+	defer broker.Close()
+
+	handler, err := routing.NewHandler(routing.Config{
+		BrokerURL:   broker.URL,
+		BrokerToken: testBrokerToken,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw := httptest.NewServer(handler)
+	defer gw.Close()
+
+	// 1. Anthropic /v1/route/messages with adaptive thinking -> injects display: "summarized"
+	req1, _ := http.NewRequest(http.MethodPost, gw.URL+"/v1/route/messages", strings.NewReader(`{"model":"claude-opus-5-5","stream":true,"thinking":{"type":"adaptive"},"messages":[]}`))
+	req1.Header.Set("Content-Type", "application/json")
+	resp1, err := http.DefaultClient.Do(req1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp1.Body.Close()
+	thinking, _ := capturedAnthropic["thinking"].(map[string]any)
+	if thinking["display"] != "summarized" {
+		t.Fatalf("expected thinking.display=summarized, got %#v", capturedAnthropic["thinking"])
+	}
+
+	// 2. OpenAI /v1/route/responses with reasoning effort -> injects summary: "detailed"
+	req2, _ := http.NewRequest(http.MethodPost, gw.URL+"/v1/route/responses", strings.NewReader(`{"model":"gpt-6.3-astra","stream":true,"reasoning":{"effort":"high"},"input":"hi"}`))
+	req2.Header.Set("Content-Type", "application/json")
+	resp2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp2.Body.Close()
+	reasoning, _ := capturedResponses["reasoning"].(map[string]any)
+	if reasoning["summary"] != "detailed" {
+		t.Fatalf("expected reasoning.summary=detailed, got %#v", capturedResponses["reasoning"])
+	}
+}
