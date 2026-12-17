@@ -350,6 +350,8 @@ pub fn run(home: &Path, uid: u32) -> Result<()> {
     let home = crate::private_home(home, uid, true)?;
     let daemon_dir = ensure_private_dir(&home.join(DAEMON_DIR), uid)?;
     SIGNAL_STOP.store(false, Ordering::SeqCst);
+    #[allow(unsafe_code)]
+    // SAFETY: `handle_signal` is an async-signal-safe `extern "C"` function that only sets an atomic flag.
     unsafe {
         libc::signal(
             libc::SIGINT,
@@ -453,6 +455,7 @@ fn spawn_service(logs_dir: &Path, spec: &ServiceSpec) -> Result<Child> {
 
 /// Gracefully stops ONLY the direct supervised child PID (SIGTERM then SIGKILL).
 /// Does not signal process groups, leaving detached/independent sandbox processes untouched.
+#[allow(unsafe_code)]
 async fn stop_child(mut child: Child, stop_timeout: Duration) {
     if let Ok(Some(_)) = child.try_wait() {
         return;
@@ -461,6 +464,7 @@ async fn stop_child(mut child: Child, stop_timeout: Duration) {
         Ok(pid) if pid > 1 => pid,
         _ => return,
     };
+    // SAFETY: `pid` is a validated positive PID (`> 1`) belonging to the supervised child process.
     unsafe {
         libc::kill(pid, libc::SIGTERM);
     }
@@ -472,6 +476,7 @@ async fn stop_child(mut child: Child, stop_timeout: Duration) {
             Err(_) => return,
         }
     }
+    // SAFETY: `pid` is a validated positive PID (`> 1`) belonging to the supervised child process that did not exit after `SIGTERM`.
     unsafe {
         libc::kill(pid, libc::SIGKILL);
     }
@@ -483,6 +488,8 @@ pub async fn serve_daemon(
     config: DaemonConfig,
     ready: Option<Arc<Notify>>,
 ) -> Result<()> {
+    #[allow(unsafe_code)]
+    // SAFETY: `geteuid` has no preconditions and is always safe to call.
     let uid = unsafe { libc::geteuid() };
     let daemon_dir = ensure_private_dir(&daemon_dir, uid)?;
     let _lock = acquire_daemon_lock(&daemon_dir)?;
@@ -1502,7 +1509,9 @@ mod tests {
         path
     }
 
+    #[allow(unsafe_code)]
     fn pid_alive(pid: i32) -> bool {
+        // SAFETY: `kill(pid, 0)` only checks process existence without delivering a signal.
         let rc = unsafe { libc::kill(pid, 0) };
         if rc == 0 {
             return true;
@@ -1613,6 +1622,8 @@ mod tests {
         );
 
         // Clean up detached test process.
+        #[allow(unsafe_code)]
+        // SAFETY: `detached_pid` is the PID of the test-spawned detached helper process.
         unsafe {
             libc::kill(detached_pid, libc::SIGKILL);
         }

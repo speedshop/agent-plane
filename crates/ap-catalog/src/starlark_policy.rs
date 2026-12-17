@@ -971,6 +971,7 @@ enum Expr {
         left: Box<Expr>,
         right: Box<Expr>,
     },
+    #[allow(clippy::enum_variant_names)]
     IfExpr {
         then_expr: Box<Expr>,
         cond: Box<Expr>,
@@ -1771,11 +1772,12 @@ impl Evaluator {
                         if name == "append" && evaluated.len() == 1 {
                             list.push(evaluated[0].clone());
                             return Ok(ControlFlow::None);
-                        } else if name == "extend" && evaluated.len() == 1 {
-                            if let Value::List(extra) = &evaluated[0] {
-                                list.extend(extra.iter().cloned());
-                                return Ok(ControlFlow::None);
-                            }
+                        } else if name == "extend"
+                            && evaluated.len() == 1
+                            && let Value::List(extra) = &evaluated[0]
+                        {
+                            list.extend(extra.iter().cloned());
+                            return Ok(ControlFlow::None);
                         }
                     }
                 }
@@ -2128,7 +2130,7 @@ impl Evaluator {
                 ))),
             },
             BinOp::Div => match (left.as_f64(), right.as_f64()) {
-                (Some(_), Some(b)) if b == 0.0 => {
+                (Some(_), Some(0.0)) => {
                     Err(EvalError::Runtime("division by zero".to_owned()))
                 }
                 (Some(a), Some(b)) => Ok(Value::Float(a / b)),
@@ -2486,7 +2488,7 @@ fn bind_targets(
     } else if let Value::List(parts) = item
         && parts.len() == targets.len()
     {
-        for (t, v) in targets.iter().zip(parts.into_iter()) {
+        for (t, v) in targets.iter().zip(parts) {
             locals.insert(t.clone(), v);
         }
         Ok(())

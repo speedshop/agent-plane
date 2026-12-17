@@ -1,3 +1,5 @@
+#![allow(clippy::result_large_err)]
+
 pub mod inspect;
 pub mod loader;
 pub mod network_policy;

@@ -85,6 +85,14 @@ jobs:
               .github/workflows/ci.yml|mise.toml|Gemfile|Gemfile.lock)
                 all=true
                 ;;
+              Cargo.toml|Cargo.lock|clippy.toml)
+                rust=true
+                rails_broker=true
+                rails_dispatcher=true
+                e2e=true
+                blackbox_e2e=true
+                blackbox_kvm=true
+                ;;
               README.md)
                 # ap/tests/catalog_validate.rs validates the README template YAML.
                 rust=true
@@ -251,6 +259,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
     steps:
       - uses: lockyer-labs/github-actions-hacks@v0.5.0
         with:
@@ -259,19 +269,14 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
+          components: clippy
           targets: x86_64-unknown-linux-musl
-      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
         with:
-          workspaces: |
-            crates/ap-catalog -> target
-            ap -> target
-            runtime -> target
-            harnesses/guest -> target
-            harnesses/guest -> target
-      - run: (cd crates/ap-catalog && cargo test)
-      - run: (cd ap && cargo test)
-      - run: (cd runtime && cargo test)
-      - run: (cd harnesses/guest && cargo test)
+          tool: mold,nextest
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo nextest run --workspace
 
   rails-broker:
     name: Rails (broker, dispatcher, provisioner) (apps/broker)
@@ -294,11 +299,8 @@ jobs:
           restore-keys: bundle-ruby4.0.7-broker-
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            crates/ap-catalog -> target
       - name: Build ap-catalog binary
-        run: (cd crates/ap-catalog && cargo build)
+        run: cargo build -p ap-catalog
       - name: Install gems
         working-directory: apps/broker
         run: |
@@ -331,11 +333,8 @@ jobs:
           restore-keys: bundle-ruby4.0.7-dispatcher-
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            crates/ap-catalog -> target
       - name: Build ap-catalog binary
-        run: (cd crates/ap-catalog && cargo build)
+        run: cargo build -p ap-catalog
       - name: Install gems
         working-directory: apps/dispatcher
         run: |
@@ -495,10 +494,6 @@ jobs:
             gateways/preview/go.sum
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            crates/ap-catalog -> target
-            ap -> target
       - name: Cache Bundler gems
         uses: actions/cache@v4
         with:
@@ -512,8 +507,7 @@ jobs:
           for app in apps/broker apps/dispatcher apps/provisioner; do
             (cd "$app" && bundle install --jobs 4 --retry 3)
           done
-      - run: (cd crates/ap-catalog && cargo build)
-      - run: (cd ap && cargo build)
+      - run: cargo build -p ap-catalog -p ap
       - run: bundle exec ruby test/e2e/control_plane_e2e_test.rb
       - run: bundle exec ruby test/e2e/mcp_gateway_and_cutover_e2e_test.rb
       - run: bundle exec ruby test/e2e/story_a_t3_e2e_test.rb
@@ -535,8 +529,6 @@ jobs:
           node-version: "22"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: ap -> target
       - name: Log in to Docker Hub
         if: env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != ''
         env:
@@ -557,7 +549,7 @@ jobs:
         run: |
           bundle config set --global path "$HOME/.cache/ap-bundle"
           bundle install --jobs 4 --retry 3
-      - run: (cd ap && cargo build)
+      - run: cargo build -p ap
       - name: Build black-box Compose images
         uses: docker/bake-action@v6
         with:
@@ -594,12 +586,6 @@ jobs:
         with:
           targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            crates/ap-catalog -> target
-            ap -> target
-            runtime -> target
-            harnesses/guest -> target
       - name: Log in to Docker Hub
         if: env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != ''
         env:
@@ -670,10 +656,8 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends musl-tools
       - name: Build Rust binaries (ap-catalog, ap, ap-runtime, static ap-harness-guest)
         run: |
-          (cd crates/ap-catalog && cargo build)
-          (cd ap && cargo build)
-          (cd runtime && cargo build)
-          (cd harnesses/guest && cargo build --release --target x86_64-unknown-linux-musl --bin ap-harness-guest)
+          cargo build -p ap-catalog -p ap -p ap-runtime
+          cargo build --release --target x86_64-unknown-linux-musl -p ap-harness-guest --bin ap-harness-guest
       - name: Cache harness OCI image archives (pi, claude, codex)
         id: cache-harness-tars
         uses: actions/cache@v4
@@ -703,7 +687,7 @@ jobs:
           export AP_SMOLVM_BIN="/tmp/smolvm-1.41.0/smolvm"
           export AP_SANDBOX_TAR="$HOME/.cache/ap-kvm/sandbox-v1.tar"
           export AP_SANDBOX_BASE_ARCHIVE="$HOME/.cache/ap-kvm/sandbox-base-v1.tar.zst"
-          export AP_HARNESS_GUEST_BIN="$PWD/harnesses/guest/target/x86_64-unknown-linux-musl/release/ap-harness-guest"
+          export AP_HARNESS_GUEST_BIN="$PWD/target/x86_64-unknown-linux-musl/release/ap-harness-guest"
           export AP_HARNESS_TARS_DIR="$HOME/.cache/ap-kvm/harnesses"
           node test/blackbox/run.mjs
       - name: Verify Varar oaths against KVM black-box results

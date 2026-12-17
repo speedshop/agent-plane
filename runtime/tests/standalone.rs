@@ -55,6 +55,8 @@ fn start_with_umask(dir: &TempDir, umask: Option<libc::mode_t>) -> Child {
     let mut command = Command::new(env!("CARGO_BIN_EXE_ap-runtime"));
     command.arg(dir.path());
     if let Some(umask) = umask {
+        // SAFETY: The `pre_exec` closure only calls async-signal-safe `libc::umask`.
+        #[allow(unsafe_code)]
         unsafe {
             command.pre_exec(move || {
                 libc::umask(umask);
@@ -608,7 +610,7 @@ fn harness_suspend_during_control_handshake_waits_for_confirmed_boot_cleanup() {
     let supervisor = child_pid(server.process.id(), |cmd| {
         cmd.get(1..) == Some(&[".", "supervise", ID])
     });
-    assert_eq!(unsafe { libc::kill(supervisor as i32, libc::SIGKILL) }, 0);
+    assert_eq!(send_signal(supervisor as i32, libc::SIGKILL), 0);
     server.restart();
     fs::File::open(&pending)
         .unwrap()
@@ -1127,7 +1129,7 @@ fn lost_supervisor_does_not_release_a_live_vm_or_extend_its_deadline() {
     let pid = wait_for_invocations(&server, 1)[0];
     wait_for_pids(&server.events.join("boots"), 1);
     let supervisor = sandbox_supervisor(&server, ID);
-    assert_eq!(unsafe { libc::kill(supervisor as i32, libc::SIGKILL) }, 0);
+    assert_eq!(send_signal(supervisor as i32, libc::SIGKILL), 0);
     server.restart();
     assert_eq!(
         server.request(TOKEN, Some(&signed), 200)["status"],
@@ -1184,7 +1186,7 @@ fi
     let id = format!("{:032x}", 2);
     server.request(TOKEN, Some(&server.sign(&workload(2, 1, 512))), 200);
     wait_for_pids(&server.events.join("clis"), 2);
-    assert_eq!(unsafe { libc::kill(supervisor as i32, libc::SIGKILL) }, 0);
+    assert_eq!(send_signal(supervisor as i32, libc::SIGKILL), 0);
     server.restart();
     let start = Instant::now();
     while !job(&server).join("result").is_file() {
@@ -1554,7 +1556,7 @@ fn pending_wake_blocks_stale_archive_and_another_wake_until_its_vm_stops() {
     let vmm = workspace_vmm(&server);
     lifecycle(&server, ID, "archive", 409);
     let supervisor = sandbox_supervisor(&server, WAKE) as i32;
-    assert_eq!(unsafe { libc::kill(supervisor, libc::SIGKILL) }, 0);
+    assert_eq!(send_signal(supervisor, libc::SIGKILL), 0);
     let start = Instant::now();
     while !process_state(supervisor).trim().is_empty() {
         assert!(start.elapsed() < Duration::from_secs(5));
@@ -1682,10 +1684,7 @@ fn archives_latest_ready_exited_workspace_after_a_failed_resume_without_another_
     let signed = server.sign(&workspace_lease(ID, None, 30));
     server.request(TOKEN, Some(&signed), 200);
     wait_status(&server, ID, "running");
-    assert_eq!(
-        unsafe { libc::kill(workspace_vmm(&server), libc::SIGKILL) },
-        0
-    );
+    assert_eq!(send_signal(workspace_vmm(&server), libc::SIGKILL), 0);
     let mut terminal = workspace_result(&server, ID);
     assert_eq!(terminal["status"], "exited");
     assert_eq!(terminal["workspace_ready"], true);
@@ -1742,7 +1741,7 @@ fn failed_workspace_stop_does_not_report_a_dead_tool_endpoint_as_running() {
     lifecycle(&server, ID, "archive", 409);
     let another = server.sign(&workload(2, 1, 512));
     server.request(TOKEN, Some(&another), 503);
-    assert_eq!(unsafe { libc::kill(vmm, libc::SIGKILL) }, 0);
+    assert_eq!(send_signal(vmm, libc::SIGKILL), 0);
     let exited = workspace_result(&server, ID);
     assert_eq!(exited["status"], "exited");
     assert_eq!(exited["workspace_ready"], true);
@@ -1798,7 +1797,7 @@ fn lost_workspace_supervisor_reaps_create_group_and_failed_disk_on_restart() {
     let stopped = Stopped::new(pids[0] as u32);
     assert!(job(&server).join("cli").is_file());
     assert_eq!(
-        unsafe { libc::kill(sandbox_supervisor(&server, ID) as i32, libc::SIGKILL) },
+        send_signal(sandbox_supervisor(&server, ID) as i32, libc::SIGKILL),
         0
     );
     server.restart();
@@ -1831,21 +1830,21 @@ fn lost_workspace_cli_guard_leaves_capacity_and_disk_reserved_when_cleanup_is_un
     let guard: Value =
         serde_json::from_slice(&fs::read(job(&server).join("cli-guard")).unwrap()).unwrap();
     let guard = guard["pid"].as_i64().unwrap() as i32;
-    assert_eq!(unsafe { libc::kill(guard, libc::SIGKILL) }, 0);
+    assert_eq!(send_signal(guard, libc::SIGKILL), 0);
     wait_for_process_stop(guard);
-    assert_eq!(unsafe { libc::kill(pids[0], libc::SIGKILL) }, 0);
+    assert_eq!(send_signal(pids[0], libc::SIGKILL), 0);
     wait_for_process_stop(pids[0]);
     assert_eq!(
-        unsafe { libc::kill(sandbox_supervisor(&server, ID) as i32, libc::SIGKILL) },
+        send_signal(sandbox_supervisor(&server, ID) as i32, libc::SIGKILL),
         0
     );
     server.restart();
     wait_for_file(&job(&server).join("pending-result"));
-    assert_eq!(unsafe { libc::getpgid(pids[1]) }, pids[0]);
+    assert_eq!(process_group_id(pids[1]), pids[0]);
     server.request(TOKEN, None, 503);
     let another = server.sign(&workload(2, 1, 512));
     server.request(TOKEN, Some(&another), 503);
-    assert_eq!(unsafe { libc::kill(pids[1], libc::SIGKILL) }, 0);
+    assert_eq!(send_signal(pids[1], libc::SIGKILL), 0);
     wait_for_process_stop(pids[1]);
     server.request(TOKEN, Some(&another), 503);
     assert!(!job(&server).join("result").exists());
@@ -2092,7 +2091,7 @@ fn real_workspace_recovers_unpushed_edits_after_expiry_and_supervisor_loss() {
     );
     assert_eq!(write["exit_code"], 0, "{write}");
     assert_eq!(
-        unsafe { libc::kill(sandbox_supervisor(&server, WAKE) as i32, libc::SIGKILL) },
+        send_signal(sandbox_supervisor(&server, WAKE) as i32, libc::SIGKILL),
         0
     );
     let start = Instant::now();
@@ -2157,21 +2156,30 @@ fn child_pid(parent: u32, matches: impl Fn(&[&str]) -> bool) -> u32 {
     pid
 }
 
+#[allow(unsafe_code)]
+fn send_signal(pid: i32, sig: i32) -> i32 {
+    // SAFETY: Sending a signal to a test child PID has no memory-safety preconditions.
+    unsafe { libc::kill(pid, sig) }
+}
+
+#[allow(unsafe_code)]
+fn process_group_id(pid: i32) -> i32 {
+    // SAFETY: `getpgid` has no memory-safety preconditions and returns -1 on error.
+    unsafe { libc::getpgid(pid) }
+}
+
 struct Stopped(u32);
 
 impl Stopped {
     fn new(pid: u32) -> Self {
-        assert_eq!(
-            unsafe { libc::kill(pid.try_into().unwrap(), libc::SIGSTOP) },
-            0
-        );
+        assert_eq!(send_signal(pid.try_into().unwrap(), libc::SIGSTOP), 0);
         Self(pid)
     }
 }
 
 impl Drop for Stopped {
     fn drop(&mut self) {
-        unsafe { libc::kill(self.0.try_into().unwrap(), libc::SIGCONT) };
+        send_signal(self.0.try_into().unwrap(), libc::SIGCONT);
     }
 }
 

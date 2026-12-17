@@ -207,12 +207,10 @@ fn ap_init_supports_private_and_tailnet_binds_and_refuses_wildcard_or_public_ips
     );
 }
 
-fn spawn_mock_surface_broker() -> (
-    String,
-    Arc<Mutex<Vec<Value>>>,
-    Arc<AtomicBool>,
-    thread::JoinHandle<()>,
-) {
+type StoredSurfaces = Arc<Mutex<Vec<Value>>>;
+type MockSurfaceBroker = (String, StoredSurfaces, Arc<AtomicBool>, thread::JoinHandle<()>);
+
+fn spawn_mock_surface_broker() -> MockSurfaceBroker {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock broker");
     listener
         .set_nonblocking(true)
@@ -262,10 +260,10 @@ fn handle_http_request(mut stream: TcpStream, stored: &Arc<Mutex<Vec<Value>>>) {
         if trimmed.is_empty() {
             break;
         }
-        if let Some((k, v)) = trimmed.split_once(':') {
-            if k.eq_ignore_ascii_case("content-length") {
-                content_length = v.trim().parse().unwrap_or(0);
-            }
+        if let Some((k, v)) = trimmed.split_once(':')
+            && k.eq_ignore_ascii_case("content-length")
+        {
+            content_length = v.trim().parse().unwrap_or(0);
         }
     }
 

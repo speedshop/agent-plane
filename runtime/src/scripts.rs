@@ -65,10 +65,7 @@ pub struct ServiceSpec {
 /// no target commit was resolved, or the checked-out commit differs from the
 /// snapshot's recorded commit). Returns `false` on an exact commit match.
 pub fn should_rerun_setup(snapshot_commit: Option<&str>, target_commit: Option<&str>) -> bool {
-    match (snapshot_commit, target_commit) {
-        (Some(snap), Some(target)) if !snap.is_empty() && snap == target => false,
-        _ => true,
-    }
+    !matches!((snapshot_commit, target_commit), (Some(snap), Some(target)) if !snap.is_empty() && snap == target)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -442,6 +439,8 @@ async fn run_script(
         }
         Err(_) => {
             if let Some(pgid) = pgid {
+                #[allow(unsafe_code)]
+                // SAFETY: `pgid` is the positive process-group ID of the child we spawned with `process_group(0)`.
                 unsafe {
                     libc::kill(-pgid, libc::SIGKILL);
                 }
@@ -704,6 +703,8 @@ impl ServiceSupervisor {
 
     pub async fn stop_all(&mut self) -> Result<()> {
         for svc in &self.services {
+            #[allow(unsafe_code)]
+            // SAFETY: `svc.pgid` is the positive process-group ID of a managed child process.
             unsafe {
                 libc::kill(-svc.pgid, libc::SIGTERM);
             }
@@ -725,6 +726,8 @@ impl ServiceSupervisor {
 
         for svc in &mut self.services {
             if svc.child.try_wait()?.is_none() {
+                #[allow(unsafe_code)]
+                // SAFETY: `svc.pgid` is the positive process-group ID of a managed child process.
                 unsafe {
                     libc::kill(-svc.pgid, libc::SIGKILL);
                 }
@@ -740,6 +743,8 @@ impl ServiceSupervisor {
 impl Drop for ServiceSupervisor {
     fn drop(&mut self) {
         for svc in &mut self.services {
+            #[allow(unsafe_code)]
+            // SAFETY: `svc.pgid` is the positive process-group ID of a managed child process.
             unsafe {
                 libc::kill(-svc.pgid, libc::SIGKILL);
             }

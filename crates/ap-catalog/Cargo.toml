@@ -21,3 +21,14 @@ serde_yaml_ng = "0.10"
 
 [dev-dependencies]
 tempfile = "3"
+
+# Keep lints inline (not `workspace = true`) so apps/broker and apps/dispatcher
+# Dockerfiles can COPY crates/ap-catalog standalone without the workspace root.
+[lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+disallowed_methods = "deny"
+disallowed_types = "deny"
+undocumented_unsafe_blocks = "deny"

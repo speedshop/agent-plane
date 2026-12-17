@@ -1672,7 +1672,7 @@ fn find_last_session(
     visit_sessions(dispatcher, |record| {
         if record.placement.selection.interface == Interface::Tui
             && record.placement.selection.harness == harness
-            && record.project.as_deref().map_or(true, |p| p == project)
+            && record.project.as_deref().is_none_or(|p| p == project)
         {
             last = Some(record);
         }

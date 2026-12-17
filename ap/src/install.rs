@@ -143,10 +143,12 @@ pub fn supports_reflink(dir: &Path) -> Option<bool> {
 }
 
 #[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
 fn probe_clone(src_path: &Path, dst_path: &Path) -> Option<bool> {
     use std::os::fd::AsRawFd;
     let src = fs::File::open(src_path).ok()?;
     let dst = fs::File::create_new(dst_path).ok()?;
+    // SAFETY: `dst` and `src` are valid open file descriptors for the duration of the `FICLONE` ioctl.
     let rc = unsafe { libc::ioctl(dst.as_raw_fd(), libc::FICLONE, src.as_raw_fd()) };
     if rc == 0 {
         return Some(true);
@@ -158,10 +160,12 @@ fn probe_clone(src_path: &Path, dst_path: &Path) -> Option<bool> {
 }
 
 #[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
 fn probe_clone(src_path: &Path, dst_path: &Path) -> Option<bool> {
     use std::os::fd::AsRawFd;
     let src = fs::File::open(src_path).ok()?;
     let dst = std::ffi::CString::new(dst_path.as_os_str().as_encoded_bytes()).ok()?;
+    // SAFETY: `src` is a valid open file descriptor and `dst` is a valid NUL-terminated C string.
     let rc = unsafe { libc::fclonefileat(src.as_raw_fd(), libc::AT_FDCWD, dst.as_ptr(), 0) };
     if rc == 0 {
         return Some(true);

@@ -598,9 +598,11 @@ fn make_writable_recursive(path: &Path) -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
 fn clone_cow_disk(source: File, out: &Path) -> Result<()> {
     use std::os::fd::AsRawFd;
     let cpath = std::ffi::CString::new(out.as_os_str().as_encoded_bytes())?;
+    // SAFETY: `source` is an open file descriptor and `cpath` is a valid NUL-terminated path.
     if unsafe { libc::fclonefileat(source.as_raw_fd(), libc::AT_FDCWD, cpath.as_ptr(), 0) } == 0 {
         return Ok(());
     }
@@ -613,9 +615,11 @@ fn clone_cow_disk(source: File, out: &Path) -> Result<()> {
 }
 
 #[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
 fn clone_cow_disk(source: File, out: &Path) -> Result<()> {
     use std::os::fd::AsRawFd;
     let dest = File::create_new(out)?;
+    // SAFETY: `dest` and `source` are valid open file descriptors for the `FICLONE` ioctl.
     if unsafe { libc::ioctl(dest.as_raw_fd(), libc::FICLONE, source.as_raw_fd()) } == 0 {
         return Ok(());
     }

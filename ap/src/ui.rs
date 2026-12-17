@@ -342,12 +342,8 @@ pub fn render_error(err: &anyhow::Error, home: Option<&Path>, verbose: bool) {
 }
 
 fn is_noisy_os_error(top: &str, cause: &str) -> bool {
-    if cause.contains("os error 2")
+    cause.contains("os error 2")
         && (top.contains("opening client home") || top.contains("opening appliance home"))
-    {
-        return true;
-    }
-    false
 }
 
 fn hint_for_error(err: &anyhow::Error, home: Option<&Path>) -> Option<String> {

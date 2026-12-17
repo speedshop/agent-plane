@@ -17,9 +17,10 @@ class ControlPlaneE2ETest < Minitest::Test
 
   def self.ap_binary
     @ap_binary ||= begin
-      bin = File.join(ROOT, "ap", "target", "debug", "ap")
+      target_dir = ENV.fetch("CARGO_TARGET_DIR", File.join(ROOT, "target"))
+      bin = File.join(target_dir, "debug", "ap")
       unless File.executable?(bin)
-        ok = system("cargo", "build", "--manifest-path", File.join(ROOT, "ap", "Cargo.toml"), out: File::NULL, err: File::NULL)
+        ok = system("cargo", "build", "--manifest-path", File.join(ROOT, "Cargo.toml"), "-p", "ap", out: File::NULL, err: File::NULL)
         raise "failed to build ap binary" unless ok
       end
       bin

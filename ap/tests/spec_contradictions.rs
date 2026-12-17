@@ -100,10 +100,8 @@ fn ap_harness_continue_filters_by_current_project() {
     let seen_clone = Arc::clone(&seen_paths);
 
     thread::spawn(move || {
-        for stream in listener.incoming().take(3) {
-            if let Ok(s) = stream {
-                handle_sessions_list(s, &seen_clone);
-            }
+        for s in listener.incoming().take(3).flatten() {
+            handle_sessions_list(s, &seen_clone);
         }
     });
 

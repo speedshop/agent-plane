@@ -35,7 +35,10 @@ class ApCatalogClient
       return env_bin if !env_bin.empty? && File.executable?(env_bin)
 
       repo_root = File.expand_path("../../../..", __dir__)
+      target_dir = ENV.fetch("CARGO_TARGET_DIR", File.join(repo_root, "target"))
       candidates = [
+        File.join(target_dir, "release", "ap-catalog"),
+        File.join(target_dir, "debug", "ap-catalog"),
         File.join(repo_root, "crates", "ap-catalog", "target", "release", "ap-catalog"),
         File.join(repo_root, "crates", "ap-catalog", "target", "debug", "ap-catalog"),
         "/usr/local/bin/ap-catalog"

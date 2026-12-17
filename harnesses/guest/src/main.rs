@@ -27,7 +27,9 @@ fn check(rc: libc::c_int) -> io::Result<()> {
     }
 }
 
+#[allow(unsafe_code)]
 fn isolate_vm(uid: u32) -> Result<()> {
+    // SAFETY: Guest init runs single-threaded before spawning Tokio tasks; all pointers are valid C strings or null as required by Linux mount/unshare/setresuid syscalls.
     unsafe {
         check(libc::unshare(libc::CLONE_NEWNET | libc::CLONE_NEWNS))
             .context("isolating guest namespaces")?;
@@ -277,7 +279,11 @@ fn main() -> Result<ExitCode> {
     let mut command = Command::new(binary);
     if deadline.is_some() {
         container::check().context("validating hosted harness container")?;
-        unsafe { libc::umask(0o077) };
+        #[allow(unsafe_code)]
+        // SAFETY: `umask` is a process-wide POSIX syscall with no pointer arguments, called before Tokio starts.
+        unsafe {
+            libc::umask(0o077)
+        };
         command.current_dir("/");
     } else {
         isolate_vm(vm_uid)?;

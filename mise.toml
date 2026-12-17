@@ -5,6 +5,8 @@ ruby = "4.0.7"
 gitleaks = "8.30.1"
 lychee = "0.24.2"
 typos = "1.51.1"
+cargo-nextest = "0.9.152"
+mr-boxington = "2.1.0"
 
 [tasks.lint]
 description = "Run every linter"
@@ -50,15 +52,25 @@ description = "Generate the static HTML spec status overlay viewer (tmp/spec.htm
 sources = ["README.md", "SECURITY.md", "PERF.md", "spec/*.md", "test/varar/**/*.rb", "script/spec_viewer.rb"]
 run = "ruby script/spec_viewer.rb"
 
-[tasks."test:rust"]
-description = "Run Rust unit and integration tests for ap-catalog, ap, runtime, and (on Linux) harnesses/guest"
+[tasks."lint:rust"]
+description = "Run clippy across the Rust workspace (warnings denied)"
 run = """
 set -euo pipefail
-(cd crates/ap-catalog && cargo test)
-(cd ap && cargo test)
-(cd runtime && cargo test)
 if [ "$(uname -s)" = "Linux" ]; then
-  (cd harnesses/guest && cargo test)
+  mbx clippy --workspace --all-targets -- -D warnings
+else
+  mbx clippy --all-targets -- -D warnings
+fi
+"""
+
+[tasks."test:rust"]
+description = "Run Rust integration tests via cargo-nextest and mbx"
+run = """
+set -euo pipefail
+if [ "$(uname -s)" = "Linux" ]; then
+  mbx nextest run --workspace
+else
+  mbx nextest run
 fi
 """
 
@@ -66,7 +78,7 @@ fi
 description = "Run Rails test suites for broker, dispatcher, and provisioner"
 run = """
 set -euo pipefail
-(cd crates/ap-catalog && cargo build)
+mbx build -p ap-catalog
 for app in apps/broker apps/dispatcher apps/provisioner; do
   (cd "$app" && RAILS_ENV=test bundle exec bin/rails db:prepare test)
 done
@@ -98,7 +110,7 @@ run = "node --test harnesses/tests/*.integration.test.mjs"
 description = "Run localhost control-plane, Story A, Self-Hosting, and Client Cutover E2E suites"
 run = """
 set -euo pipefail
-(cd crates/ap-catalog && cargo build)
+mbx build -p ap-catalog
 bundle exec ruby test/e2e/control_plane_e2e_test.rb
 bundle exec ruby test/e2e/story_a_t3_e2e_test.rb
 bundle exec ruby test/e2e/self_hosting_e2e_test.rb
@@ -121,4 +133,4 @@ depends = ["spec:test", "lint"]
 
 [tasks."test:all"]
 description = "Run spec checks, linters, Rust, Rails, Go, Pi, adapter, and E2E tests"
-depends = ["test", "test:rust", "test:rails", "test:go", "test:pi", "test:adapter", "test:e2e"]
+depends = ["test", "lint:rust", "test:rust", "test:rails", "test:go", "test:pi", "test:adapter", "test:e2e"]

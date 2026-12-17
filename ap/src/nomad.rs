@@ -123,10 +123,11 @@ impl Appliance {
     pub fn open(root: PathBuf) -> Result<Self> {
         let meta =
             fs::symlink_metadata(&root).context("appliance not installed; run ap install")?;
+        #[allow(unsafe_code)]
+        // SAFETY: `geteuid` has no preconditions and is always safe to call.
+        let euid = unsafe { libc::geteuid() };
         ensure!(
-            meta.is_dir()
-                && meta.mode() & 0o777 == 0o700
-                && meta.uid() == unsafe { libc::geteuid() },
+            meta.is_dir() && meta.mode() & 0o777 == 0o700 && meta.uid() == euid,
             "cluster must be a private directory owned by the current user"
         );
         let config: AgentConfig = serde_json::from_slice(&fs::read(root.join(CONFIG))?)?;
@@ -354,6 +355,8 @@ impl Appliance {
                 process.is_current(&self.root)?,
                 "Nomad changed during shutdown"
             );
+            #[allow(unsafe_code)]
+            // SAFETY: `process.pid` was verified as the current appliance Nomad process immediately above.
             let result = unsafe { libc::kill(process.pid, libc::SIGINT) };
             if result == -1 {
                 let error = io::Error::last_os_error();

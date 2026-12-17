@@ -134,7 +134,13 @@ fn credential_login_runs_mcp_oauth_discovery_dcr_localhost_callback_and_broker_e
             let rest = &line[idx + "redirect_uri=".len()..];
             let redirect_uri = rest.split('&').next().unwrap();
             let cb_url = format!("{redirect_uri}?code=authcode999&state=state123");
-            let resp = reqwest::blocking::get(&cb_url).unwrap();
+            let resp = reqwest::blocking::Client::builder()
+                .timeout(std::time::Duration::from_secs(10))
+                .build()
+                .unwrap()
+                .get(&cb_url)
+                .send()
+                .unwrap();
             assert!(resp.status().is_success());
         }
         lines.push(line);

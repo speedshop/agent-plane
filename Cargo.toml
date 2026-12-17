@@ -1,0 +1,29 @@
+[workspace]
+resolver = "3"
+members = [
+  "crates/ap-catalog",
+  "ap",
+  "runtime",
+  "harnesses/guest",
+]
+default-members = [
+  "crates/ap-catalog",
+  "ap",
+  "runtime",
+]
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+disallowed_methods = "deny"
+disallowed_types = "deny"
+undocumented_unsafe_blocks = "deny"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+opt-level = 2

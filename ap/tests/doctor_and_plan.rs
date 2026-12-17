@@ -447,10 +447,10 @@ fn session_singular_alias_supports_list_and_broker_commands_use_broker_dispatche
                 if line.trim().is_empty() {
                     break;
                 }
-                if let Some((k, v)) = line.split_once(':') {
-                    if k.eq_ignore_ascii_case("authorization") {
-                        auth = v.trim().to_owned();
-                    }
+                if let Some((k, v)) = line.split_once(':')
+                    && k.eq_ignore_ascii_case("authorization")
+                {
+                    auth = v.trim().to_owned();
                 }
             }
             let body = if req_line.contains("/v1/routes") {
@@ -539,10 +539,10 @@ fn doctor_probes_remote_projects_routes_and_credentials_for_client_home() {
                         if line.trim().is_empty() {
                             break;
                         }
-                        if let Some((k, v)) = line.split_once(':') {
-                            if k.eq_ignore_ascii_case("content-length") {
-                                content_len = v.trim().parse().unwrap_or(0);
-                            }
+                        if let Some((k, v)) = line.split_once(':')
+                            && k.eq_ignore_ascii_case("content-length")
+                        {
+                            content_len = v.trim().parse().unwrap_or(0);
                         }
                     }
                     if content_len > 0 {

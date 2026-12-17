@@ -104,7 +104,10 @@ pub fn durable(file: &File) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     {
         use std::os::fd::AsRawFd;
-        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_FULLFSYNC) } == -1 {
+        // SAFETY: `file` is a valid open file descriptor for the duration of the `F_FULLFSYNC` call.
+        #[allow(unsafe_code)]
+        let rc = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_FULLFSYNC) };
+        if rc == -1 {
             return Err(io::Error::last_os_error());
         }
         Ok(())

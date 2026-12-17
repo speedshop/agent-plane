@@ -554,10 +554,10 @@ fn run_sigint_does_not_request_cancellation() {
     let (request, _) = lab.request("POST /v1/sandboxes");
     respond(request, "200 OK", "", json!({"sandbox_id": ID}));
     let (_request, _) = lab.request(&format!("GET /v1/sandboxes/{ID}"));
-    assert_eq!(
-        unsafe { libc::kill(child.id().try_into().unwrap(), libc::SIGINT) },
-        0
-    );
+    #[allow(unsafe_code)]
+    // SAFETY: `child.id()` is the PID of the running test child process.
+    let kill_rc = unsafe { libc::kill(child.id().try_into().unwrap(), libc::SIGINT) };
+    assert_eq!(kill_rc, 0);
     let output = lab.finish_without_another_request(child);
     assert_eq!(output.status.signal(), Some(libc::SIGINT));
     assert_eq!(output.stderr, format!("Sandbox: {ID}\n").as_bytes());
@@ -764,10 +764,10 @@ fn snapshot_sigint_does_not_request_cancellation() {
     let (request, _) = lab.request("POST /v1/sandboxes");
     respond(request, "200 OK", "", json!({"sandbox_id": ID}));
     let (_request, _) = lab.request(&format!("GET /v1/sandboxes/{ID}"));
-    assert_eq!(
-        unsafe { libc::kill(child.id().try_into().unwrap(), libc::SIGINT) },
-        0
-    );
+    #[allow(unsafe_code)]
+    // SAFETY: `child.id()` is the PID of the running test child process.
+    let kill_rc = unsafe { libc::kill(child.id().try_into().unwrap(), libc::SIGINT) };
+    assert_eq!(kill_rc, 0);
     let output = lab.finish_without_another_request(child);
     assert_eq!(output.status.signal(), Some(libc::SIGINT));
     assert!(
@@ -2736,10 +2736,12 @@ fn resume_structured_input_fences_lost_history_while_the_first_poll_is_in_flight
     drop((stdin, poll));
 }
 
+#[allow(unsafe_code)]
 fn open_terminal() -> (File, File) {
     let mut master = -1;
     let mut slave = -1;
     assert_eq!(
+        // SAFETY: `master` and `slave` are valid writable `c_int` pointers; optional name/termios/winsize pointers are null.
         unsafe {
             libc::openpty(
                 &mut master,
@@ -2751,9 +2753,11 @@ fn open_terminal() -> (File, File) {
         },
         0
     );
+    // SAFETY: `openpty` returned 0, so `master` and `slave` are newly opened, unowned valid file descriptors.
     unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) }
 }
 
+#[allow(unsafe_code)]
 fn terminal_output(master: &mut File, suffix: &str) -> String {
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut output = Vec::new();
@@ -2765,8 +2769,10 @@ fn terminal_output(master: &mut File, suffix: &str) -> String {
             events: libc::POLLIN,
             revents: 0,
         };
+        // SAFETY: `descriptor` is a valid single-element `pollfd` struct matching `nfds = 1`.
+        let ready = unsafe { libc::poll(&mut descriptor, 1, remaining.as_millis() as libc::c_int) };
         assert!(
-            unsafe { libc::poll(&mut descriptor, 1, remaining.as_millis() as libc::c_int) } > 0,
+            ready > 0,
             "waiting for {suffix:?}; got {:?}",
             String::from_utf8_lossy(&output)
         );
@@ -2900,7 +2906,10 @@ fn resume_picker_refuses_no_tui_choices_invalid_records_and_too_many_choices() {
         events: libc::POLLIN,
         revents: 0,
     };
-    assert_eq!(unsafe { libc::poll(&mut descriptor, 1, 0) }, 0);
+    #[allow(unsafe_code)]
+    // SAFETY: `descriptor` is a valid single-element `pollfd` struct matching `nfds = 1`.
+    let polled = unsafe { libc::poll(&mut descriptor, 1, 0) };
+    assert_eq!(polled, 0);
 
     let child = picker(&lab, &slave);
     let entries: Vec<_> = (0..101)
@@ -2912,7 +2921,10 @@ fn resume_picker_refuses_no_tui_choices_invalid_records_and_too_many_choices() {
         lab.finish_without_another_request(child),
         "too many TUI sessions to display",
     );
-    assert_eq!(unsafe { libc::poll(&mut descriptor, 1, 0) }, 0);
+    #[allow(unsafe_code)]
+    // SAFETY: `descriptor` is a valid single-element `pollfd` struct matching `nfds = 1`.
+    let polled = unsafe { libc::poll(&mut descriptor, 1, 0) };
+    assert_eq!(polled, 0);
 }
 
 #[test]
@@ -2989,10 +3001,12 @@ fn resume_and_detach_tui(use_picker: bool) {
     let (mut master, slave) = open_terminal();
     let termios = || {
         let mut mode = MaybeUninit::uninit();
-        assert_eq!(
-            unsafe { libc::tcgetattr(slave.as_raw_fd(), mode.as_mut_ptr()) },
-            0
-        );
+        #[allow(unsafe_code)]
+        // SAFETY: `slave` is a valid open PTY fd and `mode` points to writable `termios` storage.
+        let rc = unsafe { libc::tcgetattr(slave.as_raw_fd(), mode.as_mut_ptr()) };
+        assert_eq!(rc, 0);
+        #[allow(unsafe_code)]
+        // SAFETY: `tcgetattr` returned 0, so `mode` is initialized.
         unsafe { mode.assume_init() }
     };
     let original = termios();

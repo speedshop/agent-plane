@@ -287,12 +287,12 @@ pub fn run_doctor(opts: DoctorOptions<'_>) -> Result<ExitCode> {
 
     if opts.catalog.is_none()
         && let Some(home_dir) = opts.home
+        && home_dir.join("client.json").exists()
     {
-        if home_dir.join("client.json").exists() {
-            remote_checked = true;
-            match crate::client::ClientHome::open(home_dir, opts.uid)
-                .and_then(|h| h.config().map(|c| (h, c)))
-            {
+        remote_checked = true;
+        match crate::client::ClientHome::open(home_dir, opts.uid)
+            .and_then(|h| h.config().map(|c| (h, c)))
+        {
                 Ok((client_home, config)) => {
                     match crate::client::Dispatcher::open(&client_home, &config) {
                         Ok(dispatcher) => {
@@ -428,7 +428,6 @@ pub fn run_doctor(opts: DoctorOptions<'_>) -> Result<ExitCode> {
                         home_dir.display()
                     ));
                 }
-            }
         }
     }
 

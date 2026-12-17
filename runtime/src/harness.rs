@@ -876,7 +876,7 @@ async fn run_pooled(
             };
             let _ = timeout(GUEST_SHUTDOWN_GRACE, shutdown).await;
             let _ = copy_dir_contents(&slot.data_dir, data);
-            return Ok(Completion::suspended());
+            Ok(Completion::suspended())
         }
         () = exited => {
             drop(mcp);
@@ -884,11 +884,11 @@ async fn run_pooled(
             drop(tools);
             let _ = copy_dir_contents(&slot.data_dir, data);
             pane.finish().await?;
-            return Ok(Completion::exited(Output {
+            Ok(Completion::exited(Output {
                 exit_code: 0,
                 stdout: String::new(),
                 stderr: String::new(),
-            }));
+            }))
         }
     }
 }

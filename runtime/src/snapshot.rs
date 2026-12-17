@@ -247,9 +247,11 @@ pub fn restore(job: &Path, state: &Path, lease: &Lease, disks: Option<[File; 2]>
 }
 
 #[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
 fn clone_disk(source: File, out: &Path) -> Result<()> {
     use std::os::fd::AsRawFd;
     let path = std::ffi::CString::new(out.as_os_str().as_encoded_bytes())?;
+    // SAFETY: `source` is an open file descriptor and `path` is a valid NUL-terminated path.
     if unsafe { libc::fclonefileat(source.as_raw_fd(), libc::AT_FDCWD, path.as_ptr(), 0) } != 0 {
         return Err(io::Error::last_os_error()).context("cloning snapshot disk");
     }
@@ -257,11 +259,13 @@ fn clone_disk(source: File, out: &Path) -> Result<()> {
 }
 
 #[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
 fn clone_disk(mut source: File, out: &Path) -> Result<()> {
     use rustix::fs::{SeekFrom, seek};
     use std::io::Read;
     use std::os::fd::AsRawFd;
     let mut dest = File::create_new(out)?;
+    // SAFETY: `dest` and `source` are valid open file descriptors for the `FICLONE` ioctl.
     if unsafe { libc::ioctl(dest.as_raw_fd(), libc::FICLONE, source.as_raw_fd()) } == 0 {
         return Ok(());
     }

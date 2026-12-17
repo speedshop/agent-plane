@@ -122,8 +122,11 @@ impl Docker {
             .filter(|pid| *pid > 0)
             .context("missing Docker peer PID")?;
         ensure!(peer.uid() != 0, "refusing a host-root Docker engine");
-        let uid = mapped(pid, "uid", unsafe { libc::geteuid() })?;
-        let gid = mapped(pid, "gid", unsafe { libc::getegid() })?;
+        // SAFETY: `geteuid` and `getegid` have no preconditions and cannot fail.
+        #[allow(unsafe_code)]
+        let (euid, egid) = unsafe { (libc::geteuid(), libc::getegid()) };
+        let uid = mapped(pid, "uid", euid)?;
+        let gid = mapped(pid, "gid", egid)?;
         Ok((stream, format!("{uid}:{gid}"), pid))
     }
 

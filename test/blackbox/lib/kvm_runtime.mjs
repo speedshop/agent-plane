@@ -28,13 +28,14 @@ export function ensureRuntimeBinary() {
   if (process.env.AP_RUNTIME_BIN && fs.existsSync(process.env.AP_RUNTIME_BIN)) {
     return path.resolve(process.env.AP_RUNTIME_BIN);
   }
-  const releaseBin = path.join(REPO_ROOT, "runtime", "target", "release", "ap-runtime");
+  const targetDir = process.env.CARGO_TARGET_DIR || path.join(REPO_ROOT, "target");
+  const releaseBin = path.join(targetDir, "release", "ap-runtime");
   if (fs.existsSync(releaseBin)) return releaseBin;
-  const debugBin = path.join(REPO_ROOT, "runtime", "target", "debug", "ap-runtime");
+  const debugBin = path.join(targetDir, "debug", "ap-runtime");
   if (fs.existsSync(debugBin)) return debugBin;
 
   console.log("[blackbox-kvm] building ap-runtime binary...");
-  const build = spawnSync("cargo", ["build", "--manifest-path", path.join(REPO_ROOT, "runtime", "Cargo.toml")], {
+  const build = spawnSync("cargo", ["build", "-p", "ap-runtime"], {
     cwd: REPO_ROOT,
     stdio: "inherit",
   });
@@ -59,12 +60,13 @@ export function findSmolvmBinary() {
 }
 
 function findHarnessGuestBinary() {
+  const targetDir = process.env.CARGO_TARGET_DIR || path.join(REPO_ROOT, "target");
   const candidates = [
     process.env.AP_HARNESS_GUEST_BIN,
-    path.join(REPO_ROOT, "harnesses", "guest", "target", "x86_64-unknown-linux-musl", "release", "ap-harness-guest"),
-    path.join(REPO_ROOT, "harnesses", "guest", "target", "aarch64-unknown-linux-musl", "release", "ap-harness-guest"),
-    path.join(REPO_ROOT, "harnesses", "guest", "target", "release", "ap-harness-guest"),
-    path.join(REPO_ROOT, "harnesses", "guest", "target", "debug", "ap-harness-guest"),
+    path.join(targetDir, "x86_64-unknown-linux-musl", "release", "ap-harness-guest"),
+    path.join(targetDir, "aarch64-unknown-linux-musl", "release", "ap-harness-guest"),
+    path.join(targetDir, "release", "ap-harness-guest"),
+    path.join(targetDir, "debug", "ap-harness-guest"),
   ].filter(Boolean);
   for (const c of candidates) {
     if (fs.existsSync(c)) return fs.realpathSync(c);

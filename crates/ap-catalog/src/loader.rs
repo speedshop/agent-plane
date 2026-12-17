@@ -1297,11 +1297,13 @@ fn build_template(
     })
 }
 
+type TemplateBudgets = (Option<i64>, Option<i64>, Option<i64>);
+
 fn parse_template_budgets(
     data: &JsonMap<String, JsonValue>,
     inference: &JsonMap<String, JsonValue>,
     template_name: &str,
-) -> Result<(Option<i64>, Option<i64>, Option<i64>), CatalogError> {
+) -> Result<TemplateBudgets, CatalogError> {
     let empty_obj = JsonMap::new();
     let raw_budgets = match inference.get("budgets").or_else(|| data.get("budgets")) {
         None | Some(JsonValue::Null) => &empty_obj,

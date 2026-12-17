@@ -26,10 +26,11 @@ function dockerAvailable() {
 
 function ensureApBinary() {
   if (process.env.AP_BIN && fs.existsSync(process.env.AP_BIN)) return process.env.AP_BIN;
-  const debugBin = path.join(REPO_ROOT, "ap", "target", "debug", "ap");
+  const targetDir = process.env.CARGO_TARGET_DIR || path.join(REPO_ROOT, "target");
+  const debugBin = path.join(targetDir, "debug", "ap");
   if (fs.existsSync(debugBin)) return debugBin;
   console.log("[blackbox] building ap CLI binary...");
-  const build = spawnSync("cargo", ["build", "--manifest-path", path.join(REPO_ROOT, "ap", "Cargo.toml")], {
+  const build = spawnSync("cargo", ["build", "-p", "ap"], {
     cwd: REPO_ROOT,
     stdio: "inherit",
   });

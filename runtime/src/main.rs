@@ -400,6 +400,8 @@ async fn serve(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()>
         .context("usage: ap-runtime <private directory>")?;
     env::set_current_dir(&dir)?;
     let meta = fs::metadata(".")?;
+    // SAFETY: `geteuid` has no preconditions and cannot fail.
+    #[allow(unsafe_code)]
     let uid = unsafe { libc::geteuid() };
     ensure!(
         uid != 0 && meta.uid() == uid && meta.mode() & 0o077 == 0,

@@ -1358,6 +1358,9 @@ impl PreviewTarget {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+        // SAFETY: The `pre_exec` closure only calls async-signal-safe `dup2` and `fcntl` on `guard`,
+        // which is moved into the closure and remains open until `exec`.
+        #[allow(unsafe_code)]
         unsafe {
             cmd.pre_exec(move || {
                 let fd = engine::PREVIEW_CANCEL_FD;

@@ -717,7 +717,7 @@ pub struct InitArgs {
 #[derive(Subcommand, Debug)]
 pub enum SurfaceSubcommand {
     /// Enroll a compute surface uniformly via stdin credentials
-    Add(SurfaceAddArgs),
+    Add(Box<SurfaceAddArgs>),
     /// List enrolled compute surfaces without printing credentials
     List,
 }

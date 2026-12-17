@@ -450,14 +450,16 @@ fn read_credential_from_stdin() -> Result<String> {
         "surface credential on stdin must not be empty"
     );
 
-    if trimmed.starts_with('{') {
-        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) {
-            if let Some(cred) = map.get("credential").and_then(Value::as_str) {
-                let c = cred.trim();
-                ensure!(!c.is_empty(), "credential field in stdin JSON must not be empty");
-                return Ok(c.to_owned());
-            }
-        }
+    if trimmed.starts_with('{')
+        && let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed)
+        && let Some(cred) = map.get("credential").and_then(Value::as_str)
+    {
+        let c = cred.trim();
+        ensure!(
+            !c.is_empty(),
+            "credential field in stdin JSON must not be empty"
+        );
+        return Ok(c.to_owned());
     }
     Ok(trimmed.to_owned())
 }

@@ -484,7 +484,9 @@ mod tests {
         dir
     }
 
+    #[allow(unsafe_code)]
     fn current_uid() -> u32 {
+        // SAFETY: `geteuid` has no preconditions and is always safe to call.
         unsafe { libc::geteuid() }
     }
 

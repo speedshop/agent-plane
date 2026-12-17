@@ -76,7 +76,11 @@ impl TaskUser {
             .split_ascii_whitespace()
             .map(str::parse)
             .collect::<Result<Vec<u32>, _>>()?;
+        #[allow(unsafe_code)]
+        // SAFETY: `geteuid` has no preconditions and is always safe to call.
         let uid = unsafe { libc::geteuid() };
+        #[allow(unsafe_code)]
+        // SAFETY: `getegid` has no preconditions and is always safe to call.
         let gid = unsafe { libc::getegid() };
         ensure!(
             uid != 0 && gid != 0 && groups.contains(&gid) && !groups.contains(&0),
@@ -157,9 +161,11 @@ fn read(path: &Path, private: bool) -> Result<Vec<u8>> {
         .open(path)
         .with_context(|| format!("opening {}", path.display()))?;
     let meta = f.metadata()?;
+    #[allow(unsafe_code)]
+    // SAFETY: `geteuid` has no preconditions and is always safe to call.
+    let euid = unsafe { libc::geteuid() };
     ensure!(
-        meta.is_file()
-            && (!private || (meta.mode() & 0o077 == 0 && meta.uid() == unsafe { libc::geteuid() })),
+        meta.is_file() && (!private || (meta.mode() & 0o077 == 0 && meta.uid() == euid)),
         "invalid or insufficiently private Nomad file {}",
         path.display()
     );
@@ -483,10 +489,13 @@ pub fn install(home: &Path, root: &Path, path: &Path) -> Result<()> {
 
 pub fn manage(root: &Path, action: Action<'_>) -> Result<()> {
     let meta = fs::symlink_metadata(root)?;
+    #[allow(unsafe_code)]
+    // SAFETY: `geteuid` has no preconditions and is always safe to call.
+    let euid = unsafe { libc::geteuid() };
     ensure!(
         meta.is_dir()
             && meta.mode() & 0o777 == 0o700
-            && meta.uid() == unsafe { libc::geteuid() }
+            && meta.uid() == euid
             && !root.join("agent.json").try_exists()?,
         "invalid existing Nomad installation"
     );

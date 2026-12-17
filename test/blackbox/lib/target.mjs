@@ -82,11 +82,12 @@ export function signEd25519Jws(privatePemPath, claims, typ = "JWT") {
 
 export function findApBinary() {
   if (process.env.AP_BIN && fs.existsSync(process.env.AP_BIN)) return process.env.AP_BIN;
-  const debugBin = path.join(REPO_ROOT, "ap", "target", "debug", "ap");
+  const targetDir = process.env.CARGO_TARGET_DIR || path.join(REPO_ROOT, "target");
+  const debugBin = path.join(targetDir, "debug", "ap");
   if (fs.existsSync(debugBin)) return debugBin;
-  const releaseBin = path.join(REPO_ROOT, "ap", "target", "release", "ap");
+  const releaseBin = path.join(targetDir, "release", "ap");
   if (fs.existsSync(releaseBin)) return releaseBin;
-  throw new Error("ap binary not found; build with `cargo build --manifest-path ap/Cargo.toml`");
+  throw new Error("ap binary not found; build with `cargo build -p ap`");
 }
 
 export function runAp(target, args, extraEnv = {}) {

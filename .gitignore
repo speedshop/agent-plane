@@ -1,5 +1,6 @@
 tmp/
 /dist/
 /vendor/
+/target/
 test/blackbox/.state/
 test/blackbox/oath-results.json

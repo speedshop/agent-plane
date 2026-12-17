@@ -282,6 +282,8 @@ pub fn boot_id() -> Result<String> {
     let id = {
         let mut bytes = [0u8; 37];
         let mut len = bytes.len();
+        // SAFETY: `bytes` is a valid writable buffer of `len` bytes and the sysctl name is NUL-terminated.
+        #[allow(unsafe_code)]
         let ret = unsafe {
             libc::sysctlbyname(
                 c"kern.bootsessionuuid".as_ptr(),
@@ -338,9 +340,12 @@ impl ProcessIdentity {
             None => return Ok(None),
         };
         #[cfg(target_os = "macos")]
+        #[allow(unsafe_code)]
         let start = {
+            // SAFETY: `libc::proc_bsdinfo` is a plain C struct where an all-zero bit pattern is valid.
             let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
             let size = std::mem::size_of_val(&info).try_into()?;
+            // SAFETY: `info` is a valid writable `proc_bsdinfo` buffer of `size` bytes.
             let got = unsafe {
                 libc::proc_pidinfo(
                     pid,
@@ -422,6 +427,7 @@ impl ProcessIdentity {
     }
 
     #[cfg(target_os = "linux")]
+    #[allow(unsafe_code)]
     fn kill_verified(&self) -> Result<()> {
         use std::os::fd::AsRawFd;
 
@@ -431,7 +437,9 @@ impl ProcessIdentity {
         if let Some(fd) = pidfd(self.pid)?
             && fd.metadata()?.ino() == id
             && Self::get(self.pid)?.is_some_and(|actual| actual.start == self.start)
-            && unsafe {
+        {
+            // SAFETY: `fd` is an open pidfd for the verified process and the siginfo pointer is null as allowed by `pidfd_send_signal`.
+            let rc = unsafe {
                 libc::syscall(
                     libc::SYS_pidfd_send_signal,
                     fd.as_raw_fd(),
@@ -439,14 +447,16 @@ impl ProcessIdentity {
                     std::ptr::null::<libc::siginfo_t>(),
                     0,
                 )
-            } < 0
-        {
-            return ignore_missing_process(io::Error::last_os_error());
+            };
+            if rc < 0 {
+                return ignore_missing_process(io::Error::last_os_error());
+            }
         }
         Ok(())
     }
 
     #[cfg(target_os = "macos")]
+    #[allow(unsafe_code)]
     fn kill_verified(&self) -> Result<()> {
         unsafe extern "C" {
             fn proc_signal_with_audittoken(token: *mut [u32; 8], signal: i32) -> i32;
@@ -459,6 +469,7 @@ impl ProcessIdentity {
         let mut token = [0; 8];
         token[5] = self.pid.try_into()?;
         token[7] = actual.pid_version;
+        // SAFETY: `token` is a valid, initialized 8-word audit token buffer matching macOS's `audit_token_t` layout.
         let error = unsafe { proc_signal_with_audittoken(&mut token, libc::SIGKILL) };
         if error != 0 {
             return ignore_missing_process(io::Error::from_raw_os_error(error));
@@ -468,8 +479,10 @@ impl ProcessIdentity {
 }
 
 #[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
 fn pidfd(pid: i32) -> Result<Option<File>> {
     use std::os::fd::FromRawFd;
+    // SAFETY: `SYS_pidfd_open` takes a PID and flags and returns a new file descriptor or -1 on error.
     let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
     if fd < 0 {
         let error = io::Error::last_os_error();
@@ -478,17 +491,21 @@ fn pidfd(pid: i32) -> Result<Option<File>> {
             _ => Err(error.into()),
         };
     }
+    // SAFETY: `fd` is a newly created, owned file descriptor returned by `pidfd_open`.
     Ok(Some(unsafe { File::from_raw_fd(fd.try_into()?) }))
 }
 
 #[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
 fn unique_process_id(pid: i32) -> Result<Option<u64>> {
     use std::os::fd::AsRawFd;
     const PID_FS_MAGIC: i128 = 0x50494446;
     let Some(fd) = pidfd(pid)? else {
         return Ok(None);
     };
+    // SAFETY: `libc::statfs` is a plain C struct where an all-zero bit pattern is valid.
     let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `fd` is a valid open file descriptor and `stat` is a valid writable `statfs` buffer.
     if unsafe { libc::fstatfs(fd.as_raw_fd(), &mut stat) } != 0 {
         return Err(io::Error::last_os_error().into());
     }
@@ -524,11 +541,14 @@ struct MacProcess {
 
 #[cfg(target_os = "macos")]
 impl MacProcess {
+    #[allow(unsafe_code)]
     fn get(pid: i32) -> Result<Option<Self>> {
         ensure!(pid > 0, "invalid engine PID");
         const PROC_PIDUNIQIDENTIFIERINFO: i32 = 17;
+        // SAFETY: `MacProcess` is `#[repr(C)]` with only integer/array fields, so zeroed is valid.
         let mut info: Self = unsafe { std::mem::zeroed() };
         let size = std::mem::size_of_val(&info).try_into()?;
+        // SAFETY: `info` is a valid writable buffer of `size` bytes matching `proc_uniqidentifierinfo`.
         let got = unsafe {
             libc::proc_pidinfo(
                 pid,
@@ -594,8 +614,10 @@ pub fn guarded_cli_clean(job: &Path) -> Result<bool> {
     CliRoles::primary().clean(job)
 }
 
+#[allow(unsafe_code)]
 fn kill_group(group: i32) -> Result<()> {
     ensure!(group > 0, "invalid engine CLI process group");
+    // SAFETY: `group > 0` is checked above, so `-group` targets only that process group.
     if unsafe { libc::kill(-group, libc::SIGKILL) } != 0 {
         let error = io::Error::last_os_error();
         if error.raw_os_error() == Some(libc::ESRCH) {
@@ -660,7 +682,9 @@ impl LinuxProcess {
 }
 
 #[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
 fn process_group(pid: i32) -> Result<Option<i32>> {
+    // SAFETY: `getpgid` has no memory-safety preconditions and returns -1 on error.
     let group = unsafe { libc::getpgid(pid) };
     if group >= 0 {
         return Ok(Some(group));
@@ -686,10 +710,12 @@ fn group_live(group: i32) -> Result<bool> {
 }
 
 #[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
 fn group_live(group: i32) -> Result<bool> {
     let mut pids = vec![0i32; 16];
     loop {
         let bytes = std::mem::size_of_val(pids.as_slice()).try_into()?;
+        // SAFETY: `__error()` returns a valid thread-local `errno` pointer, and `pids` has `bytes` writable bytes.
         let count = unsafe {
             *libc::__error() = 0;
             libc::proc_listpgrppids(group, pids.as_mut_ptr().cast(), bytes)
@@ -714,13 +740,16 @@ fn group_live(group: i32) -> Result<bool> {
     }
 }
 
+#[allow(unsafe_code)]
 fn arm_timer(exp: u64) -> Result<()> {
     let deadline = UNIX_EPOCH
         .checked_add(Duration::from_secs(exp))
         .context("invalid lease expiry")?;
     let left = deadline.duration_since(SystemTime::now())?;
     ensure!(left.as_micros() > 0, "compute lease expired");
+    // SAFETY: `libc::sigset_t` is a plain C struct initialized before use via `sigemptyset`.
     let mut signals = unsafe { std::mem::zeroed::<libc::sigset_t>() };
+    // SAFETY: `libc::sigaction` is a plain C struct where zeroed is valid before setting fields.
     let mut action = unsafe { std::mem::zeroed::<libc::sigaction>() };
     action.sa_sigaction = libc::SIG_DFL;
     let timer = libc::itimerval {
@@ -733,6 +762,7 @@ fn arm_timer(exp: u64) -> Result<()> {
             tv_usec: left.subsec_micros() as _,
         },
     };
+    // SAFETY: All pointers reference valid stack-allocated structs and `SIG_DFL` is a valid disposition.
     if unsafe {
         libc::sigemptyset(&mut signals) != 0
             || libc::sigaddset(&mut signals, libc::SIGALRM) != 0
@@ -801,7 +831,10 @@ pub fn enter(entry: &Path, args: impl Iterator<Item = OsString>) -> Result<()> {
     let harness = job.join("harness").try_exists()?;
     let gate = File::open(job.join("gate"))?;
     if preview {
-        if unsafe { libc::fcntl(PREVIEW_CANCEL_FD, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+        // SAFETY: `PREVIEW_CANCEL_FD` is inherited from the preview relay parent; `F_SETFD` safely returns EBADF if absent.
+        #[allow(unsafe_code)]
+        let rc = unsafe { libc::fcntl(PREVIEW_CANCEL_FD, libc::F_SETFD, libc::FD_CLOEXEC) };
+        if rc < 0 {
             return Err(io::Error::last_os_error().into());
         }
         let deadline = UNIX_EPOCH + Duration::from_secs(claim.exp);
@@ -871,20 +904,29 @@ pub fn enter(entry: &Path, args: impl Iterator<Item = OsString>) -> Result<()> {
         }
     }
     if boot && !harness {
-        if unsafe { libc::getpgrp() } != i32::try_from(std::process::id())?
-            && unsafe { libc::setpgid(0, 0) } != 0
-        {
-            return Err(io::Error::last_os_error()).context("isolating VMM process group");
+        // SAFETY: `getpgrp` and `setpgid(0, 0)` have no memory-safety preconditions.
+        #[allow(unsafe_code)]
+        let pgrp = unsafe { libc::getpgrp() };
+        if pgrp != i32::try_from(std::process::id())? {
+            // SAFETY: `setpgid(0, 0)` places the current process in its own process group.
+            #[allow(unsafe_code)]
+            let rc = unsafe { libc::setpgid(0, 0) };
+            if rc != 0 {
+                return Err(io::Error::last_os_error()).context("isolating VMM process group");
+            }
         }
     } else if worker {
         ensure!(!harness, "unexpected harness CLI worker");
         let guard = ProcessIdentity::live(job, &roles.guard)?.context("missing CLI guard")?;
+        // SAFETY: `getppid` has no preconditions and cannot fail.
+        #[allow(unsafe_code)]
+        let ppid = unsafe { libc::getppid() };
+        ensure!(guard.pid == ppid, "unexpected CLI parent");
+        // SAFETY: `getpgrp` has no preconditions and cannot fail.
+        #[allow(unsafe_code)]
+        let pgrp = unsafe { libc::getpgrp() };
         ensure!(
-            guard.pid == unsafe { libc::getppid() },
-            "unexpected CLI parent"
-        );
-        ensure!(
-            unsafe { libc::getpgrp() } == i32::try_from(std::process::id())?,
+            pgrp == i32::try_from(std::process::id())?,
             "CLI needs its own process group"
         );
     } else if !harness {
@@ -953,8 +995,10 @@ fn run_guarded_cli(
     std::process::exit(exit.code().unwrap_or(125));
 }
 
+#[allow(unsafe_code)]
 fn preview_cancelled() -> io::Result<bool> {
     let mut byte = 0u8;
+    // SAFETY: `byte` is a valid 1-byte writable buffer and `MSG_DONTWAIT` makes `recv` non-blocking.
     if unsafe {
         libc::recv(
             PREVIEW_CANCEL_FD,
@@ -983,7 +1027,11 @@ fn wait_for_cli(job: &Path, pid: u32, deadline: SystemTime, preview: bool) -> Re
         let Ok(left) = deadline.duration_since(SystemTime::now()) else {
             return Ok(false);
         };
+        // SAFETY: `libc::siginfo_t` is a plain C struct where an all-zero bit pattern is valid.
+        #[allow(unsafe_code)]
         let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: `info` is a valid writable `siginfo_t` buffer for `waitid`.
+        #[allow(unsafe_code)]
         let result = unsafe {
             libc::waitid(
                 libc::P_PID,

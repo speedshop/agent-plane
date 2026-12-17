@@ -93,8 +93,12 @@ fn default_home_opt() -> Option<PathBuf> {
 }
 
 fn run_main(raw_args: Vec<String>) -> Result<ExitCode> {
+    #[allow(unsafe_code)]
+    // SAFETY: `geteuid` has no preconditions and is always safe to call.
     let uid = unsafe { libc::geteuid() };
     ensure!(uid != 0, "run ap as an unprivileged user");
+    #[allow(unsafe_code)]
+    // SAFETY: `umask` sets the process file creation mask and has no memory-safety preconditions.
     unsafe { libc::umask(0o077) };
 
     // Internal plumbing commands that bypass normal CLI flags.
@@ -160,19 +164,19 @@ fn run_main(raw_args: Vec<String>) -> Result<ExitCode> {
     match command {
         Commands::Completions { shell } => {
             cli::print_completions(shell);
-            return Ok(ExitCode::SUCCESS);
+            Ok(ExitCode::SUCCESS)
         }
-        Commands::Claude(args) => return run_harness("claude", args.args, &home, uid),
-        Commands::Pi(args) => return run_harness("pi", args.args, &home, uid),
-        Commands::Codex(args) => return run_harness("codex", args.args, &home, uid),
-        Commands::Agy(args) => return run_harness("agy", args.args, &home, uid),
-        Commands::Run(args) => return client::run(&home, uid, &args.github, &args.command),
-        Commands::Snapshot { project } => return client::snapshot(&home, uid, &project),
-        Commands::Sandbox { id } => return client::sandbox(&home, uid, &id),
-        Commands::Cancel { sandbox_id } => return client::cancel(&home, uid, &sandbox_id),
+        Commands::Claude(args) => run_harness("claude", args.args, &home, uid),
+        Commands::Pi(args) => run_harness("pi", args.args, &home, uid),
+        Commands::Codex(args) => run_harness("codex", args.args, &home, uid),
+        Commands::Agy(args) => run_harness("agy", args.args, &home, uid),
+        Commands::Run(args) => client::run(&home, uid, &args.github, &args.command),
+        Commands::Snapshot { project } => client::snapshot(&home, uid, &project),
+        Commands::Sandbox { id } => client::sandbox(&home, uid, &id),
+        Commands::Cancel { sandbox_id } => client::cancel(&home, uid, &sandbox_id),
         Commands::Trust { path } => {
             trust::run_trust(&home, uid, path.as_deref())?;
-            return Ok(ExitCode::SUCCESS);
+            Ok(ExitCode::SUCCESS)
         }
         Commands::Sessions(args) => {
             let cmd = match &args.subcommand {
@@ -186,7 +190,7 @@ fn run_main(raw_args: Vec<String>) -> Result<ExitCode> {
                 Some(SessionsSubcommand::Prompt(a)) => parse_prompt(a),
                 Some(SessionsSubcommand::End(a)) => parse_end(a),
             };
-            return client::session(&home, uid, cmd);
+            client::session(&home, uid, cmd)
         }
         Commands::New(args) => {
             let cmd = client::SessionCommand::New {
@@ -195,74 +199,74 @@ fn run_main(raw_args: Vec<String>) -> Result<ExitCode> {
                 interface: &args.interface,
                 defer: args.defer,
             };
-            return client::session(&home, uid, cmd);
+            client::session(&home, uid, cmd)
         }
         Commands::Inspect(args) => {
             let cmd = parse_inspect(&args);
-            return client::session(&home, uid, cmd);
+            client::session(&home, uid, cmd)
         }
         Commands::Transcript(args) => {
             let cmd = parse_transcript(&args);
-            return client::session(&home, uid, cmd);
+            client::session(&home, uid, cmd)
         }
         Commands::Share(args) => {
             let cmd = parse_share(&args);
-            return client::session(&home, uid, cmd);
+            client::session(&home, uid, cmd)
         }
         Commands::Prompt(args) => {
             let cmd = parse_prompt(&args);
-            return client::session(&home, uid, cmd);
+            client::session(&home, uid, cmd)
         }
         Commands::End(args) => {
             let cmd = parse_end(&args);
-            return client::session(&home, uid, cmd);
+            client::session(&home, uid, cmd)
         }
         Commands::Resume(args) => {
             let cmd = parse_resume(&args);
-            return client::session(&home, uid, cmd);
+            client::session(&home, uid, cmd)
         }
         Commands::Suspend { session_id } => {
             if !client::valid_id(&session_id) {
                 cli::exit_usage_error(Some("suspend"), "invalid SESSION_ID");
             }
-            return client::session(&home, uid, client::SessionCommand::Suspend(&session_id));
+            client::session(&home, uid, client::SessionCommand::Suspend(&session_id))
         }
         Commands::Discard { session_id } => {
             if !client::valid_id(&session_id) {
                 cli::exit_usage_error(Some("discard"), "invalid SESSION_ID");
             }
-            return client::session(&home, uid, client::SessionCommand::Discard(&session_id));
+            client::session(&home, uid, client::SessionCommand::Discard(&session_id))
         }
         Commands::Preview { command } => {
             let op = parse_preview(&command);
-            return client::preview(&home, uid, op);
+            client::preview(&home, uid, op)
         }
         Commands::Workspace { command } => {
             let op = parse_workspace(&command);
-            return client::workspace(&home, uid, op);
+            client::workspace(&home, uid, op)
         }
-        Commands::Routes => return admin::list_routes(&home, uid),
+        Commands::Routes => admin::list_routes(&home, uid),
         Commands::Route { command } => match command {
-            RouteSubcommand::List => return admin::list_routes(&home, uid),
+            RouteSubcommand::List => admin::list_routes(&home, uid),
             RouteSubcommand::Add { name, rest } => {
                 let mut raw = Vec::with_capacity(rest.len() + 2);
                 raw.push("add".to_owned());
                 raw.push(name);
                 raw.extend(rest);
                 let cmd = admin::RouteCommand::parse(&raw)?;
-                return admin::run_route(&home, uid, cmd);
+                admin::run_route(&home, uid, cmd)
             }
         },
-        Commands::Credentials => return admin::list_credentials(&home, uid),
+        Commands::Credentials => admin::list_credentials(&home, uid),
         Commands::Credential { command } => match command {
-            CredentialSubcommand::List => return admin::list_credentials(&home, uid),
+            CredentialSubcommand::List => admin::list_credentials(&home, uid),
             CredentialSubcommand::Add { name, rest } => {
                 let mut raw = Vec::with_capacity(rest.len() + 2);
                 raw.push("add".to_owned());
                 raw.push(name);
                 raw.extend(rest);
                 let cmd = admin::CredentialCommand::parse(&raw)?;
-                return admin::run_credential(&home, uid, cmd);
+                admin::run_credential(&home, uid, cmd)
             }
             CredentialSubcommand::Plan { template, rest } => {
                 let mut raw = Vec::with_capacity(rest.len() + 2);
@@ -270,7 +274,7 @@ fn run_main(raw_args: Vec<String>) -> Result<ExitCode> {
                 raw.push(template);
                 raw.extend(rest);
                 let cmd = admin::CredentialCommand::parse(&raw)?;
-                return admin::run_credential(&home, uid, cmd);
+                admin::run_credential(&home, uid, cmd)
             }
             CredentialSubcommand::Login { name, rest } => {
                 let mut raw = Vec::with_capacity(rest.len() + 2);
@@ -278,12 +282,12 @@ fn run_main(raw_args: Vec<String>) -> Result<ExitCode> {
                 raw.push(name);
                 raw.extend(rest);
                 let cmd = admin::CredentialCommand::parse(&raw)?;
-                return admin::run_credential(&home, uid, cmd);
+                admin::run_credential(&home, uid, cmd)
             }
         },
-        Commands::Surfaces => return surface::run_list(&home, uid),
+        Commands::Surfaces => surface::run_list(&home, uid),
         Commands::Surface { command } => match command {
-            SurfaceSubcommand::List => return surface::run_list(&home, uid),
+            SurfaceSubcommand::List => surface::run_list(&home, uid),
             SurfaceSubcommand::Add(args) => {
                 let opts = surface::AddSurfaceOptions {
                     name: args.surface,
@@ -299,7 +303,7 @@ fn run_main(raw_args: Vec<String>) -> Result<ExitCode> {
                     plugin_source: args.plugin_source,
                     plugin_sha256: args.plugin_sha256,
                 };
-                return surface::run_add(&home, uid, opts);
+                surface::run_add(&home, uid, opts)
             }
         },
         Commands::Doctor(args) => {
@@ -331,7 +335,7 @@ fn run_main(raw_args: Vec<String>) -> Result<ExitCode> {
                 broker_token: args.broker_token.as_deref(),
                 json: args.json,
             };
-            return doctor::run_doctor(opts);
+            doctor::run_doctor(opts)
         }
         Commands::Catalog { command } => {
             let cmd = match command {
@@ -349,7 +353,7 @@ fn run_main(raw_args: Vec<String>) -> Result<ExitCode> {
                     }
                 }
             };
-            return catalog::run(cmd);
+            catalog::run(cmd)
         }
         Commands::Models { command } => match command {
             ModelsSubcommand::Preview {
@@ -380,12 +384,12 @@ fn run_main(raw_args: Vec<String>) -> Result<ExitCode> {
                     raw.push(r);
                 }
                 let cmd = models::ModelsCommand::parse(&raw)?;
-                return models::run(&home, uid, cmd);
+                models::run(&home, uid, cmd)
             }
         },
         Commands::Policy { command } => match command {
             PolicySubcommand::EvalStarlark => {
-                return starlark_policy::run(starlark_policy::PolicyCommand::EvalStarlark);
+                starlark_policy::run(starlark_policy::PolicyCommand::EvalStarlark)
             }
         },
         Commands::Proposals { command } => match command {
@@ -396,22 +400,22 @@ fn run_main(raw_args: Vec<String>) -> Result<ExitCode> {
                     raw.push(s);
                 }
                 let cmd = proposals::ProposalsCommand::parse(&raw)?;
-                return proposals::run(&home, uid, cmd);
+                proposals::run(&home, uid, cmd)
             }
             ProposalsSubcommand::Approve { proposal_id } => {
                 let raw = vec!["approve".to_owned(), proposal_id];
                 let cmd = proposals::ProposalsCommand::parse(&raw)?;
-                return proposals::run(&home, uid, cmd);
+                proposals::run(&home, uid, cmd)
             }
             ProposalsSubcommand::Reject { proposal_id } => {
                 let raw = vec!["reject".to_owned(), proposal_id];
                 let cmd = proposals::ProposalsCommand::parse(&raw)?;
-                return proposals::run(&home, uid, cmd);
+                proposals::run(&home, uid, cmd)
             }
         },
         Commands::Daemon => {
             daemon::run(&home, uid)?;
-            return Ok(ExitCode::SUCCESS);
+            Ok(ExitCode::SUCCESS)
         }
         Commands::Init(args) => {
             let opts = init::InitOptions {
@@ -421,7 +425,7 @@ fn run_main(raw_args: Vec<String>) -> Result<ExitCode> {
                 bind: args.bind,
             };
             init::run_init(&home, uid, opts)?;
-            return Ok(ExitCode::SUCCESS);
+            Ok(ExitCode::SUCCESS)
         }
         Commands::Status
             if !home.join("cluster").try_exists()?
@@ -432,7 +436,7 @@ fn run_main(raw_args: Vec<String>) -> Result<ExitCode> {
         {
             let home = private_home(&home, uid, false)?;
             init::run_daemon_status(&home)?;
-            return Ok(ExitCode::SUCCESS);
+            Ok(ExitCode::SUCCESS)
         }
         Commands::Stop
             if !home.join("cluster").try_exists()?
@@ -443,7 +447,7 @@ fn run_main(raw_args: Vec<String>) -> Result<ExitCode> {
         {
             let home = private_home(&home, uid, false)?;
             init::run_daemon_stop(&home)?;
-            return Ok(ExitCode::SUCCESS);
+            Ok(ExitCode::SUCCESS)
         }
         Commands::Upgrade(args) if args.role.is_none() => {
             ensure!(
@@ -460,7 +464,7 @@ fn run_main(raw_args: Vec<String>) -> Result<ExitCode> {
                 timeout_ms: args.timeout_ms,
             };
             init::run_upgrade(&home, uid, opts)?;
-            return Ok(ExitCode::SUCCESS);
+            Ok(ExitCode::SUCCESS)
         }
         other => {
             let action = match &other {
@@ -502,7 +506,7 @@ fn run_main(raw_args: Vec<String>) -> Result<ExitCode> {
                 Commands::Stop => Action::Stop,
                 _ => unreachable!(),
             };
-            return run_appliance(&home, uid, action);
+            run_appliance(&home, uid, action)
         }
     }
 }

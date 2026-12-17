@@ -18,7 +18,9 @@ fn write_executable(path: &Path, body: &str) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+#[allow(unsafe_code)]
 fn process_alive(pid: u32) -> bool {
+    // SAFETY: Signal 0 only checks process existence and has no memory-safety preconditions.
     let rc = unsafe { libc::kill(pid as i32, 0) };
     if rc == 0 {
         return true;
@@ -290,14 +292,14 @@ async fn fails_closed_on_nonzero_exit_timeout_and_bounds_output() {
         .await
         .unwrap_err();
     assert!(err.to_string().contains("timed out"), "{err}");
-    if let Ok(pid_str) = fs::read_to_string(repo.path().join("child.pid")) {
-        if let Ok(pid) = pid_str.trim().parse::<u32>() {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            assert!(
-                !process_alive(pid),
-                "timed-out child process {pid} should be terminated"
-            );
-        }
+    if let Ok(pid_str) = fs::read_to_string(repo.path().join("child.pid"))
+        && let Ok(pid) = pid_str.trim().parse::<u32>()
+    {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            !process_alive(pid),
+            "timed-out child process {pid} should be terminated"
+        );
     }
 
     // Large output is bounded.

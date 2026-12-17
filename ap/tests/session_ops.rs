@@ -74,7 +74,9 @@ fn ap_cmd(home: &Path, args: &[&str]) -> Command {
     command
 }
 
-fn handle_connection(mut stream: TcpStream, recorded: &Arc<Mutex<Vec<(String, String, String)>>>) {
+type RecordedRequests = Arc<Mutex<Vec<(String, String, String)>>>;
+
+fn handle_connection(mut stream: TcpStream, recorded: &RecordedRequests) {
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let mut request_line = String::new();
     if reader.read_line(&mut request_line).unwrap() == 0 {

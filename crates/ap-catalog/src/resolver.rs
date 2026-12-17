@@ -545,11 +545,11 @@ pub fn discover_models(
         }
 
         let route = route_name.and_then(|rn| routes_map.get(rn));
-        if !routes_map.is_empty() || params.active_routes.is_some() {
-            if !route.is_some_and(|r| route_accepts(r, &policy, params.harness)) {
-                record_excluded(model_id, route_name, "route_rejected_harness_or_policy");
-                continue;
-            }
+        if (!routes_map.is_empty() || params.active_routes.is_some())
+            && !route.is_some_and(|r| route_accepts(r, &policy, params.harness))
+        {
+            record_excluded(model_id, route_name, "route_rejected_harness_or_policy");
+            continue;
         }
 
         if params.harness.is_none() && !tpl.harnesses.is_empty() {
@@ -810,6 +810,7 @@ pub fn preview_models(
     Ok(discover_models(snapshot, &synthetic, params))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn validate_model_selection(
     snapshot: &CatalogSnapshot,
     resolved: &ResolvedProject,
@@ -892,10 +893,10 @@ pub fn validate_model_selection(
                 continue;
             }
             let route = route_name.and_then(|rn| routes_map.get(rn));
-            if !routes_map.is_empty() || active_routes.is_some() {
-                if !route.is_some_and(|r| route_accepts(r, &policy, Some(harness))) {
-                    continue;
-                }
+            if (!routes_map.is_empty() || active_routes.is_some())
+                && !route.is_some_and(|r| route_accepts(r, &policy, Some(harness)))
+            {
+                continue;
             }
             let prio = tpl
                 .route_rank(route_name)

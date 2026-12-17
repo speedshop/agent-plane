@@ -30,7 +30,9 @@ fn write_executable(dir: &Path, name: &str, body: &str) -> PathBuf {
     path
 }
 
+#[allow(unsafe_code)]
 fn pid_alive(pid: i32) -> bool {
+    // SAFETY: `kill(pid, 0)` only probes process existence without delivering a signal.
     let rc = unsafe { libc::kill(pid, 0) };
     if rc == 0 {
         return true;
@@ -52,8 +54,10 @@ impl Drop for ChildGuard {
 struct PidGuard(Option<i32>);
 
 impl Drop for PidGuard {
+    #[allow(unsafe_code)]
     fn drop(&mut self) {
         if let Some(pid) = self.0.take() {
+            // SAFETY: `pid` is the PID of a test-spawned process tracked by `PidGuard`.
             unsafe {
                 libc::kill(pid, libc::SIGKILL);
             }

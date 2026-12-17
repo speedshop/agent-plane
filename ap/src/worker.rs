@@ -45,10 +45,13 @@ pub fn manage_runtime(root: &Path, action: crate::Action<'_>, lock: File) -> Res
     use crate::{Action, services::Services};
     use std::os::unix::process::CommandExt;
     let meta = fs::symlink_metadata(root)?;
+    #[allow(unsafe_code)]
+    // SAFETY: `geteuid` has no preconditions and is always safe to call.
+    let euid = unsafe { libc::geteuid() };
     ensure!(
         meta.is_dir()
             && meta.mode() & 0o777 == 0o700
-            && meta.uid() == unsafe { libc::geteuid() }
+            && meta.uid() == euid
             && !root.join("agent.json").try_exists()?
             && !root.join(crate::existing::CONFIG).try_exists()?
             && fs::read(root.join(RUNTIME_ONLY))? == b"1",
@@ -127,6 +130,8 @@ pub fn serve_streamlocal_probe(home: &Path) -> Result<()> {
         events: libc::POLLIN,
         revents: 0,
     };
+    #[allow(unsafe_code)]
+    // SAFETY: `fd` is a valid single-element `pollfd` struct matching `nfds = 1`.
     match unsafe { libc::poll(&mut fd, 1, 60_000) } {
         -1 => return Err(io::Error::last_os_error()).context("waiting for probe cleanup"),
         0 => bail!("timed out waiting for probe cleanup"),
@@ -252,11 +257,14 @@ impl Worker {
         worker.validate()?;
         for path in [&worker.known_hosts, &worker.identity] {
             let meta = fs::metadata(path).with_context(|| format!("opening SSH file {path}"))?;
+            #[allow(unsafe_code)]
+            // SAFETY: `geteuid` has no preconditions and is always safe to call.
+            let euid = unsafe { libc::geteuid() };
             ensure!(
                 meta.is_file()
                     && meta.len() > 0
                     && meta.mode() & 0o022 == 0
-                    && (meta.uid() == unsafe { libc::geteuid() } || meta.uid() == 0),
+                    && (meta.uid() == euid || meta.uid() == 0),
                 "expected trusted SSH file: {path}"
             );
         }
@@ -402,6 +410,8 @@ impl Worker {
                 events: libc::POLLIN,
                 revents: 0,
             });
+            #[allow(unsafe_code)]
+            // SAFETY: `fds` is a valid 2-element `pollfd` array matching `nfds = 2`.
             if unsafe {
                 libc::poll(
                     fds.as_mut_ptr(),

@@ -1,0 +1,15 @@
+# Allow unwrap/expect/dbg in tests (prepares for denying them in non-test code; see #333)
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-dbg-in-tests = true
+
+# Architectural guardrails: turn known footguns into compile errors with a reason.
+disallowed-methods = [
+  { path = "reqwest::get", reason = "Build an explicit reqwest::Client with timeouts and TLS configuration instead of using the global default client." },
+  { path = "reqwest::blocking::get", reason = "Build an explicit reqwest::blocking::Client with timeouts and TLS configuration instead of using the global default client." },
+  { path = "std::mem::forget", reason = "Leaking values bypasses Drop guards (terminal restore, temp files, locks); use ManuallyDrop with a documented invariant if intentional." },
+]
+
+disallowed-types = [
+  { path = "std::collections::LinkedList", reason = "Prefer Vec or VecDeque for cache locality." },
+]

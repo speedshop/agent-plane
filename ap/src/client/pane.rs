@@ -45,30 +45,38 @@ struct RawTerminal {
 }
 
 impl RawTerminal {
+    #[allow(unsafe_code)]
     fn open() -> Result<Self> {
         require_terminal()?;
         let mut original = MaybeUninit::uninit();
+        // SAFETY: `STDIN` is a valid terminal fd (checked by `require_terminal`) and `original` points to valid writable storage for `termios`.
         cvt(unsafe { libc::tcgetattr(STDIN, original.as_mut_ptr()) })
             .context("reading terminal mode")?;
+        // SAFETY: `tcgetattr` succeeded and initialized `original`.
         let original = unsafe { original.assume_init() };
         let mut terminal = Self {
             original,
             handlers: Vec::with_capacity(4),
             raw: false,
         };
+        // SAFETY: `libc::sigaction` is a C POD struct where all-zero is a valid initial representation before setting fields.
         let mut handler: libc::sigaction = unsafe { std::mem::zeroed() };
         handler.sa_sigaction = interrupt as *const () as libc::sighandler_t;
+        // SAFETY: `handler.sa_mask` is a valid mutable `sigset_t`.
         unsafe { libc::sigemptyset(&mut handler.sa_mask) };
         for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT] {
             let mut previous = MaybeUninit::uninit();
+            // SAFETY: `interrupt` is an async-signal-safe `extern "C"` handler; `handler` is initialized and `previous` points to writable `sigaction` storage.
             cvt(unsafe { libc::sigaction(signal, &handler, previous.as_mut_ptr()) })
                 .context("setting terminal signal handler")?;
-            terminal
-                .handlers
-                .push((signal, unsafe { previous.assume_init() }));
+            // SAFETY: `sigaction` succeeded and initialized `previous`.
+            let previous = unsafe { previous.assume_init() };
+            terminal.handlers.push((signal, previous));
         }
         let mut raw = original;
+        // SAFETY: `raw` is a valid initialized `libc::termios`.
         unsafe { libc::cfmakeraw(&mut raw) };
+        // SAFETY: `STDIN` is a valid terminal fd and `raw` is a valid `libc::termios`.
         cvt(unsafe { libc::tcsetattr(STDIN, libc::TCSANOW, &raw) })
             .context("setting raw terminal mode")?;
         terminal.raw = true;
@@ -77,8 +85,10 @@ impl RawTerminal {
 }
 
 impl Drop for RawTerminal {
+    #[allow(unsafe_code)]
     fn drop(&mut self) {
         if self.raw {
+            // SAFETY: `STDIN` is a valid terminal fd and `self.original` was saved by `tcgetattr`.
             while unsafe { libc::tcsetattr(STDIN, libc::TCSAFLUSH, &self.original) } == -1
                 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
             {}
@@ -87,6 +97,7 @@ impl Drop for RawTerminal {
             let _ = stdout.flush();
         }
         for (signal, handler) in self.handlers.iter().rev() {
+            // SAFETY: `handler` is a valid `sigaction` previously returned by `libc::sigaction` for `*signal`.
             unsafe { libc::sigaction(*signal, handler, ptr::null_mut()) };
         }
     }
@@ -100,18 +111,21 @@ fn cvt(result: libc::c_int) -> io::Result<libc::c_int> {
     }
 }
 
+#[allow(unsafe_code)]
 fn read_input(buffer: &mut [u8], stdin_open: bool) -> io::Result<Option<usize>> {
     let mut descriptor = libc::pollfd {
         fd: if stdin_open { STDIN } else { -1 },
         events: libc::POLLIN,
         revents: 0,
     };
+    // SAFETY: `descriptor` is a valid single-element `pollfd` struct matching `nfds = 1`.
     match cvt(unsafe { libc::poll(&mut descriptor, 1, 20) }) {
         Ok(0) => return Ok(None),
         Ok(_) => (),
         Err(error) if error.kind() == io::ErrorKind::Interrupted => return Ok(None),
         Err(error) => return Err(error),
     }
+    // SAFETY: `buffer` provides a valid writable byte slice of length `buffer.len()`.
     let count = unsafe { libc::read(STDIN, buffer.as_mut_ptr().cast(), buffer.len()) };
     if count >= 0 {
         Ok(Some(count as usize))

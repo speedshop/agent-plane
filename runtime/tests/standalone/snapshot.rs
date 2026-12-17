@@ -301,7 +301,7 @@ fn lost_builder_stops_its_create_group_before_releasing_capacity() {
     let path = launch_build(&server, 1);
     let group = wait_for_pids(&server.events.join("create-group"), 2);
     let pid = sandbox_supervisor(&server, path.file_name().unwrap().to_str().unwrap());
-    assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGKILL) }, 0);
+    assert_eq!(send_signal(pid as i32, libc::SIGKILL), 0);
     server.restart();
     assert_eq!(finished(&path)["stderr"], "sandbox supervisor lost");
     for pid in group {

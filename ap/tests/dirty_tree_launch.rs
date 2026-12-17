@@ -26,10 +26,12 @@ fn write_private(path: &Path, content: &str) {
     file.write_all(content.as_bytes()).unwrap();
 }
 
+#[allow(unsafe_code)]
 fn open_terminal() -> (File, File) {
     let mut master = -1;
     let mut slave = -1;
     assert_eq!(
+        // SAFETY: `master` and `slave` are valid writable `c_int` pointers; the optional name/termios/winsize pointers are null.
         unsafe {
             libc::openpty(
                 &mut master,
@@ -41,6 +43,7 @@ fn open_terminal() -> (File, File) {
         },
         0
     );
+    // SAFETY: `openpty` returned 0, so `master` and `slave` are newly opened, unowned valid file descriptors.
     unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) }
 }
 
@@ -241,10 +244,8 @@ fn ap_harness_snapshots_dirty_working_tree_respecting_gitignore_without_mutating
     let recorded = Arc::new(Mutex::new(RecordedRequests::default()));
     let rec_clone = Arc::clone(&recorded);
     let server = thread::spawn(move || {
-        for stream in listener.incoming().take(2) {
-            if let Ok(s) = stream {
-                handle_request(s, &rec_clone);
-            }
+        for s in listener.incoming().take(2).flatten() {
+            handle_request(s, &rec_clone);
         }
     });
 
@@ -342,10 +343,8 @@ fn ap_harness_snapshots_unpushed_local_branch_with_clean_tree() {
     let recorded = Arc::new(Mutex::new(RecordedRequests::default()));
     let rec_clone = Arc::clone(&recorded);
     let server = thread::spawn(move || {
-        for stream in listener.incoming().take(2) {
-            if let Ok(s) = stream {
-                handle_request(s, &rec_clone);
-            }
+        for s in listener.incoming().take(2).flatten() {
+            handle_request(s, &rec_clone);
         }
     });
 
@@ -407,10 +406,8 @@ fn ap_harness_skips_scratch_snapshot_when_clean_and_pushed() {
     let recorded = Arc::new(Mutex::new(RecordedRequests::default()));
     let rec_clone = Arc::clone(&recorded);
     let server = thread::spawn(move || {
-        for stream in listener.incoming().take(1) {
-            if let Ok(s) = stream {
-                handle_request(s, &rec_clone);
-            }
+        for s in listener.incoming().take(1).flatten() {
+            handle_request(s, &rec_clone);
         }
     });
 
