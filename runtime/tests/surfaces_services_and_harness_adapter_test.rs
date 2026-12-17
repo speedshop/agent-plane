@@ -44,7 +44,6 @@ fn uniform_harness_adapter_spec_supports_all_four_harnesses_in_sandbox_optional_
         assert!(is_supported_harness(harness));
         assert!(validate_harness_interface(harness, iface).is_ok());
 
-        // Sandbox-optional mode: sandbox_endpoint is None
         let spec = build_adapter_launch_spec(
             harness,
             iface,

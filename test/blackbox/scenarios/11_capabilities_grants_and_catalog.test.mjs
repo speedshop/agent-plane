@@ -22,8 +22,6 @@ function deriveHarnessToken(leasePrivPemPath, purpose, sessionId, harnessId) {
 }
 
 function brokerVcrOrigin(target) {
-  // Inside Docker Compose, Broker shares VCR's network namespace (127.0.0.1:8999).
-  // In local process-supervisor mode, VCR also binds to target.urls.vcr (127.0.0.1:8999).
   return target.isDocker ? "http://127.0.0.1:8999" : target.urls.vcr;
 }
 
@@ -140,9 +138,8 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
       async () => {
         const dispHeaders = { Authorization: `Bearer ${target.tokens.dispatcher}` };
 
-        // 1. Dispatcher cannot bypass Broker and call Provisioner directly with its own token.
         const forgedLease = signEd25519Jws(
-          target.keys.operator_private_pem, // wrong key (not Broker lease key)
+          target.keys.operator_private_pem,
           {
             aud: target.runtime_id,
             sub: crypto.randomBytes(16).toString("hex"),
@@ -167,7 +164,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
           `expected Provisioner to reject Dispatcher token, got ${directProvWithDisp.status}: ${directProvWithDisp.text}`
         );
 
-        // Even with Broker's bearer token, Provisioner independently rejects an unsigned/forged lease.
         const directProvForged = await httpRequest(`${target.urls.provisioner}/v1/sandboxes`, {
           method: "POST",
           headers: { Authorization: `Bearer ${target.tokens.broker}` },
@@ -178,14 +174,12 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
           `expected Provisioner to reject forged lease signature, got ${directProvForged.status}: ${directProvForged.text}`
         );
 
-        // Provisioner owns placement surfaces & direct endpoints.
         const surfacesRes = await httpRequest(`${target.urls.provisioner}/v1/surfaces`, {
           headers: { Authorization: `Bearer ${target.tokens.broker}` },
         });
         assert.equal(surfacesRes.status, 200, `GET /v1/surfaces failed: ${surfacesRes.text}`);
         assert.ok(surfacesRes.json, "expected surfaces payload from Provisioner");
 
-        // 2. Non-dispatcher caller (gateway token) cannot launch sandboxes via Broker.
         const { launch: launchToken, res: sandboxRes, opId } = await launchStandaloneSandbox(target, {
           command: "echo mediated-ok",
           cpus: 1,
@@ -204,7 +198,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
           });
           assert.equal(gwLaunchAttempt.status, 401, `expected 401 for gateway launching sandbox, got ${gwLaunchAttempt.status}`);
 
-          // Retrying the exact same launch operation ID + claims returns existing status without duplicating resources.
           const retryLaunch = await httpRequest(`${target.urls.broker}/v1/sandboxes`, {
             method: "POST",
             headers: dispHeaders,
@@ -213,7 +206,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
           assert.equal(retryLaunch.status, 200, `idempotent launch retry failed: ${retryLaunch.text}`);
           assert.equal(retryLaunch.json.sandbox_id, sandboxId, "retry must return the same sandbox_id, not duplicate");
 
-          // 3. A handle identifies a resource; it is NOT authority to operate on it.
           const unauthShow = await httpRequest(`${target.urls.broker}/v1/sandboxes/${sandboxId}`);
           assert.equal(unauthShow.status, 401, `handle alone must not authorize GET /v1/sandboxes/:id`);
 
@@ -222,7 +214,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
           });
           assert.equal(provWithDispHandle.status, 401, `handle + dispatcher token must not authorize direct Provisioner inspect`);
 
-          // Authorized inspect confirms Provisioner owns live resource state (real runtime in KVM; VCR runtime_leases + harness inspect in VCR mode).
           if (process.env.AP_E2E_KVM === "1") {
             const showRes = await httpRequest(`${target.urls.broker}/v1/sandboxes/${sandboxId}`, {
               headers: dispHeaders,
@@ -237,7 +228,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
             assert.equal(recordedLease.memory_mib, 512);
           }
 
-          // 4. Cleanup service grants are confined to recorded resources and idempotent on retry.
           const unknownSandboxId = crypto.randomBytes(16).toString("hex");
           const { res: cancelUnknown } = await cancelStandaloneSandbox(target, unknownSandboxId);
           assert.equal(
@@ -246,7 +236,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
             `expected 404 for cancelling unrecorded sandbox, got ${cancelUnknown.status}: ${cancelUnknown.text}`
           );
 
-          // Test live resource inspect + idempotent suspension on a recorded hosted harness via Broker (works identically on VCR + KVM).
           const { res: cleanHarness, sessionId: cleanSessId, harnessId: cleanHarnessId } = await launchHostedHarness(target, {
             template: "scratch",
             harness: "pi",
@@ -284,7 +273,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
           assert.equal(susp1.status, 200, `suspend harness failed: ${susp1.text}`);
           assert.equal(susp1.json.status, "suspended");
 
-          // Retry exact same suspension -> idempotent 200 suspended, never duplicates or errors.
           const suspRetry = await httpRequest(`${target.urls.broker}/v1/harnesses/${cleanHarnessId}/suspend`, {
             method: "POST",
             headers: dispHeaders,
@@ -293,7 +281,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
           assert.equal(suspRetry.status, 200, `idempotent suspend retry failed: ${suspRetry.text}`);
           assert.equal(suspRetry.json.status, "suspended");
 
-          // Cancel recorded sandbox via Broker on real KVM runtime (VCR fake runtime returns non-spec 'cancelled' status).
           if (process.env.AP_E2E_KVM === "1") {
             const { res: cancel1, launch: cancelLaunch } = await cancelStandaloneSandbox(target, sandboxId);
             assert.equal(cancel1.status, 200, `cancel recorded sandbox failed: ${cancel1.text}`);
@@ -311,7 +298,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
             assert.equal(cancelRetry.json.sandbox_id, sandboxId);
           }
         } finally {
-          // Ensure capacity is released on KVM even if an intermediate assertion failed.
           if (process.env.AP_E2E_KVM === "1") {
             await cancelStandaloneSandbox(target, sandboxId).catch(() => {});
           }
@@ -337,7 +323,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         const dispHeaders = { Authorization: `Bearer ${target.tokens.dispatcher}` };
         const gwHeaders = { Authorization: `Bearer ${target.tokens.gateway}` };
 
-        // 1. Launch hosted harness with on-demand workspace compute grant (workspace_seconds: 120).
         const { res: h1, sessionId, harnessId, launch: h1Launch } = await launchHostedHarness(target, {
           template: "approvals-demo",
           harness: "pi",
@@ -347,7 +332,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         assert.equal(h1.status, 200, `POST /v1/harnesses failed: ${h1.text}`);
         assert.ok(harnessId, `expected harness_id in ${h1.text}`);
 
-        // 2. Agent/session token CANNOT use hosted harness service grant.
         const sessTokRes = await httpRequest(`${target.urls.broker}/v1/tokens`, {
           method: "POST",
           headers: dispHeaders,
@@ -373,7 +357,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
           `expected 401 when session identity tries to launch hosted harness, got ${agentHarnessAttempt.status}`
         );
 
-        // 3. Hosted harness service grant permits ONE current harness per session (second concurrent launch -> 409).
         const { res: h2 } = await launchHostedHarness(target, {
           sessionId,
           template: "approvals-demo",
@@ -387,7 +370,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
           `expected 409 operation_conflict for second concurrent harness on same session, got ${h2.status}: ${h2.text}`
         );
 
-        // 4. Starting a session sandbox via workspace demand draws on the session's compute grant.
         const demandNow = Math.floor(Date.now() / 1000);
         const demandToken = deriveHarnessToken(target.keys.lease_private_pem, "demand", sessionId, harnessId);
         const demandMsg = ["ap-workspace-demand-v1", harnessId, "new", String(demandNow)].join("\n");
@@ -403,7 +385,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         assert.match(wsRes.json.sandbox_id, /^[0-9a-f]{32}$/);
         assert.ok(["starting", "running"].includes(wsRes.json.status), `unexpected workspace status: ${wsRes.text}`);
 
-        // Standalone work uses its own verified launch (independent of session).
         const { res: standaloneRes } = await launchStandaloneSandbox(target, {
           command: "echo standalone-ok",
           cpus: 1,
@@ -413,8 +394,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         const standaloneId = standaloneRes.json.sandbox_id;
         await cancelStandaloneSandbox(target, standaloneId);
 
-        // 5. Session identity isolation: reaches only allowed toolkits/tools/audiences.
-        // Verify audience binding: token issued for 'mcp-gw-isolation' is rejected when verified for 'broker'.
         const wrongAudRes = await httpRequest(`${target.urls.broker}/v1/tokens/verify`, {
           method: "POST",
           headers: dispHeaders,
@@ -425,7 +404,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
           `expected audience mismatch refusal, got ${wrongAudRes.status}: ${wrongAudRes.text}`
         );
 
-        // Create a scoped connection + MCP token for sessionId allowing only read_status on demo-ops.
         const connName = `sess-ops-${crypto.randomBytes(4).toString("hex")}`;
         const connRes = await httpRequest(`${target.urls.broker}/v1/connections`, {
           method: "POST",
@@ -456,7 +434,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         assert.equal(mcpTokRes.status, 201, `create mcp token failed: ${mcpTokRes.text}`);
         const mcpToken = mcpTokRes.json.token;
 
-        // Allowed toolkit + granted tool -> 200
         const allowMcp = await httpRequest(`${target.urls.broker}/v1/mcp/authorize`, {
           method: "POST",
           headers: gwHeaders,
@@ -464,7 +441,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         });
         assert.equal(allowMcp.status, 200, `expected allowed MCP tool, got ${allowMcp.status}: ${allowMcp.text}`);
 
-        // Wrong toolkit -> 403 toolkit_mismatch
         const wrongToolkit = await httpRequest(`${target.urls.broker}/v1/mcp/authorize`, {
           method: "POST",
           headers: gwHeaders,
@@ -473,7 +449,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         assert.equal(wrongToolkit.status, 403);
         assert.equal(wrongToolkit.json?.error, "toolkit_mismatch");
 
-        // Ungranted tool -> 403 tool_not_granted
         const ungrantedTool = await httpRequest(`${target.urls.broker}/v1/mcp/authorize`, {
           method: "POST",
           headers: gwHeaders,
@@ -482,7 +457,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         assert.equal(ungrantedTool.status, 403);
         assert.equal(ungrantedTool.json?.error, "tool_not_granted");
 
-        // Revoke session to release its workspace capacity cleanly.
         const revRes = await httpRequest(`${target.urls.broker}/v1/sessions/${sessionId}/revoke`, {
           method: "POST",
           headers: dispHeaders,
@@ -502,7 +476,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
       const dispHeaders = { Authorization: `Bearer ${target.tokens.dispatcher}` };
       const gwHeaders = { Authorization: `Bearer ${target.tokens.gateway}` };
 
-      // 1. Open a hosted session so Broker pins its policy & session identity.
       const { res: sessRes, sessionId } = await createHostedSession(target, {
         template: "scratch",
         harness: "pi",
@@ -510,7 +483,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
       });
       assert.equal(sessRes.status, 200, `createHostedSession failed: ${sessRes.text}`);
 
-      // 2. Issue plane-provided 'sandbox' MCP token under the session's compute grant.
       const sbMcpTokRes = await httpRequest(`${target.urls.broker}/v1/mcp/tokens`, {
         method: "POST",
         headers: dispHeaders,
@@ -530,7 +502,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
       assert.equal(sbMcpTokRes.status, 201, `issue sandbox mcp token failed: ${sbMcpTokRes.text}`);
       const sandboxMcpToken = sbMcpTokRes.json.token;
 
-      // 3. Broker authorizes MCP sandbox toolkit and mints signed SandboxCapabilityToken for Provisioner /mcp/sandbox.
       const authzRes = await httpRequest(`${target.urls.broker}/v1/mcp/authorize`, {
         method: "POST",
         headers: gwHeaders,
@@ -546,7 +517,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
       assert.equal(authzRes.json.credential_configured, true);
       assert.equal(authzRes.json.authorization, undefined, "Broker must never return raw authorization headers to gateways");
 
-      // 4. Provisioner /mcp/sandbox rejects unauthenticated requests (401) and accepts Broker-proxied calls with dual-principal exchange.
       const unauthMcp = await httpRequest(`${target.urls.provisioner}/mcp/sandbox`, {
         method: "POST",
         body: { jsonrpc: "2.0", id: 1, method: "tools/list" },
@@ -585,7 +555,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
       const toolNames = (listToolsRes.json?.result?.tools || []).map((tool) => tool.name);
       assert.ok(toolNames.length > 0, `expected sandbox tools from /mcp/sandbox, got ${listToolsRes.text}`);
 
-      // 5. Child sandbox creation enforces compute grant bounds (cpus: 99 -> 403 resource_bounds_exceeded).
       const overBoundRes = await httpRequest(`${target.urls.broker}/v1/sandboxes/child`, {
         method: "POST",
         headers: dispHeaders,
@@ -598,7 +567,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
       assert.equal(overBoundRes.status, 403, `expected 403 for exceeding compute grant, got ${overBoundRes.status}`);
       assert.equal(overBoundRes.json?.error, "resource_bounds_exceeded");
 
-      // Spawn a valid parented child sandbox within bounds + attach a stand-in to that child sandbox.
       const childRes = await httpRequest(`${target.urls.broker}/v1/sandboxes/child`, {
         method: "POST",
         headers: dispHeaders,
@@ -639,7 +607,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
       assert.equal(childSiRes.status, 201, `create child stand-in failed: ${childSiRes.text}`);
       const childStandInToken = childSiRes.json.token;
 
-      // 6. Revoking parent session automatically cascades revocation to parent MCP token AND child sandbox stand-in!
       const revokeSess = await httpRequest(`${target.urls.broker}/v1/sessions/${sessionId}/revoke`, {
         method: "POST",
         headers: dispHeaders,
@@ -686,7 +653,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         const opHeaders = { Authorization: `Bearer ${target.tokens.operator}` };
         const gwHeaders = { Authorization: `Bearer ${target.tokens.gateway}` };
 
-        // 1. No credential is stored in catalog templates or YAML files.
         const yamlFiles = collectYamlFiles(target.catalog_dir);
         assert.ok(yamlFiles.length > 0, `expected YAML catalog files in ${target.catalog_dir}`);
         for (const file of yamlFiles) {
@@ -695,7 +661,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
           assert.doesNotMatch(content, /sk-[a-zA-Z0-9]{20,}/, `raw secret key must not appear in catalog file ${file}`);
         }
 
-        // 2. Register a credential and a connection in Broker; listing endpoints NEVER disclose raw secrets.
         const rawCredSecret = `ghp_broker_held_secret_${crypto.randomBytes(8).toString("hex")}`;
         const rawConnSecret = `tok_egress_injected_${crypto.randomBytes(8).toString("hex")}`;
         const credName = `cred-held-${crypto.randomBytes(4).toString("hex")}`;
@@ -737,7 +702,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         assert.equal(listConns.status, 200);
         assert.doesNotMatch(listConns.text, new RegExp(rawConnSecret), "GET /v1/connections must not expose raw secret");
 
-        // 3. Fresh session/harness holds NO default credentials or grants.
         const { res: hRes, sessionId, harnessId } = await launchHostedHarness(target, {
           template: "scratch",
           harness: "pi",
@@ -760,7 +724,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         });
         assert.equal(defaultAuthz.status, 403, `fresh session must have no default grants, got ${defaultAuthz.status}`);
 
-        // 4. Broker injects upstream API key on inference egress without client holding it and without leaking it.
         const now = Math.floor(Date.now() / 1000);
         const nonce = crypto.randomBytes(16).toString("hex");
         const modelToken = deriveHarnessToken(target.keys.lease_private_pem, "model", sessionId, harnessId);
@@ -783,7 +746,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         assert.match(inferRes.text, /from VCR OpenAI/);
         assert.doesNotMatch(inferRes.text, /vcr-dummy-openai-api-key/, "inference stream must never leak injected API key");
 
-        // 5. Broker injects connection secret on stand-in egress for egress proxy, but NEVER discloses raw secret to sandbox itself.
         const sbId = `sb-inj-${crypto.randomBytes(4).toString("hex")}`;
         const siRes = await httpRequest(`${target.urls.broker}/v1/stand_ins`, {
           method: "POST",
@@ -801,7 +763,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         const standInToken = siRes.json.token;
         assert.notEqual(standInToken, rawConnSecret, "stand-in token must be opaque, not the real secret");
 
-        // Calling egress as the sandbox (only stand-in bearer) -> authorized metadata ONLY, no raw authorization header!
         const sandboxSelfEgress = await httpRequest(`${target.urls.broker}/v1/stand_ins/egress`, {
           method: "POST",
           headers: { Authorization: `Bearer ${standInToken}` },
@@ -811,7 +772,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         assert.equal(sandboxSelfEgress.json.authorized, true);
         assert.equal(sandboxSelfEgress.json.authorization, undefined, "sandbox must not receive raw upstream credential");
 
-        // Calling egress as the Broker egress proxy -> Broker authorizes without returning raw secret!
         const proxyEgress = await httpRequest(`${target.urls.broker}/v1/stand_ins/egress`, {
           method: "POST",
           headers: dispHeaders,
@@ -877,7 +837,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
           },
         ];
 
-        // 1. Attached sandbox issued a narrower subset of template sandbox grants.
         const attRes = await httpRequest(`${target.urls.broker}/v1/grants/sandbox`, {
           method: "POST",
           headers: dispHeaders,
@@ -920,7 +879,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         assert.equal(attRes.json.standalone, false);
         assert.equal(attRes.json.grants.length, 3);
 
-        // Narrowed scope allowed; wider template scope refused!
         const allowNarrowGit = await httpRequest(`${target.urls.broker}/v1/grants/authorize`, {
           method: "POST",
           headers: dispHeaders,
@@ -948,7 +906,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         assert.equal(denyWideGit.status, 403);
         assert.equal(denyWideGit.json?.error, "grant_denied");
 
-        // 2. Standalone sandbox (no session_id) gets template sandbox grants directly.
         const stdRes = await httpRequest(`${target.urls.broker}/v1/grants/sandbox`, {
           method: "POST",
           headers: dispHeaders,
@@ -972,7 +929,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         });
         assert.equal(allowStd.status, 200);
 
-        // 3. Escalation outside template sandbox grants or session-only capability -> 403 grant_escalation_forbidden.
         const escRepo = await httpRequest(`${target.urls.broker}/v1/grants/sandbox`, {
           method: "POST",
           headers: dispHeaders,
@@ -1009,7 +965,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         assert.equal(escMcp.status, 403);
         assert.equal(escMcp.json?.error, "grant_escalation_forbidden");
 
-        // 4. Sandbox replacement moves grants to the new sandbox identity and revokes the old one.
         const replaceSbRes = await httpRequest(`${target.urls.broker}/v1/sandboxes/${attachedSb}/replace`, {
           method: "POST",
           headers: dispHeaders,
@@ -1044,7 +999,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         });
         assert.equal(newSbAfter.status, 200, "replacement sandbox identity must inherit transferred grants");
 
-        // 5. Session grant (including approved_access_request) transfers on harness/session identity replacement.
         const approvedGrantRes = await httpRequest(`${target.urls.broker}/v1/grants`, {
           method: "POST",
           headers: dispHeaders,
@@ -1086,7 +1040,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         });
         assert.equal(newSessAuthz.status, 200, "transferred approved_access_request grant must authorize new session identity");
 
-        // 6. Closing the session revokes both the session's grants AND its child sandbox's grants immediately.
         const closeSess = await httpRequest(`${target.urls.broker}/v1/identities/session/${sessionId}/close`, {
           method: "POST",
           headers: dispHeaders,
@@ -1139,7 +1092,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         const dispHeaders = { Authorization: `Bearer ${target.tokens.dispatcher}` };
         const suffix = crypto.randomBytes(4).toString("hex");
 
-        // 1. Scoped static_token connection -> stand-in egress swap, repo scoping, and revocation.
         const scopedConn = `gh-scoped-${suffix}`;
         const realPat = `github_pat_scoped_${suffix}`;
         const c1 = await httpRequest(`${target.urls.broker}/v1/connections`, {
@@ -1211,7 +1163,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         assert.equal(swapAfterRev.status, 401);
         assert.equal(swapAfterRev.json?.error, "stand_in_revoked");
 
-        // 2. Unscoped personal token -> REFUSED as sandbox stand-in (422 unscoped_token_disallowed), ALLOWED via MCP!
         const unscopedConn = `linear-personal-${suffix}`;
         const c2 = await httpRequest(`${target.urls.broker}/v1/connections`, {
           method: "POST",
@@ -1257,14 +1208,12 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         });
         assert.equal(allowedMcp.status, 201, `unscoped personal token must remain allowed via MCP gateway: ${allowedMcp.text}`);
 
-        // 3. Minted downscoped credentials (GitHub App) via VCR-backed GitHub API endpoint + revocation on sandbox close.
         const { privateKey: rsaPriv } = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
         const rsaPrivPem = rsaPriv.export({ type: "pkcs1", format: "pem" }).toString();
         const ghAppPrefix = `/mcp/gh-app-${suffix}`;
         const mintedToken = `ghs_minted_ephemeral_${suffix}`;
         const expiresAt = new Date(Date.now() + 3600 * 1000).toISOString();
 
-        // Program VCR to respond to GitHub App installation token mint (POST) and revocation (DELETE).
         const vcrMintFault = await httpRequest(`${target.urls.vcr}/__vcr/sessions/default/faults`, {
           method: "POST",
           body: {
@@ -1340,7 +1289,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         assert.deepEqual(mintEgress.json.repositories, ["Hello-World"]);
         assert.deepEqual(mintEgress.json.permissions, { contents: "write", pull_requests: "write" });
 
-        // Revoking the sandbox revokes the stand-in AND calls GitHub's DELETE /installation/token!
         const statsBefore = (await httpRequest(`${target.urls.vcr}/__vcr/stats`)).json;
         const revMint = await httpRequest(`${target.urls.broker}/v1/stand_ins/${mintSbId}/revoke`, {
           method: "POST",
@@ -1376,7 +1324,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         const gwHeaders = { Authorization: `Bearer ${target.tokens.gateway}` };
         const suffix = crypto.randomBytes(4).toString("hex");
 
-        // 1. Register scoped static credentials with live VCR-backed provider introspection endpoints.
         const okPath = `/mcp/introspect-ok-${suffix}`;
         const badPath = `/mcp/introspect-bad-${suffix}`;
         const vcrIntrospect = await httpRequest(`${target.urls.vcr}/__vcr/sessions/default/faults`, {
@@ -1461,7 +1408,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         assert.ok(badEntry?.missing_scopes?.includes("event:read"), `expected missing event:read in ${JSON.stringify(badEntry)}`);
         assert.ok(badEntry?.over_privileged_scopes?.includes("admin:org"), `expected over_privileged admin:org in ${JSON.stringify(badEntry)}`);
 
-        // Broker credential plan + real `ap credential plan` + `ap doctor`.
         const planApi = await httpRequest(`${target.urls.broker}/v1/credentials/plan`, {
           method: "POST",
           headers: opHeaders,
@@ -1477,7 +1423,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         const doctorCli = runAp(target, ["doctor", "--catalog", target.catalog_dir]);
         assert.equal(doctorCli.status, 0, `ap doctor failed: ${doctorCli.stderr}`);
 
-        // 2. Static credential disclosure is operator-only (dispatcher and gateway rejected with 403 operator_only_disclosure).
         const dispDisclose = await httpRequest(`${target.urls.broker}/v1/credentials/${okCredName}/disclose`, {
           method: "POST",
           headers: dispHeaders,
@@ -1502,7 +1447,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         assert.equal(opDisclose.status, 200, `operator disclose failed: ${opDisclose.text}`);
         assert.equal(opDisclose.json.secret, secretVal);
 
-        // 3. Dynamic secret lifecycle: broker creates session-scoped DB login and deletes it on revoke.
         const dynSession = `sess-dyn-${suffix}`;
         const dynRes = await httpRequest(`${target.urls.broker}/v1/dynamic_secrets`, {
           method: "POST",
@@ -1547,8 +1491,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         const opHeaders = { Authorization: `Bearer ${target.tokens.operator}` };
         const suffix = crypto.randomBytes(4).toString("hex");
 
-        // Native scope dimensions: canonical scopes validate; unsupported constraints, cross-scope mixing,
-        // and promises finer than underlying static credential are rejected with 422.
         const canonicalCases = [
           ["mcp", { server: "sentry", tools: ["list_issues"], resources: ["sentry/proj-1"] }],
           ["git", { repositories: ["acme/web-app"], permissions: { contents: "write" }, branches: ["main"] }],
@@ -1566,7 +1508,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
           assert.equal(valRes.json.valid, true);
         }
 
-        // Unsupported constraint rejected (not ignored).
         const unsupRes = await httpRequest(`${target.urls.broker}/v1/policies/validate_scope`, {
           method: "POST",
           headers: dispHeaders,
@@ -1578,7 +1519,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         assert.equal(unsupRes.status, 422);
         assert.equal(unsupRes.json?.error, "unsupported_scope_constraint");
 
-        // Cross-scope mixing rejected.
         const mixRes = await httpRequest(`${target.urls.broker}/v1/policies/validate_scope`, {
           method: "POST",
           headers: dispHeaders,
@@ -1592,7 +1532,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         assert.equal(mixRes.status, 422);
         assert.equal(mixRes.json?.error, "cross_scope_mixing");
 
-        // Stand-in / disclosed secret cannot promise finer control than underlying static credential allows.
         const broadCred = `gh-broad-${suffix}`;
         const regBroad = await httpRequest(`${target.urls.broker}/v1/credentials`, {
           method: "POST",
@@ -1623,7 +1562,6 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         assert.equal(coarseRes.status, 422);
         assert.equal(coarseRes.json?.error, "coarse_credential");
 
-        // Exact match with underlying static credential validates.
         const exactRes = await httpRequest(`${target.urls.broker}/v1/policies/validate_scope`, {
           method: "POST",
           headers: dispHeaders,

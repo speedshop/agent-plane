@@ -425,8 +425,6 @@ fn spawn_service(logs_dir: &Path, spec: &ServiceSpec) -> Result<Child> {
         .with_context(|| format!("spawning service {} ({})", spec.name, spec.command))
 }
 
-/// Gracefully stops ONLY the direct supervised child PID (SIGTERM then SIGKILL).
-/// Does not signal process groups, leaving detached/independent sandbox processes untouched.
 #[allow(unsafe_code)]
 async fn stop_child(mut child: Child, stop_timeout: Duration) {
     if let Ok(Some(_)) = child.try_wait() {
@@ -545,7 +543,6 @@ pub async fn serve_daemon(
         }
     }
 
-    // Ensure all services are stopped before exiting.
     let _ = stop_all_services(&state).await;
     let _ = fs::remove_file(&socket_path);
     Ok(())
@@ -931,7 +928,6 @@ async fn handle_upgrade(
             )
         }
         Err(upgrade_err) => {
-            // Automatically roll back to the previous spec.
             let rollback_timeout = upgrade_timeout.max(Duration::from_secs(2));
             let rolled_back = match spawn_service(&logs_dir, &previous_spec) {
                 Ok(mut child) => {
@@ -1176,7 +1172,6 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
-/// Validates an absolute path for embedding in launchd/systemd unit files.
 fn validate_unit_path(path: &Path, label: &str) -> Result<String> {
     ensure!(path.is_absolute(), "{label} must be an absolute path");
     let text = path
@@ -1463,8 +1458,6 @@ mod tests {
         let (_tmp, daemon_dir) = make_private_daemon_dir();
         let detached_pid_file = daemon_dir.join("detached.pid");
 
-        // Script spawns a detached background process (simulating an independent sandbox)
-        // in its own session, writes its PID, then sleeps as the supervised control-plane service.
         let svc_script = write_executable_script(
             &daemon_dir,
             "svc.sh",
@@ -1503,7 +1496,6 @@ mod tests {
         let sock_meta = fs::symlink_metadata(&sock).unwrap();
         assert_eq!(sock_meta.mode() & 0o777, 0o600);
 
-        // Wait for detached process PID file to be written.
         let deadline = Instant::now() + Duration::from_secs(3);
         let detached_pid: i32 = loop {
             if let Ok(contents) = fs::read_to_string(&detached_pid_file)
@@ -1516,7 +1508,6 @@ mod tests {
         };
         assert!(pid_alive(detached_pid));
 
-        // GET /v1/status
         let (code, body) = send_control_request(&sock, "GET", "/v1/status", None).await;
         assert_eq!(code, 200);
         let status: DaemonStatus = serde_json::from_slice(&body).unwrap();
@@ -1530,7 +1521,6 @@ mod tests {
         let supervised_pid = status.services[0].pid.unwrap() as i32;
         assert!(pid_alive(supervised_pid));
 
-        // POST /v1/stop
         let (code, body) = send_control_request(&sock, "POST", "/v1/stop", None).await;
         assert_eq!(code, 200);
         let stop_resp: StopResponse = serde_json::from_slice(&body).unwrap();
@@ -1540,14 +1530,12 @@ mod tests {
         daemon_handle.await.unwrap().unwrap();
         assert!(!sock.exists());
 
-        // Supervised service must be gone, detached sandbox process must still be alive.
         assert!(!pid_alive(supervised_pid));
         assert!(
             pid_alive(detached_pid),
             "detached process must not be killed by POST /v1/stop"
         );
 
-        // Clean up detached test process.
         #[allow(unsafe_code)]
         // SAFETY: `detached_pid` is the PID of the test-spawned detached helper process.
         unsafe {
@@ -1628,7 +1616,6 @@ mod tests {
         let (_tmp, daemon_dir) = make_private_daemon_dir();
         let port = reserve_loopback_port();
 
-        // Simple Python HTTP health server taking <port> <status_code>.
         let http_server_script = write_executable_script(
             &daemon_dir,
             "http_svc.py",
@@ -1683,7 +1670,6 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
         ready.notified().await;
 
         let sock = daemon_dir.join(SOCKET_FILE);
-        // Wait for v1.0.0 to become healthy.
         let deadline = Instant::now() + Duration::from_secs(5);
         let initial_pid = loop {
             let (code, body) = send_control_request(&sock, "GET", "/v1/status", None).await;
@@ -1696,7 +1682,6 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
             sleep(Duration::from_millis(30)).await;
         };
 
-        // 1. Healthy upgrade to v2.0.0.
         let upgrade_ok = UpgradeRequest {
             name: "provisioner".to_owned(),
             command: None,
@@ -1729,11 +1714,9 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
         assert_eq!(resp.version, "2.0.0");
         assert_ne!(resp.pid.unwrap(), initial_pid);
 
-        // Verify manifest persisted v2.0.0.
         let saved = Manifest::load(&daemon_dir.join(MANIFEST_FILE)).unwrap();
         assert_eq!(saved.services[0].version, "2.0.0");
 
-        // 2. Bad upgrade to v3.0.0 (returns HTTP 500 on /health) -> must roll back to v2.0.0.
         let upgrade_bad = UpgradeRequest {
             name: "provisioner".to_owned(),
             command: None,
@@ -1767,7 +1750,6 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
         assert!(resp.pid.is_some());
         assert!(resp.error.is_some());
 
-        // Verify service is healthy again on v2.0.0.
         let (code, body) = send_control_request(&sock, "GET", "/v1/status", None).await;
         assert_eq!(code, 200);
         let status: DaemonStatus = serde_json::from_slice(&body).unwrap();
@@ -1775,7 +1757,6 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
         assert_eq!(status.services[0].state, ServiceState::Running);
         assert_eq!(status.services[0].health, HealthStatus::Healthy);
 
-        // Verify manifest still has v2.0.0.
         let saved = Manifest::load(&daemon_dir.join(MANIFEST_FILE)).unwrap();
         assert_eq!(saved.services[0].version, "2.0.0");
 
@@ -1815,7 +1796,6 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
         assert!(unit.contains("WantedBy=default.target"));
         assert_eq!(fs::metadata(&unit_path).unwrap().mode() & 0o777, 0o600);
 
-        // Reject relative paths and control characters.
         assert!(render_launchd_plist(Path::new("bin/ap"), home).is_err());
         assert!(render_systemd_unit(ap_bin, Path::new("relative/home")).is_err());
         assert!(render_systemd_unit(Path::new("/bin/ap\nevil"), home).is_err());
@@ -1891,7 +1871,6 @@ while True:
             sleep(Duration::from_millis(30)).await;
         }
 
-        // Attempt upgrade to a crashing command -> immediate failure & rollback to v1.0.0.
         let crash_upgrade = UpgradeRequest {
             name: "model".to_owned(),
             command: Some("/bin/sh".to_owned()),
@@ -1914,7 +1893,6 @@ while True:
         assert_eq!(resp.status, "rolled_back");
         assert_eq!(resp.version, "1.0.0");
 
-        // Unknown service returns 404.
         let unknown_upgrade = UpgradeRequest {
             name: "nonexistent".to_owned(),
             command: None,
