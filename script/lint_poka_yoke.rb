@@ -245,6 +245,18 @@ if File.file?(stand_ins_controller_file)
   unless stand_ins_src.include?("owning_sandbox_lease(stand_in)") && stand_ins_src.include?("SandboxLease::ACTIVE.include?(lease.status)")
     errors << "#{stand_ins_controller_file}: authenticate_stand_in_token must verify owning_sandbox_lease(stand_in) is in SandboxLease::ACTIVE and not expired"
   end
+  # 17. Stand-in egress proxy requests must enforce broker-signed sandbox attestation matching @stand_in.sandbox_id (SEC-002).
+  unless stand_ins_src.include?("verify_sandbox_attestation") && stand_ins_src.include?("ap-egress+jwt")
+    errors << "#{stand_ins_controller_file}: egress proxy requests must verify ap-egress+jwt sandbox attestation matching @stand_in.sandbox_id"
+  end
+end
+
+egress_gateway_file = "gateways/egress/egress.go"
+if File.file?(egress_gateway_file)
+  egress_src = File.read(egress_gateway_file)
+  unless egress_src.include?("X-Agent-Plane-Sandbox-Attestation") && egress_src.include?("upstreamReq.Header.Del(sandboxAttestationHeader)")
+    errors << "#{egress_gateway_file}: egress gateway must require X-Agent-Plane-Sandbox-Attestation and strip it before forwarding upstream"
+  end
 end
 
 unless errors.empty?

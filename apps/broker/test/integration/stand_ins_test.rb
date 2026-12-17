@@ -373,8 +373,19 @@ class StandInsTest < PlacementsTest
     assert_empty recorded_requests
 
     # Authenticated egress proxy call mints a downscoped GitHub App installation token
+    now = Time.now.to_i
+    mint_attestation = CompactJws.sign(
+      {"aud" => "egress", "sub" => "sbx-mint", "jti" => "op-mint", "iat" => now, "exp" => now + 600},
+      BrokerSettings.current.lease_key,
+      type: "ap-egress+jwt"
+    )
     post "/v1/stand_ins/egress",
-      params: JSON.generate(stand_in_token: stand_in_token, repository: "acme/web-app", host: "api.github.com"),
+      params: JSON.generate(
+        stand_in_token: stand_in_token,
+        repository: "acme/web-app",
+        host: "api.github.com",
+        sandbox_attestation: mint_attestation
+      ),
       headers: headers(egress_token)
     assert_response :ok
     assert_equal "no-store", response.headers["Cache-Control"]
@@ -410,7 +421,7 @@ class StandInsTest < PlacementsTest
 
     # Out-of-scope repository is refused even when called by authenticated egress proxy
     post "/v1/stand_ins/egress",
-      params: JSON.generate(stand_in_token: stand_in_token, repository: "acme/other-repo"),
+      params: JSON.generate(stand_in_token: stand_in_token, repository: "acme/other-repo", sandbox_attestation: mint_attestation),
       headers: headers(egress_token)
     assert_error 403, "repository_not_authorized"
 
@@ -452,11 +463,77 @@ class StandInsTest < PlacementsTest
     assert_response :created
     token = response.parsed_body.fetch("token")
 
+    now = Time.now.to_i
+    fail_attestation = CompactJws.sign(
+      {"aud" => "egress", "sub" => "sbx-fail", "jti" => "op-fail", "iat" => now, "exp" => now + 300},
+      BrokerSettings.current.lease_key,
+      type: "ap-egress+jwt"
+    )
     post "/v1/stand_ins/egress",
-      params: JSON.generate(stand_in_token: token, repository: "acme/web-app"),
+      params: JSON.generate(stand_in_token: token, repository: "acme/web-app", sandbox_attestation: fail_attestation),
       headers: headers
     assert_error 502, "credential_mint_failed"
   ensure
     failing_stub&.stop
+  end
+
+  test "SEC-002: egress proxy refuses stand-in without matching sandbox attestation" do
+    Connection.create!(
+      name: "acme-github-bound",
+      compartment: "lab",
+      kind: "static_token",
+      service: "github",
+      metadata: {"scopes" => ["contents:write"]},
+      secret: "github_pat_bound_secret_value"
+    )
+
+    post "/v1/stand_ins",
+      params: JSON.generate(
+        sandbox_id: "sbx-alpha",
+        env_var: "GH_TOKEN",
+        connection_name: "acme-github-bound",
+        repository: "acme/web-app"
+      ),
+      headers: headers
+    assert_response :created
+    alpha_token = response.parsed_body.fetch("token")
+
+    # 1. Missing sandbox attestation from egress proxy is refused (fail closed)
+    post "/v1/stand_ins/egress",
+      params: JSON.generate(stand_in_token: alpha_token, repository: "acme/web-app"),
+      headers: headers
+    assert_error 403, "sandbox_identity_required"
+
+    # 2. Attestation for a different sandbox (Sandbox B presenting Sandbox A's stand-in) is refused
+    now = Time.now.to_i
+    beta_attestation = CompactJws.sign(
+      {"aud" => "egress", "sub" => "sbx-beta", "jti" => "op-beta", "iat" => now, "exp" => now + 300},
+      BrokerSettings.current.lease_key,
+      type: "ap-egress+jwt"
+    )
+    post "/v1/stand_ins/egress",
+      params: JSON.generate(
+        stand_in_token: alpha_token,
+        repository: "acme/web-app",
+        sandbox_attestation: beta_attestation
+      ),
+      headers: headers
+    assert_error 403, "sandbox_identity_mismatch"
+
+    # 3. Matching broker-signed attestation for Sandbox A succeeds
+    alpha_attestation = CompactJws.sign(
+      {"aud" => "egress", "sub" => "sbx-alpha", "jti" => "op-alpha", "iat" => now, "exp" => now + 300},
+      BrokerSettings.current.lease_key,
+      type: "ap-egress+jwt"
+    )
+    post "/v1/stand_ins/egress",
+      params: JSON.generate(
+        stand_in_token: alpha_token,
+        repository: "acme/web-app",
+        sandbox_attestation: alpha_attestation
+      ),
+      headers: headers
+    assert_response :ok
+    assert_equal "Bearer github_pat_bound_secret_value", response.parsed_body["authorization"]
   end
 end

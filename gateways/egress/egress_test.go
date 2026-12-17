@@ -89,6 +89,7 @@ func TestBearerStandInSwapAndNoSecretLeak(t *testing.T) {
 		t.Fatalf("NewRequest: %v", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+standInToken)
+	req.Header.Set("X-Agent-Plane-Sandbox-Attestation", "test-attestation-bearer")
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := http.DefaultClient.Do(req)
@@ -109,6 +110,87 @@ func TestBearerStandInSwapAndNoSecretLeak(t *testing.T) {
 	}
 	if strings.Contains(logs.String(), mintedSecret) {
 		t.Fatalf("logs leaked minted secret: %s", logs.String())
+	}
+}
+
+func TestEgressRequiresAndStripsSandboxAttestation(t *testing.T) {
+	const (
+		brokerToken  = "broker-egress-service-token-attestation"
+		standInToken = "ap_si_attestation_test_token_0123456789"
+		attestation  = "eyJhbGciOiJFZERTQSIsInR5cCI6ImFwLWVncmVzcytqd3QifQ.eyJzdWIiOiJzYngtaWRlbnRpdHkifQ.c2ln"
+		mintedSecret = "ghs_test_secret_0000000000"
+	)
+
+	var upstreamCalled atomic.Bool
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalled.Store(true)
+		if got := r.Header.Get("X-Agent-Plane-Sandbox-Attestation"); got != "" {
+			t.Errorf("attestation header leaked to upstream: %q", got)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	var brokerCalled atomic.Bool
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		brokerCalled.Store(true)
+		var req map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req["sandbox_attestation"] != attestation {
+			t.Errorf("expected sandbox_attestation %q, got %q", attestation, req["sandbox_attestation"])
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"authorized":    true,
+			"authorization": "Bearer " + mintedSecret,
+		})
+	}))
+	defer broker.Close()
+
+	var logs bytes.Buffer
+	h, err := egress.NewHandler(egress.Config{
+		BrokerURL:   broker.URL,
+		BrokerToken: brokerToken,
+		UpstreamURL: upstream.URL,
+		Logger:      log.New(&logs, "", 0),
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	proxy := httptest.NewServer(h)
+	defer proxy.Close()
+
+	// Without X-Agent-Plane-Sandbox-Attestation: fail closed with 403 before calling broker
+	reqNoAttest, _ := http.NewRequest(http.MethodGet, proxy.URL+"/repos/acme/web-app", nil)
+	reqNoAttest.Header.Set("Authorization", "Bearer "+standInToken)
+	respNoAttest, err := http.DefaultClient.Do(reqNoAttest)
+	if err != nil {
+		t.Fatalf("Do without attestation: %v", err)
+	}
+	respNoAttest.Body.Close()
+	if respNoAttest.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 without attestation, got %d", respNoAttest.StatusCode)
+	}
+	if brokerCalled.Load() || upstreamCalled.Load() {
+		t.Fatalf("expected broker and upstream not to be called without attestation")
+	}
+
+	// With X-Agent-Plane-Sandbox-Attestation: forwards to broker, strips before upstream
+	reqAttest, _ := http.NewRequest(http.MethodGet, proxy.URL+"/repos/acme/web-app", nil)
+	reqAttest.Header.Set("Authorization", "Bearer "+standInToken)
+	reqAttest.Header.Set("X-Agent-Plane-Sandbox-Attestation", attestation)
+	respAttest, err := http.DefaultClient.Do(reqAttest)
+	if err != nil {
+		t.Fatalf("Do with attestation: %v", err)
+	}
+	respAttest.Body.Close()
+	if respAttest.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 with attestation, got %d", respAttest.StatusCode)
+	}
+	if !brokerCalled.Load() || !upstreamCalled.Load() {
+		t.Fatalf("expected broker and upstream to be called with attestation")
+	}
+	if strings.Contains(logs.String(), attestation) {
+		t.Fatalf("logs leaked sandbox attestation: %s", logs.String())
 	}
 }
 
@@ -161,6 +243,7 @@ func TestBasicAuthGitPushSwap(t *testing.T) {
 
 	req, _ := http.NewRequest(http.MethodPost, proxy.URL+"/acme/web-app.git/git-receive-pack", strings.NewReader("packdata"))
 	req.SetBasicAuth("x-access-token", standInToken)
+	req.Header.Set("X-Agent-Plane-Sandbox-Attestation", "test-attestation-basic")
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -227,6 +310,7 @@ func TestBrokerOverUnixSocket(t *testing.T) {
 
 	req, _ := http.NewRequest(http.MethodGet, proxy.URL+"/repos/acme/web-app", nil)
 	req.Header.Set("Authorization", "Bearer "+standInToken)
+	req.Header.Set("X-Agent-Plane-Sandbox-Attestation", "test-attestation-unix")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("Do: %v", err)
@@ -295,6 +379,7 @@ func TestFailsClosedOnBrokerRefusalUnreachableAndBadAuth(t *testing.T) {
 	// Broker 403 refusal -> 403
 	req, _ = http.NewRequest(http.MethodGet, proxy.URL+"/repos/acme/other-repo", nil)
 	req.Header.Set("Authorization", "Bearer "+standInToken)
+	req.Header.Set("X-Agent-Plane-Sandbox-Attestation", "test-attestation-refusal")
 	resp, err = http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("Do: %v", err)
@@ -327,6 +412,7 @@ func TestFailsClosedOnBrokerRefusalUnreachableAndBadAuth(t *testing.T) {
 
 	req, _ = http.NewRequest(http.MethodGet, deadProxy.URL+"/repos/acme/web-app", nil)
 	req.Header.Set("Authorization", "Bearer "+standInToken)
+	req.Header.Set("X-Agent-Plane-Sandbox-Attestation", "test-attestation-dead")
 	resp, err = http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("Do dead: %v", err)
@@ -401,6 +487,7 @@ func TestDoesNotFollowUpstreamRedirects(t *testing.T) {
 	}
 	req, _ := http.NewRequest(http.MethodGet, proxy.URL+"/repos/acme/web-app", nil)
 	req.Header.Set("Authorization", "Bearer "+standInToken)
+	req.Header.Set("X-Agent-Plane-Sandbox-Attestation", "test-attestation-redirect")
 	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatalf("Do: %v", err)
@@ -495,6 +582,7 @@ func TestTokenSchemeStandInForGhCLI(t *testing.T) {
 
 	req, _ := http.NewRequest(http.MethodPost, proxy.URL+"/api/graphql", strings.NewReader(`{"query":"query($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){id}}","variables":{"owner":"puma","repo":"puma"}}`))
 	req.Header.Set("Authorization", "token "+standInToken)
+	req.Header.Set("X-Agent-Plane-Sandbox-Attestation", "test-attestation-gh")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("Do: %v", err)

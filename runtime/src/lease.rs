@@ -47,6 +47,8 @@ pub struct Lease {
     pub skip_setup: Option<bool>,
     #[serde(default)]
     pub git: Option<GitConfig>,
+    #[serde(default)]
+    pub egress_attestation: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

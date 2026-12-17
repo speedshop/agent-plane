@@ -1,4 +1,5 @@
 mod base;
+mod egress;
 mod engine;
 mod harness;
 mod harness_adapter;
@@ -64,6 +65,8 @@ struct Config {
     broker_url: Option<String>,
     #[serde(default)]
     egress_gateway_url: Option<String>,
+    #[serde(default)]
+    egress_bind_cidr: Option<String>,
     #[serde(default)]
     preview_tunnel_addr: Option<String>,
     #[serde(default)]
@@ -294,9 +297,10 @@ fn start(runtime: &Runtime, allocation: Allocation<'_>, body: Launch) -> Result<
     Ok(())
 }
 
-async fn supervise(config: Config, key: VerifyingKey, id: &str, signed: String) -> Result<()> {
+async fn supervise(mut config: Config, key: VerifyingKey, id: &str, signed: String) -> Result<()> {
     ensure!(valid_id(id), "invalid sandbox ID");
-    let job = env::current_dir()?.join("jobs").join(id);
+    let runtime_dir = env::current_dir()?;
+    let job = runtime_dir.join("jobs").join(id);
     let claim = Claim::read(&job)?;
     let start = async {
         ensure!(claim.matches(&signed), "lease does not match its claim");
@@ -305,6 +309,32 @@ async fn supervise(config: Config, key: VerifyingKey, id: &str, signed: String) 
         }
         let lease = Lease::verify(&signed, &key, &config.host_id).await?;
         ensure!(lease.sub == id, "lease does not match job");
+        let _sandbox_egress = if let (Some(upstream_url), Some(attestation)) = (
+            config.egress_gateway_url.as_deref(),
+            lease.egress_attestation.as_deref(),
+        ) {
+            let seed_id = lease
+                .workspace
+                .as_ref()
+                .map(|w| w.id.as_str())
+                .unwrap_or(lease.sub.as_str());
+            let bind_cidr = config
+                .egress_bind_cidr
+                .clone()
+                .or_else(|| env::var("AP_EGRESS_BIND_CIDR").ok().filter(|v| !v.trim().is_empty()));
+            let forwarder = egress::SandboxEgress::start(
+                &runtime_dir.join("egress-ips"),
+                bind_cidr.as_deref(),
+                seed_id,
+                upstream_url,
+                attestation,
+            )
+            .await?;
+            config.egress_gateway_url = Some(forwarder.url().to_owned());
+            Some(forwarder)
+        } else {
+            None
+        };
         let scope = snapshot::scope(&lease, &key, config.sandbox_identity())?;
         if let Some(space) = &lease.workspace {
             workspace::run(

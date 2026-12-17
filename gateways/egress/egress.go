@@ -18,9 +18,10 @@ import (
 )
 
 const (
-	standInPrefix    = "ap_si_"
-	maxBrokerRespLen = 64 << 10
-	defaultTimeout   = 30 * time.Second
+	standInPrefix            = "ap_si_"
+	sandboxAttestationHeader = "X-Agent-Plane-Sandbox-Attestation"
+	maxBrokerRespLen         = 64 << 10
+	defaultTimeout           = 30 * time.Second
 )
 
 var defaultAllowedHosts = []string{"api.github.com", "github.com"}
@@ -59,9 +60,10 @@ type handler struct {
 }
 
 type brokerEgressRequest struct {
-	StandInToken string `json:"stand_in_token"`
-	Repository   string `json:"repository,omitempty"`
-	Host         string `json:"host,omitempty"`
+	StandInToken       string `json:"stand_in_token"`
+	Repository         string `json:"repository,omitempty"`
+	Host               string `json:"host,omitempty"`
+	SandboxAttestation string `json:"sandbox_attestation,omitempty"`
 }
 
 type brokerEgressResponse struct {
@@ -217,6 +219,13 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	attestation := strings.TrimSpace(r.Header.Get(sandboxAttestationHeader))
+	if attestation == "" {
+		h.logger.Printf("egress denied method=%s reason=missing_sandbox_attestation", r.Method)
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+
 	targetURL, targetHost, err := h.resolveTarget(r)
 	if err != nil {
 		h.logger.Printf("egress denied method=%s host=%s reason=target_not_allowed", r.Method, targetHost)
@@ -225,7 +234,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	repo := extractRepository(r, targetURL.Path)
-	cred, statusCode, err := h.authorizeWithBroker(r.Context(), auth.token, repo, targetHost)
+	cred, statusCode, err := h.authorizeWithBroker(r.Context(), auth.token, repo, targetHost, attestation)
 	if err != nil {
 		h.logger.Printf("egress denied method=%s host=%s status=%d reason=%s", r.Method, targetHost, statusCode, err.Error())
 		http.Error(w, strings.ToLower(http.StatusText(statusCode)), statusCode)
@@ -244,6 +253,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	upstreamReq.Header.Del("Authorization")
 	upstreamReq.Header.Del("Proxy-Authorization")
 	upstreamReq.Header.Del("X-Agent-Plane-Repository")
+	upstreamReq.Header.Del(sandboxAttestationHeader)
 	upstreamReq.Header.Set("Authorization", formatUpstreamAuth(auth.mode, cred.Authorization))
 
 	resp, err := h.upstreamClient.Do(upstreamReq)
@@ -418,11 +428,12 @@ func validRepoPart(s string) bool {
 	return s != "" && s != "." && s != ".." && !strings.ContainsAny(s, "/\\ \t\r\n")
 }
 
-func (h *handler) authorizeWithBroker(ctx context.Context, standInToken, repo, host string) (brokerEgressResponse, int, error) {
+func (h *handler) authorizeWithBroker(ctx context.Context, standInToken, repo, host, attestation string) (brokerEgressResponse, int, error) {
 	payload, err := json.Marshal(brokerEgressRequest{
-		StandInToken: standInToken,
-		Repository:   repo,
-		Host:         host,
+		StandInToken:       standInToken,
+		Repository:         repo,
+		Host:               host,
+		SandboxAttestation: attestation,
 	})
 	if err != nil {
 		return brokerEgressResponse{}, http.StatusBadGateway, errors.New("marshal_error")

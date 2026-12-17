@@ -32,6 +32,7 @@ class SandboxLease < ActiveRecord::Base
       if (stand_in_token = issue_git_stand_in(settings, now))
         git ||= {}
         git["stand_in_token"] = stand_in_token
+        claims["egress_attestation"] = sign_egress_attestation(settings, now)
       end
       workspace_claims["git"] = git if git
       claims["workspace"] = workspace_claims
@@ -40,6 +41,7 @@ class SandboxLease < ActiveRecord::Base
       claims["snapshot"] = {"project" => project, "compartment" => compartment, "build" => snapshot_build?}
       if (stand_in_token = issue_git_stand_in(settings, now))
         claims["git"] = {"stand_in_token" => stand_in_token}
+        claims["egress_attestation"] = sign_egress_attestation(settings, now)
       end
     end
     self.signed_lease = CompactJws.sign(claims, settings.lease_key)
@@ -149,6 +151,14 @@ class SandboxLease < ActiveRecord::Base
   end
 
   private
+
+  def sign_egress_attestation(settings, now)
+    CompactJws.sign(
+      {"aud" => "egress", "sub" => sandbox_id, "jti" => operation_id, "iat" => now, "exp" => expires_at},
+      settings.lease_key,
+      type: "ap-egress+jwt"
+    )
+  end
 
   def validate_script!(value, name)
     unless value.is_a?(String) && value.valid_encoding? &&

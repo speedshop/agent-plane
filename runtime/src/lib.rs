@@ -1,3 +1,4 @@
+pub mod egress;
 pub mod harness_adapter;
 pub mod lease;
 pub mod nomad_resources;

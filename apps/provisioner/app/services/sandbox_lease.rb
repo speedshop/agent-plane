@@ -4,7 +4,7 @@ class SandboxLease < SignedLease
   REPOSITORY = /\A[A-Za-z0-9-]{1,39}\/[A-Za-z0-9_.-]{1,100}\z/
   REPOLESS_PROJECT = /\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z/
   COMMON_CLAIMS = %w[aud cpus exp iat jti memory_mib repository sub].freeze
-  OPTIONAL_CLAIMS = %w[git network setup_script resume_script skip_setup].freeze
+  OPTIONAL_CLAIMS = %w[egress_attestation git network setup_script resume_script skip_setup].freeze
   MAX_SCRIPT_BYTES = 65_536
   MAX_COMPACT_BYTES = 262_144
   COMMAND = (COMMON_CLAIMS + %w[command]).sort.freeze
@@ -65,6 +65,7 @@ class SandboxLease < SignedLease
     end
     verify_git(claims["git"]) if claims.key?("git")
     verify_network(claims["network"]) if claims.key?("network")
+    verify_egress_attestation(claims["egress_attestation"], configuration, claims.fetch("sub")) if claims.key?("egress_attestation")
     verify_script(claims["setup_script"]) if claims.key?("setup_script")
     verify_script(claims["resume_script"]) if claims.key?("resume_script")
     if claims.key?("skip_setup") && ![true, false].include?(claims["skip_setup"])
@@ -118,6 +119,27 @@ class SandboxLease < SignedLease
     raise Invalid unless value.is_a?(String) && value.valid_encoding? &&
       (value.encoding == Encoding::UTF_8 || value.ascii_only?) &&
       value.present? && value.bytesize <= MAX_SCRIPT_BYTES && !value.include?("\0")
+  end
+
+  def self.verify_egress_attestation(value, configuration, expected_sub)
+    raise Invalid unless value.is_a?(String) && value.bytesize <= 2048 && COMPACT_JWS.match?(value)
+
+    header, payload, signature = value.split(".")
+    signature_bytes = decode(signature)
+    raise Invalid unless signature_bytes.bytesize == 64 &&
+      configuration.lease_public_key.verify(nil, signature_bytes, "#{header}.#{payload}")
+    opts = {allow_comments: false, allow_duplicate_key: false}
+    raise Invalid unless JSON.parse(decode(header), **opts) == {"alg" => "EdDSA", "typ" => "ap-egress+jwt"}
+
+    claims = JSON.parse(decode(payload), **opts)
+    raise Invalid unless claims.is_a?(Hash) &&
+      claims["aud"] == "egress" &&
+      claims["sub"] == expected_sub &&
+      claims["iat"].is_a?(Integer) &&
+      claims["exp"].is_a?(Integer) &&
+      claims["exp"] > claims["iat"]
+  rescue JSON::ParserError, ArgumentError, OpenSSL::PKey::PKeyError
+    raise Invalid, cause: nil
   end
 
   def self.verify_network(network)
@@ -207,6 +229,6 @@ class SandboxLease < SignedLease
       !%w[. ..].include?(value)
   end
 
-  private_class_method :verify_workspace, :verify_git, :verify_snapshot, :verify_script, :verify_network,
+  private_class_method :verify_workspace, :verify_git, :verify_snapshot, :verify_script, :verify_egress_attestation, :verify_network,
     :valid_dns_host?, :valid_dns_pattern?, :parse_cidr, :forbidden_private_cidr?, :valid_repository?
 end
