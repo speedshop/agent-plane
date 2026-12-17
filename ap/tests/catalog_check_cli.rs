@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::dbg_macro)]
+
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::process::{Command, Stdio};

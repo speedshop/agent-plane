@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::dbg_macro)]
+
 use ap_runtime::{
     harness_adapter::{
         SUPPORTED_HARNESSES, build_adapter_launch_spec, is_supported_harness,

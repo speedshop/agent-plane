@@ -262,11 +262,13 @@ fn empty_body(bytes: &'static [u8]) -> BoxBody<Bytes, hyper::Error> {
 }
 
 fn simple_response(status: StatusCode, body: &'static [u8]) -> Response<BoxBody<Bytes, hyper::Error>> {
-    Response::builder()
-        .status(status)
-        .header("cache-control", "no-store")
-        .body(empty_body(body))
-        .unwrap()
+    let mut response = Response::new(empty_body(body));
+    *response.status_mut() = status;
+    response.headers_mut().insert(
+        hyper::header::CACHE_CONTROL,
+        hyper::header::HeaderValue::from_static("no-store"),
+    );
+    response
 }
 
 async fn forward_request(

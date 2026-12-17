@@ -137,7 +137,13 @@ fn run_check(args: &[String]) -> ExitCode {
             "violations": report.violations,
             "errors": report.errors,
         });
-        println!("{}", serde_json::to_string_pretty(&payload).unwrap());
+        match serde_json::to_string_pretty(&payload) {
+            Ok(rendered) => println!("{rendered}"),
+            Err(e) => {
+                eprintln!("ERROR: failed to serialize report: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
         return if report.ok {
             ExitCode::SUCCESS
         } else {

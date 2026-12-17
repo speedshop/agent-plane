@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::dbg_macro)]
+
 use ed25519_dalek::{
     SigningKey,
     pkcs8::{DecodePrivateKey, EncodePublicKey},

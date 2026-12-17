@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::dbg_macro)]
+
 use ap_runtime::lease::Lease;
 use ap_runtime::scripts::git_identity_bootstrap;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};

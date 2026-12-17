@@ -1,6 +1,7 @@
-# Allow unwrap/expect/dbg in tests (prepares for denying them in non-test code; see #333)
+# Allow unwrap/expect/panic/dbg in tests (enforced in non-test code; see #333)
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
+allow-panic-in-tests = true
 allow-dbg-in-tests = true
 
 # Architectural guardrails: turn known footguns into compile errors with a reason.

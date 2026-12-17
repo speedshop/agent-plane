@@ -584,7 +584,10 @@ fn valid_identifier(value: &str) -> bool {
     let bytes = value.as_bytes();
     let is_alnum = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
     let is_sep = |b: u8| matches!(b, b'.' | b'_' | b'-');
-    if !is_alnum(bytes[0]) || !is_alnum(*bytes.last().unwrap()) {
+    let (Some(&first), Some(&last)) = (bytes.first(), bytes.last()) else {
+        return false;
+    };
+    if !is_alnum(first) || !is_alnum(last) {
         return false;
     }
     let mut prev_sep = false;

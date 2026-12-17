@@ -485,7 +485,9 @@ fn run_main(raw_args: Vec<String>) -> Result<ExitCode> {
                 ),
                 Commands::Worker { bundle } => Action::Worker(bundle),
                 Commands::Upgrade(args) => {
-                    let role = args.role.as_deref().expect("checked role.is_some()");
+                    let Some(role) = args.role.as_deref() else {
+                        anyhow::bail!("missing role for appliance upgrade");
+                    };
                     let Some(bundle) = args.bundle.as_deref() else {
                         cli::exit_usage_error(
                             Some("upgrade"),

@@ -203,9 +203,8 @@ pub fn network_args(
     const TAILSCALE_DENY_CIDRS: [&str; 2] = ["100.64.0.0/10", "fd7a:115c:a1e0::/48"];
     let gw_host = egress_gateway_url.and_then(egress_gateway_host);
     let gw_ip = gw_host.and_then(|h| h.parse::<IpAddr>().ok());
-    match policy.map(|p| p.mode.as_str()) {
-        Some("public") => {
-            let policy = policy.unwrap();
+    match policy.map(|p| (p, p.mode.as_str())) {
+        Some((policy, "public")) => {
             let mut args = vec!["--block-private".to_owned()];
             for cidr in &policy.allow_private {
                 args.push("--allow-private".to_owned());
@@ -233,8 +232,7 @@ pub fn network_args(
             }
             args
         }
-        Some("allowlist") => {
-            let policy = policy.unwrap();
+        Some((policy, "allowlist")) => {
             let mut args = vec!["--block-private".to_owned()];
             for host in &policy.allow_hosts {
                 args.push("--allow-host".to_owned());

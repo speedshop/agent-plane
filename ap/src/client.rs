@@ -733,7 +733,9 @@ pub(crate) fn write_output(mut stream: impl Write, text: &str) -> io::Result<()>
         ch != '\n' && (ch.is_control() || matches!(ch, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
     }) {
         stream.write_all(&remaining.as_bytes()[..index])?;
-        let ch = remaining[index..].chars().next().unwrap();
+        let Some(ch) = remaining[index..].chars().next() else {
+            break;
+        };
         write!(stream, "\\u{{{:x}}}", u32::from(ch))?;
         remaining = &remaining[index + ch.len_utf8()..];
     }

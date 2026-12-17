@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::dbg_macro)]
+
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{

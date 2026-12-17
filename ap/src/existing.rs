@@ -391,7 +391,9 @@ impl Jobs for Cluster {
         if let Some(job) = self.job(role)? {
             ensure!(job["Stop"] == true, "Nomad job changed during start");
             self.stopped(role)?;
-            index = job["JobModifyIndex"].as_u64().unwrap();
+            index = job["JobModifyIndex"]
+                .as_u64()
+                .context("Nomad job missing JobModifyIndex")?;
         }
         spec["ID"] = json!(id);
         spec["Name"] = json!(id);
@@ -408,7 +410,9 @@ impl Jobs for Cluster {
         let mut job = self
             .job(role)?
             .context("Nomad job disappeared during stop")?;
-        let index = job["JobModifyIndex"].as_u64().unwrap();
+        let index = job["JobModifyIndex"]
+            .as_u64()
+            .context("Nomad job missing JobModifyIndex")?;
         job["Stop"] = json!(true);
         self.apply(job, index)?;
         self.stopped(role)

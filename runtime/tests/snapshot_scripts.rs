@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::dbg_macro)]
+
 use ap_runtime::scripts::{
     MAX_OUTPUT_BYTES, RestartPolicy, ScriptPlan, ServiceSupervisor, SupervisorConfig, run_resume,
     run_setup, snapshot_setup_command,

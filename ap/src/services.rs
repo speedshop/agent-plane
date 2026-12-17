@@ -547,11 +547,11 @@ impl Services {
 
     fn write_job(&self, role: &str, node: Uuid) -> Result<PathBuf> {
         let spec = self.dir.join(format!("{role}.nomad.json"));
-        write(&spec, self.job(role, node))?;
+        write(&spec, self.job(role, node)?)?;
         Ok(spec)
     }
 
-    fn job(&self, role: &str, node: Uuid) -> Value {
+    fn job(&self, role: &str, node: Uuid) -> Result<Value> {
         let dir = &self.dir;
         let id = format!("ap-{role}");
         let config = if role == "runtime" {
@@ -574,7 +574,12 @@ impl Services {
                 _ => json!({"command":dir.join("ap-runtime"),"args":[dir.join("runtime")]}),
             }
         } else if role == "preview-ingress" {
-            let port = self.preview.as_ref().unwrap().port.to_string();
+            let port = self
+                .preview
+                .as_ref()
+                .context("preview-ingress requires preview config")?
+                .port
+                .to_string();
             json!({"command":dir.join(preview_ingress::EXECUTABLE),"args":[preview_ingress::COMMAND, port]})
         } else {
             let model = role == "model";
@@ -592,29 +597,28 @@ impl Services {
             } else {
                 "/config:ro"
             };
-            let mut args = json!([
-                "machine",
-                "run",
-                "--state-dir",
-                dir.join("machines"),
-                "--image",
-                dir.join(format!("{role}.tar")),
-                "--cpus",
-                "1",
-                "--mem",
-                if model { "768" } else { "512" },
-                "--storage",
-                "2",
-                "--overlay",
-                "2",
-                "--volume",
-                format!("{}/config:{volume}", dir.join(role).display()),
-                "--mount-socket",
-                format!("{}:/tmp/{dep}.sock", self.socket(dep).display()),
-                "--expose-socket",
-                format!("{listener}:{}", self.socket(role).display())
-            ]);
-            let args = args.as_array_mut().unwrap();
+            let mut args = vec![
+                json!("machine"),
+                json!("run"),
+                json!("--state-dir"),
+                json!(dir.join("machines")),
+                json!("--image"),
+                json!(dir.join(format!("{role}.tar"))),
+                json!("--cpus"),
+                json!("1"),
+                json!("--mem"),
+                json!(if model { "768" } else { "512" }),
+                json!("--storage"),
+                json!("2"),
+                json!("--overlay"),
+                json!("2"),
+                json!("--volume"),
+                json!(format!("{}/config:{volume}", dir.join(role).display())),
+                json!("--mount-socket"),
+                json!(format!("{}:/tmp/{dep}.sock", self.socket(dep).display())),
+                json!("--expose-socket"),
+                json!(format!("{listener}:{}", self.socket(role).display())),
+            ];
             if model || preview {
                 args.push(json!("--no-workspace"));
             } else {
@@ -668,15 +672,19 @@ impl Services {
             } else {
                 args.extend(["--", "ruby", "-e", BOOT].map(Value::from));
             }
-            json!({"command":dir.parent().unwrap().join("runtime/smolvm"),"args":args})
+            let smolvm = dir
+                .parent()
+                .context("services dir has no parent")?
+                .join("runtime/smolvm");
+            json!({"command":smolvm,"args":args})
         };
-        json!({"ID":id,"Name":id,"Type":"service","Datacenters":["dc1"],
+        Ok(json!({"ID":id,"Name":id,"Type":"service","Datacenters":["dc1"],
         "Constraints":[{"LTarget":"${node.unique.id}","Operand":"=","RTarget":node}],
         "TaskGroups":[{"Name":role,"Count":1,"Tasks":[{
             "Name":role,"Driver":"raw_exec","Config":config,"Env":{"HOME":dir},
             "Resources":{"CPU":100,"MemoryMB":match role { "runtime" | "preview-ingress" => 128, "model" => 896, _ => 640 } },
             "KillTimeout":10_000_000_000u64
-        }]}]})
+        }]}]}))
     }
 
     fn check(&self, role: &str, wait: Duration) -> Result<()> {
@@ -743,7 +751,16 @@ impl Services {
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(2));
-        let port = (!gateway).then(|| self.preview.as_ref().unwrap().port);
+        let port = if gateway {
+            None
+        } else {
+            Some(
+                self.preview
+                    .as_ref()
+                    .context("preview-ingress requires preview config")?
+                    .port,
+            )
+        };
         let url = if let Some(port) = port {
             format!("http://127.0.0.1:{port}/")
         } else {

@@ -2249,7 +2249,11 @@ fn normalize_string_list(
                     "Template {source} {field} entries must be non-blank strings"
                 )));
             }
-            let s = item.as_str().unwrap().to_owned();
+            let Some(s) = item.as_str().map(str::to_owned) else {
+                return Err(CatalogError::invalid_catalog(format!(
+                    "Template {source} {field} entries must be non-blank strings"
+                )));
+            };
             if seen.insert(s.clone()) {
                 values.push(s);
             }
@@ -2263,7 +2267,11 @@ fn normalize_string_list(
                 "Template {source} singular {field} must be a non-blank string"
             )));
         }
-        let s = s_val.as_str().unwrap().to_owned();
+        let Some(s) = s_val.as_str().map(str::to_owned) else {
+            return Err(CatalogError::invalid_catalog(format!(
+                "Template {source} singular {field} must be a non-blank string"
+            )));
+        };
         if seen.insert(s.clone()) {
             values.push(s);
         }

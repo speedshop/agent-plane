@@ -222,7 +222,7 @@ fn install_shares_a_unique_host_key_only_with_local_broker_and_runtime() {
         let root = home.path().join("cluster");
         fs::create_dir(&root).unwrap();
         let services = Services::install(&root, &bundle, REPO, None, &[]).unwrap();
-        let spec = services.job("dispatcher", Uuid::new_v4());
+        let spec = services.job("dispatcher", Uuid::new_v4()).unwrap();
         let dir = services.dir;
         let enabled = !models["pi"].is_null();
         assert_eq!(spec.to_string().contains("/tmp/panes.sock"), enabled);
@@ -394,7 +394,7 @@ fn inference_bundle(bundle: &Path) {
 }
 
 fn job_config(services: &Services, role: &str) -> Value {
-    services.job(role, Uuid::nil())["TaskGroups"][0]["Tasks"][0]["Config"].clone()
+    services.job(role, Uuid::nil()).unwrap()["TaskGroups"][0]["Tasks"][0]["Config"].clone()
 }
 
 fn flag_values<'a>(config: &'a Value, flag: &str) -> Vec<&'a str> {
@@ -466,6 +466,7 @@ fn deployment_binds_private_provider_keys_without_exporting_them_to_workers_or_j
         assert!(
             !services
                 .job(role, Uuid::nil())
+                .unwrap()
                 .to_string()
                 .contains(&secret)
         );
@@ -715,7 +716,7 @@ fn inference_isolates_gateway_mounts_credentials_and_broker_egress_across_reload
             assert!(!settings.contains(&gateway));
             assert!(!settings.contains("UPSTREAM"));
         }
-        let job = services.job("model", Uuid::nil());
+        let job = services.job("model", Uuid::nil()).unwrap();
         assert_eq!(job["ID"], "ap-model");
         assert_eq!(job["Type"], "service");
         let config = job_config(&services, "model");

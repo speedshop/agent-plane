@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::dbg_macro)]
+
 use ap_runtime::egress::{SANDBOX_ATTESTATION_HEADER, SandboxEgress};
 use http_body_util::{BodyExt, Full};
 use hyper::{

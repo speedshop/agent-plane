@@ -761,7 +761,9 @@ fn tokenize(source: &str) -> Result<Vec<Token>, String> {
                             break;
                         } else {
                             let rest = &line[pos..];
-                            let ch_char = rest.chars().next().unwrap();
+                            let Some(ch_char) = rest.chars().next() else {
+                                break;
+                            };
                             s.push(ch_char);
                             pos += ch_char.len_utf8();
                         }
@@ -2109,25 +2111,25 @@ impl Evaluator {
             },
             BinOp::Sub => match (left, right) {
                 (Value::Int(a), Value::Int(b)) => Ok(Value::Int(a.saturating_sub(b))),
-                (a, b) if a.as_f64().is_some() && b.as_f64().is_some() => {
-                    Ok(Value::Float(a.as_f64().unwrap() - b.as_f64().unwrap()))
-                }
-                (a, b) => Err(EvalError::Runtime(format!(
-                    "cannot subtract {} and {}",
-                    a.type_name(),
-                    b.type_name()
-                ))),
+                (a, b) => match (a.as_f64(), b.as_f64()) {
+                    (Some(af), Some(bf)) => Ok(Value::Float(af - bf)),
+                    _ => Err(EvalError::Runtime(format!(
+                        "cannot subtract {} and {}",
+                        a.type_name(),
+                        b.type_name()
+                    ))),
+                },
             },
             BinOp::Mul => match (left, right) {
                 (Value::Int(a), Value::Int(b)) => Ok(Value::Int(a.saturating_mul(b))),
-                (a, b) if a.as_f64().is_some() && b.as_f64().is_some() => {
-                    Ok(Value::Float(a.as_f64().unwrap() * b.as_f64().unwrap()))
-                }
-                (a, b) => Err(EvalError::Runtime(format!(
-                    "cannot multiply {} and {}",
-                    a.type_name(),
-                    b.type_name()
-                ))),
+                (a, b) => match (a.as_f64(), b.as_f64()) {
+                    (Some(af), Some(bf)) => Ok(Value::Float(af * bf)),
+                    _ => Err(EvalError::Runtime(format!(
+                        "cannot multiply {} and {}",
+                        a.type_name(),
+                        b.type_name()
+                    ))),
+                },
             },
             BinOp::Div => match (left.as_f64(), right.as_f64()) {
                 (Some(_), Some(0.0)) => {

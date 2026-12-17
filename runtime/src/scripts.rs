@@ -316,7 +316,9 @@ fn validate_service_name(name: &str) -> Result<()> {
         "invalid service name length: {name}"
     );
     let mut bytes = name.bytes();
-    let first = bytes.next().unwrap();
+    let Some(first) = bytes.next() else {
+        anyhow::bail!("invalid service name length: {name}");
+    };
     ensure!(
         first.is_ascii_alphanumeric(),
         "service name must start with ASCII alphanumeric: {name}"
@@ -346,7 +348,9 @@ fn validate_env_entry(service: &str, key: &str, value: &str) -> Result<()> {
         "service {service} has invalid env key length"
     );
     let mut bytes = key.bytes();
-    let first = bytes.next().unwrap();
+    let Some(first) = bytes.next() else {
+        anyhow::bail!("service {service} has invalid env key length");
+    };
     ensure!(
         (first.is_ascii_alphabetic() || first == b'_')
             && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_'),

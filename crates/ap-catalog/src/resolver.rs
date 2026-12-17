@@ -72,16 +72,8 @@ pub fn resolve_project(
             return build_resolved(snapshot, declared, "declared", template);
         }
 
-        if effective_repo.is_none_or(|s| s.is_empty()) {
-            if proj_name.contains('/') {
-                effective_repo = Some(proj_name);
-            } else {
-                return Err(CatalogError::unknown_project(format!(
-                    "Unknown project: {proj_name}"
-                )));
-            }
-        } else {
-            let slug = normalize_repository(effective_repo.unwrap())?;
+        if let Some(repo) = effective_repo.filter(|s| !s.is_empty()) {
+            let slug = normalize_repository(repo)?;
             let normalized_project = if proj_name.contains('/') {
                 normalize_repository(proj_name)?
             } else {
@@ -92,6 +84,12 @@ pub fn resolve_project(
                     "Unknown project: {proj_name}"
                 )));
             }
+        } else if proj_name.contains('/') {
+            effective_repo = Some(proj_name);
+        } else {
+            return Err(CatalogError::unknown_project(format!(
+                "Unknown project: {proj_name}"
+            )));
         }
     }
 
@@ -770,10 +768,10 @@ pub fn discover_models(
         },
         "models": available_models,
     });
-    if params.explain {
-        resp.as_object_mut()
-            .unwrap()
-            .insert("excluded".to_owned(), JsonValue::Array(excluded));
+    if params.explain
+        && let Some(obj) = resp.as_object_mut()
+    {
+        obj.insert("excluded".to_owned(), JsonValue::Array(excluded));
     }
     resp
 }
@@ -904,16 +902,14 @@ pub fn validate_model_selection(
             accepted.push((entry, route_name.map(str::to_owned), prio));
         }
 
-        if accepted.is_empty() {
+        let Some(best) = accepted.into_iter().min_by_key(|(_, _, p)| *p) else {
             return Err(CatalogError::invalid_model_selection(
                 format!(
                     "Model {selected_model} is not allowed for harness {harness} under policy {policy}"
                 ),
                 "route_not_allowed",
             ));
-        }
-
-        let best = accepted.into_iter().min_by_key(|(_, _, p)| *p).unwrap();
+        };
         matched_route_name = best.1.clone();
         let explicit_thinking = best
             .0
@@ -1215,22 +1211,18 @@ fn verify_inference_binding(
                     .is_some_and(|r| route_accepts(r, &effective_policy, harness))
             })
             .collect();
-        if accepted.is_empty() {
+        let Some(best) = accepted.into_iter().min_by_key(|entry| {
+            let rn = entry.get("route").and_then(JsonValue::as_str);
+            tpl.route_rank(rn)
+                .unwrap_or_else(|| route_priority(rn.and_then(|r| routes_map.get(r))))
+        }) else {
             return Err(CatalogError::invalid_binding(format!(
                 "Model {effective_model} is not allowed for harness {} under policy {effective_policy}",
                 harness.unwrap_or("")
             )));
-        }
+        };
 
         if let Some(level) = thinking_level {
-            let best = accepted
-                .into_iter()
-                .min_by_key(|entry| {
-                    let rn = entry.get("route").and_then(JsonValue::as_str);
-                    tpl.route_rank(rn)
-                        .unwrap_or_else(|| route_priority(rn.and_then(|r| routes_map.get(r))))
-                })
-                .unwrap();
             let supported = model_thinking_levels(best);
             if !supported.iter().any(|s| s == level) {
                 return Err(CatalogError::invalid_binding(format!(

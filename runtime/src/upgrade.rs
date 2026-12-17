@@ -250,7 +250,7 @@ impl UpgradeStore {
         repository: &str,
         release: &ReleaseManifest,
     ) -> String {
-        let payload = serde_json::to_vec(&(
+        let payload = serde_json::json!([
             "ap-snapshot-v2",
             project,
             compartment,
@@ -259,9 +259,9 @@ impl UpgradeStore {
             &release.sandbox_image_sha256,
             std::env::consts::ARCH,
             std::env::consts::OS,
-        ))
-        .expect("serializing snapshot scope tuple");
-        sha256_hex(&payload)
+        ])
+        .to_string();
+        sha256_hex(payload.as_bytes())
     }
 
     /// Builds and atomically publishes a snapshot using the host's currently active release.

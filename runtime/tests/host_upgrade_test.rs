@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::dbg_macro)]
+
 use ap_runtime::upgrade::{ReleaseSpec, UpgradeStore, sha256_hex};
 use std::{
     collections::BTreeMap,
