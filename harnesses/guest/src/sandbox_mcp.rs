@@ -59,7 +59,7 @@ fn tools_schema() -> Value {
             for key in *keys {
                 props.insert((*key).to_string(), json!({ "type": "string" }));
             }
-            let title = format!("{}{}", &name[..1].to_ascii_uppercase(), &name[1..]);
+            let title = format!("{}{}", name[..1].to_ascii_uppercase(), &name[1..]);
             json!({
                 "name": name,
                 "description": format!("{title} in the remote sandbox, never on the harness host."),
