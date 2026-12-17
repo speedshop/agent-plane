@@ -600,9 +600,9 @@ export function createVcrServer(options = {}) {
       if (req.method === "POST" && cancelMatch) {
         const rec = sandboxes.get(cancelMatch[1]);
         if (!rec) return sendJson(res, 404, { error: "unknown_sandbox" });
-        rec.status = "cancelled";
+        rec.status = "exited";
         rec.exit_code = 143;
-        return sendJson(res, 200, { sandbox_id: rec.sandbox_id, status: "cancelled" });
+        return sendJson(res, 200, { sandbox_id: rec.sandbox_id, status: "exited" });
       }
 
       return sendJson(res, 404, { error: "unknown_runtime_route", path: p });

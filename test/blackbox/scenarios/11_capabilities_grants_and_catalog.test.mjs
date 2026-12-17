@@ -281,26 +281,22 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
           assert.equal(suspRetry.status, 200, `idempotent suspend retry failed: ${suspRetry.text}`);
           assert.equal(suspRetry.json.status, "suspended");
 
-          if (process.env.AP_E2E_KVM === "1") {
-            const { res: cancel1, launch: cancelLaunch } = await cancelStandaloneSandbox(target, sandboxId);
-            assert.equal(cancel1.status, 200, `cancel recorded sandbox failed: ${cancel1.text}`);
-            assert.ok(
-              ["running", "exited", "cancelled"].includes(cancel1.json.status),
-              `unexpected status after cancel: ${cancel1.text}`
-            );
+          const { res: cancel1, launch: cancelLaunch } = await cancelStandaloneSandbox(target, sandboxId);
+          assert.equal(cancel1.status, 200, `cancel recorded sandbox failed: ${cancel1.text}`);
+          assert.ok(
+            ["running", "exited", "cancelled"].includes(cancel1.json.status),
+            `unexpected status after cancel: ${cancel1.text}`
+          );
 
-            const cancelRetry = await httpRequest(`${target.urls.broker}/v1/sandboxes/${sandboxId}/cancel`, {
-              method: "POST",
-              headers: dispHeaders,
-              body: { launch: cancelLaunch },
-            });
-            assert.equal(cancelRetry.status, 200, `idempotent cancel retry failed: ${cancelRetry.text}`);
-            assert.equal(cancelRetry.json.sandbox_id, sandboxId);
-          }
+          const cancelRetry = await httpRequest(`${target.urls.broker}/v1/sandboxes/${sandboxId}/cancel`, {
+            method: "POST",
+            headers: dispHeaders,
+            body: { launch: cancelLaunch },
+          });
+          assert.equal(cancelRetry.status, 200, `idempotent cancel retry failed: ${cancelRetry.text}`);
+          assert.equal(cancelRetry.json.sandbox_id, sandboxId);
         } finally {
-          if (process.env.AP_E2E_KVM === "1") {
-            await cancelStandaloneSandbox(target, sandboxId).catch(() => {});
-          }
+          await cancelStandaloneSandbox(target, sandboxId).catch(() => {});
         }
       }
     );

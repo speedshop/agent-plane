@@ -148,34 +148,44 @@ func refuse(w http.ResponseWriter, status int) {
 	http.Error(w, http.StatusText(status), status)
 }
 
-func readRequest(w http.ResponseWriter, r *http.Request, allowNonStream bool) (map[string]any, string, bool, bool) {
+type streamMode uint8
+
+const (
+	streamModeSSE streamMode = iota
+	streamModeNonStreamingProbe
+)
+
+func readRequest(w http.ResponseWriter, r *http.Request, allowNonStream bool) (map[string]any, string, streamMode, bool) {
 	if r.URL.RawQuery != "" || r.URL.RawPath != "" || r.URL.ForceQuery {
 		refuse(w, 400)
-		return nil, "", false, false
+		return nil, "", streamModeSSE, false
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequest))
 	decoder.UseNumber()
 	var request map[string]any
 	if decoder.Decode(&request) != nil || decoder.Decode(new(any)) != io.EOF {
 		refuse(w, 400)
-		return nil, "", false, false
+		return nil, "", streamModeSSE, false
 	}
 	model, _ := request["model"].(string)
 	if !modelID.MatchString(model) {
 		refuse(w, 400)
-		return nil, "", false, false
+		return nil, "", streamModeSSE, false
 	}
 	streamVal, hasStream := request["stream"]
-	nonStream := false
-	if hasStream && streamVal == true {
-	} else if allowNonStream && (!hasStream || streamVal == false) {
-		nonStream = true
-		request["stream"] = true
-	} else {
+	switch {
+	case hasStream && streamVal == true:
+		return request, model, streamModeSSE, true
+	case allowNonStream && (!hasStream || streamVal == false):
+		return request, model, streamModeNonStreamingProbe, true
+	default:
 		refuse(w, 400)
-		return nil, "", false, false
+		return nil, "", streamModeSSE, false
 	}
-	return request, model, nonStream, true
+}
+
+func upgradeNonStreamingMessagesToSSE(request map[string]any) {
+	request["stream"] = true
 }
 
 func encodeRequest(w http.ResponseWriter, request map[string]any, model string) ([]byte, bool) {
@@ -295,7 +305,7 @@ func (g *gateway) ingress(p protocol) http.HandlerFunc {
 			refuse(w, 429)
 			return
 		}
-		request, model, nonStream, ok := readRequest(w, r, p.route == "messages")
+		request, model, mode, ok := readRequest(w, r, p.route == "messages")
 		if !ok {
 			return
 		}
@@ -303,6 +313,9 @@ func (g *gateway) ingress(p protocol) http.HandlerFunc {
 		if !modelID.MatchString(wireModel) || unsupportedRequest(request, p.route) {
 			refuse(w, 400)
 			return
+		}
+		if mode == streamModeNonStreamingProbe {
+			upgradeNonStreamingMessagesToSSE(request)
 		}
 		routing.NormalizeThinkingRequest(p.route, request)
 		if p.route == "responses" {
@@ -363,7 +376,7 @@ func (g *gateway) ingress(p protocol) http.HandlerFunc {
 			case <-time.After(time.Duration(100*(attempt+1)) * time.Millisecond):
 			}
 		}
-		if nonStream {
+		if mode == streamModeNonStreamingProbe {
 			collectMessagesJSON(w, response, err, p, call.completed.Load)
 		} else {
 			stream(w, response, err, p, call.completed.Load)

@@ -302,4 +302,66 @@ describe("Roach-style VCR proxy", () => {
     assert.equal(turn2.status, 200);
     assert.match(await turn2.text(), /SCRIPTED_MODEL:gpt-5\.4/);
   });
+
+  test("fake runtime /v1/sandboxes/:id/cancel returns spec-compliant exited receipt", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vcr-rt-"));
+    const sockPath = path.join(tmpDir, "runtime.sock");
+    const token = "rt-test-token";
+    const rt = vcr.startFakeRuntime(sockPath, token);
+
+    const unixRequest = (method, reqPath, body) =>
+      new Promise((resolve, reject) => {
+        const payload = body ? JSON.stringify(body) : "";
+        const req = http.request(
+          {
+            socketPath: sockPath,
+            path: reqPath,
+            method,
+            headers: {
+              authorization: `Bearer ${token}`,
+              "content-type": "application/json",
+              ...(payload ? { "content-length": Buffer.byteLength(payload) } : {}),
+            },
+          },
+          (res) => {
+            const chunks = [];
+            res.on("data", (c) => chunks.push(c));
+            res.on("end", () => {
+              resolve({
+                status: res.statusCode,
+                json: JSON.parse(Buffer.concat(chunks).toString("utf8")),
+              });
+            });
+          }
+        );
+        req.on("error", reject);
+        if (payload) req.write(payload);
+        req.end();
+      });
+
+    try {
+      const sandboxId = "0123456789abcdef0123456789abcdef";
+      const header = Buffer.from(JSON.stringify({ alg: "EdDSA", typ: "JWT" })).toString("base64url");
+      const claims = Buffer.from(
+        JSON.stringify({ sub: sandboxId, cpus: 1, memory_mib: 512, repository: "org/repo" })
+      ).toString("base64url");
+      const lease = `${header}.${claims}.sig`;
+
+      const createRes = await unixRequest("POST", "/v1/sandboxes", { lease });
+      assert.equal(createRes.status, 200);
+      assert.deepEqual(createRes.json, { sandbox_id: sandboxId, status: "running" });
+
+      const cancelRes = await unixRequest("POST", `/v1/sandboxes/${sandboxId}/cancel`, { lease });
+      assert.equal(cancelRes.status, 200);
+      assert.deepEqual(cancelRes.json, { sandbox_id: sandboxId, status: "exited" });
+
+      const showRes = await unixRequest("GET", `/v1/sandboxes/${sandboxId}`);
+      assert.equal(showRes.status, 200);
+      assert.equal(showRes.json.status, "exited");
+      assert.equal(showRes.json.exit_code, 143);
+    } finally {
+      rt.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -22,18 +22,18 @@ avail_mib="$(free_root_mib || true)"
 if [ -n "$missing" ] && [ "$(id -u)" -eq 0 ] && command -v apt-get >/dev/null 2>&1; then
   if [ -n "$avail_mib" ] && [ "$avail_mib" -ge "$min_free_mib" ] 2>/dev/null; then
     export DEBIAN_FRONTEND=noninteractive
-    apt_pkgs=""
+    set --
     for tool in $missing; do
       case "$tool" in
-        cargo)  apt_pkgs="$apt_pkgs cargo" ;;
-        bundle) apt_pkgs="$apt_pkgs ruby-full ruby-bundler" ;;
-        go)     apt_pkgs="$apt_pkgs golang-go" ;;
-        node)   apt_pkgs="$apt_pkgs nodejs npm" ;;
+        cargo)  set -- "$@" cargo ;;
+        bundle) set -- "$@" ruby-full ruby-bundler ;;
+        go)     set -- "$@" golang-go ;;
+        node)   set -- "$@" nodejs npm ;;
       esac
     done
-    if [ -n "$apt_pkgs" ]; then
+    if [ "$#" -gt 0 ]; then
       apt-get update -qq
-      apt-get install -y -qq --no-install-recommends $apt_pkgs >/dev/null
+      apt-get install -y -qq --no-install-recommends "$@" >/dev/null
       apt-get clean
       rm -rf /var/lib/apt/lists/*
     fi
