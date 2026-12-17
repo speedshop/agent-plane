@@ -948,7 +948,7 @@ pub fn load_catalog(
                 "{relpath} must parse as a YAML mapping"
             )));
         };
-        let tpl = build_template(data, &relpath)?;
+        let tpl = build_template(data, &relpath, loader.options.validate_scripts)?;
         if templates.contains_key(&tpl.name) {
             return Err(CatalogError::invalid_catalog(format!(
                 "Duplicate template name: {}",
@@ -1015,7 +1015,11 @@ fn opt_str<'a>(map: &'a JsonMap<String, JsonValue>, key: &str) -> Option<&'a str
         .filter(|s| !s.trim().is_empty())
 }
 
-fn build_template(data: &JsonMap<String, JsonValue>, source: &str) -> Result<Template, CatalogError> {
+fn build_template(
+    data: &JsonMap<String, JsonValue>,
+    source: &str,
+    validate_scripts: bool,
+) -> Result<Template, CatalogError> {
     let Some(name) = opt_str(data, "name") else {
         return Err(CatalogError::invalid_catalog(format!(
             "Template in {source} missing required name"
@@ -1261,6 +1265,12 @@ fn build_template(data: &JsonMap<String, JsonValue>, source: &str) -> Result<Tem
         JsonValue::String(s) => Some(s.clone()),
         other => Some(other.to_string()),
     });
+    let setup_script = validate_optional_script(
+        data.get("setup"),
+        "setup",
+        &format!("template {name}"),
+        validate_scripts,
+    )?;
 
     Ok(Template {
         name: name.to_owned(),
@@ -1283,6 +1293,7 @@ fn build_template(data: &JsonMap<String, JsonValue>, source: &str) -> Result<Tem
         skills,
         agents_md,
         lifecycle,
+        setup_script,
     })
 }
 
@@ -1826,7 +1837,7 @@ fn load_projects(
                 }
             }
 
-            let tpl = build_template(&tpl_data, relpath)?;
+            let tpl = build_template(&tpl_data, relpath, loader.options.validate_scripts)?;
             if templates.contains_key(&tpl.name) {
                 return Err(CatalogError::invalid_catalog(format!(
                     "Duplicate template name: {}",
@@ -1881,7 +1892,7 @@ fn load_projects(
                 );
             }
 
-            let tpl = build_template(&t_data, &tpl_relpath)?;
+            let tpl = build_template(&t_data, &tpl_relpath, loader.options.validate_scripts)?;
             if templates.contains_key(&tpl.name) {
                 return Err(CatalogError::invalid_catalog(format!(
                     "Duplicate template name: {}",

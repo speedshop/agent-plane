@@ -164,6 +164,8 @@ pub struct Template {
     pub skills: Vec<JsonValue>,
     pub agents_md: Option<String>,
     pub lifecycle: JsonValue,
+    #[serde(default)]
+    pub setup_script: Option<String>,
 }
 
 impl Template {

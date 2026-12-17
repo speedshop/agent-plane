@@ -138,7 +138,7 @@ pub fn resolve_project(
         default_template: rule.default_template.clone(),
         snapshot_template: rule.snapshot_template.clone(),
         repositories: vec![slug],
-        setup_script: None,
+        setup_script: tpl.setup_script.clone(),
         resume_script: None,
         git_author: rule.git_author.clone(),
         source: "rule".to_owned(),
@@ -173,7 +173,10 @@ fn build_resolved(
         default_template: declared.default_template.clone(),
         snapshot_template: declared.snapshot_template.clone(),
         repositories: declared.repositories.clone(),
-        setup_script: declared.setup_script.clone(),
+        setup_script: declared
+            .setup_script
+            .clone()
+            .or_else(|| tpl.setup_script.clone()),
         resume_script: declared.resume_script.clone(),
         git_author,
         source: source.to_owned(),
@@ -767,7 +770,7 @@ pub fn preview_models(
         default_template: tpl.name.clone(),
         snapshot_template: None,
         repositories: Vec::new(),
-        setup_script: None,
+        setup_script: tpl.setup_script.clone(),
         resume_script: None,
         git_author: None,
         source: "template".to_owned(),

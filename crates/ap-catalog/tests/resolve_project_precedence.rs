@@ -193,3 +193,122 @@ grants:
         json!(true)
     );
 }
+
+#[test]
+fn template_setup_script_resolves_for_rule_matched_and_falls_back_for_declared_projects() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("templates")).unwrap();
+    std::fs::write(
+        root.join("routes.yml"),
+        r#"
+anthropic:
+  provider: anthropic
+  billing: api_key
+  priority: 10
+  inference_policies: [unrestricted]
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("templates/github.yml"),
+        r#"
+name: github
+scope: reusable
+harnesses: [pi]
+setup: |
+  #!/bin/sh
+  echo template-setup
+grants:
+  inference:
+    policy: unrestricted
+    default: claude-opus-5-5
+    models: [claude-opus-5-5]
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("projects.yml"),
+        r#"
+projects:
+  - name: acme/custom
+    compartment: personal
+    default_template: github
+    repositories: [acme/custom]
+    setup: |
+      #!/bin/sh
+      echo project-setup
+  - name: acme/inherited
+    compartment: personal
+    default_template: github
+    repositories: [acme/inherited]
+project_rules:
+  - owner: nateberkopec
+    compartment: personal
+    inference_policy: unrestricted
+    default_template: github
+"#,
+    )
+    .unwrap();
+
+    let load_resp = &call_stdio(&[json!({
+        "op": "load",
+        "params": { "path": root.to_str().unwrap(), "revision": "HEAD" }
+    })])[0];
+    assert_eq!(load_resp["ok"], json!(true), "load failed: {load_resp}");
+    let snapshot = load_resp["result"].clone();
+
+    // 1. Rule-matched repository inherits template setup_script
+    let rule_resp = &call_stdio(&[json!({
+        "op": "resolve_project",
+        "params": {
+            "snapshot": snapshot,
+            "repository": "nateberkopec/rack-proof",
+            "visibility": "public"
+        }
+    })])[0];
+    assert_eq!(rule_resp["ok"], json!(true), "rule resolve failed: {rule_resp}");
+    assert!(
+        rule_resp["result"]["setup_script"]
+            .as_str()
+            .unwrap_or("")
+            .contains("template-setup"),
+        "expected rule-matched repo to inherit template setup_script, got: {rule_resp}"
+    );
+
+    // 2. Declared project without setup inherits template setup_script
+    let inherited_resp = &call_stdio(&[json!({
+        "op": "resolve_project",
+        "params": {
+            "snapshot": snapshot,
+            "repository": "acme/inherited",
+            "visibility": "public"
+        }
+    })])[0];
+    assert_eq!(inherited_resp["ok"], json!(true));
+    assert!(
+        inherited_resp["result"]["setup_script"]
+            .as_str()
+            .unwrap_or("")
+            .contains("template-setup"),
+        "expected declared project without setup to inherit template setup_script, got: {inherited_resp}"
+    );
+
+    // 3. Declared project with its own setup overrides template setup_script
+    let custom_resp = &call_stdio(&[json!({
+        "op": "resolve_project",
+        "params": {
+            "snapshot": snapshot,
+            "repository": "acme/custom",
+            "visibility": "public"
+        }
+    })])[0];
+    assert_eq!(custom_resp["ok"], json!(true));
+    assert!(
+        custom_resp["result"]["setup_script"]
+            .as_str()
+            .unwrap_or("")
+            .contains("project-setup"),
+        "expected declared project setup to override template setup, got: {custom_resp}"
+    );
+}
