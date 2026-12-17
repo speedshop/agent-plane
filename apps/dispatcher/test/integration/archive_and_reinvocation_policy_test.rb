@@ -127,11 +127,9 @@ class ArchiveAndReinvocationPolicyTest < ActionDispatch::IntegrationTest
     assert_equal 75, resolved[:disk_high_water_percent]
     assert_equal "resume", resolved[:archived_session_reinvocation_policy]
 
-    # Surface disk_high_water_percent takes precedence over template
     with_surface = LifecycleThresholds.resolve(template: tpl, surface: {"disk_high_water_percent" => 65})
     assert_equal 65, with_surface[:disk_high_water_percent]
 
-    # Invalid lifecycle config is rejected at catalog load time
     bad_dir = Dir.mktmpdir("ap-disp-bad-lifecycle-")
     begin
       write_catalog(bad_dir, lifecycle_yaml: <<~YAML)
@@ -185,7 +183,6 @@ class ArchiveAndReinvocationPolicyTest < ActionDispatch::IntegrationTest
           content: "initial task before archiving"
         )
 
-        # Explicit client archive revokes Broker session identity without calling Provisioner directly
         reply 200, {"status" => "revoked"}
         post "/v1/sessions/#{SESSION_ID}/archive",
           params: {
@@ -206,24 +203,20 @@ class ArchiveAndReinvocationPolicyTest < ActionDispatch::IntegrationTest
         assert_nil archived["sandbox_endpoint_id"]
         assert_equal 2, archived["transcript_entries"]
 
-        # Broker received session revocation; Dispatcher never posted directly to Provisioner
         assert_equal ["POST", "/v1/sessions/#{SESSION_ID}/revoke"], @broker_requests.pop(true).first(2)
         assert_equal 0, archive_requests.size
 
-        # Session record remains readable via GET /v1/sessions/:id
         get "/v1/sessions/#{SESSION_ID}", headers: AUTH
         assert_response :ok
         shown = response.parsed_body
         assert_equal "archived", shown["status"]
         assert_equal "client_requested", shown["archive_reason"]
 
-        # Durable encrypted transcript remains readable
         get "/v1/sessions/#{SESSION_ID}/transcript", headers: AUTH
         assert_response :ok
         entries = response.parsed_body.fetch("entries")
         assert_equal ["initial task before archiving", "final summary before archive"], entries.map { |e| e["content"] }
 
-        # Default reinvocation policy is "refuse" -> 409 session_archived
         post "/v1/sessions/#{SESSION_ID}/invocations",
           params: {prompt: "try to invoke archived session"},
           headers: AUTH,
@@ -231,7 +224,6 @@ class ArchiveAndReinvocationPolicyTest < ActionDispatch::IntegrationTest
         assert_response :conflict
         assert_equal "session_archived", response.parsed_body["error"]
 
-        # Session remains archived
         assert_equal "archived", HostedPlacement.confirmed.where(session_id: SESSION_ID).order(:id).last.status
       end
     ensure
@@ -254,7 +246,6 @@ class ArchiveAndReinvocationPolicyTest < ActionDispatch::IntegrationTest
         "DISPATCHER_POLICY_REVISION" => POLICY_REVISION
       )
 
-      # Plane default is refuse, but template overrides to resume
       ENV["ARCHIVED_SESSION_REINVOCATION_POLICY"] = "refuse"
 
       placement = create_running_session(template_name: "coding")
@@ -265,7 +256,6 @@ class ArchiveAndReinvocationPolicyTest < ActionDispatch::IntegrationTest
       assert_response :ok
       assert_equal "archived", response.parsed_body["status"]
 
-      # Re-invoking resumes from durable transcript with a fresh sandbox
       post "/v1/sessions/#{SESSION_ID}/invocations",
         params: {prompt: "continue from durable transcript"},
         headers: AUTH,
@@ -287,7 +277,6 @@ class ArchiveAndReinvocationPolicyTest < ActionDispatch::IntegrationTest
       assert_equal inv["sandbox_id"], latest.sandbox_id
       assert_equal inv["sandbox_endpoint_id"], latest.sandbox_endpoint_id
 
-      # Transcript now has all 3 entries (2 prior + 1 new)
       get "/v1/sessions/#{SESSION_ID}/transcript", headers: AUTH
       assert_response :ok
       assert_equal ["earlier work", "earlier answer", "continue from durable transcript"],

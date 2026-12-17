@@ -23,7 +23,6 @@ describe("07: Deploy chaos — dispatcher restart recovery", () => {
     await verifyOaths(["OP-UPGRADE-COMPUTE-HOST"], SCENARIO, async () => {
       const opHeaders = { Authorization: `Bearer ${target.tokens.operator}` };
 
-      // 1. Create a session before the restart.
       const { res: before, sessionId } = await createHostedSession(target, {
         template: "scratch",
         harness: "pi",
@@ -31,7 +30,6 @@ describe("07: Deploy chaos — dispatcher restart recovery", () => {
       });
       assert.equal(before.status, 200, `create session before chaos failed: ${before.text}`);
 
-      // 2. Restart the real dispatcher container via docker compose.
       const projectName = process.env.AP_BLACKBOX_COMPOSE_PROJECT || "ap-blackbox";
       const envFile = process.env.AP_BLACKBOX_COMPOSE_ENV || path.resolve(__dirname, "../.state/env");
       const restart = spawnSync(
@@ -41,7 +39,6 @@ describe("07: Deploy chaos — dispatcher restart recovery", () => {
       );
       assert.equal(restart.status, 0, `docker compose restart dispatcher failed: ${restart.stderr}`);
 
-      // 3. Poll GET /v1/sessions until Dispatcher recovers and returns the pre-restart session.
       const deadline = Date.now() + 45_000;
       let recovered = false;
       while (Date.now() < deadline) {
@@ -55,7 +52,6 @@ describe("07: Deploy chaos — dispatcher restart recovery", () => {
             }
           }
         } catch {
-          // Connection refused while puma restarts — expected during rolling restart.
         }
         await new Promise((r) => setTimeout(r, 400));
       }

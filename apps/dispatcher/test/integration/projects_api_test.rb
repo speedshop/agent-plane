@@ -47,7 +47,6 @@ class ProjectsApiTest < ActionDispatch::IntegrationTest
     assert_equal "unrestricted", scratch["inference_policy"]
     assert_equal "scratch", scratch["default_template"]
 
-    # Resolve secondary repository belonging to declared multi-repo project
     post "/v1/projects/resolve",
       params: JSON.generate(repository: "https://github.com/globex/engineering.git"),
       headers: auth_headers
@@ -96,14 +95,12 @@ class ProjectsApiTest < ActionDispatch::IntegrationTest
     assert_equal "rule", body["project"]["source"]
     assert_equal ["speedshop/new-service"], body["project"]["repositories"]
 
-    # Idempotent second call
     post "/v1/projects/resolve",
       params: JSON.generate(repository: "speedshop/new-service"),
       headers: auth_headers
     assert_response :success
     assert_equal 1, Project.where(name: "speedshop/new-service").count
 
-    # Appears in GET /v1/projects
     get "/v1/projects", headers: auth_headers
     assert_response :success
     names = response.parsed_body["projects"].map { |p| p["name"] }
@@ -115,7 +112,6 @@ class ProjectsApiTest < ActionDispatch::IntegrationTest
       "DISPATCHER_CATALOG_PATH" => @catalog_dir,
       "DISPATCHER_POLICY_REVISION" => @rev1)
 
-    # Public repo matches wildcard public rule
     post "/v1/projects/resolve",
       params: JSON.generate(repository: "rails/rails", visibility: "public"),
       headers: auth_headers
@@ -123,21 +119,18 @@ class ProjectsApiTest < ActionDispatch::IntegrationTest
     assert_equal "oss", response.parsed_body["project"]["compartment"]
     assert_equal "unrestricted", response.parsed_body["project"]["inference_policy"]
 
-    # Private repo from unknown owner is refused fail-closed
     post "/v1/projects/resolve",
       params: JSON.generate(repository: "stranger/secret-repo", visibility: "private"),
       headers: auth_headers
     assert_response :forbidden
     assert_equal({"error" => "repository_not_allowed"}, response.parsed_body)
 
-    # Omitted visibility for unknown owner is refused fail-closed
     post "/v1/projects/resolve",
       params: JSON.generate(repository: "stranger/secret-repo"),
       headers: auth_headers
     assert_response :forbidden
     assert_equal({"error" => "repository_not_allowed"}, response.parsed_body)
 
-    # Invalid repository format returns 422
     post "/v1/projects/resolve",
       params: JSON.generate(repository: "not a valid repo"),
       headers: auth_headers
@@ -160,13 +153,11 @@ class ProjectsApiTest < ActionDispatch::IntegrationTest
   end
 
   test "reads catalog strictly at pinned git revision ignoring later commits and working tree edits" do
-    # Mutate working tree and commit a second revision adding a new rule
     File.write(File.join(@catalog_dir, "projects.yml"), File.read(File.join(@catalog_dir, "projects.yml")) + <<~YAML)
       # added in rev2
     YAML
     git(@catalog_dir, "add", ".")
     git(@catalog_dir, "commit", "-m", "rev2")
-    # Also corrupt working tree without committing
     File.write(File.join(@catalog_dir, "projects.yml"), "corrupt: [")
 
     configure("http://127.0.0.1:4567",
@@ -185,7 +176,6 @@ class ProjectsApiTest < ActionDispatch::IntegrationTest
         "DISPATCHER_POLICY_REVISION" => "0" * 40)
     end
 
-    # Default model not in model_set
     bad_dir = Dir.mktmpdir("ap-bad-catalog-")
     FileUtils.mkdir_p(File.join(bad_dir, "templates"))
     File.write(File.join(bad_dir, "templates/broken.yml"), <<~YAML)

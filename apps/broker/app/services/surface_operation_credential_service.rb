@@ -6,10 +6,6 @@ require "json"
 require "openssl"
 require "securerandom"
 
-# Issues short-lived, per-operation credentials sealed cryptographically to a
-# single (surface, operation, operation_id, sandbox_id) tuple so out-of-process
-# compute surface plugins never access the Broker's private store and cannot
-# replay a sealed credential across operations or surfaces (SEC-SURFACE-PLUGIN-BOUNDARY).
 class SurfaceOperationCredentialService
   VALID_OPERATIONS = %w[
     create state exec_bounded read_file write_file terminate
@@ -146,7 +142,6 @@ class SurfaceOperationCredentialService
       if raw && !raw.empty?
         master = Digest::SHA256.digest(raw)
       else
-        # Derive ephemeral per-process sealing key if neither env key is set in test/dev
         @ephemeral_process_key ||= SecureRandom.random_bytes(32)
         master = @ephemeral_process_key
       end

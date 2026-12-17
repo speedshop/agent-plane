@@ -258,7 +258,6 @@ fn cli_supports_common_session_ops_start_list_inspect_transcript_and_end() {
     let recorded: Arc<Mutex<Vec<(String, String, String)>>> = Arc::new(Mutex::new(Vec::new()));
     let recorded_srv = Arc::clone(&recorded);
 
-    // Serve 6 HTTP requests: list, inspect, inspect --json, transcript (2 pages), transcript --json (2 pages), end
     let server = thread::spawn(move || {
         for _ in 0..8 {
             if let Ok((stream, _)) = listener.accept() {
@@ -269,7 +268,6 @@ fn cli_supports_common_session_ops_start_list_inspect_transcript_and_end() {
 
     let home = setup_home(&format!("http://{addr}"));
 
-    // 1. Start (deferred structured session)
     let start_out = ap_cmd(
         home.path(),
         &[
@@ -294,7 +292,6 @@ fn cli_supports_common_session_ops_start_list_inspect_transcript_and_end() {
     assert_eq!(started["harness"], "claude");
     assert_eq!(started["interface"], "stream-json");
 
-    // 2. List sessions
     let list_out = ap_cmd(home.path(), &["sessions"]).output().unwrap();
     assert!(
         list_out.status.success(),
@@ -306,7 +303,6 @@ fn cli_supports_common_session_ops_start_list_inspect_transcript_and_end() {
     assert!(list_stdout.contains("claude"));
     assert!(list_stdout.contains("running"));
 
-    // 3. Inspect session (human-readable + --json)
     let inspect_out = ap_cmd(home.path(), &["inspect", SESSION_ID])
         .output()
         .unwrap();
@@ -328,7 +324,6 @@ fn cli_supports_common_session_ops_start_list_inspect_transcript_and_end() {
     assert_eq!(inspected["session_id"], SESSION_ID);
     assert_eq!(inspected["harness"], "claude");
 
-    // 4. Read transcript (human-readable + --json, across paginated pages)
     let transcript_out = ap_cmd(home.path(), &["transcript", SESSION_ID])
         .output()
         .unwrap();
@@ -350,7 +345,6 @@ fn cli_supports_common_session_ops_start_list_inspect_transcript_and_end() {
     assert_eq!(transcript_json["session_id"], SESSION_ID);
     assert_eq!(transcript_json["entries"].as_array().unwrap().len(), 2);
 
-    // 5. End session
     let end_out = ap_cmd(
         home.path(),
         &["end", SESSION_ID, "--reason", "done_testing", "--json"],
@@ -397,7 +391,6 @@ fn cli_exports_and_shares_canonical_single_file_transcript() {
 
     let home = setup_home(&format!("http://{addr}"));
 
-    // 1. Export to stdout
     let export_out = ap_cmd(home.path(), &["transcript", SESSION_ID, "--export"])
         .output()
         .unwrap();
@@ -411,7 +404,6 @@ fn cli_exports_and_shares_canonical_single_file_transcript() {
     assert_eq!(exported["session"]["title"], "Demo export");
     assert_eq!(exported["entries"].as_array().unwrap().len(), 2);
 
-    // 2. Export to file via -o
     let out_file = home.path().join("exported.json");
     let file_out = ap_cmd(
         home.path(),
@@ -427,7 +419,6 @@ fn cli_exports_and_shares_canonical_single_file_transcript() {
     let written: Value = serde_json::from_str(&fs::read_to_string(&out_file).unwrap()).unwrap();
     assert_eq!(written["schema"], "agent-plane.transcript.v1");
 
-    // 3. Share via gh stub
     let gh_stub = home.path().join("gh-stub");
     let captured_stdin = home.path().join("gist-stdin.json");
     fs::write(

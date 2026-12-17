@@ -45,7 +45,6 @@ class DispatcherMcpTest < ActionDispatch::IntegrationTest
   end
 
   test "POST /mcp/dispatcher enforces compartment isolation, tool allowlists, and executes all 9 tools" do
-    # Seed a personal session and a cookpad session (other compartment)
     personal_session = HostedPlacement.create!(
       owner: "operator",
       broker_id: "broker-test-1",
@@ -108,11 +107,9 @@ class DispatcherMcpTest < ActionDispatch::IntegrationTest
     )
     headers = {"Authorization" => "Bearer #{cap_token}", "Content-Type" => "application/json"}
 
-    # Unauthenticated is rejected
     post "/mcp/dispatcher", params: JSON.generate(jsonrpc: "2.0", id: 0, method: "tools/list"), headers: {"Content-Type" => "application/json"}
     assert_response :unauthorized
 
-    # initialize + tools/list
     post "/mcp/dispatcher", params: JSON.generate(jsonrpc: "2.0", id: 1, method: "initialize"), headers: headers
     assert_response :ok
     assert_equal "agent-plane-dispatcher", response.parsed_body.dig("result", "serverInfo", "name")
@@ -121,18 +118,15 @@ class DispatcherMcpTest < ActionDispatch::IntegrationTest
     assert_response :ok
     assert_equal all_tools, response.parsed_body.dig("result", "tools").map { |t| t["name"] }
 
-    # 1. list_projects -> only personal projects, never cookpad
     res = call_tool(headers, "list_projects", {})
     proj_names = res.fetch("projects").map { |p| p["name"] }
     assert_includes proj_names, "puma/puma"
     refute_includes proj_names, "cookpad/global-web"
 
-    # 2. list_sessions -> only personal sessions, never cookpad
     res = call_tool(headers, "list_sessions", {})
     sess_ids = res.fetch("sessions").map { |s| s["session_id"] }
     assert_equal [personal_session.session_id], sess_ids
 
-    # 3. get_session -> personal works, cookpad is not_found
     res = call_tool(headers, "get_session", {"session_id" => personal_session.session_id})
     assert_equal "puma/puma", res["project"]
     assert_equal 1200, res.dig("usage", "input_tokens")
@@ -140,7 +134,6 @@ class DispatcherMcpTest < ActionDispatch::IntegrationTest
     err = call_tool_expect_error(headers, "get_session", {"session_id" => other_session.session_id})
     assert_equal "not_found", err["error"]
 
-    # 4. read_transcript -> personal works, cookpad blocked
     res = call_tool(headers, "read_transcript", {"session_id" => personal_session.session_id})
     assert_equal 1, res.fetch("entries").size
     assert_includes res["entries"].first["content"], "3412"
@@ -148,11 +141,9 @@ class DispatcherMcpTest < ActionDispatch::IntegrationTest
     err = call_tool_expect_error(headers, "read_transcript", {"session_id" => other_session.session_id})
     assert_equal "not_found", err["error"]
 
-    # 5. get_usage
     res = call_tool(headers, "get_usage", {"project" => "puma/puma"})
     assert_equal 4500, res.dig("usage", "cost_usd_micros")
 
-    # 6. start_session -> personal works, cookpad forbidden
     res = call_tool(headers, "start_session", {"project" => "puma/puma", "prompt" => "Run tests"})
     started_id = res.fetch("session_id")
     assert_equal "puma/puma", res["project"]
@@ -161,11 +152,9 @@ class DispatcherMcpTest < ActionDispatch::IntegrationTest
     err = call_tool_expect_error(headers, "start_session", {"project" => "cookpad/global-web", "prompt" => "Nope"})
     assert_equal "forbidden", err["error"]
 
-    # 7. prompt_session -> submits invocation on personal session
     res = call_tool(headers, "prompt_session", {"session_id" => personal_session.session_id, "prompt" => "Follow up"})
     assert res["invocation_id"].present?
 
-    # 8. trigger_snapshot -> queues snapshot for personal project, rejects cookpad
     res = call_tool(headers, "trigger_snapshot", {"project" => "puma/puma"})
     assert res["snapshot_request_id"].present?
     assert_equal "personal", res["compartment"]
@@ -173,11 +162,9 @@ class DispatcherMcpTest < ActionDispatch::IntegrationTest
     err = call_tool_expect_error(headers, "trigger_snapshot", {"project" => "cookpad/global-web"})
     assert_equal "forbidden", err["error"]
 
-    # 9. end_session -> ends started session
     res = call_tool(headers, "end_session", {"session_id" => started_id, "reason" => "done"})
     assert_equal "ended", res["status"]
 
-    # Per-tool allowlist blocks non-granted tools
     readonly_token = mint_cap_token(
       session_id: "sess-ro-1",
       compartment: "personal",
@@ -222,7 +209,6 @@ class DispatcherMcpTest < ActionDispatch::IntegrationTest
     )
     headers = {"Authorization" => "Bearer #{cap_token}", "Content-Type" => "application/json"}
 
-    # Default limit = 20, newest first
     post "/mcp/dispatcher", params: JSON.generate(
       jsonrpc: "2.0", id: 1, method: "tools/call",
       params: {name: "list_sessions", arguments: {}}
@@ -235,7 +221,6 @@ class DispatcherMcpTest < ActionDispatch::IntegrationTest
     assert_equal created_ids.last, payload["sessions"].first["session_id"]
     assert_equal created_ids[5], payload["sessions"].last["session_id"]
 
-    # Explicit status filter + custom limit
     post "/mcp/dispatcher", params: JSON.generate(
       jsonrpc: "2.0", id: 2, method: "tools/call",
       params: {name: "list_sessions", arguments: {status: "running", limit: 2}}

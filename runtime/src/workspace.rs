@@ -207,9 +207,6 @@ struct Guest {
     file_worker_disabled: AtomicBool,
 }
 
-/// If smolvm has already cached the default public sandbox image in
-/// `public-images/fetched/`, return its `local:<digest>` reference so
-/// `smolvm machine start` skips registry checks and boots in ~1s.
 fn cached_public_image() -> Option<String> {
     let cache = Path::new(engine::IMAGE_CACHE);
     let mut entries = fs::read_dir(cache.join("fetched")).ok()?;
@@ -1026,11 +1023,6 @@ printf '%s\n' "$new""#,
         Ok(())
     }
 
-    /// Starts a lightweight loopback HTTPS->HTTP forwarder on 127.0.0.1:443
-    /// pointing at `egress_gateway_url` so `gh` CLI (which only speaks HTTPS for
-    /// `GH_HOST` and compares remote `url.Hostname()` without port) routes REST
-    /// (`/api/v3/...`) and GraphQL (`/api/graphql`) calls through the egress
-    /// gateway with stand-in token substitution.
     async fn start_gh_tls_proxy(&self, config: &crate::Config) {
         if !self.env.iter().any(|(k, _)| k == "GH_TOKEN") {
             return;
@@ -1514,8 +1506,6 @@ fn checked_commit(output: Output) -> Result<String> {
     Ok(commit.to_owned())
 }
 
-/// Runs `git ls-remote --symref` on the host in parallel with `smolvm machine start`
-/// for public GitHub repositories. Falls back silently to `None` on private repos or errors.
 async fn host_ls_remote(repository: &str, url: Option<&str>) -> Option<(String, String)> {
     if !repository.contains('/') {
         return None;

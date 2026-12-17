@@ -9,10 +9,6 @@ require "securerandom"
 require "socket"
 require "tmpdir"
 
-# End-to-end Client Cutover test booting real provisioner, broker (with
-# AES-256-GCM encrypted connections + MCP token authorization), dispatcher
-# (with dynamic catalog reload + compartment isolation), and the real Go
-# gateways/mcp Streamable HTTP MCP gateway against a mock upstream MCP server.
 class McpGatewayAndCutoverE2ETest < Minitest::Test
   ROOT = File.expand_path("../..", __dir__)
 
@@ -128,14 +124,12 @@ class McpGatewayAndCutoverE2ETest < Minitest::Test
   end
 
   def test_encrypted_broker_mcp_gateway_health_and_catalog_reload_end_to_end
-    # 1. Verify /health across all 4 live services
     [@provisioner_sock, @broker_sock, @dispatcher_sock, @mcp_sock].each do |sock|
       st, body = unix_http(sock, "GET", "/health")
       assert_equal 200, st, "/health failed on #{sock}: #{body}"
       assert_equal "ok", JSON.parse(body)["status"]
     end
 
-    # 2. Register encrypted MCP connection in Broker and verify ciphertext on disk
     secret_token = "acme-upstream-secret-#{SecureRandom.hex(8)}"
     st, conn = broker_json("POST", "/v1/connections", {
       name: "acme-tracker",
@@ -151,7 +145,6 @@ class McpGatewayAndCutoverE2ETest < Minitest::Test
     raw_broker_db = File.binread(@broker_db_path)
     refute_includes raw_broker_db, secret_token.b, "Connection secret must be AES-256-GCM encrypted at rest in SQLite!"
 
-    # 3. Issue toolkit-scoped MCP token bound to session + acme-tools
     session_id = SecureRandom.hex(16)
     st, tok_resp = broker_json("POST", "/v1/mcp/tokens", {
       session_id: session_id,
@@ -167,13 +160,11 @@ class McpGatewayAndCutoverE2ETest < Minitest::Test
     mcp_token = tok_resp.fetch("token")
     assert mcp_token.start_with?("ap_mcp_")
 
-    # 4. tools/list through real Go gateways/mcp filters out forbidden delete_org
     st, list_body = mcp_rpc("acme-tools", mcp_token, {jsonrpc: "2.0", id: 1, method: "tools/list", params: {}})
     assert_equal 200, st, "tools/list failed: #{list_body.inspect}"
     tool_names = list_body.dig("result", "tools").map { |t| t["name"] }
     assert_equal %w[get_issue list_projects], tool_names.sort
 
-    # 5. tools/call on granted tool succeeds and injects decrypted secret on upstream egress
     st, call_body = mcp_rpc("acme-tools", mcp_token, {
       jsonrpc: "2.0", id: 2, method: "tools/call",
       params: {name: "get_issue", arguments: {id: "ACM-42"}}
@@ -183,7 +174,6 @@ class McpGatewayAndCutoverE2ETest < Minitest::Test
     last_upstream = @upstream_mutex.synchronize { @upstream_calls.last }
     assert_equal "Bearer #{secret_token}", last_upstream[:auth]
 
-    # 6. Forbidden tool & wrong toolkit fail closed with 403
     st_forb, _ = mcp_rpc("acme-tools", mcp_token, {
       jsonrpc: "2.0", id: 3, method: "tools/call",
       params: {name: "delete_org", arguments: {}}
@@ -195,13 +185,11 @@ class McpGatewayAndCutoverE2ETest < Minitest::Test
     })
     assert_equal 403, st_wrong_tk
 
-    # 7. Revoking session MCP tokens immediately blocks further calls
     st_rev, _ = broker_json("POST", "/v1/mcp/tokens/#{session_id}/revoke", {}, token: @dispatcher_token)
     assert_equal 200, st_rev
     st_after, _ = mcp_rpc("acme-tools", mcp_token, {jsonrpc: "2.0", id: 5, method: "tools/list", params: {}})
     assert_equal 403, st_after
 
-    # 8. Dynamic catalog reload picks up a new Git commit without restarting dispatcher or broker
     new_rev = add_globex_to_catalog!(@catalog_dir)
     st_rel, rel_body = dispatcher_json("POST", "/v1/admin/catalog/reload", {policy_revision: new_rev})
     assert_equal 200, st_rel, "dispatcher reload failed: #{rel_body.inspect}"

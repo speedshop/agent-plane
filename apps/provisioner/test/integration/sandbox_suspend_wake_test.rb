@@ -101,7 +101,6 @@ class SandboxSuspendWakeTest < ActionDispatch::IntegrationTest
     initial_endpoint = created.dig("structuredContent", "endpoint_url")
     assert initial_endpoint.present?
 
-    # Write user file and a project .agents/resume hook into the workspace
     wr = call_tool("write_file", {"path" => "notes/state.txt", "content" => "preserved across suspend\n"}, token: token)
     assert_equal false, wr["isError"]
 
@@ -115,11 +114,9 @@ class SandboxSuspendWakeTest < ActionDispatch::IntegrationTest
     workspace_dir = record.workspace_dir
     assert Dir.exist?(workspace_dir)
 
-    # Drop a simulated live identity token file on disk to verify suspend clears it
     identity_file = File.join(workspace_dir, ".agent-plane-identity")
     File.write(identity_file, "live-secret-token")
 
-    # Suspend via HTTP endpoint
     post "/v1/managed_sandboxes/#{sandbox_id}/suspend", headers: admin_headers
     assert_response :ok
     suspended_json = JSON.parse(response.body)
@@ -127,12 +124,10 @@ class SandboxSuspendWakeTest < ActionDispatch::IntegrationTest
     assert suspended_json["suspended_at"].present?
     assert_nil suspended_json["endpoint_url"]
 
-    # Workspace disk and user file are preserved; live identity file is cleared
     assert Dir.exist?(workspace_dir)
     assert File.file?(File.join(workspace_dir, "notes/state.txt"))
     refute File.exist?(identity_file)
 
-    # Next read_file transparently wakes the sandbox and reads the preserved file
     rd = call_tool("read_file", {"path" => "notes/state.txt"}, token: token)
     assert_equal false, rd["isError"]
     assert_equal "preserved across suspend\n", rd.dig("structuredContent", "content")
@@ -144,13 +139,11 @@ class SandboxSuspendWakeTest < ActionDispatch::IntegrationTest
     assert record.endpoint_url.present?
     assert_not_equal initial_endpoint, record.endpoint_url
 
-    # Resume hook ran on wake and exec works seamlessly
     ex = call_tool("exec", {"command" => "cat resume_runs.log"}, token: token)
     assert_equal false, ex["isError"]
     assert_equal 0, ex.dig("structuredContent", "exit_code")
     assert_equal "woken\n", ex.dig("structuredContent", "stdout")
 
-    # Explicit suspend + explicit wake via HTTP endpoint
     post "/v1/managed_sandboxes/#{sandbox_id}/suspend", headers: admin_headers
     assert_response :ok
     assert_equal "suspended", ManagedSandbox.find_by!(sandbox_id: sandbox_id).status
@@ -212,7 +205,6 @@ class SandboxSuspendWakeTest < ActionDispatch::IntegrationTest
     workspace_dir = record.workspace_dir
     assert Dir.exist?(workspace_dir)
 
-    # Archive via HTTP endpoint
     post "/v1/managed_sandboxes/#{sandbox_id}/archive", headers: admin_headers
     assert_response :ok
     archived_json = JSON.parse(response.body)
@@ -220,22 +212,18 @@ class SandboxSuspendWakeTest < ActionDispatch::IntegrationTest
     assert archived_json["archived_at"].present?
     assert_nil archived_json["endpoint_url"]
 
-    # Workspace disk is deleted cleanly
     refute Dir.exist?(workspace_dir)
 
-    # Subsequent wake is refused with 409 conflict
     post "/v1/managed_sandboxes/#{sandbox_id}/wake",
       params: JSON.generate({"lease" => sign(claims)}),
       headers: admin_headers
     assert_response :conflict
     assert_equal "invalid_state", JSON.parse(response.body)["error"]
 
-    # Subsequent exec targeting the archived sandbox is refused
     ex = call_tool("exec", {"sandbox_id" => sandbox_id, "command" => "ls"}, token: token)
     assert_equal true, ex["isError"]
     assert_equal "invalid_state", ex.dig("structuredContent", "error")
 
-    # Subsequent read_file targeting the archived sandbox is refused
     rd = call_tool("read_file", {"sandbox_id" => sandbox_id, "path" => "scratch.txt"}, token: token)
     assert_equal true, rd["isError"]
     assert_equal "invalid_state", rd.dig("structuredContent", "error")

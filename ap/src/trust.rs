@@ -125,7 +125,6 @@ fn parse_scalar_value(raw: &str, line_no: usize) -> Result<String> {
         );
         rest[..end].to_owned()
     } else {
-        // Strip unquoted inline comment (preceded by whitespace)
         let unquoted = match trimmed.find(" #") {
             Some(pos) => trimmed[..pos].trim_end(),
             None => trimmed,
@@ -532,14 +531,12 @@ model: claude-sonnet-4-5
 
         let uid = current_uid();
 
-        // Untrusted file must be refused with clear ap trust guidance
         let err = discover_and_verify(&nested, home.path(), uid)
             .unwrap_err()
             .to_string();
         assert!(err.contains("untrusted .agent-plane"), "got: {err}");
         assert!(err.contains("ap trust"), "got: {err}");
 
-        // Running trust records canonical path + SHA-256 in mode 0600 file
         let trusted = trust_path(home.path(), uid, &nested, None).unwrap();
         assert_eq!(
             trusted.config.project.as_deref(),
@@ -551,14 +548,12 @@ model: claude-sonnet-4-5
         let meta = fs::symlink_metadata(&store_path).unwrap();
         assert_eq!(meta.mode() & 0o777, 0o600);
 
-        // Discovery from nested directory now succeeds
         let discovered = discover_and_verify(&nested, home.path(), uid)
             .unwrap()
             .expect("should discover trusted .agent-plane");
         assert_eq!(discovered.sha256, trusted.sha256);
         assert_eq!(discovered.config, trusted.config);
 
-        // Modifying the file invalidates trust and forces re-approval
         fs::write(
             &config_path,
             "project: speedshop/agent-plane\nharness: pi\n",
@@ -570,7 +565,6 @@ model: claude-sonnet-4-5
         assert!(err.contains("has been modified"), "got: {err}");
         assert!(err.contains("ap trust"), "got: {err}");
 
-        // Re-trusting explicit path succeeds
         let re_trusted =
             trust_path(home.path(), uid, workspace.path(), Some(&config_path)).unwrap();
         assert_eq!(re_trusted.config.harness.as_deref(), Some("pi"));

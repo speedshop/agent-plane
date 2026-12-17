@@ -2,8 +2,6 @@
 
 require_relative "spec_rules"
 
-# Aliases top-level claims in README.md directly to their canonical spec and
-# security rules so status lives in one place with zero double-counting.
 module ReadmeSteps
   ALIASES = [
     SpecRules.alias_rule(

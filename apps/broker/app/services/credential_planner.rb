@@ -40,7 +40,6 @@ class CredentialPlanner
       extract_list_grants(doc["sandbox_grants"], providers, mcp, include_mcp: false)
     end
 
-    # Sort keys deterministically
     sorted_providers = providers.keys.sort.each_with_object({}) do |k, acc|
       block = providers[k]
       cleaned = {}

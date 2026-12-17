@@ -66,14 +66,12 @@ class SessionStatesApiTest < ActionDispatch::IntegrationTest
       assert_equal "model timeout", body.dig("current", "reason")
       assert_equal transitions.map { |t| t[:state] }, body["history"].map { |h| h["state"] }
 
-      # Strictly reject any state outside the allowed set
       ["paused", "idle", "needs input", "needs approval", "exited", ""].each do |bad_state|
         post path, params: {state: bad_state}, headers: AUTH, as: :json
         assert_response :unprocessable_entity
         assert_equal({"error" => "invalid_state"}, response.parsed_body)
       end
 
-      # Reject malformed requests
       post path, params: {state: 123}, headers: AUTH, as: :json
       assert_response :bad_request
 

@@ -1,7 +1,6 @@
 require "bigdecimal"
 
 class ModelPricing
-  # Rates are in microdollars per 1,000,000 tokens (i.e., $1.00/1M = 1_000_000).
   DEFAULT_FALLBACK = {
     input_per_million_usd_micros: 3_000_000,
     output_per_million_usd_micros: 15_000_000,

@@ -176,7 +176,6 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
         const sessionA = `sess-15a-${crypto.randomBytes(6).toString("hex")}`;
         const sessionB = `sess-15b-${crypto.randomBytes(6).toString("hex")}`;
 
-        // 1. Issue built-in `sandbox` MCP tokens via Access Broker with explicit sandbox_grant metadata.
         const tokARes = await httpRequest(`${target.urls.broker}/v1/mcp/tokens`, {
           method: "POST",
           headers: { Authorization: `Bearer ${target.tokens.dispatcher}` },
@@ -218,8 +217,6 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
         assert.equal(tokBRes.status, 201, `issue sandbox MCP token B failed: ${tokBRes.text}`);
         const tokenB = tokBRes.json.token;
 
-        // 2. Verify MCP initialize instructions advertise active network policy, granted/requestable bounds,
-        // allowed features, snapshot status, and conditional propose_catalog_change guidance.
         const initA = await mcpRpc(target, tokenA, "initialize", {});
         assert.equal(initA.status, 200, `MCP initialize A failed: ${initA.text}`);
         assert.equal(initA.json?.result?.serverInfo?.name, "agent-plane-sandbox");
@@ -237,7 +234,6 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
         assert.match(instrB, /Snapshot status: base \(bare base image\)/);
         assert.ok(!instrB.includes("propose_catalog_change"), "propose_catalog_change should be omitted when not granted");
 
-        // 3. Verify all 9 unified sandbox tools are exposed through MCP Gateway -> Provisioner.
         const listTools = await mcpRpc(target, tokenA, "tools/list", {});
         assert.equal(listTools.status, 200, `tools/list failed: ${listTools.text}`);
         const toolNames = (listTools.json?.result?.tools || []).map((t) => t.name);
@@ -255,7 +251,6 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
           assert.ok(toolNames.includes(expected), `missing unified tool ${expected} in ${JSON.stringify(toolNames)}`);
         }
 
-        // 4. Interactive default workspace: create -> write_file -> read_file -> exec.
         const defaultSb = await mcpToolCall(target, tokenA, "create_sandbox", {
           name: "default-ws",
           mode: "interactive",
@@ -276,7 +271,6 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
         assert.equal(execRes.exit_code, 0);
         assert.match(execRes.stdout, /UNCOMMITTED_CANARY_15/);
 
-        // 5. Git-only scratch handoff (omitting `ref`) + pre-teardown artifact capture on PASSING command.
         const childPass = await mcpToolCall(target, tokenA, "create_sandbox", {
           name: "handoff-pass",
           command: "mkdir -p tmp && cat notes/handoff.txt > tmp/report.txt && echo CHILD_MUTATED > notes/handoff.txt",
@@ -290,11 +284,9 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
           ["tmp/report.txt"]
         );
 
-        // Parent workspace MUST NOT be mutated by child sandbox (pure Git handoff, no shared mount!).
         const parentAfter = await mcpToolCall(target, tokenA, "read_file", { path: "notes/handoff.txt" });
         assert.equal(parentAfter.content, "UNCOMMITTED_CANARY_15\n");
 
-        // Artifact is readable post-teardown as untrusted data with SHA-256 digest.
         const artPass = await mcpToolCall(target, tokenA, "read_sandbox_artifact", {
           sandbox_id: childPass.sandbox_id,
           path: "tmp/report.txt",
@@ -303,7 +295,6 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
         assert.equal(artPass.content, "UNCOMMITTED_CANARY_15\n");
         assert.match(artPass.sha256, /^[0-9a-f]{64}$/);
 
-        // 6. Pre-teardown artifact capture on FAILING command (exit 7).
         const childFail = await mcpToolCall(target, tokenA, "create_sandbox", {
           name: "handoff-fail",
           command: "mkdir -p tmp && echo FAILURE_TRACE_15 > tmp/failure.log && exit 7",
@@ -319,7 +310,6 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
         assert.equal(artFail.untrusted, true);
         assert.equal(artFail.content, "FAILURE_TRACE_15\n");
 
-        // 7. Live output streaming with `until` readiness matching, `wait_sandbox`, and `supersede_key`.
         const oldRun = await mcpToolCall(target, tokenA, "create_sandbox", {
           name: "build-old",
           supersede_key: "ci-15",
@@ -348,7 +338,6 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
         });
         assert.equal(waitRes.sandboxes[0].status, "finished");
 
-        // 8. Cross-session isolation: Session B cannot see Session A's sandboxes or artifacts.
         const listB = await mcpToolCall(target, tokenB, "list_sandboxes", {});
         assert.equal(listB.sandboxes.length, 0);
 
@@ -358,7 +347,6 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
         });
         assert.equal(artBRes.json?.result?.isError, true);
 
-        // 9. Revoke Session A on Broker and verify MCP gateway immediately rejects subsequent calls.
         const revA = await httpRequest(`${target.urls.broker}/v1/sessions/${sessionA}/revoke`, {
           method: "POST",
           headers: { Authorization: `Bearer ${target.tokens.dispatcher}` },
@@ -397,7 +385,6 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
       async () => {
         const brokerAuth = { Authorization: `Bearer ${target.tokens.broker}` };
 
-        // 1. Both direct and nomad Provisioner instances expose declared compute surfaces with static capabilities.
         const directSurfacesRes = await httpRequest(`${target.urls.provisioner}/v1/surfaces`, {
           headers: brokerAuth,
         });
@@ -419,7 +406,6 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
         assert.equal(nomadSurfacesRes.status, 200, `GET /v1/surfaces (nomad) failed: ${nomadSurfacesRes.text}`);
         assert.ok((nomadSurfacesRes.json?.surfaces || []).length >= 1);
 
-        // 2. Sandbox placement on a qualifying surface succeeds.
         const placeSandbox = await httpRequest(`${target.urls.provisioner}/v1/surfaces/place`, {
           method: "POST",
           headers: brokerAuth,
@@ -437,8 +423,6 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
         assert.equal(placeSandbox.json.compute_surface, primary.id);
         assert.ok(placeSandbox.json.tried_surfaces.includes(primary.id));
 
-        // 3. Hosted harness placement on an allowed surface with session identity & configured endpoints only,
-        // without creating or requiring a sandbox.
         const harnessSessId = crypto.randomBytes(16).toString("hex");
         const placeHarness = await httpRequest(`${target.urls.provisioner}/v1/surfaces/place`, {
           method: "POST",
@@ -458,7 +442,6 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
         assert.equal(placeHarness.json.compute_surface, primary.id);
         assert.equal(placeHarness.json.sandbox_id ?? null, null);
 
-        // Also verify real Dispatcher -> Broker hosted harness creation succeeds with sandbox_id: null.
         const hosted = await createHostedSession(target, { template: "scratch", harness: "pi", model_id: "gpt-5.4" });
         assert.equal(hosted.res.status, 200, `createHostedSession failed: ${hosted.res.text}`);
         assert.ok(
@@ -466,14 +449,12 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
           `expected starting or running harness status, got: ${hosted.res.text}`
         );
         assert.equal(hosted.res.json.sandbox_id, null);
-        // Cleanly suspend the real hosted harness so its microVM reservation is released.
         await httpRequest(`${target.urls.dispatcher}/v1/sessions/${hosted.sessionId}/harness/suspend`, {
           method: "POST",
           headers: { Authorization: `Bearer ${target.tokens.operator}` },
           body: { reason: "test_cleanup" },
         });
 
-        // 4. Hard requirement filtering & compartment surface pinning reject non-qualifying requests with 503.
         const badFeature = await httpRequest(`${target.urls.provisioner}/v1/surfaces/place`, {
           method: "POST",
           headers: brokerAuth,
@@ -542,7 +523,6 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
         const sessionId = `sess-id-${crypto.randomBytes(6).toString("hex")}`;
         const sandboxId = `sb-id-${crypto.randomBytes(6).toString("hex")}`;
 
-        // 1. Issue distinct session identity and sandbox identity tokens via Broker.
         const sessTokRes = await httpRequest(`${target.urls.broker}/v1/tokens`, {
           method: "POST",
           headers: dispAuth,
@@ -575,7 +555,6 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
         const sandboxToken = sbTokRes.json.token;
         const sessionToken = sessTokRes.json.token;
 
-        // 2. Sandbox identity reaches neither gateway and files no access requests.
         const mcpDenied = await mcpRpc(target, sandboxToken, "tools/list", {});
         assert.ok(
           mcpDenied.status === 401 || mcpDenied.status === 403,
@@ -615,7 +594,6 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
           `sandbox token must be rejected by dispatcher, got ${dispDenied.status}`
         );
 
-        // 3. Closing the sandbox identity revokes the sandbox token WITHOUT revoking the session's token!
         const closeSb = await httpRequest(`${target.urls.broker}/v1/identities/sandbox/${sandboxId}/close`, {
           method: "POST",
           headers: dispAuth,
@@ -638,7 +616,6 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
         assert.equal(verifySessAfter.status, 200, `session token should remain valid: ${verifySessAfter.text}`);
         assert.equal(verifySessAfter.json.valid, true);
 
-        // 4. Sandbox grants & stand-ins: repo-scoped stand-in + dynamic secret lifecycle.
         const connName = `gh-sb-${crypto.randomBytes(4).toString("hex")}`;
         const connRes = await httpRequest(`${target.urls.broker}/v1/connections`, {
           method: "POST",
@@ -669,7 +646,6 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
         assert.equal(standInRes.status, 201, `issue stand-in failed: ${standInRes.text}`);
         const standInToken = standInRes.json.token;
 
-        // Allowed repository succeeds at egress authorization.
         const egressOk = await httpRequest(`${target.urls.broker}/v1/stand_ins/egress`, {
           method: "POST",
           headers: { Authorization: `Bearer ${standInToken}` },
@@ -679,7 +655,6 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
         assert.equal(egressOk.json.authorized, true);
         assert.equal(egressOk.json.repository, target.repository);
 
-        // Disallowed repository is refused (403).
         const egressBad = await httpRequest(`${target.urls.broker}/v1/stand_ins/egress`, {
           method: "POST",
           headers: { Authorization: `Bearer ${standInToken}` },
@@ -688,7 +663,6 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
         assert.equal(egressBad.status, 403, `expected 403 for unauthorized repo, got ${egressBad.status}`);
         assert.equal(egressBad.json.error, "repository_not_authorized");
 
-        // Revoking sandbox stand-ins immediately invalidates the stand-in token.
         const revStandIn = await httpRequest(`${target.urls.broker}/v1/stand_ins/${sandboxId}/revoke`, {
           method: "POST",
           headers: dispAuth,
@@ -702,7 +676,6 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
         });
         assert.equal(egressAfterRevoke.status, 401);
 
-        // Dynamic secret issuance and revocation for sandbox test-suite use.
         const dynRes = await httpRequest(`${target.urls.broker}/v1/dynamic_secrets`, {
           method: "POST",
           headers: dispAuth,
@@ -747,7 +720,6 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
         const dispAuth = { Authorization: `Bearer ${target.tokens.dispatcher}` };
         const now = Math.floor(Date.now() / 1000);
 
-        // 1. Hosted harness WITHOUT workspace authority cannot demand a workspace.
         const noWsSessionId = crypto.randomBytes(16).toString("hex");
         const noWsOpId = crypto.randomBytes(16).toString("hex");
         const noWsLaunch = signEd25519Jws(
@@ -814,8 +786,6 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
           });
         }
 
-        // 2. Hosted harness WITH deferred workspace (workspace_seconds: 240, sandbox_id: null) starts running
-        // BEFORE any sandbox exists!
         const sessionId = crypto.randomBytes(16).toString("hex");
         const opId = crypto.randomBytes(16).toString("hex");
         const deferredLaunch = signEd25519Jws(
@@ -852,7 +822,6 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
           `expected starting or running harness status, got: ${harnessRes.text}`
         );
         const harnessId = harnessRes.json.harness_id;
-        // Wait for real smolvm harness microVM to finish booting before verifying running state later.
         {
           const hDeadline = Date.now() + 90_000;
           let hLast = harnessRes;
@@ -864,7 +833,6 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
           assert.equal(hLast.json?.status, "running", `real smolvm harness failed to reach running: ${hLast.text}`);
         }
 
-        // 3. Demand workspace on first tool call -> Broker places a real smolvm microVM on demand!
         const demandProof = computeDemandProof(target.keys.lease_private_pem, sessionId, harnessId, "new");
         const demandRes = await httpRequest(`${target.urls.broker}/v1/harnesses/${harnessId}/workspace`, {
           method: "POST",
@@ -889,10 +857,6 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
         const wsToken = computeBoundWorkspaceToken(target.keys.lease_private_pem, sessionId, harnessId, sandboxId);
         const toolAuth = { Authorization: `Bearer ${wsToken}` };
 
-        // 4. Verify SANDBOX-COMMIT-IDENTITY inside the real smolvm microVM:
-        // - kvm-demo declares no git_author -> user.name / user.email left unconfigured.
-        // - session has harness=pi, model_id=claude-sonnet-4-5 -> prepare-commit-msg hook installed
-        //   and appends `Co-authored-by: claude-sonnet-4-5 (pi) <noreply@anthropic.com>` unless already present.
         const gitCheck = await unixJsonRequest(toolSock, "/v1/tools", {
           headers: toolAuth,
           body: {
@@ -922,8 +886,6 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
           `expected Co-authored-by trailer in commit message: ${gitCheck.json.stdout}`
         );
 
-        // 5. Verify PROV-HARNESS-SANDBOX-VM-SEPARATION:
-        // Sandbox runs in its own isolated microVM; suspending the sandbox MUST NOT suspend the hosted harness.
         const isoRes = await unixJsonRequest(toolSock, "/v1/tools", {
           headers: toolAuth,
           body: {
@@ -949,14 +911,12 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
         assert.equal(suspendSb.status, 200, `suspend sandbox failed: ${suspendSb.text}`);
         await pollSandbox(target, sandboxId, (s) => s.status === "suspended", { timeoutMs: 60_000 });
 
-        // Harness MUST still be running after its sandbox is suspended!
         const harnessAfterSbSuspend = await httpRequest(`${target.urls.broker}/v1/harnesses/${harnessId}`, {
           headers: dispAuth,
         });
         assert.equal(harnessAfterSbSuspend.status, 200);
         assert.equal(harnessAfterSbSuspend.json.status, "running");
 
-        // Cleanup: archive sandbox and suspend hosted harnesses to release Broker capacity.
         const archiveSb = await lifecycleSandbox(target, sandboxId, "archive", {
           sessionId,
           project: "kvm-demo",
@@ -1004,7 +964,6 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
     await verifyOaths(["PROV-SNAPSHOT-BUILD", "PROV-SNAPSHOT-ISOLATION-AND-GC"], SCENARIO, async () => {
       const now = Math.floor(Date.now() / 1000);
 
-      // 1. Build snapshot #1 for kvm-demo via Broker -> Provisioner -> ap-runtime -> smolvm.
       const build1Res = await launchSandbox(target, {
         aud: target.broker_id,
         jti: crypto.randomBytes(16).toString("hex"),
@@ -1034,11 +993,9 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
       assert.match(scopeRec.image.commit, /^[0-9a-f]{40}$/);
       assert.ok(fs.existsSync(path.join(scopeRec.dir, "current", "storage.raw")));
       assert.ok(fs.existsSync(path.join(scopeRec.dir, "current", "overlay.raw")));
-      // Saved snapshot disk directory contains only metadata + disks, no live identity/token files.
       const snapEntries = fs.readdirSync(path.join(scopeRec.dir, "current")).sort();
       assert.deepEqual(snapEntries, ["image", "overlay.raw", "storage.raw"]);
 
-      // 2. A failing snapshot build (network: none -> checkout fails) leaves snapshot #1 untouched in place.
       const failNow = Math.floor(Date.now() / 1000);
       const failBuildRes = await launchSandbox(target, {
         aud: target.broker_id,
@@ -1046,7 +1003,7 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
         project: "kvm-demo",
         compartment: target.compartment,
         policy_revision: target.policy_revision,
-        template: "scratch", // network: none
+        template: "scratch",
         repository: target.repository,
         snapshot: "build",
         cpus: 1,
@@ -1063,7 +1020,6 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
       const currentAfterFail = JSON.parse(fs.readFileSync(path.join(scopeRec.dir, "current", "image"), "utf8"));
       assert.equal(currentAfterFail.id, snap1Id, "failed snapshot build must preserve existing current snapshot");
 
-      // 3. Start workspace sandbox A in kvm-demo from snapshot #1, write a marker file.
       const sessionA = crypto.randomBytes(16).toString("hex");
       const wsNow = Math.floor(Date.now() / 1000);
       const wsARes = await launchSandbox(target, {
@@ -1096,7 +1052,6 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
       });
       assert.equal(writeMarkerA.json.exit_code, 0);
 
-      // 4. Build snapshot #2 for kvm-demo while sandbox A is running.
       const build2Now = Math.floor(Date.now() / 1000);
       const build2Res = await launchSandbox(target, {
         aud: target.broker_id,
@@ -1122,7 +1077,6 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
       const currentAfter2 = JSON.parse(fs.readFileSync(path.join(scopeRec.dir, "current", "image"), "utf8"));
       assert.notEqual(currentAfter2.id, snap1Id, "snapshot #2 should promote a new snapshot id");
 
-      // Running sandbox A is completely unaffected by snapshot #2!
       const markerAfter2 = await unixJsonRequest(sockA, "/v1/tools", {
         headers: authA,
         body: { tool: "read", arguments: { path: "snap1-live-marker.txt" } },
@@ -1130,7 +1084,6 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
       assert.equal(markerAfter2.json.exit_code, 0);
       assert.equal(markerAfter2.json.stdout, "alive-on-snap1\n");
 
-      // 5. Project isolation: a sandbox in `demo-app` MUST NOT start from `kvm-demo`'s snapshot.
       const isoNow = Math.floor(Date.now() / 1000);
       const otherProjRes = await launchSandbox(target, {
         aud: target.broker_id,
@@ -1154,7 +1107,6 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
       assert.equal(otherDone.exit_code, 0, `demo-app unexpectedly inherited kvm-demo snapshot: ${JSON.stringify(otherDone)}`);
       assert.match(otherDone.stdout, /no-kvm-demo-snapshot/);
 
-      // 6. Suspend + archive sandbox A and verify superseded snapshot #1 is garbage-collected.
       const policyA = await httpRequest(`${target.urls.broker}/v1/sessions/${sessionA}/policy`, {
         headers: { Authorization: `Bearer ${target.tokens.dispatcher}` },
       });

@@ -189,7 +189,6 @@ class SandboxNetworkPolicyTest < PlacementsTest
       end
     end
 
-    # Also verify TemplateCatalog rejects invalid network policy fail-closed as InvalidCatalog
     bad_dir = Dir.mktmpdir("ap-broker-bad-net-")
     begin
       rev = build_catalog(bad_dir, templates: {
@@ -267,7 +266,6 @@ class SandboxNetworkPolicyTest < PlacementsTest
       "deny_cidrs" => []
     }
 
-    # 1. SandboxLaunch signs resolved network policy into JWS lease
     session_id = SecureRandom.hex(16)
     now = Time.now.to_i
     launch_token = CompactJws.sign({
@@ -288,7 +286,6 @@ class SandboxNetworkPolicyTest < PlacementsTest
     assert_response :success
     assert_equal expected_network, captured_leases.last["network"]
 
-    # 2. WorkspaceDemand signs resolved network policy into JWS lease
     settings = BrokerSettings.current
     demand_session_id = SecureRandom.hex(16)
     harness = HarnessLease.create!(
@@ -317,7 +314,6 @@ class SandboxNetworkPolicyTest < PlacementsTest
     assert_response :success
     assert_equal expected_network, captured_leases.last["network"]
 
-    # 3. Direct SandboxLease#sign! backwards-compatibility when network: is omitted vs passed
     legacy_lease = SandboxLease.new(
       operation_id: SecureRandom.hex(16),
       sandbox_id: SecureRandom.hex(16),

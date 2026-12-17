@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// Generates ephemeral Ed25519 keys, bearer tokens, ap-home config, and compose .env
-// for the full-stack black-box E2E target. Zero external dependencies.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -70,7 +68,6 @@ export function bootstrapState(options = {}) {
     secretKeyBaseProvisioner: randomHex(32),
   };
 
-  // Container-readable key files (mounted :ro in Docker Compose).
   writeFileMode(path.join(keysDir, "operator.pem"), operatorKey.publicPem, 0o644);
   writeFileMode(path.join(keysDir, "operator-private.pem"), operatorKey.privatePem, 0o600);
   writeFileMode(path.join(keysDir, "broker.pem"), leaseKey.publicPem, 0o644);
@@ -85,7 +82,6 @@ export function bootstrapState(options = {}) {
   const vcrUrl = `http://127.0.0.1:${ports.vcr}`;
   const mcpGatewayUrl = `http://127.0.0.1:${ports.mcpGateway}`;
 
-  // Private ap --home directory for the real Rust `ap` CLI binary.
   writeFileMode(path.join(apHome, "operator.token"), tokens.operator, 0o600);
   writeFileMode(path.join(apHome, "operator-private.pem"), operatorKey.privatePem, 0o600);
   writeFileMode(

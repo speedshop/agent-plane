@@ -73,7 +73,6 @@ class ComputeSurfacesAndServicesTest < ActionDispatch::IntegrationTest
   test "POST /v1/surfaces/place filters by hard requirements, orders by preference, falls back on capacity, and enforces compartment pinning" do
     configure_multi_surfaces!(nomad_available: false)
 
-    # 1. Hard feature filter (gpu) selects k8s-gpu
     post "/v1/surfaces/place",
       params: JSON.generate({
         workload: "sandbox",
@@ -86,7 +85,6 @@ class ComputeSurfacesAndServicesTest < ActionDispatch::IntegrationTest
     assert_equal "k8s-gpu", response.parsed_body["compute_surface"]
     assert_equal "kubernetes", response.parsed_body["surface_kind"]
 
-    # 2. Preference order tries nomad-pool first (unavailable), then falls back to elastic-cloud
     post "/v1/surfaces/place",
       params: JSON.generate({
         workload: "sandbox",
@@ -99,7 +97,6 @@ class ComputeSurfacesAndServicesTest < ActionDispatch::IntegrationTest
     assert_equal "elastic-cloud", response.parsed_body["compute_surface"]
     assert_equal %w[nomad-pool elastic-cloud], response.parsed_body["tried_surfaces"]
 
-    # 3. Compartment hardware pinning: required_surfaces pins BOTH sandboxes and harnesses
     post "/v1/surfaces/place",
       params: JSON.generate({
         workload: "sandbox",
@@ -158,10 +155,8 @@ class ComputeSurfacesAndServicesTest < ActionDispatch::IntegrationTest
       assert_equal({"model" => "http://127.0.0.1:18267/v1", "mcp" => "http://127.0.0.1:18268/mcp", "mcp_servers" => ["linear"]}, body["endpoints"])
     end
 
-    # No sandboxes were created by hosted harness placement
     assert_equal 0, ManagedSandbox.count
 
-    # Unsupported harness is rejected with 422
     post "/v1/surfaces/place",
       params: JSON.generate({
         workload: "harness",
@@ -191,7 +186,6 @@ class ComputeSurfacesAndServicesTest < ActionDispatch::IntegrationTest
       "resume_script" => "echo resume-ran >> .resume_runs.log\n"
     )
 
-    # 1. Matching snapshot_commit == target_commit skips setup, starts declared background service, and picks local-mac
     created = call_mcp_tool(
       "create_sandbox",
       {
@@ -219,7 +213,6 @@ class ComputeSurfacesAndServicesTest < ActionDispatch::IntegrationTest
     assert_equal "bg-worker", sc["running_services"].first["name"]
     assert_equal "running", sc["running_services"].first["status"]
 
-    # Setup did not run, resume did run
     check_files = call_mcp_tool(
       "exec",
       {"sandbox_id" => sandbox_id, "command" => "test ! -f .setup_runs.log && cat .resume_runs.log"},
@@ -228,7 +221,6 @@ class ComputeSurfacesAndServicesTest < ActionDispatch::IntegrationTest
     assert_equal 0, check_files["structuredContent"]["exit_code"]
     assert_includes check_files["structuredContent"]["stdout"], "resume-ran"
 
-    # Suspend stops the background service; wake restarts it
     post "/v1/managed_sandboxes/#{sandbox_id}/suspend", headers: broker_auth_header
     assert_response :ok
     assert_empty SandboxServiceManager.running_services(sandbox_id)
@@ -241,11 +233,9 @@ class ComputeSurfacesAndServicesTest < ActionDispatch::IntegrationTest
     assert_equal 1, woken_services.length
     assert_equal "running", woken_services.first["status"]
 
-    # Cancel cleans up the background service
     call_mcp_tool("cancel_sandbox", {"sandbox_id" => sandbox_id}, token: token)
     assert_empty SandboxServiceManager.running_services(sandbox_id)
 
-    # 2. Differing target_commit != snapshot_commit reruns setup and picks k8s-gpu for gpu feature
     changed = call_mcp_tool(
       "create_sandbox",
       {

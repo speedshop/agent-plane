@@ -261,7 +261,6 @@ class WorkspaceDemandsApiTest < ActionDispatch::IntegrationTest
       request_line = client.gets
       while (line = client.gets) && line != "\r\n"; end
       if request_line&.include?("POST")
-        # drain body if Content-Length present (connection: close)
       end
       client.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: #{body_json.bytesize}\r\nConnection: close\r\n\r\n#{body_json}")
       client.close

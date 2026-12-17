@@ -63,7 +63,6 @@ class LiveModelDiscoveryTest < ActionDispatch::IntegrationTest
         "DISPATCHER_CATALOG_PATH" => @catalog_dir,
         "DISPATCHER_POLICY_REVISION" => @rev)
 
-      # 1. Unrestricted scratch project sees both newly discovered models + models.yml fallback
       reply 200, discovery_payload
       get "/v1/models?project=scratch&harness=pi", headers: AUTH
       assert_response :ok
@@ -72,13 +71,11 @@ class LiveModelDiscoveryTest < ActionDispatch::IntegrationTest
       assert_includes scratch_ids, "xai/grok-4-unrestricted"
       assert_includes scratch_ids, "claude-opus-5-5"
 
-      # Verify dispatcher sent bearer auth and compartment to broker
       method, target, req_headers, _body = @broker_requests.pop
       assert_equal "GET", method
       assert_equal "/v1/models/discover?compartment=personal", target
       assert_equal "Bearer #{BROKER_TOKEN}", req_headers["authorization"]
 
-      # 2. usa-no-train project sees newly discovered compliant model, excludes unrestricted-only model
       reply 200, discovery_payload
       get "/v1/models?repository=speedshop/app&harness=pi", headers: AUTH
       assert_response :ok
@@ -90,7 +87,6 @@ class LiveModelDiscoveryTest < ActionDispatch::IntegrationTest
       refute_includes ss_ids, "xai/grok-4-unrestricted"
       @broker_requests.pop
 
-      # 3. POST /v1/models/validate accepts newly discovered compliant model not in models.yml
       reply 200, discovery_payload
       post "/v1/models/validate",
         params: JSON.generate(repository: "speedshop/app", harness: "pi", model: "deepseek-ai/DeepSeek-V4-Live", thinking_level: "high"),
@@ -103,7 +99,6 @@ class LiveModelDiscoveryTest < ActionDispatch::IntegrationTest
       assert_equal "usa-no-train", val["inference_policy"]
       @broker_requests.pop
 
-      # 4. POST /v1/models/validate rejects newly discovered model whose route violates usa-no-train
       reply 200, discovery_payload
       post "/v1/models/validate",
         params: JSON.generate(repository: "speedshop/app", harness: "pi", model: "xai/grok-4-unrestricted"),
@@ -112,7 +107,6 @@ class LiveModelDiscoveryTest < ActionDispatch::IntegrationTest
       assert_equal "route_not_allowed", response.parsed_body["error"]
       @broker_requests.pop
 
-      # 5. POST /v1/models/validate rejects newly discovered model for disallowed harness
       reply 200, discovery_payload
       post "/v1/models/validate",
         params: JSON.generate(repository: "speedshop/app", harness: "codex", model: "deepseek-ai/DeepSeek-V4-Live"),
@@ -121,7 +115,6 @@ class LiveModelDiscoveryTest < ActionDispatch::IntegrationTest
       assert_equal "route_not_allowed", response.parsed_body["error"]
       @broker_requests.pop
 
-      # 6. Graceful fallback to catalog models.yml when broker returns 500
       reply 500, {"error" => "internal_error"}
       get "/v1/models?repository=speedshop/app&harness=pi", headers: AUTH
       assert_response :ok

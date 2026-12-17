@@ -260,7 +260,6 @@ project_rules:
     assert_eq!(load_resp["ok"], json!(true), "load failed: {load_resp}");
     let snapshot = load_resp["result"].clone();
 
-    // 1. Rule-matched repository inherits template setup_script
     let rule_resp = &call_stdio(&[json!({
         "op": "resolve_project",
         "params": {
@@ -278,7 +277,6 @@ project_rules:
         "expected rule-matched repo to inherit template setup_script, got: {rule_resp}"
     );
 
-    // 2. Declared project without setup inherits template setup_script
     let inherited_resp = &call_stdio(&[json!({
         "op": "resolve_project",
         "params": {
@@ -296,7 +294,6 @@ project_rules:
         "expected declared project without setup to inherit template setup_script, got: {inherited_resp}"
     );
 
-    // 3. Declared project with its own setup overrides template setup_script
     let custom_resp = &call_stdio(&[json!({
         "op": "resolve_project",
         "params": {

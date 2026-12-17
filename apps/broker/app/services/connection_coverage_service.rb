@@ -173,7 +173,6 @@ class ConnectionCoverageService
 
     api_base_url = meta["api_base_url"].presence
     if api_base_url.nil? && !scoped_repos.empty?
-      # Repo-scoped static token with no custom check endpoint: metadata match suffices.
       return {covered: true}
     end
 

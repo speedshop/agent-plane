@@ -10,7 +10,6 @@ function parseSseJson(text) {
     try {
       lastPayload = JSON.parse(payload);
     } catch {
-      // Ignore non-JSON SSE events.
     }
   }
   return lastPayload;
@@ -101,7 +100,6 @@ export function createMcpClient(baseUrl, servers = [], {
     try {
       await rpc(endpoint, 'notifications/initialized', {}, { notification: true, signal });
     } catch {
-      // Some stateless MCP servers omit notification handling.
     }
     endpoint.initialized = true;
   }

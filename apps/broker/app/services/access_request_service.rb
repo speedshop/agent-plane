@@ -102,7 +102,6 @@ class AccessRequestService
       raise IdentityClosed
     end
 
-    # Enforce per-session lifetime rate limit across ALL identities of this session
     limit = max_requests_per_session
     prior_count = AccessRequest.for_session(sid).count
     if prior_count >= limit
@@ -306,7 +305,6 @@ class AccessRequestService
         return {access_request: req, grant: nil}
       end
 
-      # Recheck pinned requestable scope at approval time (never modifying the template!)
       pinned = PinnedSessionPolicy.find_by(session_id: req.session_id)
       unless pinned && pinned.project == req.project && pinned.compartment == req.compartment
         audit_refusal!(

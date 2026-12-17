@@ -57,7 +57,6 @@ class DurableBackupRestoreTest < ActionDispatch::IntegrationTest
     assert_equal 0o400, File.stat(File.join(bundle_dir, "dispatcher.sqlite3")).mode & 0o777
     assert_equal 0o400, File.stat(File.join(bundle_dir, "manifest.json")).mode & 0o777
 
-    # Refuses to overwrite an existing immutable backup bundle.
     assert_raises(ControlPlaneBackup::ImmutabilityError) do
       BackupService.backup!(
         dispatcher_db_path: @dispatcher_db_path,
@@ -66,7 +65,6 @@ class DurableBackupRestoreTest < ActionDispatch::IntegrationTest
       )
     end
 
-    # Automated restore verification into a clean temporary directory succeeds.
     report = BackupService.verify_restore!(
       bundle_dir: bundle_dir,
       transcript_encryption_key: @transcript_key
@@ -79,7 +77,6 @@ class DurableBackupRestoreTest < ActionDispatch::IntegrationTest
     assert_equal 2, report.dig("databases", "dispatcher", "tables", "session_transcripts")
     assert_equal 2, report.fetch("transcripts_verified")
 
-    # Wrong encryption key fails transcript restore verification loudly.
     assert_raises(ControlPlaneBackup::VerificationError) do
       BackupService.verify_restore!(
         bundle_dir: bundle_dir,
@@ -96,7 +93,6 @@ class DurableBackupRestoreTest < ActionDispatch::IntegrationTest
     )
     bundle_dir = result.fetch("bundle_dir")
 
-    # Simulate an attacker corrupting a byte of the backed-up broker database.
     File.chmod(0o700, bundle_dir)
     broker_backup = File.join(bundle_dir, "broker.sqlite3")
     File.chmod(0o600, broker_backup)
@@ -140,7 +136,6 @@ class DurableBackupRestoreTest < ActionDispatch::IntegrationTest
       )
     end
 
-    # Rejects symlinked backup destination.
     real_dir = File.join(@work_dir, "real-dest")
     symlink_dir = File.join(@work_dir, "symlink-dest")
     FileUtils.mkdir_p(real_dir)

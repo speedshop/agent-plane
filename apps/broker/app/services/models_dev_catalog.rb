@@ -2,11 +2,6 @@ require "json"
 require "net/http"
 require "uri"
 
-# Optional cached metadata enrichment from models.dev/api.json.
-# Joins live discovered models by (inference_provider, model_id) to attach
-# family, release_date, reasoning, reasoning_options, tool_call, modalities,
-# limit, and cost. Fails open to {} when offline or unreachable and NEVER hides
-# newly released (day-0) models absent from models.dev.
 class ModelsDevCatalog
   DEFAULT_API_URL = "https://models.dev/api.json".freeze
   DEFAULT_TTL_SECONDS = 3600

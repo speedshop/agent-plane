@@ -120,7 +120,6 @@ class StandInsController < ActionController::API
     }
 
     if egress_proxy
-      # Verify the backing credential is resolvable/mintable without returning raw secrets.
       credential = resolve_egress_credential!(connection, repository: target_repository)
       response_payload[:credential_configured] = true
       response_payload[:expires_at] = credential[:expires_at]

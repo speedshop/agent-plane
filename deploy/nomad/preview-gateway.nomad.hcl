@@ -1,10 +1,3 @@
-# Agent Plane Preview Gateway (`gateways/preview`) — Nomad service job
-#
-# Placement:
-#   - namespace = "services"
-#   - control-plane host (`meta.ap_role == "control-plane"`, unprivileged Docker only)
-#   - Terminates operator browser preview ingress and runtime mTLS preview tunnels.
-
 variable "image" {
   type        = string
   default     = "ghcr.io/example/agent-plane/preview-gateway:latest"

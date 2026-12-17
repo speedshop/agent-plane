@@ -1,14 +1,3 @@
-# Agent Plane Sandbox Execution (`ap-runtime` / `smolvm`) — Nomad parameterized batch job
-#
-# Placement:
-#   - namespace = "sandboxes"
-#   - compute host (`meta.smolvm == "true"`)
-#   - Dispatched by Broker via `/v1/job/sandbox/dispatch?namespace=sandboxes`
-#
-# Upgrade Invariant:
-#   Sandbox allocations run independently of control-plane services in `services`.
-#   Rolling updates to Broker, Dispatcher, or Provisioner never interrupt live sandboxes.
-
 variable "runtime_bin" {
   type        = string
   default     = "/usr/local/bin/ap-runtime"

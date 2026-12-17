@@ -11,17 +11,6 @@ require "socket"
 require "tmpdir"
 require "uri"
 
-# End-to-end Self-Hosting test booting the real provisioner, broker, dispatcher
-# (with live InvocationBridge -> ap-adapter.mjs), Go stand-in egress proxy
-# (gateways/egress), mock GitHub App API + model upstream, and (when adjacent)
-# agent-plane-t3/bin/ap-t3.mjs to prove the full self-hosting loop:
-#   1. .agents/setup verifies workspace toolchain readiness
-#   2. Multi-provider ModelRoute resolution + 429 priority failover + allowed_harnesses
-#   3. Unscoped personal token refusal + GitHub App RS256 installation token minting
-#      + Go gateways/egress swapping stand-in GH_TOKEN (Bearer & git Basic auth)
-#   4. Live InvocationBridge driving a real harness process through ap-adapter.mjs
-#      with zero external feeder -> SSE events, state hooks, usage, encrypted transcript
-#   5. Live agent-plane-t3 ACP session driving the bridged harness end-to-end.
 class SelfHostingE2ETest < Minitest::Test
   ROOT = File.expand_path("../..", __dir__)
   ADAPTER_BIN = File.join(ROOT, "harnesses", "adapter", "bin", "ap-adapter.mjs")
@@ -177,11 +166,9 @@ class SelfHostingE2ETest < Minitest::Test
   end
 
   def test_self_hosting_full_loop_end_to_end
-    # 1. Verify repo's own .agents/setup script runs cleanly
     _out, err, st = Open3.capture3(File.join(ROOT, ".agents", "setup"), chdir: ROOT)
     assert st.success?, ".agents/setup failed: #{err}"
 
-    # 2. Verify multi-provider ModelRoute resolution + 429 failover + allowed_harnesses in Broker
     st, r1 = broker_json("POST", "/v1/inference/resolve", {
       harness: "claude", model_id: "claude-sonnet-4-5", inference_policy: "zero_data_retention"
     }, token: @gateway_token)
@@ -199,13 +186,11 @@ class SelfHostingE2ETest < Minitest::Test
     assert_equal true, r2["credential_configured"]
     refute r2.key?("auth_header"), "broker must never return raw auth_header to gateways"
 
-    # First-party Claude pass-through rejects non-claude harness
     st, r_bad = broker_json("POST", "/v1/inference/resolve", {
       harness: "codex", model_id: "claude-sub-only", inference_policy: "unrestricted"
     }, token: @gateway_token)
     assert_equal 403, st, "expected claude-only pass-through route to reject codex: #{r_bad.inspect}"
 
-    # 3. Register unscoped static token -> Broker MUST refuse issuing a sandbox stand-in
     st, _ = broker_json("POST", "/v1/connections", {
       name: "personal-pat",
       kind: "static_token",
@@ -225,7 +210,6 @@ class SelfHostingE2ETest < Minitest::Test
     assert_equal 422, st, "expected unscoped static token stand-in to be refused: #{refused.inspect}"
     assert_equal "unscoped_token_disallowed", refused["error"]
 
-    # 4. Register GitHub App connection -> issue scoped stand-in -> swap via live Go gateways/egress!
     st, conn = broker_json("POST", "/v1/connections", {
       name: "agent-plane-gh-app",
       kind: "github_app",
@@ -252,8 +236,6 @@ class SelfHostingE2ETest < Minitest::Test
     stand_in_token = si.fetch("token")
     assert stand_in_token.start_with?("ap_si_")
 
-    # Sandbox calls Go gateways/egress with stand-in token (git Basic auth + GitHub API Bearer)
-    # 4a. Allowed repo via git HTTPS Basic auth (x-access-token:ap_si_...)
     basic = ["x-access-token:#{stand_in_token}"].pack("m0")
     eg_status, eg_body = unix_http(@egress_sock, "POST", "/#{@repo}.git/git-receive-pack", {
       "Authorization" => "Basic #{basic}",
@@ -265,20 +247,16 @@ class SelfHostingE2ETest < Minitest::Test
     assert_equal expected_git_auth, parsed_eg["received_auth"],
       "upstream must receive minted GitHub App token in git Basic auth, NEVER the stand-in!"
 
-    # 4b. Cross-repo request MUST fail closed with 403!
     eg_bad_status, _ = unix_http(@egress_sock, "POST", "/other-org/secret-repo.git/git-receive-pack", {
       "Authorization" => "Basic #{basic}"
     }, "nope")
     assert_equal 403, eg_bad_status, "cross-repo egress request must be refused"
 
-    # Verify mock GitHub API saw RS256-signed App JWT & repository-scoped mint request
     mint_reqs = @github_mutex.synchronize { @github_requests.select { |r| r[:kind] == :mint } }
     refute_empty mint_reqs
     assert_equal ["agent-plane"], mint_reqs.first[:body]["repositories"]
     assert_equal "424242", mint_reqs.first[:jwt_claims]["iss"]
 
-    # 5. Live InvocationBridge end-to-end (ZERO external feeder!)
-    #    If agent-plane-t3 is adjacent, drive it over real ACP JSON-RPC stdio!
     t3_bin = self.class.t3_binary
     if t3_bin
       drive_live_bridged_t3_session!(t3_bin)
@@ -315,8 +293,6 @@ class SelfHostingE2ETest < Minitest::Test
       assert_nil new_reply["error"], "session/new failed: #{new_reply.inspect}"
       session_id = new_reply.dig("result", "sessionId")
 
-      # Send prompt -> InvocationBridge spawns @bridge_script -> ap-adapter.mjs -> SSE -> ap-t3!
-      # ZERO external feeder thread!
       rpc.call(id: 3, method: "session/prompt", params: {
         sessionId: session_id,
         prompt: [{type: "text", text: "Self-host edit runtime/src/scripts.rs"}]
@@ -332,7 +308,6 @@ class SelfHostingE2ETest < Minitest::Test
       assert updates.any? { |u| u["sessionUpdate"] == "agent_message_chunk" && u.dig("content", "text").include?("Self-hosting PR ready") },
         "expected assistant text from live bridge: #{updates.inspect}"
 
-      # Verify state, usage, and encrypted-at-rest transcript persisted automatically by InvocationBridge
       st, state = dispatcher_json("GET", "/v1/sessions/#{session_id}/state")
       assert_equal 200, st
       assert_equal "finished", state.dig("current", "state")

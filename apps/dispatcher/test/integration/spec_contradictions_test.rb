@@ -2,10 +2,6 @@
 
 require "test_helper"
 
-# Skipped-for-CI regression tests tracking direct spec contradictions in Dispatcher.
-# Each test is linked to its corresponding `:failing` Varar rule in test/varar/*.steps.rb.
-# Run with `RUN_VARAR_FAILING=1` to verify every test fails on `main`.
-# Remove the `skip` line as each contradiction is fixed and flip the Varar rule back to `:implemented`.
 class DispatcherSpecContradictionsTest < ActionDispatch::IntegrationTest
   include SandboxFixtures
 
@@ -56,14 +52,12 @@ class DispatcherSpecContradictionsTest < ActionDispatch::IntegrationTest
     )
   end
 
-  # CAP-BROKER-MEDIATED-PROVIDERS, DISP-CAPABILITY-OPERATIONS
   test "dispatcher routes lifecycle operations through the broker rather than calling provisioner directly" do
     lifecycle_src = File.read(Rails.root.join("app/services/session_lifecycle_service.rb"))
     refute_includes lifecycle_src, "DISPATCHER_PROVISIONER_URL",
       "dispatcher must request capability operations through the broker, not directly from the provisioner"
   end
 
-  # DISP-IDENTITY-LIFECYCLE
   test "dispatcher obtains sandbox IDs from the broker rather than fabricating local DB-only IDs" do
     placement = create_running_placement
     assert_raises(BrokerClient::Unconfirmed, "opening an additional sandbox without broker issuance must fail rather than fabricating a local ID") do
@@ -75,7 +69,6 @@ class DispatcherSpecContradictionsTest < ActionDispatch::IntegrationTest
     end
   end
 
-  # LIFECYCLE-HARNESS-RECOVERY-AND-HANDOFF
   test "in-place handoff closes the previous harness identity in the broker by default" do
     placement = create_running_placement
     assert_raises(BrokerClient::Unconfirmed, "handoff must require confirmed broker closure of the previous harness identity by default") do
@@ -87,7 +80,6 @@ class DispatcherSpecContradictionsTest < ActionDispatch::IntegrationTest
     end
   end
 
-  # LIFECYCLE-ARCHIVE-AND-LRU-EVICTION
   test "archiving a running session revokes its broker identities" do
     placement = create_running_placement
     placement.archive!(reason: "explicit_archive")
@@ -95,14 +87,12 @@ class DispatcherSpecContradictionsTest < ActionDispatch::IntegrationTest
       "archiving a running session must revoke its broker identity and record identity_closed_at"
   end
 
-  # LIFECYCLE-STARTUP-FAILURE-CLEANUP
   test "startup failure closes opened session identity even when no sandbox was opened" do
     src = File.read(Rails.root.join("app/services/hosted_launch.rb"))
     refute_includes src, "if has_open_sandboxes",
       "HostedLaunch.start_with_rollback! must close opened session identity on startup failure even when no sandbox was opened"
   end
 
-  # CLI-AP-HARNESS-PASSTHROUGH
   test "hosted session launch accepts forwarded harness args from ap <harness>" do
     allowed = HostedLaunch::CLAIMS + HostedLaunch::OPTIONAL_CLAIMS
     assert_includes allowed, "args",

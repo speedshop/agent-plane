@@ -4,7 +4,6 @@ allow-expect-in-tests = true
 allow-panic-in-tests = true
 allow-dbg-in-tests = true
 
-# Architectural guardrails: turn known footguns into compile errors with a reason.
 disallowed-methods = [
   { path = "reqwest::get", reason = "Build an explicit reqwest::Client with timeouts and TLS configuration instead of using the global default client." },
   { path = "reqwest::blocking::get", reason = "Build an explicit reqwest::blocking::Client with timeouts and TLS configuration instead of using the global default client." },

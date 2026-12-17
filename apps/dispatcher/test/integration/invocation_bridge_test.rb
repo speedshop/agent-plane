@@ -55,13 +55,11 @@ class InvocationBridgeTest < ActionDispatch::IntegrationTest
           assert_response :created
           invocation_id = response.parsed_body.fetch("invocation_id")
 
-          # Wait for the live bridge + ap-adapter.mjs to finish streaming
           wait_until(timeout: 10.0) do
             get "/v1/sessions/#{session_id}/state", headers: AUTH
             response.parsed_body.dig("current", "state") == "finished"
           end
 
-          # Verify fake harness received expected env and stdin JSON
           captured = JSON.parse(File.read(File.join(capture_dir, "#{invocation_id}.json")))
           assert_equal spec[:harness], captured.dig("env", "AP_HARNESS")
           assert_equal session_id, captured.dig("env", "AP_SESSION_ID")
@@ -73,7 +71,6 @@ class InvocationBridgeTest < ActionDispatch::IntegrationTest
           assert_equal 1, captured.dig("stdin", "attachments").size
           assert_equal spec[:harness], captured.dig("stdin", "harness")
 
-          # Verify GET /v1/sessions/:id/events (SSE) received normalized events from real ap-adapter.mjs
           get "/v1/sessions/#{session_id}/events", headers: AUTH.merge("Accept" => "text/event-stream")
           assert_response :ok
           assert_includes response.content_type, "text/event-stream"
@@ -85,7 +82,6 @@ class InvocationBridgeTest < ActionDispatch::IntegrationTest
           assert_includes event_types, "tool_result", "Expected tool_result for #{spec[:harness]}"
           assert_includes event_types, "invocation_complete", "Expected invocation_complete for #{spec[:harness]}"
 
-          # Verify call_mcp_tool wrapped edit was unwrapped to bare `edit` with diff metadata
           tool_call_frame = frames.find { |f| f[:event] == "tool_call" }
           assert_equal "edit", tool_call_frame[:data].dig("payload", "tool")
           assert_nil tool_call_frame[:data].dig("payload", "toolkit")
@@ -97,7 +93,6 @@ class InvocationBridgeTest < ActionDispatch::IntegrationTest
           assert_includes tool_result_frame[:data].dig("payload", "diff", "unified"), "-old"
           assert_includes tool_result_frame[:data].dig("payload", "diff", "unified"), "+new"
 
-          # Verify GET /v1/sessions/:id/state transitioned running -> finished
           get "/v1/sessions/#{session_id}/state", headers: AUTH
           assert_response :ok
           state_body = response.parsed_body
@@ -106,7 +101,6 @@ class InvocationBridgeTest < ActionDispatch::IntegrationTest
           assert_equal "running", history_states.first
           assert_equal "finished", history_states.last
 
-          # Verify GET /v1/sessions/:id/usage reflects reported tokens
           get "/v1/sessions/#{session_id}/usage", headers: AUTH
           assert_response :ok
           usage_body = response.parsed_body
@@ -114,7 +108,6 @@ class InvocationBridgeTest < ActionDispatch::IntegrationTest
           assert_equal spec[:out_tok], usage_body["output_tokens"]
           assert_equal spec[:cache_tok], usage_body["cache_read_tokens"]
 
-          # Verify GET /v1/sessions/:id/transcript has both user_prompt and assistant_message
           get "/v1/sessions/#{session_id}/transcript", headers: AUTH
           assert_response :ok
           entries = response.parsed_body["entries"]
@@ -131,7 +124,6 @@ class InvocationBridgeTest < ActionDispatch::IntegrationTest
           assert_equal spec[:in_tok], entries[1].dig("payload", "usage", "input_tokens")
           assert_equal spec[:out_tok], entries[1].dig("payload", "usage", "output_tokens")
 
-          # Verify raw SQLite rows contain NO plaintext of prompt or assistant reply
           raw_ciphertexts = ActiveRecord::Base.connection.select_values(
             "SELECT payload_ciphertext FROM transcript_entries WHERE session_id = '#{session_id}'"
           )
@@ -174,7 +166,6 @@ class InvocationBridgeTest < ActionDispatch::IntegrationTest
         child_pid = File.read(pid_file).strip.to_i
         assert child_pid.positive?
 
-        # Wait until at least the first text_delta from the slow turn is persisted
         wait_until(timeout: 5.0) do
           get "/v1/sessions/#{session_id}/events", headers: AUTH.merge("Accept" => "application/json")
           response.parsed_body["events"].any? { |e| e["type"] == "text_delta" }
@@ -185,10 +176,8 @@ class InvocationBridgeTest < ActionDispatch::IntegrationTest
         assert_equal "cancelled", response.parsed_body["status"]
         refute InvocationBridge.active?(slow_inv_id)
 
-        # Verify child process was actually terminated
         assert_raises(Errno::ESRCH) { Process.kill(0, child_pid) }
 
-        # Follow-up invocation on the same session succeeds cleanly
         post "/v1/sessions/#{session_id}/invocations",
           params: {prompt: "Normal follow-up turn"},
           headers: AUTH,
@@ -305,7 +294,6 @@ class InvocationBridgeTest < ActionDispatch::IntegrationTest
         refute_includes delivered_prompt, '<invoked_skill name="pr">'
         refute_includes delivered_prompt, '<invoked_skill name="not-granted">'
 
-        # Transcript preserves the user's original prompt cleanly without dumping skill bodies
         user_entry = TranscriptEntry.where(session_id: session_id, kind: "user_prompt").last
         assert_equal raw_prompt, user_entry.decrypted_payload["prompt"]
       end

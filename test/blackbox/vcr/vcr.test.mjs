@@ -64,7 +64,6 @@ describe("Roach-style VCR proxy", () => {
     const anthropicText = await anthropicRes.text();
     assert.match(anthropicText, /Hello from VCR Anthropic\./);
 
-    // Multi-turn tool call + tool result followup
     const turn1 = await fetch(`${baseUrl}/openai/v1/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-vcr-session": "tool-turns" },
@@ -201,7 +200,6 @@ describe("Roach-style VCR proxy", () => {
       assert.doesNotMatch(savedRaw, /secret-cookie/);
       assert.doesNotMatch(savedRaw, /client-volatile-123/);
 
-      // Replay with upstream closed.
       upstream.close();
       const replayer = createVcrServer({ mode: "replay", cassettesDir: tmpDir, chunkDelayMs: 0 });
       const repUrl = await listenEphemeral(replayer.server);
@@ -224,7 +222,6 @@ describe("Roach-style VCR proxy", () => {
   });
 
   test("serves deterministic scripted inference for Anthropic (SSE + non-streaming probe), OpenAI Chat, and OpenAI Responses", async () => {
-    // 1. Anthropic non-streaming probe (used by Claude CLI set_model)
     const probeRes = await fetch(`${baseUrl}/anthropic/v1/messages`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -239,7 +236,6 @@ describe("Roach-style VCR proxy", () => {
     assert.equal(probeJson.type, "message");
     assert.equal(probeJson.content[0].text, "PROBE_OK");
 
-    // 2. Anthropic SSE tool call -> tool result roundtrip
     const claudeTool1 = await fetch(`${baseUrl}/anthropic/v1/messages`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -272,7 +268,6 @@ describe("Roach-style VCR proxy", () => {
     assert.equal(claudeTool2.status, 200);
     assert.match(await claudeTool2.text(), /SANDBOX_RESULT:HELLO_SBX/);
 
-    // 3. OpenAI Responses SSE for Codex (reply + namespace tool call)
     const codexRes = await fetch(`${baseUrl}/openai/v1/responses`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -289,7 +284,6 @@ describe("Roach-style VCR proxy", () => {
     assert.match(codexText, /"namespace":"mcp__sandbox"/);
     assert.match(codexText, /uname -s/);
 
-    // 4. Multi-turn isolation: a second user message after an earlier tool turn must not reuse turn 1 tool results
     const turn2 = await fetch(`${baseUrl}/openai/v1/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json" },

@@ -25,14 +25,12 @@ class LeaseLimitsAndScratchWorkspaceTest < ActiveSupport::TestCase
     verified = SandboxLease.verify(sign(workspace_claims), @configuration)
     assert_equal "scratch", verified["repository"]
 
-    # Non-matching repo-less name or path traversal must still be rejected
     ["other-project", "..", ".", "scratch/../etc", "owner/.."].each do |bad_repo|
       assert_raises(SandboxLease::Invalid, "expected #{bad_repo.inspect} to fail") do
         SandboxLease.verify(sign(workspace_claims.merge("repository" => bad_repo)), @configuration)
       end
     end
 
-    # Command leases (non-workspace) still require owner/repo
     assert_raises(SandboxLease::Invalid) do
       SandboxLease.verify(sign(claims.merge("repository" => "scratch")), @configuration)
     end
@@ -45,7 +43,6 @@ class LeaseLimitsAndScratchWorkspaceTest < ActiveSupport::TestCase
     verified = HarnessLease.verify(sign_harness(payload), @configuration)
     assert_equal large_sealed, verified["sealed"]
 
-    # Still rejects payloads exceeding the maximum sealed limit
     oversized = "A" * (HarnessLease::MAX_SEALED_BYTES + 1)
     assert_raises(HarnessLease::Invalid) do
       HarnessLease.verify(sign_harness(harness_claims.merge("sealed" => oversized)), @configuration)

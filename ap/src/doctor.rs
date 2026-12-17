@@ -171,7 +171,6 @@ pub fn run_doctor(opts: DoctorOptions<'_>) -> Result<ExitCode> {
     let mut template_names = BTreeSet::new();
     let mut declared_mcp_tools: Vec<DeclaredMcpTools> = Vec::new();
 
-    // 1. Validate templates/*.yml and templates/*.yaml
     let templates_dir = catalog_dir.join("templates");
     if templates_dir.is_dir() {
         let mut files = collect_yaml_files(&templates_dir)?;
@@ -203,7 +202,6 @@ pub fn run_doctor(opts: DoctorOptions<'_>) -> Result<ExitCode> {
         }
     }
 
-    // 2. Validate routes.yml if present
     let routes_path = catalog_dir.join("routes.yml");
     if routes_path.exists() {
         match load_yaml_file(&routes_path) {
@@ -214,7 +212,6 @@ pub fn run_doctor(opts: DoctorOptions<'_>) -> Result<ExitCode> {
         }
     }
 
-    // 3. Validate projects.yml if present
     let projects_path = catalog_dir.join("projects.yml");
     if projects_path.exists() {
         match load_yaml_file(&projects_path) {
@@ -225,7 +222,6 @@ pub fn run_doctor(opts: DoctorOptions<'_>) -> Result<ExitCode> {
         }
     }
 
-    // 4. Validate optional connections.yml / credentials.yml for unscoped static tokens
     for name in ["connections.yml", "credentials.yml"] {
         let path = catalog_dir.join(name);
         if path.exists() {
@@ -238,7 +234,6 @@ pub fn run_doctor(opts: DoctorOptions<'_>) -> Result<ExitCode> {
         }
     }
 
-    // 5. Optional live MCP tools/list verification
     if let Some(mcp_url) = opts.mcp_url {
         match fetch_live_mcp_tools(mcp_url, opts.mcp_token) {
             Ok(live_tools) => {
@@ -262,7 +257,6 @@ pub fn run_doctor(opts: DoctorOptions<'_>) -> Result<ExitCode> {
         }
     }
 
-    // 5.5 Optional operator client.json connectivity & config check when --home has client.json
     let mut home_broker_url: Option<String> = None;
     let mut home_broker_token: Option<String> = None;
     let mut home_compartment: Option<String> = None;
@@ -431,7 +425,6 @@ pub fn run_doctor(opts: DoctorOptions<'_>) -> Result<ExitCode> {
         }
     }
 
-    // 6. Optional broker credential introspection (expired, missing, over-privileged scopes)
     let env_broker_url = env::var("AP_BROKER_URL").ok().filter(|v| !v.trim().is_empty());
     let env_broker_token = env::var("AP_BROKER_TOKEN")
         .ok()
@@ -679,7 +672,6 @@ pub fn run_credential_plan(opts: CredentialPlanOptions<'_>) -> Result<ExitCode> 
     let mut gh_perms: BTreeMap<String, String> = BTreeMap::new();
     let mut mcp_map: BTreeMap<String, McpToolkitScaffold> = BTreeMap::new();
 
-    // Collect template-level repository slugs as fallback for repo-scoped grants.
     let mut template_repos = BTreeSet::new();
     if let Some(repos) = yaml_seq(mapping, "repositories") {
         for item in repos {
@@ -696,7 +688,6 @@ pub fn run_credential_plan(opts: CredentialPlanOptions<'_>) -> Result<ExitCode> 
         }
     }
 
-    // 1. Parse structured `grants:` mapping (spec/6_capabilities.md shape)
     if let Some(grants_map) = yaml_mapping(mapping, "grants") {
         if let Some(env_map) = yaml_mapping(grants_map, "env") {
             for (var_key, var_val) in env_map {
@@ -755,7 +746,6 @@ pub fn run_credential_plan(opts: CredentialPlanOptions<'_>) -> Result<ExitCode> 
         }
     }
 
-    // 2. Parse list-form `grants:` and `sandbox_grants:` (agent-plane-catalog shape)
     for key in ["grants", "sandbox_grants"] {
         if let Some(list) = yaml_seq(mapping, key) {
             for item in list {
@@ -903,7 +893,6 @@ fn validate_template(
         }
     };
 
-    // Check structured `grants:` mapping
     if let Some(grants_map) = yaml_mapping(mapping, "grants") {
         if let Some(env_map) = yaml_mapping(grants_map, "env") {
             for (var_key, var_val) in env_map {
@@ -959,7 +948,6 @@ fn validate_template(
         }
     }
 
-    // Check list-form `sandbox_grants:` for unscoped static tokens
     if let Some(sandbox_grants) = yaml_seq(mapping, "sandbox_grants") {
         for (idx, item) in sandbox_grants.iter().enumerate() {
             if let Some(entry) = item.as_mapping()

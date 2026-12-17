@@ -1,10 +1,3 @@
-# Agent Plane Model Gateway (`gateways/model`) — Nomad service job
-#
-# Placement:
-#   - namespace = "services"
-#   - control-plane host (`meta.ap_role == "control-plane"`, unprivileged Docker only)
-#   - Holds zero upstream provider credentials; exchanges session proofs with Broker.
-
 variable "image" {
   type        = string
   default     = "ghcr.io/example/agent-plane/model-gateway:latest"

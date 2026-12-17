@@ -58,7 +58,6 @@ func TestBrokerProxiedForwardingAnthropicAndOpenAI(t *testing.T) {
 	gw := httptest.NewServer(handler)
 	defer gw.Close()
 
-	// 1. Anthropic SSE forwarding through Broker /v1/inference/egress (never leaks client Authorization)
 	req, err := http.NewRequest(http.MethodPost, gw.URL+"/v1/route/messages", strings.NewReader(`{"model":"claude-opus-4-6","stream":true,"messages":[]}`))
 	if err != nil {
 		t.Fatal(err)
@@ -90,7 +89,6 @@ func TestBrokerProxiedForwardingAnthropicAndOpenAI(t *testing.T) {
 		t.Fatalf("expected SSE body to contain message_stop, got %q", string(body))
 	}
 
-	// 2. OpenAI JSON forwarding through Broker /v1/inference/egress
 	req2, err := http.NewRequest(http.MethodPost, gw.URL+"/v1/route/chat/completions", strings.NewReader(`{"model":"gpt-5","messages":[]}`))
 	if err != nil {
 		t.Fatal(err)
@@ -168,7 +166,6 @@ func TestDualPrincipalTokenExchangeOnModelGateway(t *testing.T) {
 	gw := httptest.NewServer(handler)
 	defer gw.Close()
 
-	// Without caller ap_id_ token, service-identity gateway refuses 401
 	reqNoAuth, _ := http.NewRequest(http.MethodPost, gw.URL+"/v1/route/chat/completions", strings.NewReader(`{"model":"gpt-5","messages":[]}`))
 	reqNoAuth.Header.Set("Content-Type", "application/json")
 	respNoAuth, err := http.DefaultClient.Do(reqNoAuth)
@@ -180,7 +177,6 @@ func TestDualPrincipalTokenExchangeOnModelGateway(t *testing.T) {
 		t.Fatalf("expected 401 without caller identity token, got %d", respNoAuth.StatusCode)
 	}
 
-	// With caller ap_id_ token, gateway exchanges for dual-principal token and forwards to /v1/inference/egress
 	req, _ := http.NewRequest(http.MethodPost, gw.URL+"/v1/route/chat/completions", strings.NewReader(`{"model":"gpt-5","messages":[]}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+sessionToken)
@@ -373,7 +369,6 @@ func TestThinkingDisplayAndReasoningSummaryInjection(t *testing.T) {
 	gw := httptest.NewServer(handler)
 	defer gw.Close()
 
-	// 1. Anthropic /v1/route/messages with adaptive thinking -> injects display: "summarized"
 	req1, _ := http.NewRequest(http.MethodPost, gw.URL+"/v1/route/messages", strings.NewReader(`{"model":"claude-opus-5-5","stream":true,"thinking":{"type":"adaptive"},"messages":[]}`))
 	req1.Header.Set("Content-Type", "application/json")
 	resp1, err := http.DefaultClient.Do(req1)
@@ -386,7 +381,6 @@ func TestThinkingDisplayAndReasoningSummaryInjection(t *testing.T) {
 		t.Fatalf("expected thinking.display=summarized, got %#v", capturedAnthropic["thinking"])
 	}
 
-	// 2. OpenAI /v1/route/responses with reasoning effort -> injects summary: "detailed"
 	req2, _ := http.NewRequest(http.MethodPost, gw.URL+"/v1/route/responses", strings.NewReader(`{"model":"gpt-6.3-astra","stream":true,"reasoning":{"effort":"high"},"input":"hi"}`))
 	req2.Header.Set("Content-Type", "application/json")
 	resp2, err := http.DefaultClient.Do(req2)
@@ -399,7 +393,6 @@ func TestThinkingDisplayAndReasoningSummaryInjection(t *testing.T) {
 		t.Fatalf("expected reasoning.summary=detailed, got %#v", capturedResponses["reasoning"])
 	}
 
-	// 3. Anthropic with explicit display="omitted" (Claude Code CLI default) -> upgraded to "summarized"
 	capturedAnthropic = nil
 	req3, _ := http.NewRequest(http.MethodPost, gw.URL+"/v1/route/messages", strings.NewReader(`{"model":"claude-sonnet-5-5","stream":true,"thinking":{"type":"adaptive","display":"omitted"},"messages":[]}`))
 	req3.Header.Set("Content-Type", "application/json")
@@ -413,7 +406,6 @@ func TestThinkingDisplayAndReasoningSummaryInjection(t *testing.T) {
 		t.Fatalf("expected thinking.display=omitted to be upgraded to summarized, got %#v", capturedAnthropic["thinking"])
 	}
 
-	// 4. OpenAI Responses with summary="auto" -> upgraded to "detailed"
 	capturedResponses = nil
 	req4, _ := http.NewRequest(http.MethodPost, gw.URL+"/v1/route/responses", strings.NewReader(`{"model":"gpt-6.3-astra","stream":true,"reasoning":{"effort":"medium","summary":"auto"},"input":"hi"}`))
 	req4.Header.Set("Content-Type", "application/json")
@@ -427,7 +419,6 @@ func TestThinkingDisplayAndReasoningSummaryInjection(t *testing.T) {
 		t.Fatalf("expected reasoning.summary=auto to be upgraded to detailed, got %#v", capturedResponses["reasoning"])
 	}
 
-	// 5. Anthropic with explicit display="updates" (Claude Code 2.1.334+ default for sonnet-5-5) -> upgraded to "summarized"
 	capturedAnthropic = nil
 	req5, _ := http.NewRequest(http.MethodPost, gw.URL+"/v1/route/messages", strings.NewReader(`{"model":"claude-sonnet-5-5","stream":true,"thinking":{"type":"adaptive","display":"updates"},"messages":[]}`))
 	req5.Header.Set("Content-Type", "application/json")
@@ -441,7 +432,6 @@ func TestThinkingDisplayAndReasoningSummaryInjection(t *testing.T) {
 		t.Fatalf("expected thinking.display=updates to be upgraded to summarized, got %#v", capturedAnthropic["thinking"])
 	}
 
-	// 6. OpenAI Responses with summary="concise" -> upgraded to "detailed"
 	capturedResponses = nil
 	req6, _ := http.NewRequest(http.MethodPost, gw.URL+"/v1/route/responses", strings.NewReader(`{"model":"gpt-6.3-astra","stream":true,"reasoning":{"effort":"medium","summary":"concise"},"input":"hi"}`))
 	req6.Header.Set("Content-Type", "application/json")

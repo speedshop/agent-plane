@@ -426,7 +426,6 @@ fn run_resolves_non_default_github_repository_via_catalog() {
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout), "AP_RUN_OK\n");
 
-    // Non-catalog dispatcher returns 503 catalog_not_configured -> clear mismatch error.
     let child = lab
         .ap(&["run", "--github", "other/repository", "--", "echo hi"])
         .stdout(Stdio::piped())
@@ -1412,7 +1411,6 @@ fn workspace_start_resolves_catalog_repository_via_dispatcher() {
         String::from_utf8_lossy(&output.stdout)
     );
 
-    // Non-catalog dispatcher returns 503 -> clear mismatch error.
     let child = lab.workspace(&["start", "--github", "other/repository"]);
     let (resolve_req, _) = lab.request("POST /v1/projects/resolve");
     respond(

@@ -37,36 +37,30 @@ class HealthAndReloadTest < PlacementsTest
   end
 
   test "POST /v1/admin/catalog/reload atomically reloads catalog and keeps previous valid catalog on error" do
-    # At rev1, client/new-app is not yet authorized
     submit(launch({"project" => "client/new-app", "compartment" => "client",
       "repository" => "client/new-app", "policy_revision" => @rev1}))
     assert_error 403, "launch_not_authorized"
 
-    # Reload to rev2
     post "/v1/admin/catalog/reload",
       params: JSON.generate(policy_revision: @rev2),
       headers: headers
     assert_response :ok
     assert_equal({"reloaded" => true, "policy_revision" => @rev2}, response.parsed_body)
 
-    # Now rev2 authorizes client/new-app without restarting broker
     submit(launch({"project" => "client/new-app", "compartment" => "client",
       "repository" => "client/new-app", "policy_revision" => @rev2}))
     assert_response :success
 
-    # And rev1 is now superseded (409)
     submit(launch({"project" => "scratch", "compartment" => "personal",
       "repository" => "scratch", "policy_revision" => @rev1, "template" => "scratch"}))
     assert_error 409, "catalog_revision_superseded"
 
-    # Attempting reload to invalid catalog commit returns 422 and preserves rev2
     post "/v1/admin/catalog/reload",
       params: JSON.generate(policy_revision: @bad_rev),
       headers: headers
     assert_response :unprocessable_entity
     assert_equal "invalid_catalog", response.parsed_body.fetch("error")
 
-    # rev2 is still active and working
     submit(launch({"project" => "client/new-app", "compartment" => "client",
       "repository" => "client/new-app", "policy_revision" => @rev2}))
     assert_response :success

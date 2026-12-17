@@ -404,8 +404,6 @@ func matchesAny(name string, patterns []string) bool {
 	return false
 }
 
-// globMatch matches name against pattern where '*' matches any sequence of
-// runes (including '/') and '?' matches any single rune.
 func globMatch(pattern, name string) bool {
 	p := []rune(pattern)
 	s := []rune(name)

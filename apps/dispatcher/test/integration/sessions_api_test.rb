@@ -481,7 +481,6 @@ class SessionsApiTest < ActionDispatch::IntegrationTest
       assert_equal "starting", response.parsed_body.fetch("status")
       @broker_requests.clear
 
-      # Broker has already transitioned the harness to running; GET /v1/sessions must reconcile it
       reply 200, receipt("running")
       get PATH, headers: AUTH
       assert_response :ok
@@ -490,20 +489,17 @@ class SessionsApiTest < ActionDispatch::IntegrationTest
       assert_equal "running", HostedPlacement.confirmed.sole.status
       assert_forwarded("GET", "#{BROKER_PATH}/#{HARNESS_ID}")
 
-      # Subsequent GET /v1/sessions for non-transitional running session does not hit broker
       get PATH, headers: AUTH
       assert_response :ok
       assert_equal "running", response.parsed_body.fetch("sessions").sole.fetch("status")
       assert @broker_requests.empty?
 
-      # Suspend leaves placement in transitional 'stopping'
       reply 200, receipt("stopping")
       suspend(sign_suspend)
       assert_response :ok
       assert_equal "stopping", response.parsed_body.fetch("status")
       @broker_requests.clear
 
-      # Broker finishes suspending; GET /v1/sessions must report 'suspended' (agreeing with inspect)
       reply 200, receipt("suspended")
       get PATH, headers: AUTH
       assert_response :ok

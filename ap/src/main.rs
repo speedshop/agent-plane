@@ -43,8 +43,6 @@ use std::{
 fn main() -> ExitCode {
     let raw_args: Vec<String> = env::args().skip(1).collect();
 
-    // Fast path for top-level `-h` / `--help` (with optional `--home`) so we render
-    // our custom grouped help instead of clap's flat subcommand list.
     if is_top_level_help(&raw_args) {
         let home = extract_home_flag(&raw_args).or_else(default_home_opt);
         print!("{}", ui::render_top_level_help(home.as_deref(), ui::stdout_color()));
@@ -101,7 +99,6 @@ fn run_main(raw_args: Vec<String>) -> Result<ExitCode> {
     // SAFETY: `umask` sets the process file creation mask and has no memory-safety preconditions.
     unsafe { libc::umask(0o077) };
 
-    // Internal plumbing commands that bypass normal CLI flags.
     if let [verb, port] = raw_args.as_slice()
         && verb == preview_ingress::COMMAND
     {
@@ -109,7 +106,6 @@ fn run_main(raw_args: Vec<String>) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    // Worker streamlocal probe (optionally preceded by `--home <PATH>`).
     match raw_args.as_slice() {
         [flag, path, verb] if flag == "--home" && verb == worker::STREAMLOCAL_PROBE => {
             worker::serve_streamlocal_probe(&private_home(Path::new(path), uid, false)?)?;

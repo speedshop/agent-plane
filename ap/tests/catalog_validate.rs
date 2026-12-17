@@ -167,7 +167,6 @@ grants:
         "expected env requestable error: {stderr}"
     );
 
-    // Plaintext secret check
     fs::write(
         templates.join("bad.yml"),
         "name: leak\n# ghp_1234567890abcdefghij123456\n",
@@ -297,7 +296,6 @@ template:
         "stdout={stdout}"
     );
 
-    // Now violate Starlark rule on inline project template and verify it fails closed
     fs::write(
         dir.path().join("projects/cookpad/project.yml"),
         r#"name: cookpad/global-web
@@ -331,7 +329,7 @@ template:
 }
 
 struct MarkdownYamlBlock {
-    heading_stack: Vec<(String, String)>, // (raw_title, github_slug)
+    heading_stack: Vec<(String, String)>,
     body: String,
 }
 
@@ -376,7 +374,7 @@ fn parse_fence_open(line: &str) -> Option<(usize, char, usize, String)> {
         return None;
     }
     let info = rest[fence_len..].trim();
-    // CommonMark: backtick info strings cannot contain backticks.
+    // PROTOCOL: CommonMark backtick info strings cannot contain backticks.
     if fence_char == '`' && info.contains('`') {
         return None;
     }
@@ -456,7 +454,6 @@ fn find_readme_template_blocks(markdown: &str) -> Vec<String> {
         })
         .collect();
 
-    // Resilient fallback if the Templates heading is renamed.
     if matched.is_empty() {
         matched = yaml_blocks
             .iter()

@@ -87,8 +87,6 @@ test('agy harness launches cleanly in rpc mode with AGENTS.md, skills, thinking_
     });
 
     try {
-      // Close stdin cleanly so agy parses all flags/settings/MCP config and exits without hanging.
-      // Any unknown flag or broken settings.json/mcp_config.json causes an immediate flag/config error.
       proc.endInput();
       const exitInfo = await proc.waitForExit(20_000);
       assert.doesNotMatch(
@@ -124,8 +122,6 @@ test('agy harness in rpc mode catches child failures, emits structured error + i
     });
 
     try {
-      // Turn 1: agy has no Google OAuth credentials in the isolated container and will exit non-zero.
-      // The launcher must catch this, emit structured error + invocation_complete, and stay alive.
       proc.sendLine({ type: 'user', message: { role: 'user', content: 'Say hello' } });
       const turn1 = await proc.waitFor(
         events => events.some(e => e.type === 'invocation_complete' || e.type === 'turn.failed'),
@@ -141,7 +137,6 @@ test('agy harness in rpc mode catches child failures, emits structured error + i
         `expected invocation_complete event, got: ${JSON.stringify(turn1.events)}`,
       );
 
-      // Process must still be alive (not crashed with HTTP 410) until stdin closes cleanly.
       proc.endInput();
       const exitInfo = await proc.waitForExit(10_000);
       assert.equal(exitInfo.code, 0, `expected clean exit 0 after stdin EOF, got ${JSON.stringify(exitInfo)}`);
@@ -213,8 +208,6 @@ process.stdin.on('end', () => {
     });
 
     try {
-      // Turn 1: thinking_level "low" overrides session "medium"; gemini-3.8-flash rejects --effort,
-      // so launcher must retry once without --effort and succeed without emitting an error event.
       proc.sendLine({
         type: 'user',
         message: { role: 'user', content: 'Turn 1' },
@@ -237,7 +230,6 @@ process.stdin.on('end', () => {
       const turn1Complete = turn1.events.find(e => e.type === 'invocation_complete');
       assert.notEqual(turn1Complete?.status, 'failed');
 
-      // Turn 2: same model with thinking_level "high" must skip --effort immediately (cached in modelsWithoutEffort).
       proc.sendLine({
         type: 'user',
         message: { role: 'user', content: 'Turn 2' },
@@ -253,7 +245,6 @@ process.stdin.on('end', () => {
         `expected no error event on turn 2, got: ${JSON.stringify(turn2.events)}`,
       );
 
-      // Turn 3: switching to a model that supports --effort must pass --effort high.
       proc.sendLine({ type: 'set_model', id: 'm1', model: 'gemini-4-neon' });
       proc.sendLine({
         type: 'user',
@@ -280,13 +271,9 @@ process.stdin.on('end', () => {
         .map(line => JSON.parse(line));
 
       assert.equal(invocations.length, 4, `expected 4 agy spawns (1 failed + 1 retry + 1 cached + 1 new model), got ${JSON.stringify(invocations)}`);
-      // Invocation 1: Turn 1 initial attempt with overridden thinking_level "low"
       assert.equal(invocations[0][invocations[0].indexOf('--effort') + 1], 'low');
-      // Invocation 2: Turn 1 retry without --effort
       assert.equal(invocations[1].includes('--effort'), false);
-      // Invocation 3: Turn 2 skips --effort on first try
       assert.equal(invocations[2].includes('--effort'), false);
-      // Invocation 4: Turn 3 with gemini-4-neon passes --effort high
       assert.equal(invocations[3][invocations[3].indexOf('--model') + 1], 'gemini-4-neon');
       assert.equal(invocations[3][invocations[3].indexOf('--effort') + 1], 'high');
     } finally {

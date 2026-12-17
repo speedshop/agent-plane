@@ -165,7 +165,7 @@ class HarnessLaunch
       template = @settings.catalog.templates[template_name] if template_name.present?
     end
 
-    # Resolve harness context (skills/AGENTS.md, which may perform git/HTTP I/O)
+    # EXTERNAL: Resolve harness context (skills/AGENTS.md, which may perform git/HTTP I/O)
     # before opening the SQLite write transaction so outbound I/O never holds
     # the database write lock.
     context = unless HarnessLease.exists?(operation_id: claims.fetch("jti"))

@@ -139,7 +139,6 @@ fn handle_request(mut stream: TcpStream, recorded: &Arc<Mutex<RecordedRequests>>
         let launch_jwt = parsed["launch"].as_str().unwrap();
         let claims = decode_jwt_payload(launch_jwt);
         recorded.lock().unwrap().session_launch_claims.push(claims);
-        // Stop cleanly after capturing the launch request
         (
             "400 Bad Request",
             json!({ "error": "captured_for_test" }).to_string(),
@@ -206,8 +205,6 @@ fn setup_origin_and_clone() -> (tempfile::TempDir, tempfile::TempDir) {
     git(work.path(), &["add", "."]);
     git(work.path(), &["commit", "-m", "initial commit"]);
     git(work.path(), &["push", "-u", "origin", "main"]);
-    // Point origin URL to a GitHub remote so ap infers speedshop/demo, while keeping
-    // refs/remotes/origin/main intact as the upstream tracking ref.
     git(
         work.path(),
         &[
@@ -231,7 +228,6 @@ fn run_ap_claude_in(home: &Path, work_dir: &Path) {
         .stderr(Stdio::piped())
         .output()
         .unwrap();
-    // Our mock dispatcher returns 400 after capturing the launch, so ap exits non-zero.
     let stderr = String::from_utf8_lossy(&status.stderr);
     assert!(
         !status.status.success(),
@@ -254,7 +250,6 @@ fn ap_harness_snapshots_dirty_working_tree_respecting_gitignore_without_mutating
     let home = setup_client_home(&format!("http://{addr}"));
     let (_remote, work) = setup_origin_and_clone();
 
-    // Make uncommitted changes: modify tracked, delete tracked, add untracked, add ignored
     fs::write(work.path().join("tracked.txt"), "modified locally\n").unwrap();
     fs::remove_file(work.path().join("to_delete.txt")).unwrap();
     fs::write(work.path().join("untracked.txt"), "brand new file\n").unwrap();
@@ -268,7 +263,6 @@ fn ap_harness_snapshots_dirty_working_tree_respecting_gitignore_without_mutating
     run_ap_claude_in(home.path(), work.path());
     let _ = server;
 
-    // Local repo must be completely untouched
     assert_eq!(
         git(work.path(), &["status", "--porcelain=v1"]),
         status_before
@@ -289,7 +283,6 @@ fn ap_harness_snapshots_dirty_working_tree_respecting_gitignore_without_mutating
         "expected git bundle header"
     );
 
-    // Unpack the uploaded bundle into a fresh repo and verify exact contents
     let unpack = tempfile::tempdir().unwrap();
     let bundle_path = unpack.path().join("uploaded.bundle");
     fs::write(&bundle_path, bundle_bytes).unwrap();
@@ -328,7 +321,6 @@ fn ap_harness_snapshots_dirty_working_tree_respecting_gitignore_without_mutating
         "gitignored directory must not exist in snapshot"
     );
 
-    // Verify signed launch JWT binds session_id and git_ref
     assert_eq!(rec.session_launch_claims.len(), 1);
     let claims = &rec.session_launch_claims[0];
     assert_eq!(claims["session_id"].as_str(), Some(session_id.as_str()));
@@ -353,7 +345,6 @@ fn ap_harness_snapshots_unpushed_local_branch_with_clean_tree() {
     let home = setup_client_home(&format!("http://{addr}"));
     let (_remote, work) = setup_origin_and_clone();
 
-    // Create a local unpushed branch with a clean working tree
     git(work.path(), &["checkout", "-b", "feat/unpushed-work"]);
     fs::write(work.path().join("feature.txt"), "unpushed feature\n").unwrap();
     git(work.path(), &["add", "feature.txt"]);
@@ -372,7 +363,6 @@ fn ap_harness_snapshots_unpushed_local_branch_with_clean_tree() {
     let (_session_id, bundle_bytes, branch) = &rec.scratch_uploads[0];
     assert_eq!(branch.as_deref(), Some("feat/unpushed-work"));
 
-    // Verify the bundle preserves the exact unpushed commit
     let unpack = tempfile::tempdir().unwrap();
     let bundle_path = unpack.path().join("uploaded.bundle");
     fs::write(&bundle_path, bundle_bytes).unwrap();

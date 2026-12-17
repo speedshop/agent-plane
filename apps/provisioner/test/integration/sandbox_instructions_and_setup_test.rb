@@ -44,7 +44,6 @@ class SandboxInstructionsAndSetupTest < ActionDispatch::IntegrationTest
   end
 
   test "initialize returns instructions with active network, granted/requestable bounds, snapshot_status, and conditional propose_catalog_change" do
-    # Full grant with allowlist network, requestable bounds, warm snapshot, and can_propose_catalog_change: true
     full_token = issue_token(
       "network" => {
         "mode" => "allowlist",
@@ -85,7 +84,6 @@ class SandboxInstructionsAndSetupTest < ActionDispatch::IntegrationTest
     assert_includes instructions, "create_sandbox"
     assert_includes instructions, "propose_catalog_change"
 
-    # Restricted grant with no requestable bounds, base snapshot, network none, and can_propose_catalog_change: false
     restricted_token = issue_token(
       "max_cpus" => 1,
       "max_memory_mib" => 512,
@@ -108,7 +106,6 @@ class SandboxInstructionsAndSetupTest < ActionDispatch::IntegrationTest
     refute_includes restricted_instructions, "Requestable compute bounds"
     refute_includes restricted_instructions, "propose_catalog_change"
 
-    # Default token without can_propose_catalog_change also does not claim propose_catalog_change
     default_res = initialize_mcp(token: issue_token)
     default_instructions = default_res.dig("result", "instructions")
     assert_includes default_instructions, "base"
@@ -125,10 +122,10 @@ class SandboxInstructionsAndSetupTest < ActionDispatch::IntegrationTest
     }.merge(scope)
 
     base_payloads = [
-      claims, # COMMAND
-      claims.merge("snapshot" => scope.merge("build" => false)), # SNAPSHOT_COMMAND
-      claims.except("command").merge("snapshot" => scope.merge("build" => true)), # SNAPSHOT_BUILD
-      claims.except("command").merge("workspace" => workspace) # WORKSPACE
+      claims,
+      claims.merge("snapshot" => scope.merge("build" => false)),
+      claims.except("command").merge("snapshot" => scope.merge("build" => true)),
+      claims.except("command").merge("workspace" => workspace)
     ]
 
     valid_scripts = {
@@ -142,16 +139,13 @@ class SandboxInstructionsAndSetupTest < ActionDispatch::IntegrationTest
       assert_equal valid_scripts["setup_script"], verified["setup_script"]
       assert_equal valid_scripts["resume_script"], verified["resume_script"]
 
-      # Single optional script is also valid
       with_setup_only = payload.merge("setup_script" => "echo setup")
       assert_equal "echo setup", SandboxLease.verify(sign(with_setup_only), @configuration)["setup_script"]
     end
 
-    # Maximum allowed size (65_536 bytes) is accepted
     max_script = "a" * 65_536
     assert_equal max_script, SandboxLease.verify(sign(claims.merge("setup_script" => max_script)), @configuration)["setup_script"]
 
-    # Invalid scripts fail closed
     invalid_values = [
       nil,
       "",
@@ -170,7 +164,6 @@ class SandboxInstructionsAndSetupTest < ActionDispatch::IntegrationTest
       end
     end
 
-    # skip_setup optional boolean claim
     assert_equal true, SandboxLease.verify(sign(claims.merge("skip_setup" => true)), @configuration)["skip_setup"]
     assert_equal false, SandboxLease.verify(sign(claims.merge("skip_setup" => false)), @configuration)["skip_setup"]
     assert_raises(SandboxLease::Invalid) do

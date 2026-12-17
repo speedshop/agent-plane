@@ -53,7 +53,6 @@ class PlacementResumeAndErrorBoundaryTest < ActionDispatch::IntegrationTest
       assert response.parsed_body["message"].present?
       refute_match RUBY_CLASS_PATTERN, response.parsed_body["message"]
 
-      # Must not have created a fabricated placement row
       assert_equal 1, HostedPlacement.where(session_id: SESSION_ID).count
       assert_equal HARNESS_ID, HostedPlacement.where(session_id: SESSION_ID).sole.harness_id
       assert_equal "suspended", HostedPlacement.where(session_id: SESSION_ID).sole.status
@@ -80,8 +79,6 @@ class PlacementResumeAndErrorBoundaryTest < ActionDispatch::IntegrationTest
       ).merge("resume_from" => HARNESS_ID)
       wake_token = sign_hosted(wake_claims)
 
-      # First broker call inspects the stopping harness and confirms it finished suspending;
-      # second broker call launches the replacement harness.
       reply 200, {"harness_id" => HARNESS_ID, "status" => "suspended"}
       reply 200, {"harness_id" => NEXT_HARNESS_ID, "status" => "running"}
 
@@ -106,9 +103,7 @@ class PlacementResumeAndErrorBoundaryTest < ActionDispatch::IntegrationTest
 
       launch_session!(session_id: SESSION_ID, harness_id: HARNESS_ID)
 
-      # Broker returns 404 when InvocationBridge polls pane_token -> BrokerClient::Unconfirmed
       reply 404, {"error" => "unknown_harness"}
-      # Best-effort auto-suspend on first-invocation failure may call revoke_session
       reply 200, {"session_id" => SESSION_ID, "status" => "revoked"}
 
       post "#{PATH}/#{SESSION_ID}/invocations",
@@ -159,7 +154,6 @@ class PlacementResumeAndErrorBoundaryTest < ActionDispatch::IntegrationTest
       assert_equal "suspended", placement.status, "Leaked harness should be auto-suspended after first invocation fails"
       assert_equal "suspended", placement.harness_state
 
-      # Also verify sweep_idle! reaps a second session stuck in 'starting' past idle TTL
       stuck_session = "9" * 32
       stuck_harness = "8" * 32
       stuck_op = "7" * 32

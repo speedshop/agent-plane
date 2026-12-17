@@ -119,19 +119,16 @@ class CatalogFolderLayoutTest < PlacementsTest
       assert_equal "project-pinned", resolved.template.scope
       assert_includes resolved.setup_script, "echo setup cookpad"
 
-      # Extra project-pinned template works for cookpad and is rejected for scratch
       ro = catalog.resolve_project(project: "cookpad/global-web", template: "cookpad-readonly")
       assert_equal "cookpad-readonly", ro.template.name
       assert_raises(TemplateCatalog::TemplateNotAllowed) do
         catalog.resolve_project(project: "scratch", template: "cookpad-readonly")
       end
 
-      # Ad-hoc public repo resolves via repo_rules.yml
       oss = catalog.resolve_project(repository: "rails/rails", visibility: "public")
       assert_equal "oss", oss.compartment
       assert_equal "github", oss.template.name
 
-      # HarnessContextResolver picks up projects/cookpad/AGENTS.md and projects/cookpad/skills/
       settings = BrokerSettings.new(@env.merge(
         "BROKER_CATALOG_PATH" => dir,
         "BROKER_CATALOG_REVISION" => "local"
@@ -145,7 +142,6 @@ class CatalogFolderLayoutTest < PlacementsTest
       assert_includes ctx[:agents_md], "Always run bundle exec rspec."
       assert_includes ctx[:skills].keys, "cookpad-debug"
 
-      # CatalogProposalService supports project, inline template, and new_project on folder layout
       p1 = CatalogProposalService.propose!(
         session_id: "sess_folder_1",
         compartment: "cookpad",

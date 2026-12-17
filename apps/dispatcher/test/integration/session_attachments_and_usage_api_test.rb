@@ -93,7 +93,6 @@ class SessionAttachmentsAndUsageApiTest < ActionDispatch::IntegrationTest
       assert_equal 800, response.parsed_body["cache_read_tokens"]
       assert_equal 20_000, response.parsed_body["cost_usd_micros"]
 
-      # Reject negative, float, empty, or unknown fields
       post path, params: {input_tokens: -5}, headers: AUTH, as: :json
       assert_response :bad_request
 
@@ -142,7 +141,6 @@ class SessionAttachmentsAndUsageApiTest < ActionDispatch::IntegrationTest
         )
       end
 
-      # Strictly reject SSRF, LFI, XSS, and malformed URIs
       svg_b64 = Base64.strict_encode64("<svg onload=alert(1)></svg>")
       html_b64 = Base64.strict_encode64("<script>alert(1)</script>")
       rejected_uris = [
@@ -162,14 +160,12 @@ class SessionAttachmentsAndUsageApiTest < ActionDispatch::IntegrationTest
         assert_equal({"error" => "invalid_attachment"}, response.parsed_body)
       end
 
-      # Reject path traversal filenames
       post path,
         params: {data_uri: "data:image/png;base64,#{encoded}", filename: "../etc/passwd"},
         headers: AUTH,
         as: :json
       assert_response :unprocessable_entity
 
-      # Reject oversized decoded payload (> 5 MiB)
       oversized = Base64.strict_encode64("a" * (ImageAttachment::MAX_DECODED_BYTES + 1))
       post path, params: {data_uri: "data:image/png;base64,#{oversized}"}, headers: AUTH, as: :json
       assert_response :content_too_large

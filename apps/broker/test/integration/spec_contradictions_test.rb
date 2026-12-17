@@ -2,10 +2,6 @@
 
 require_relative "../support/placements_test_case"
 
-# Skipped-for-CI regression tests tracking direct spec contradictions in Access Broker.
-# Each test is linked to its corresponding `:failing` Varar rule in test/varar/*.steps.rb.
-# Run with `RUN_VARAR_FAILING=1` to verify every test fails on `main`.
-# Remove the `skip` line as each contradiction is fixed and flip the Varar rule back to `:implemented`.
 class BrokerSpecContradictionsTest < PlacementsTest
   setup do
     ModelRoute.delete_all
@@ -44,8 +40,6 @@ class BrokerSpecContradictionsTest < PlacementsTest
     end
   end
 
-  # CAP-BROKER-HOLDS-CREDENTIALS, CAP-BROKER-CREDENTIAL-INJECTION, CAP-MODEL-GATEWAY-BROKERED-EGRESS,
-  # SEC-P01-CREDENTIALS-IN-BROKER, SEC-P03-BROKERED-INJECTION, SEC-P15-COMPROMISED-GATEWAY-REFUSAL
   test "model route resolution does not return raw upstream credentials to the model gateway" do
     ModelRoute.create!(
       name: "anthropic-api",
@@ -63,8 +57,6 @@ class BrokerSpecContradictionsTest < PlacementsTest
       "broker must never return raw provider credentials to gateways"
   end
 
-  # CAP-BROKER-HOLDS-CREDENTIALS, CAP-BROKER-CREDENTIAL-INJECTION, CAP-MCP-GATEWAY-ENFORCEMENT,
-  # SEC-P01-CREDENTIALS-IN-BROKER, SEC-P03-BROKERED-INJECTION, SEC-P15-COMPROMISED-GATEWAY-REFUSAL
   test "MCP authorization does not return raw upstream authorization headers to the MCP gateway" do
     upstream_secret = "test_upstream_mcp_credential_#{SecureRandom.hex(8)}"
     Connection.create!(
@@ -94,7 +86,6 @@ class BrokerSpecContradictionsTest < PlacementsTest
       "broker must inject MCP upstream credentials itself and never return them to the gateway"
   end
 
-  # CAP-IMMUTABLE-AUDIT-LOG, SEC-P25-IMMUTABLE-AUDIT-LOG
   test "stand-in egress exchange records an immutable audit log entry without leaking raw secrets" do
     raw_secret = "test_stand_in_audit_secret_#{SecureRandom.hex(8)}"
     Connection.create!(
@@ -132,7 +123,6 @@ class BrokerSpecContradictionsTest < PlacementsTest
     refute_includes AuditEntry.last.details_json, raw_secret
   end
 
-  # CAP-SANDBOX-STAND-INS, SEC-P03-BROKERED-INJECTION
   test "stand-in egress exchange does not return raw upstream secrets and records an immutable audit log entry" do
     raw_secret = "test_stand_in_upstream_secret_#{SecureRandom.hex(8)}"
     Connection.create!(
@@ -182,14 +172,12 @@ class BrokerSpecContradictionsTest < PlacementsTest
     assert_equal "super-secret-value", exposed
   end
 
-  # CAP-PINNED-POLICY-REVISION
   test "catalog reload does not break inference for sessions already running on a pinned policy revision" do
     src = File.read(Rails.root.join("app/models/inference_call.rb"))
     assert_includes src, "PinnedSessionPolicy.find_by(session_id: lease.session_id)",
       "InferenceCall must evaluate against the session's pinned policy revision instead of rejecting running sessions when the live catalog reloads"
   end
 
-  # CAP-IDENTITY-CLOSE-ONE-MINUTE, SEC-P04-IDENTITY-LIFECYCLE
   test "sandbox capability token TTL and revocation enforce identity closure within one minute" do
     assert_operator SandboxCapabilityToken::DEFAULT_TTL_SECONDS, :<=, 60,
       "stateless capability tokens without revocation checks must not outlive the 1-minute revocation SLA"
@@ -199,14 +187,12 @@ class BrokerSpecContradictionsTest < PlacementsTest
     assert_operator SurfaceOperationCredentialService::MAX_TTL_SECONDS, :<=, 60
   end
 
-  # CAP-MINTED-DOWNSCOPED-CREDENTIALS
   test "closing a sandbox identity revokes minted upstream credentials via GithubAppMinter.revoke!" do
     source = File.read(Rails.root.join("app/services/identity_token_service.rb"))
     assert_includes source, "StandIn.revoke_sandbox!",
       "closing a sandbox identity must call StandIn.revoke_sandbox! to revoke minted upstream credentials"
   end
 
-  # CAP-GRANT-POLICY-EVALUATION
   test "PinnedSessionPolicy preserves grants.env even when sandbox is false" do
     extracted = PinnedSessionPolicy.extract_sandbox_grants({
       "env" => {

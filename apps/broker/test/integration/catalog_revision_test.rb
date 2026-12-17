@@ -27,7 +27,6 @@ class CatalogRevisionTest < PlacementsTest
   end
 
   test "broker independently authorizes declared projects, rule-derived repos, and scratch at current reviewed revision" do
-    # Declared project
     submit(launch({"project" => "acme/web", "compartment" => "acme",
       "repository" => "acme/web", "policy_revision" => @rev2}))
     assert_response :success
@@ -35,46 +34,38 @@ class CatalogRevisionTest < PlacementsTest
     get "/v1/sandboxes/#{sandbox_id}", headers: headers
     assert_response :success
 
-    # Rule-derived project
     submit(launch({"project" => "speedshop/new-tool", "compartment" => "speedshop",
       "repository" => "speedshop/new-tool", "policy_revision" => @rev2}))
     assert_response :success
 
-    # Declared scratch project
     submit(launch({"project" => "scratch", "compartment" => "personal",
       "repository" => "scratch", "policy_revision" => @rev2, "template" => "scratch"}))
     assert_response :success
   end
 
   test "broker refuses superseded catalog revision with 409 and unknown revision with 403" do
-    # Superseded revision (rev1 is a valid older commit in the git repo, but broker is pinned to rev2)
     submit(launch({"project" => "acme/web", "compartment" => "acme",
       "repository" => "acme/web", "policy_revision" => @rev1}))
     assert_error 409, "catalog_revision_superseded"
 
-    # Unknown revision (never existed in git repo)
     submit(launch({"project" => "acme/web", "compartment" => "acme",
       "repository" => "acme/web", "policy_revision" => "a" * 40}))
     assert_error 403, "launch_not_authorized"
   end
 
   test "broker independently refuses tampered compartment, unmatched repo, and disallowed template" do
-    # Wrong compartment for speedshop repo
     submit(launch({"project" => "speedshop/new-tool", "compartment" => "personal",
       "repository" => "speedshop/new-tool", "policy_revision" => @rev2}))
     assert_error 403, "launch_not_authorized"
 
-    # Wrong repository for declared project
     submit(launch({"project" => "acme/web", "compartment" => "acme",
       "repository" => "speedshop/new-tool", "policy_revision" => @rev2}))
     assert_error 403, "launch_not_authorized"
 
-    # Unmatched repository (no rule without visibility)
     submit(launch({"project" => "unknown-org/private-repo", "compartment" => "oss",
       "repository" => "unknown-org/private-repo", "policy_revision" => @rev2}))
     assert_error 403, "launch_not_authorized"
 
-    # Project-pinned template requested for another project
     submit(launch({"project" => "speedshop/new-tool", "compartment" => "speedshop",
       "repository" => "speedshop/new-tool", "policy_revision" => @rev2, "template" => "scratch"}))
     assert_error 403, "launch_not_authorized"
@@ -113,18 +104,15 @@ class CatalogRevisionTest < PlacementsTest
       "sandbox_id" => nil, "resume_from" => nil, "iat" => now, "exp" => now + 120
     }
 
-    # Valid harness launch at rev2
     token = CompactJws.sign(base_claims, @operator, type: "ap-host+jwt")
     post "/v1/harnesses", params: JSON.generate(launch: token), headers: headers
     assert_response :success
 
-    # Superseded revision rev1 refused with 409
     stale_token = CompactJws.sign(base_claims.merge("jti" => SecureRandom.hex(16), "policy_revision" => @rev1),
       @operator, type: "ap-host+jwt")
     post "/v1/harnesses", params: JSON.generate(launch: stale_token), headers: headers
     assert_error 409, "catalog_revision_superseded"
 
-    # Tampered compartment refused with 403
     bad_comp = CompactJws.sign(base_claims.merge("jti" => SecureRandom.hex(16), "compartment" => "personal"),
       @operator, type: "ap-host+jwt")
     post "/v1/harnesses", params: JSON.generate(launch: bad_comp), headers: headers
@@ -203,7 +191,6 @@ class CatalogRevisionTest < PlacementsTest
     git(dir, "commit", "-m", "rev1")
     rev1 = git(dir, "rev-parse", "HEAD").strip
 
-    # Commit rev2
     File.write(File.join(dir, "templates/github.yml"), File.read(File.join(dir, "templates/github.yml")) + "description: Reviewed v2\n")
     git(dir, "add", ".")
     git(dir, "commit", "-m", "rev2")

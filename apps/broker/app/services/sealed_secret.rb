@@ -1,9 +1,5 @@
 # frozen_string_literal: true
 
-# Poka-yoke wrapper for raw upstream credentials inside Access Broker.
-# Prevents accidental serialization into JSON responses, logs, or string
-# interpolation; only explicit `expose { |raw| ... }` inside Broker's egress
-# layer can unwrap the underlying secret.
 class SealedSecret
   class LeakError < StandardError; end
 

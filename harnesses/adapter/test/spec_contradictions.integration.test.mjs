@@ -7,11 +7,6 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../../..");
 
-// Skipped-for-CI regression tests tracking direct spec contradictions in harness launchers.
-// Each test is linked to its corresponding `:failing` Varar rule in test/varar/*.steps.rb.
-// Remove `.skip` as each contradiction is fixed and flip the Varar rule back to `:implemented`.
-
-// SEC-P17-MODEL-GATEWAY-PATH, HARNESS-MODEL-GATEWAY
 test("agy harness launcher routes inference through model_url instead of ignoring it", async () => {
   const launchSrc = fs.readFileSync(path.join(repoRoot, "harnesses/agy/launch.mjs"), "utf8");
   assert.match(
@@ -21,7 +16,6 @@ test("agy harness launcher routes inference through model_url instead of ignorin
   );
 });
 
-// HARNESS-HOST-NO-EXECUTION
 test("codex harness launcher does not run with --dangerously-bypass-approvals-and-sandbox without disabling local file tools", async () => {
   const launchSrc = fs.readFileSync(path.join(repoRoot, "harnesses/codex/launch.mjs"), "utf8");
   assert.doesNotMatch(
@@ -31,7 +25,6 @@ test("codex harness launcher does not run with --dangerously-bypass-approvals-an
   );
 });
 
-// P3-BUG-005: every harness in ap-pane-bridge must forward image attachments
 test("P3-BUG-005: ap-pane-bridge forwards inline images for all 4 harnesses (pi, claude, codex, agy) and agy launcher handles image blocks", async () => {
   const bridgeSrc = fs.readFileSync(path.join(repoRoot, "apps/dispatcher/bin/ap-pane-bridge"), "utf8");
   for (const harness of ["pi", "claude", "codex", "agy"]) {

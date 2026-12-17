@@ -41,23 +41,19 @@ class SessionApiAndIdentityLifecycleTest < ActionDispatch::IntegrationTest
     end
   end
 
-  # 1. DISP-SESSION-API: Project snapshot trigger & attach handle
   test "triggers project snapshots via /v1/projects/:id/snapshots and /v1/snapshots and returns attach handle" do
     with_http_sink do |prov_url, prov_requests|
       ENV["DISPATCHER_PROVISIONER_URL"] = prov_url
       ENV["DISPATCHER_PROVISIONER_TOKEN"] = "prov-token-snapshot-test"
 
       with_broker do
-        # Unauthenticated snapshot trigger is rejected
         post "/v1/projects/#{PROJECT}/snapshots", params: {reason: "nightly"}, as: :json
         assert_response :unauthorized
 
-        # Unknown project is rejected with 404
         post "/v1/projects/nonexistent-project/snapshots", params: {reason: "nightly"}, headers: AUTH, as: :json
         assert_response :not_found
         assert_equal({"error" => "unknown_project"}, response.parsed_body)
 
-        # Operator triggers project snapshot via /v1/projects/:project/snapshots
         post "/v1/projects/#{PROJECT}/snapshots",
           params: {reason: "nightly_refresh", branch: "main"},
           headers: AUTH,
@@ -74,7 +70,6 @@ class SessionApiAndIdentityLifecycleTest < ActionDispatch::IntegrationTest
 
         assert prov_requests.any? { |r| r[:request_line].include?("POST /v1/projects/#{PROJECT}/snapshots") }
 
-        # Operator triggers snapshot via /v1/snapshots with project in body
         post "/v1/snapshots",
           params: {project: PROJECT, reason: "manual_trigger"},
           headers: AUTH,
@@ -82,7 +77,6 @@ class SessionApiAndIdentityLifecycleTest < ActionDispatch::IntegrationTest
         assert_response :accepted
         assert_equal PROJECT, response.parsed_body["project"]
 
-        # Attach handle returned from POST /v1/sessions/:id/clients/attach
         create_running_session
         post "/v1/sessions/#{SESSION_ID}/clients/attach", headers: AUTH
         assert_response :ok
@@ -94,12 +88,10 @@ class SessionApiAndIdentityLifecycleTest < ActionDispatch::IntegrationTest
     end
   end
 
-  # 2. DISP-IDENTITY-LIFECYCLE: Additional sandboxes, narrower grants, grant escalation refusal, and full session teardown
   test "opens additional sandbox identities with narrower grants, rejects escalation, and closes all sandbox identities on session end" do
     with_broker do
       create_running_session
 
-      # Reject grant escalation beyond template sandbox grants
       post "/v1/sessions/#{SESSION_ID}/sandboxes",
         params: {grants: %w[workspace:read admin:root]},
         headers: AUTH,
@@ -107,7 +99,6 @@ class SessionApiAndIdentityLifecycleTest < ActionDispatch::IntegrationTest
       assert_response :forbidden
       assert_equal "grant_escalation_forbidden", response.parsed_body["error"]
 
-      # Open additional sandbox #1 with narrower subset of sandbox grants
       post "/v1/sessions/#{SESSION_ID}/sandboxes",
         params: {grants: %w[workspace:read], reason: "readonly_test_runner"},
         headers: AUTH,
@@ -119,7 +110,6 @@ class SessionApiAndIdentityLifecycleTest < ActionDispatch::IntegrationTest
       assert_equal %w[workspace:read], sbx1["sandbox_grants"]
       assert_not_equal SANDBOX_ID, sbx1["sandbox_id"]
 
-      # Open additional sandbox #2 with default template grants
       post "/v1/sessions/#{SESSION_ID}/sandboxes",
         params: {reason: "build_worker"},
         headers: AUTH,
@@ -128,14 +118,12 @@ class SessionApiAndIdentityLifecycleTest < ActionDispatch::IntegrationTest
       sbx2 = response.parsed_body
       assert_not_equal sbx1["sandbox_id"], sbx2["sandbox_id"]
 
-      # List session sandboxes shows both additional sandboxes
       get "/v1/sessions/#{SESSION_ID}/sandboxes", headers: AUTH
       assert_response :ok
       listed_ids = response.parsed_body.fetch("sandboxes").map { |s| s["sandbox_id"] }
       assert_includes listed_ids, sbx1["sandbox_id"]
       assert_includes listed_ids, sbx2["sandbox_id"]
 
-      # Suspend additional sandbox #1 closes only its identity via Broker
       reply 200, {"sandbox_id" => sbx1["sandbox_id"], "revoked" => 1}
       post "/v1/sessions/#{SESSION_ID}/sandboxes/#{sbx1["sandbox_id"]}/suspend",
         params: {reason: "idle"},
@@ -147,10 +135,8 @@ class SessionApiAndIdentityLifecycleTest < ActionDispatch::IntegrationTest
       assert response.parsed_body["identity_closed_at"].present?
       assert_equal ["POST", "/v1/stand_ins/#{sbx1["sandbox_id"]}/revoke"], @broker_requests.pop(true).first(2)
 
-      # Sandbox #2 is still open
       assert_equal "open", SandboxOperation.find_by!(sandbox_id: sbx2["sandbox_id"]).identity_state
 
-      # Ending the session closes session identity AND remaining open additional sandbox #2
       reply 200, {"session_id" => SESSION_ID, "status" => "revoked", "cancelled_sandbox_ids" => [SANDBOX_ID]}
       reply 200, {"sandbox_id" => sbx2["sandbox_id"], "revoked" => 1}
       delete "/v1/sessions/#{SESSION_ID}", headers: AUTH
@@ -164,7 +150,6 @@ class SessionApiAndIdentityLifecycleTest < ActionDispatch::IntegrationTest
       assert_equal ["POST", "/v1/sessions/#{SESSION_ID}/revoke"], @broker_requests.pop(true).first(2)
       assert_equal ["POST", "/v1/stand_ins/#{sbx2["sandbox_id"]}/revoke"], @broker_requests.pop(true).first(2)
 
-      # All sandbox operations for the session are marked closed
       SandboxOperation.where(session_id: SESSION_ID).each do |op|
         assert_equal "closed", op.identity_state
         assert op.identity_closed_at.present?
@@ -172,14 +157,11 @@ class SessionApiAndIdentityLifecycleTest < ActionDispatch::IntegrationTest
     end
   end
 
-  # 3. DISP-IDENTITY-LIFECYCLE: Strict closure confirmation before wake/replacement
   test "refuses to open a new sandbox or harness identity on wake until broker confirms old identity is closed" do
     with_broker do
       placement = create_running_session
-      # Mark sandbox suspended WITHOUT closure confirmation recorded yet
       placement.update!(sandbox_state: "suspended", sandbox_suspended_at: Time.current, sandbox_identity_closed_at: nil)
 
-      # Broker fails to confirm old sandbox closure -> dispatcher MUST refuse wake (502) and keep sandbox suspended
       reply 502, {"error" => "broker_unavailable"}
       post "/v1/sessions/#{SESSION_ID}/sandbox/wake", headers: AUTH, as: :json
       assert_response :bad_gateway
@@ -187,14 +169,12 @@ class SessionApiAndIdentityLifecycleTest < ActionDispatch::IntegrationTest
       assert_equal ["POST", "/v1/stand_ins/#{SANDBOX_ID}/revoke"], @broker_requests.pop(true).first(2)
       assert_equal "suspended", placement.reload.sandbox_state
 
-      # Once broker confirms closure -> wake succeeds and opens fresh endpoint
       reply 200, {"sandbox_id" => SANDBOX_ID, "revoked" => 1}
       post "/v1/sessions/#{SESSION_ID}/sandbox/wake", headers: AUTH, as: :json
       assert_response :ok
       assert_equal "running", response.parsed_body["sandbox_state"]
       assert_equal ["POST", "/v1/stand_ins/#{SANDBOX_ID}/revoke"], @broker_requests.pop(true).first(2)
 
-      # Same strict closure check for harness wake: mark harness suspended without identity_closed_at
       placement.update!(status: "suspended", harness_state: "suspended", harness_suspended_at: Time.current, identity_closed_at: nil)
 
       reply 502, {"error" => "broker_unavailable"}
@@ -204,7 +184,6 @@ class SessionApiAndIdentityLifecycleTest < ActionDispatch::IntegrationTest
       assert_equal ["POST", "/v1/sessions/#{SESSION_ID}/revoke"], @broker_requests.pop(true).first(2)
       assert_equal 1, HostedPlacement.where(session_id: SESSION_ID).count
 
-      # Once broker confirms old session identity is closed -> harness wakes with new broker-issued identity
       SandboxOperation.create!(
         owner: "operator",
         broker_id: BROKER_ID,
@@ -242,7 +221,6 @@ class SessionApiAndIdentityLifecycleTest < ActionDispatch::IntegrationTest
     end
   end
 
-  # 4. LIFECYCLE-STATE-HOOK-UPDATES: State hook ingestion, SSE client updates, and notification dispatch
   test "ingests state hooks, streams state_change updates to SSE clients, and dispatches notifications without crashing when unreachable" do
     with_http_sink do |notify_url, notify_requests|
       ENV["DISPATCHER_STATE_HOOK_TOKEN"] = HOOK_TOKEN
@@ -253,7 +231,6 @@ class SessionApiAndIdentityLifecycleTest < ActionDispatch::IntegrationTest
       with_broker do
         create_running_session
 
-        # Submit an invocation so state hooks can transition it
         post "/v1/sessions/#{SESSION_ID}/invocations",
           params: {prompt: "deploy release"},
           headers: AUTH,
@@ -261,13 +238,11 @@ class SessionApiAndIdentityLifecycleTest < ActionDispatch::IntegrationTest
         assert_response :created
         invocation_id = response.parsed_body.fetch("invocation_id")
 
-        # Unauthenticated hook request is rejected
         post "/v1/sessions/#{SESSION_ID}/state_hooks",
           params: {invocation_id: invocation_id, state: "needs_approval"},
           as: :json
         assert_response :unauthorized
 
-        # State hook authenticated with dedicated hook token reports needs_approval
         post "/v1/sessions/#{SESSION_ID}/state_hooks",
           params: {
             invocation_id: invocation_id,
@@ -284,10 +259,8 @@ class SessionApiAndIdentityLifecycleTest < ActionDispatch::IntegrationTest
         assert_equal "state_change", hook_body.dig("event", "type")
         assert_equal true, hook_body.dig("notification", "dispatched")
 
-        # Invocation status was synced to needs_approval
         assert_equal "needs_approval", SessionInvocation.find_by!(invocation_id: invocation_id).status
 
-        # Subscribed SSE client receives the state_change event immediately
         get "/v1/sessions/#{SESSION_ID}/events",
           headers: AUTH.merge("Accept" => "text/event-stream")
         assert_response :ok
@@ -296,7 +269,6 @@ class SessionApiAndIdentityLifecycleTest < ActionDispatch::IntegrationTest
         assert_includes response.body, "needs_approval"
         assert_includes response.body, "Waiting for operator approval to push tag"
 
-        # Notification target received HTTP POST with ntfy-compatible headers and JSON payload
         assert_equal 1, notify_requests.size
         req = notify_requests.first
         assert_equal "Bearer #{NOTIFY_TOKEN}", req[:headers]["authorization"]
@@ -309,7 +281,6 @@ class SessionApiAndIdentityLifecycleTest < ActionDispatch::IntegrationTest
         assert_equal "needs_approval", payload["state"]
         assert_equal "claude", payload["harness"]
 
-        # State not in DISPATCHER_NOTIFY_STATES ("running") does not trigger notification
         post "/v1/sessions/#{SESSION_ID}/state_hooks",
           params: {invocation_id: invocation_id, state: "running", reason: "approved"},
           headers: AUTH,
@@ -318,7 +289,6 @@ class SessionApiAndIdentityLifecycleTest < ActionDispatch::IntegrationTest
         assert_equal true, response.parsed_body.dig("notification", "skipped")
         assert_equal 1, notify_requests.size
 
-        # Unreachable notification target does NOT block or crash state hook ingestion
         ENV["DISPATCHER_NOTIFY_URL"] = "http://127.0.0.1:1/unreachable"
         post "/v1/sessions/#{SESSION_ID}/state_hooks",
           params: {invocation_id: invocation_id, state: "finished", summary: "Release deployed"},

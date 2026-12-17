@@ -230,9 +230,6 @@ class NomadDispatch
     meta = job["Meta"].is_a?(Hash) ? job["Meta"].dup : {}
     job["Meta"] = meta.merge("placement" => placement)
 
-    # Template cpu/memory are enforced as upper limits (passed to smolvm and
-    # Nomad MemoryMaxMB); Nomad scheduling reservations use aggressive minimums
-    # to bin-pack and allow overcommit across I/O-bound agent workloads.
     cpu_mhz = SANDBOX_MIN_CPU_MHZ
     memory_min_mib = [lease.memory_mib, SANDBOX_MIN_MEMORY_MIB].min
     memory_max_mib = lease.memory_mib + SANDBOX_VMM_OVERHEAD_MIB

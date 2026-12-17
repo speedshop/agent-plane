@@ -2,8 +2,6 @@
 
 require_relative "spec_rules"
 
-# Traceability and implementation status for spec/0_operation.md.
-# spec/0_operation.md itself stays untouched; status lives here.
 module OperationSteps
   Rule = SpecRules::Rule
 

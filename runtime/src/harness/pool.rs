@@ -15,8 +15,6 @@ use tokio::{
     time::timeout,
 };
 
-/// Non-TUI harness interfaces kept pre-warmed (1 blank single-use microVM each)
-/// when `Config::harness_pool` is enabled.
 const SLOTS: &[(&str, &str)] = &[
     ("pi", "rpc"),
     ("claude", "stream-json"),
@@ -45,9 +43,6 @@ fn new_slot_id() -> Result<String> {
     Ok(format!("{:016x}", u64::from_be_bytes(bytes)))
 }
 
-/// Atomically claims a single-use pre-warmed blank harness microVM if one is
-/// ready for `(harness, interface)`. Returns `None` if the pool is empty or
-/// disabled, allowing the caller to fall back cleanly to cold boot.
 pub fn try_claim(root: &Path, harness: &str, interface: &str, job_id: &str) -> Option<ClaimedSlot> {
     let ready_dir = root.join("pool").join("ready");
     let claimed_dir = root.join("pool").join("claimed");
@@ -82,7 +77,6 @@ pub fn try_claim(root: &Path, harness: &str, interface: &str, job_id: &str) -> O
     None
 }
 
-/// Runs the background blank harness pool manager inside `ap-runtime`.
 pub async fn run(smolvm: PathBuf, agy_home: Option<PathBuf>) {
     let Ok(root) = env::current_dir() else {
         return;
@@ -284,19 +278,14 @@ async fn run_one_slot(
     };
 
     let _ = fs::remove_file(&ready_file);
-    if claimed {
-        // Wake the pooled guest so it binds to the claimant's sockets and starts the harness.
-        if guest_ctrl.write_u8(3).await.is_ok() {
-            // Reap the single-use VM asynchronously after the session ends while immediately
-            // returning so the pool replenishes a fresh blank VM in the background.
-            tokio::spawn(async move {
-                let _hold_ctrl = guest_ctrl;
-                let _ = child.wait().await;
-                let _ = fs::remove_dir_all(&sockets_dir);
-                let _ = fs::remove_dir_all(&slot_dir);
-            });
-            return Ok(());
-        }
+    if claimed && guest_ctrl.write_u8(3).await.is_ok() {
+        tokio::spawn(async move {
+            let _hold_ctrl = guest_ctrl;
+            let _ = child.wait().await;
+            let _ = fs::remove_dir_all(&sockets_dir);
+            let _ = fs::remove_dir_all(&slot_dir);
+        });
+        return Ok(());
     }
 
     let _ = guest_ctrl.write_u8(0).await;

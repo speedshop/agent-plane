@@ -45,8 +45,6 @@ class InferencePolicyTest < PlacementsTest
   end
 
   test "broker independently derives effective inference_policy and enforces model_set and allowed_harnesses on harness launch" do
-    # 1. Project usa-no-train + template unrestricted => effective policy usa-no-train
-    # Allowed: claude-opus-5-5 on claude-code (usa-no-train, allowed_harnesses: [pi, claude])
     launch_harness(
       project: "speedshop/app",
       compartment: "speedshop",
@@ -57,7 +55,6 @@ class InferencePolicyTest < PlacementsTest
     )
     assert_response :ok
 
-    # Allowed: open-universal on universal route (empty inference_policies => no restriction)
     HarnessLease.delete_all
     launch_harness(
       project: "speedshop/app",
@@ -69,7 +66,6 @@ class InferencePolicyTest < PlacementsTest
     )
     assert_response :ok
 
-    # Refused: open-unrestricted on vercel route (inference_policies: [unrestricted])
     HarnessLease.delete_all
     before_count = HarnessLease.count
     launch_harness(
@@ -83,7 +79,6 @@ class InferencePolicyTest < PlacementsTest
     assert_error 403, "launch_not_authorized"
     assert_equal before_count, HarnessLease.count
 
-    # Refused: gpt-6.3-astra is outside github template's model_set (["claude-*", "open-*"])
     launch_harness(
       project: "speedshop/app",
       compartment: "speedshop",
@@ -95,7 +90,6 @@ class InferencePolicyTest < PlacementsTest
     assert_error 403, "launch_not_authorized"
     assert_equal before_count, HarnessLease.count
 
-    # 2. Project unrestricted (scratch) + template usa-no-train (strict-review) => effective policy usa-no-train
     launch_harness(
       project: "scratch",
       compartment: "personal",
@@ -108,8 +102,6 @@ class InferencePolicyTest < PlacementsTest
     assert_error 403, "launch_not_authorized"
     assert_equal before_count, HarnessLease.count
 
-    # 3. Project unrestricted (scratch) + template unrestricted (model_set: ["*"])
-    # Allows open-unrestricted on vercel, gemini-4-neon on agy for agy, gpt-6.3-astra on chatgpt for codex
     launch_harness(
       project: "scratch",
       compartment: "personal",
@@ -146,7 +138,6 @@ class InferencePolicyTest < PlacementsTest
     )
     assert_response :ok
 
-    # 4. allowed_harnesses enforcement: pi cannot use agy-only route; claude cannot use chatgpt route
     after_valid_count = HarnessLease.count
     launch_harness(
       project: "scratch",
@@ -170,7 +161,6 @@ class InferencePolicyTest < PlacementsTest
     )
     assert_error 403, "launch_not_authorized"
 
-    # 5. Unsupported thinking_level refused
     launch_harness(
       project: "scratch",
       compartment: "personal",
@@ -207,22 +197,18 @@ class InferencePolicyTest < PlacementsTest
     assert_response :ok
     lease = HarnessLease.order(:id).last
 
-    # Inference exchange succeeds while route accepts policy + harness
     post_inference_exchange(lease, route: "chat/completions", model: "claude-opus-5-5")
     assert_response :ok
     assert response.parsed_body["ticket"].present?
 
-    # Restrict route allowed_harnesses to exclude pi -> inference immediately refused with 403
     route.update!(allowed_harnesses: %w[claude])
     post_inference_exchange(lease, route: "chat/completions", model: "claude-opus-5-5")
     assert_error 403, "inference_not_authorized"
 
-    # Restore allowed_harnesses, restrict inference_policies to unrestricted -> refused for usa-no-train project
     route.update!(allowed_harnesses: %w[pi claude], inference_policies: %w[unrestricted])
     post_inference_exchange(lease, route: "chat/completions", model: "claude-opus-5-5")
     assert_error 403, "inference_not_authorized"
 
-    # Restore policy, revoke route -> refused
     route.update!(inference_policies: %w[usa-no-train unrestricted])
     route.revoke!
     post_inference_exchange(lease, route: "chat/completions", model: "claude-opus-5-5")

@@ -49,7 +49,6 @@ fn run_ap(home: &Path, args: &[&str], stdin_data: Option<&str>) -> Output {
 fn ap_init_supports_private_and_tailnet_binds_and_refuses_wildcard_or_public_ips() {
     let tmp = tempfile::tempdir().expect("create tempdir");
 
-    // 1. Tailnet IP (100.64.0.42) succeeds on the same single-machine topology
     let tailnet_home = tmp.path().join("tailnet-home");
     let bundle = tmp.path().join("bundle");
     fs::create_dir(&bundle).unwrap();
@@ -127,7 +126,6 @@ fn ap_init_supports_private_and_tailnet_binds_and_refuses_wildcard_or_public_ips
     assert_eq!(broker["env"]["BROKER_INTERNAL_BIND_HOST"], "127.0.0.1");
     assert_eq!(provisioner["env"]["INTERNAL_BIND_HOST"], "127.0.0.1");
 
-    // 2. Private RFC 1918 IP (10.20.30.40) for homelab / remote Linux KVM host succeeds
     let homelab_home = tmp.path().join("homelab-home");
     let out_priv = run_ap(
         &homelab_home,
@@ -151,7 +149,6 @@ fn ap_init_supports_private_and_tailnet_binds_and_refuses_wildcard_or_public_ips
     assert_eq!(priv_net["network_scope"], "private");
     assert_eq!(priv_net["client_bind"], "10.20.30.40");
 
-    // 3. Wildcard (0.0.0.0, ::), public internet IP, and link-local metadata IP MUST fail closed
     for forbidden_ip in ["0.0.0.0", "::", "203.0.113.5", "169.254.169.254"] {
         let bad_home = tmp.path().join(format!("bad-{}", forbidden_ip.replace([':', '.'], "_")));
         let bad_out = run_ap(
@@ -171,7 +168,6 @@ fn ap_init_supports_private_and_tailnet_binds_and_refuses_wildcard_or_public_ips
         );
     }
 
-    // 4. Bundle manifest trying to bind dispatcher to 0.0.0.0 MUST fail closed
     let bad_bundle = tmp.path().join("bad-bundle");
     fs::create_dir(&bad_bundle).unwrap();
     fs::write(
@@ -327,7 +323,6 @@ fn ap_surface_add_enrolls_uniformly_verifies_external_plugin_and_stores_secrets_
     let tmp = tempfile::tempdir().expect("create tempdir");
     let home = tmp.path().join("home");
 
-    // Initialize home first so starter catalog exists
     let init_out = run_ap(&home, &["init", "--skip-download", "--no-register"], None);
     assert!(init_out.status.success());
 
@@ -347,7 +342,6 @@ fn ap_surface_add_enrolls_uniformly_verifies_external_plugin_and_stores_secrets_
     .unwrap();
     fs::set_permissions(home.join("client.json"), Permissions::from_mode(0o600)).unwrap();
 
-    // Create a real external JSON-RPC compute surface plugin script
     let plugin_src = tmp.path().join("modal-plugin.py");
     let plugin_code = concat!(
         "#!/usr/bin/env python3\n",
@@ -367,11 +361,9 @@ fn ap_surface_add_enrolls_uniformly_verifies_external_plugin_and_stores_secrets_
     fs::set_permissions(&plugin_src, Permissions::from_mode(0o700)).unwrap();
     let plugin_sha256 = format!("{:x}", Sha256::digest(plugin_code.as_bytes()));
 
-    // 1. Omitting --stdin fails closed
     let no_stdin = run_ap(&home, &["surface", "add", "kvm-homelab", "--provider", "kvm"], None);
     assert!(!no_stdin.status.success(), "surface add without --stdin must fail");
 
-    // 2. Bad plugin SHA-256 fails closed before installing or calling broker
     let bad_sha = run_ap(
         &home,
         &[
@@ -391,7 +383,6 @@ fn ap_surface_add_enrolls_uniformly_verifies_external_plugin_and_stores_secrets_
     assert!(!bad_sha.status.success(), "mismatched plugin sha256 must fail");
     assert!(!home.join("plugins/modal-us").exists());
 
-    // 3. Uniform enrollment across 4 surface types: KVM, Nomad, Kubernetes, and elastic Modal plugin
     let kvm_secret = "ssh-ed25519-private-kvm-secret-1111";
     let out_kvm = run_ap(
         &home,
@@ -457,7 +448,6 @@ fn ap_surface_add_enrolls_uniformly_verifies_external_plugin_and_stores_secrets_
     assert!(modal_stdout.contains("optional_ops=prepare_image,snapshot"));
     assert!(!modal_stdout.contains(modal_secret));
 
-    // Verify plugin was installed with 0700 mode
     let installed_plugin = home.join("plugins/modal-us");
     assert!(installed_plugin.is_file());
     assert_eq!(
@@ -465,7 +455,6 @@ fn ap_surface_add_enrolls_uniformly_verifies_external_plugin_and_stores_secrets_
         0o700
     );
 
-    // 4. `ap surfaces` lists all 4 enrolled surfaces without printing secrets
     let list_out = run_ap(&home, &["surfaces"], None);
     assert!(list_out.status.success());
     let list_stdout = String::from_utf8_lossy(&list_out.stdout);
@@ -477,7 +466,6 @@ fn ap_surface_add_enrolls_uniformly_verifies_external_plugin_and_stores_secrets_
         assert!(!list_stdout.contains(secret));
     }
 
-    // 5. Verify credentials were sent strictly to Broker, and NEVER written to catalog or surfaces.json
     let broker_records = broker_stored.lock().unwrap();
     assert_eq!(broker_records.len(), 4);
     assert_eq!(broker_records[0]["credential"], kvm_secret);

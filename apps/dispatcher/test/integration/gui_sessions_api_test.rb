@@ -92,7 +92,6 @@ class GuiSessionsApiTest < ActionDispatch::IntegrationTest
       assert_response :created
       invocation_id = response.parsed_body.fetch("invocation_id")
 
-      # Single event ingest
       post "#{PATH}/#{SESSION_ID}/events",
         params: {type: "thread_title", invocation_id: invocation_id, payload: {"title" => "Fix test suite"}},
         headers: AUTH,
@@ -100,7 +99,6 @@ class GuiSessionsApiTest < ActionDispatch::IntegrationTest
       assert_response :created
       assert_equal 1, response.parsed_body["sequence"]
 
-      # Batch ingest of remaining normalized event types
       batch = [
         {type: "text_delta", invocation_id: invocation_id, payload: {"delta" => "Checking tests..."}},
         {type: "tool_call", invocation_id: invocation_id, payload: {"id" => "call_1", "name" => "bash", "arguments" => {"command" => "mise run test"}}},
@@ -114,13 +112,11 @@ class GuiSessionsApiTest < ActionDispatch::IntegrationTest
       assert_equal 7, response.parsed_body["last_sequence"]
       assert_equal [2, 3, 4, 5, 6, 7], response.parsed_body["events"].map { |e| e["sequence"] }
 
-      # Invocation status automatically synced to finished via invocation_complete
       get "#{PATH}/#{SESSION_ID}/invocations", headers: AUTH
       assert_response :ok
       assert_equal "finished", response.parsed_body["invocations"].sole["status"]
       assert_not_nil response.parsed_body["invocations"].sole["completed_at"]
 
-      # Separate session has its own independent sequence starting at 1
       post "#{PATH}/#{OTHER_SESSION_ID}/events",
         params: {type: "text_delta", payload: {"delta" => "isolated"}},
         headers: AUTH,
@@ -128,7 +124,6 @@ class GuiSessionsApiTest < ActionDispatch::IntegrationTest
       assert_response :created
       assert_equal 1, response.parsed_body["sequence"]
 
-      # JSON polling with pagination and ?after=
       get "#{PATH}/#{SESSION_ID}/events?after=0&limit=3", headers: AUTH.merge("Accept" => "application/json")
       assert_response :ok
       assert_equal [1, 2, 3], response.parsed_body["events"].map { |e| e["sequence"] }
@@ -141,7 +136,6 @@ class GuiSessionsApiTest < ActionDispatch::IntegrationTest
       assert_equal 7, response.parsed_body["last_sequence"]
       assert_equal false, response.parsed_body["has_more"]
 
-      # SSE streaming from start
       get "#{PATH}/#{SESSION_ID}/events", headers: AUTH.merge("Accept" => "text/event-stream")
       assert_response :ok
       assert_includes response.content_type, "text/event-stream"
@@ -152,7 +146,6 @@ class GuiSessionsApiTest < ActionDispatch::IntegrationTest
         frames.map { |f| f[:event] }
       assert_equal %w[1 2 3 4 5 6 7], frames.map { |f| f[:id] }
 
-      # SSE reconnect using Last-Event-ID returns only newer events with zero duplicates
       post "#{PATH}/#{SESSION_ID}/events",
         params: {type: "text_delta", payload: {"delta" => "after reconnect"}},
         headers: AUTH,
@@ -169,13 +162,11 @@ class GuiSessionsApiTest < ActionDispatch::IntegrationTest
       assert_equal "text_delta", reconnected.first[:event]
       assert_equal "after reconnect", reconnected.first[:data].dig("payload", "delta")
 
-      # Caught-up SSE reconnect returns empty stream (no duplicates)
       get "#{PATH}/#{SESSION_ID}/events",
         headers: AUTH.merge("Accept" => "text/event-stream", "Last-Event-ID" => "8")
       assert_response :ok
       assert_equal [], parse_sse(response.body)
 
-      # ?after= also works for SSE
       get "#{PATH}/#{SESSION_ID}/events?after=6",
         headers: AUTH.merge("Accept" => "text/event-stream")
       assert_response :ok
@@ -195,14 +186,12 @@ class GuiSessionsApiTest < ActionDispatch::IntegrationTest
       first_id = response.parsed_body.fetch("invocation_id")
       assert_equal "running", response.parsed_body["status"]
 
-      # Cancel in-flight invocation
       post "#{PATH}/#{SESSION_ID}/invocations/#{first_id}/cancel", headers: AUTH
       assert_response :ok
       assert_equal first_id, response.parsed_body["invocation_id"]
       assert_equal "cancelled", response.parsed_body["status"]
       assert_not_nil response.parsed_body["cancelled_at"]
 
-      # Cancelling again is idempotent and does not emit a duplicate state_change event
       post "#{PATH}/#{SESSION_ID}/invocations/#{first_id}/cancel", headers: AUTH
       assert_response :ok
       assert_equal "cancelled", response.parsed_body["status"]
@@ -213,7 +202,6 @@ class GuiSessionsApiTest < ActionDispatch::IntegrationTest
       assert_equal "state_change", response.parsed_body["events"].first["type"]
       assert_equal "cancelled", response.parsed_body["events"].first.dig("payload", "state")
 
-      # Session remains healthy and accepts subsequent invocations
       post "#{PATH}/#{SESSION_ID}/invocations",
         params: {prompt: "Now do the small fix instead", thinking_level: "high"},
         headers: AUTH,
@@ -223,7 +211,6 @@ class GuiSessionsApiTest < ActionDispatch::IntegrationTest
       refute_equal first_id, second_id
       assert_equal "running", response.parsed_body["status"]
 
-      # Complete second invocation, then verify cancelling a finished invocation returns 409
       post "#{PATH}/#{SESSION_ID}/events",
         params: {type: "invocation_complete", invocation_id: second_id, payload: {"status" => "finished"}},
         headers: AUTH,
@@ -251,7 +238,6 @@ class GuiSessionsApiTest < ActionDispatch::IntegrationTest
       assert_response :created
       assert_equal 1, response.parsed_body["sequence"]
 
-      # Suspend the session
       suspend_token = sign_suspend(harness_id: HARNESS_ID)
       reply 200, {"harness_id" => HARNESS_ID, "status" => "suspended"}
       post "#{PATH}/#{SESSION_ID}/suspend", params: {launch: suspend_token}, headers: AUTH, as: :json
@@ -259,7 +245,6 @@ class GuiSessionsApiTest < ActionDispatch::IntegrationTest
       assert_equal "suspended", response.parsed_body["status"]
       @broker_requests.pop(true)
 
-      # Case 1: Wake via signed resume_launch token forwarded to broker for fresh identity
       wake_claims = hosted_claims(
         session_id: SESSION_ID,
         operation_id: NEXT_OPERATION_ID,
@@ -283,7 +268,6 @@ class GuiSessionsApiTest < ActionDispatch::IntegrationTest
       assert_equal ["POST", BROKER_PATH], [actual_method, actual_path]
       assert_equal({"launch" => wake_token}, JSON.parse(body))
 
-      # Suspend again, then Case 2: Invoking without resume_launch returns 409 resume_launch_required
       suspend_token_2 = sign_suspend(harness_id: NEXT_HARNESS_ID)
       reply 200, {"harness_id" => NEXT_HARNESS_ID, "status" => "suspended"}
       post "#{PATH}/#{SESSION_ID}/suspend", params: {launch: suspend_token_2}, headers: AUTH, as: :json
@@ -297,7 +281,6 @@ class GuiSessionsApiTest < ActionDispatch::IntegrationTest
       assert_response :conflict
       assert_equal "resume_launch_required", response.parsed_body["error"]
 
-      # SSE reconnect after sequence 1 delivers the wake state_change event cleanly with monotonic sequences
       get "#{PATH}/#{SESSION_ID}/events",
         headers: AUTH.merge("Accept" => "text/event-stream", "Last-Event-ID" => "1")
       assert_response :ok
@@ -312,7 +295,6 @@ class GuiSessionsApiTest < ActionDispatch::IntegrationTest
     with_broker do
       launch_session!(session_id: SESSION_ID, harness_id: HARNESS_ID, harness: "agy", interface: "stream-json")
 
-      # Unauthenticated requests rejected
       post "#{PATH}/#{SESSION_ID}/invocations", params: {prompt: "hi"}, as: :json
       assert_response :unauthorized
       get "#{PATH}/#{SESSION_ID}/invocations"
@@ -322,13 +304,11 @@ class GuiSessionsApiTest < ActionDispatch::IntegrationTest
       get "#{PATH}/#{SESSION_ID}/events"
       assert_response :unauthorized
 
-      # Unknown session returns 404
       post "#{PATH}/#{OTHER_SESSION_ID}/invocations", params: {prompt: "hi"}, headers: AUTH, as: :json
       assert_response :not_found
       get "#{PATH}/#{OTHER_SESSION_ID}/events", headers: AUTH
       assert_response :not_found
 
-      # Invalid invocation payloads return 400
       [
         {prompt: ""},
         {prompt: "   "},
@@ -342,7 +322,6 @@ class GuiSessionsApiTest < ActionDispatch::IntegrationTest
         assert_response :bad_request
       end
 
-      # Invalid event payloads and cursors return 400
       [
         {type: "unknown_type", payload: {}},
         {type: "text_delta", payload: "not-a-hash"},
@@ -360,7 +339,6 @@ class GuiSessionsApiTest < ActionDispatch::IntegrationTest
       get "#{PATH}/#{SESSION_ID}/events", headers: AUTH.merge("Accept" => "text/event-stream", "Last-Event-ID" => "abc")
       assert_response :bad_request
 
-      # Unknown invocation cancel returns 404
       post "#{PATH}/#{SESSION_ID}/invocations/#{"f" * 32}/cancel", headers: AUTH
       assert_response :not_found
     end

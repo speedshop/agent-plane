@@ -8,17 +8,6 @@ require "securerandom"
 require "timeout"
 require "tmpdir"
 
-# Out-of-process JSON-RPC 2.0 driver for external compute surface plugins.
-#
-# Trust boundary (SEC-SURFACE-PLUGIN-BOUNDARY):
-# - Plugins run inside the untrusted provisioner boundary as isolated child
-#   processes with `unsetenv_others: true` so broker secrets, database paths,
-#   and control-plane environment variables are never exposed.
-# - Plugins receive only authorized per-operation inputs and an optional
-#   per-operation sealed credential envelope bound to that operation.
-# - All plugin errors, protocol violations, crashes, and timeouts are
-#   converted into ComputeSurfaceContract::StructuredError with credentials,
-#   prompts, and raw upstream bodies scrubbed.
 class JsonRpcSurfacePluginDriver
   DEFAULT_TIMEOUT_SECONDS = 15
   MAX_RESPONSE_BYTES = 1024 * 1024
@@ -64,7 +53,6 @@ class JsonRpcSurfacePluginDriver
   def call(operation:, params: {}, sealed_operation_credential: nil, forbidden_values: [])
     op = operation.to_s.strip.downcase
     rpc_params = (params.is_a?(Hash) ? params.deep_stringify_keys : {})
-    # Never allow raw credentials to be smuggled via params; only sealed per-operation envelopes.
     if ComputeSurfaceContract.contains_forbidden_secret_keys?(rpc_params)
       raise ComputeSurfaceContract::StructuredError.new(
         reason_code: "invalid_parameters",

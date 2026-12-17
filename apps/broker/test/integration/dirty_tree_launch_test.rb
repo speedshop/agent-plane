@@ -47,16 +47,13 @@ class DirtyTreeLaunchTest < PlacementsTest
     assert_nil body["scratch_git_url"], "Broker must not leak internal scratch_git_url to Dispatcher/client"
     @provider.requests.pop(true)
 
-    # Rejects unknown scratch ref
     place(hosted("workspace_seconds" => 90, "git_ref" => "refs/scratch/doesnotexist"))
     assert_error 403, "launch_not_authorized"
 
-    # Rejects cross-session scratch ref
     other_session = SecureRandom.hex(16)
     place(hosted("session_id" => other_session, "workspace_seconds" => 90, "git_ref" => scratch_ref))
     assert_error 403, "launch_not_authorized"
 
-    # Accepts valid session-bound scratch ref
     provider_status("running")
     place(hosted("workspace_seconds" => 90, "git_ref" => scratch_ref))
     assert_response :ok
@@ -67,7 +64,6 @@ class DirtyTreeLaunchTest < PlacementsTest
     tokens = decrypt(grant)
     demand_key = tokens.fetch("demand_key")
 
-    # First workspace demand embeds scratch_git_url and git_ref into the signed SandboxLease
     demand(lease, demand_key)
     assert_response :ok
 
@@ -76,7 +72,6 @@ class DirtyTreeLaunchTest < PlacementsTest
     assert_equal scratch_url, sandbox_claims.dig("workspace", "scratch_git_url")
     assert_equal scratch_ref, sandbox_claims.dig("workspace", "git_ref")
 
-    # Revoking session deletes ScratchSnapshot records and notifies provisioner
     sandbox_id = response.parsed_body.fetch("sandbox_id")
     @provider.replies << ->(_req) { [200, JSON.generate({"sandbox_id" => sandbox_id, "status" => "suspended"})] }
     @provider.replies << ->(_req) { [200, JSON.generate({"harness_id" => lease.harness_id, "status" => "suspended"})] }

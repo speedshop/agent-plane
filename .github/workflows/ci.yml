@@ -39,7 +39,6 @@ jobs:
         run: |
           set -euo pipefail
 
-          # On push to main or manual dispatch, run the full suite.
           if [ "${{ github.event_name }}" != "pull_request" ]; then
             cat <<'EOF' >> "$GITHUB_OUTPUT"
           rust=true
@@ -97,7 +96,6 @@ jobs:
                 blackbox_kvm=true
                 ;;
               README.md)
-                # ap/tests/catalog_validate.rs validates the README template YAML.
                 rust=true
                 ;;
               ap/*)

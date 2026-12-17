@@ -48,7 +48,6 @@ class BrokerCredentialBoundaryTest < PlacementsTest
       captured[:api_key] = req[:headers]["x-api-key"]
       captured[:anthropic_version] = req[:headers]["anthropic-version"]
       captured[:body] = req[:body]
-      # Deliberately echo raw_api_key to verify Broker redacts accidental disclosure
       [200, {"Content-Type" => "application/json"}, JSON.generate(id: "msg_1", echo: "leaked #{raw_api_key} here")]
     end
 
@@ -87,20 +86,17 @@ class BrokerCredentialBoundaryTest < PlacementsTest
       compartment: "lab"
     )
 
-    # Raw service token without dual-principal exchange is refused
     post "/v1/inference/egress",
       params: JSON.generate(model: "claude-opus-4-6", messages: []),
       headers: headers(svc_token).merge("X-Agent-Plane-Harness" => "pi", "X-Agent-Plane-Route-Path" => "messages")
     assert_error 403, "gateway_exchange_required"
 
-    # Exchange session token for dual-principal broker token
     post "/v1/tokens/exchange",
       params: JSON.generate(session_token: session_token, target_audience: "broker"),
       headers: headers(svc_token)
     assert_response :created
     exchanged = response.parsed_body.fetch("token")
 
-    # Spoofed session header mismatching exchanged token is refused
     post "/v1/inference/egress",
       params: JSON.generate(model: "claude-opus-4-6", messages: []),
       headers: headers(exchanged).merge(
@@ -110,7 +106,6 @@ class BrokerCredentialBoundaryTest < PlacementsTest
       )
     assert_error 403, "session_mismatch"
 
-    # Valid dual-principal request succeeds, injects credential at upstream, redacts echo, and audits
     before_audit = AuditEntry.count
     post "/v1/inference/egress",
       params: JSON.generate(model: "claude-opus-4-6", messages: [{role: "user", content: "hi"}]),
@@ -179,20 +174,17 @@ class BrokerCredentialBoundaryTest < PlacementsTest
 
     rpc_body = JSON.generate(jsonrpc: "2.0", id: 1, method: "tools/call", params: {name: "list_issues", arguments: {}})
 
-    # Static gateway_token is refused on /v1/mcp/proxy (dual-principal required)
     post "/v1/mcp/proxy",
       params: rpc_body,
       headers: headers(@gateway_token).merge("X-Agent-Plane-Toolkit" => "sentry", "X-Agent-Plane-Mcp-Token" => mcp_token)
     assert_error 403, "gateway_exchange_required"
 
-    # Exchange mcp_token via /v1/tokens/exchange using mcp-gateway service identity
     post "/v1/tokens/exchange",
       params: JSON.generate(session_token: mcp_token, target_audience: "broker"),
       headers: headers(svc_token)
     assert_response :created
     exchanged = response.parsed_body.fetch("token")
 
-    # Proxied call succeeds, injects real upstream secret, redacts echo, and returns tool filter headers
     post "/v1/mcp/proxy",
       params: rpc_body,
       headers: headers(exchanged).merge("X-Agent-Plane-Toolkit" => "sentry", "X-Agent-Plane-Mcp-Token" => mcp_token)
@@ -204,7 +196,6 @@ class BrokerCredentialBoundaryTest < PlacementsTest
     refute_includes response.body, raw_mcp_secret
     assert_includes response.body, "[REDACTED]"
 
-    # Forbidden tool is refused by Broker before reaching upstream
     captured.clear
     post "/v1/mcp/proxy",
       params: JSON.generate(jsonrpc: "2.0", id: 2, method: "tools/call", params: {name: "delete_issue", arguments: {}}),
@@ -212,7 +203,6 @@ class BrokerCredentialBoundaryTest < PlacementsTest
     assert_error 403, "grant_denied"
     assert_nil captured[:authorization]
 
-    # Revoking the session immediately refuses subsequent /v1/mcp/proxy calls
     post "/v1/mcp/tokens/sess-mcp-proxy/revoke", headers: headers
     assert_response :ok
     post "/v1/mcp/proxy",
@@ -319,7 +309,6 @@ class BrokerCredentialBoundaryTest < PlacementsTest
     attestation = response.parsed_body.fetch("sandbox_attestation")
 
     before_audit = AuditEntry.count
-    # 1. Bearer mode
     post "/v1/stand_ins/proxy",
       params: JSON.generate(title: "PR"),
       headers: headers(@egress_token).merge(
@@ -338,7 +327,6 @@ class BrokerCredentialBoundaryTest < PlacementsTest
     assert_equal "sess-proxy-1", AuditEntry.last.session_id
     refute_includes AuditEntry.last.details_json, raw_gh_secret
 
-    # 2. Basic auth mode (Git Smart HTTP)
     post "/v1/stand_ins/proxy",
       params: "",
       headers: headers(@egress_token).merge(
@@ -353,7 +341,6 @@ class BrokerCredentialBoundaryTest < PlacementsTest
     expected_basic = "Basic #{Base64.strict_encode64("x-access-token:#{raw_gh_secret}")}"
     assert_equal expected_basic, captured_auths.last
 
-    # 3. Revoked stand-in is refused immediately
     post "/v1/stand_ins/sbx-proxy-1/revoke", headers: headers
     assert_response :ok
     post "/v1/stand_ins/proxy",
@@ -399,13 +386,11 @@ class BrokerCredentialBoundaryTest < PlacementsTest
           client.write("Connection: close\r\n\r\n")
           client.write(resp_body)
         rescue IOError, Errno::EPIPE, Errno::ECONNRESET
-          # ignore closed client
         ensure
           client.close rescue nil
         end
       end
     rescue IOError
-      # server closed
     end
     @servers << [server, thread]
     "http://127.0.0.1:#{port}"

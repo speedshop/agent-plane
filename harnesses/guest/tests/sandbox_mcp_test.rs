@@ -324,7 +324,6 @@ fn parse_slow_window(reply: &Value) -> (u128, u128) {
 
 #[test]
 fn stdio_and_http_sandbox_mcp_execute_tool_calls_concurrently() {
-    // 1. stdio mode
     {
         let dir = temp_dir("stdio-parallel");
         let sock = dir.join("sandbox.sock");
@@ -360,7 +359,6 @@ fn stdio_and_http_sandbox_mcp_execute_tool_calls_concurrently() {
             writeln!(stdin, "{req}").unwrap();
         }
         stdin.flush().unwrap();
-        // Close stdin immediately to also verify in-flight tasks complete before exit.
         drop(stdin);
 
         let mut replies = Vec::new();
@@ -388,7 +386,6 @@ fn stdio_and_http_sandbox_mcp_execute_tool_calls_concurrently() {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    // 2. http mode
     {
         let dir = temp_dir("http-parallel");
         let sock = dir.join("sandbox.sock");

@@ -1,14 +1,3 @@
-# Agent Plane Provisioner (`apps/provisioner`) — Nomad service job
-#
-# Placement:
-#   - namespace = "services"
-#   - control-plane host (`meta.ap_role == "control-plane"`, unprivileged Docker only)
-#
-# Upgrade Invariant:
-#   Running `smolvm` sandboxes and hosted harnesses live in independent Nomad
-#   allocations inside the `sandboxes` namespace on the compute host. Rolling deploys
-#   or restarts of `provisioner` never disrupt live sandboxes.
-
 variable "image" {
   type        = string
   default     = "ghcr.io/example/agent-plane/provisioner:latest"

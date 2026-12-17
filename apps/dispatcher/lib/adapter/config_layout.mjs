@@ -219,7 +219,6 @@ function normalizeMcpEndpoint(mcp) {
   }
   if (typeof mcp !== 'object') return null;
 
-  // Shape 0: Array of toolkit entries [{ name, url, token? }]
   if (Array.isArray(mcp)) {
     const servers = {};
     const toolkits = [];
@@ -242,7 +241,6 @@ function normalizeMcpEndpoint(mcp) {
     return { servers, toolkits };
   }
 
-  // Shape 1: { url, toolkits: [...] }
   if (typeof mcp.url === 'string') {
     const url = mcp.url.trim();
     if (!url) return null;
@@ -265,7 +263,6 @@ function normalizeMcpEndpoint(mcp) {
     };
   }
 
-  // Shape 2: Record<toolkitName, { url, token?, headers?, ... } | string>
   const servers = {};
   const toolkits = [];
   for (const [name, entry] of Object.entries(mcp)) {
@@ -364,7 +361,6 @@ function materializeSkillsDir(rootDir, skillsRelDir, skills) {
       writeReadOnlyFile(destFile, content);
     }
 
-    // Lock deepest subdirectories first, then the skill directory.
     const sortedSubdirs = [...subdirs].sort((a, b) => b.length - a.length);
     for (const dir of sortedSubdirs) {
       chmodSync(dir, 0o555);
@@ -498,7 +494,6 @@ export function materializeHarnessConfig({
     ? template.instructions
     : (typeof template.agentsMd === 'string' ? template.agentsMd : '');
 
-  // Always write AGENTS.md read-only (0444) inside the confined root.
   const agentsPath = join(rootDir, 'AGENTS.md');
   writeReadOnlyFile(agentsPath, instructions);
 

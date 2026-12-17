@@ -59,7 +59,6 @@ test('claude harness executes multi-turn stream-json against loopback model gate
         `expected mock reply in turn 1 result, got: ${JSON.stringify(result1)}`,
       );
 
-      // Turn 2 on same stream-json process
       proc.sendLine({
         type: 'user',
         message: { role: 'user', content: 'Follow up turn' },
@@ -140,20 +139,17 @@ test('claude harness fences cancelled and mid-turn steered output using invocati
     });
 
     try {
-      // Turn 1: slow stream (20 chunks x 100ms = 2s)
       proc.sendLine({
         type: 'user',
         ap_invocation_id: 'inv-1',
         message: { role: 'user', content: 'SLOW_STREAM: essay about steam locomotives' },
       });
 
-      // Wait for first chunk of Turn 1 to arrive
       await proc.waitFor(
         events => events.some(e => JSON.stringify(e).includes('TURN1_CHUNK_01')),
         { timeoutMs: 25_000, label: 'claude turn 1 first slow chunk' },
       );
 
-      // BUG-014: Cancel Turn 1 mid-stream, then immediately send Turn 2
       proc.sendLine({ type: 'ap_cancel', ap_invocation_id: 'inv-1' });
       proc.sendLine({
         type: 'user',
@@ -171,7 +167,6 @@ test('claude harness fences cancelled and mid-turn steered output using invocati
       assert.match(inv2Text, /AFTER_CANCEL_OK/, `expected AFTER_CANCEL_OK in inv-2, got: ${inv2Text}`);
       assert.doesNotMatch(inv2Text, /TURN1_CHUNK_/, `Turn 1 output bled into inv-2: ${inv2Text}`);
 
-      // BUG-020: Start another slow stream (inv-3) and send mid-turn Steer (inv-4) without explicit cancel
       proc.sendLine({
         type: 'user',
         ap_invocation_id: 'inv-3',

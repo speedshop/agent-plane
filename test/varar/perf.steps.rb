@@ -2,14 +2,10 @@
 
 require_relative "spec_rules"
 
-# Traceability and benchmark status for every latency budget (1–26) in PERF.md.
-# PERF.md itself stays untouched; status lives here until automated perf tests
-# enforce each budget.
 module PerfSteps
   Rule = SpecRules::Rule
 
   RULES = SpecRules.register([
-    # ≤ 100ms
     Rule.new(
       id: "PERF-01-PANE-ECHO",
       spec: "PERF.md#-100ms",
@@ -54,7 +50,6 @@ module PerfSteps
       note: "Sandbox tool endpoint implemented; needs p95 latency benchmark."
     ),
 
-    # ≤ 1s
     Rule.new(
       id: "PERF-07-DEFERRED-LAUNCH",
       spec: "PERF.md#-1s",
@@ -107,7 +102,6 @@ module PerfSteps
       note: "Needs WebAuthn approval flow + resume latency benchmark."
     ),
 
-    # ≤ 10s
     Rule.new(
       id: "PERF-14-WARM-SNAPSHOT-BOOT",
       spec: "PERF.md#-10s",
@@ -152,7 +146,6 @@ module PerfSteps
       note: "Needs ap doctor / ap credential plan + benchmark."
     ),
 
-    # ≤ 1 minute
     Rule.new(
       id: "PERF-20-REVOCATION-SLA",
       spec: "PERF.md#-1-minute",
@@ -182,7 +175,6 @@ module PerfSteps
       note: "Needs mid-session sandbox replacement + benchmark."
     ),
 
-    # ≤ 10 minutes
     Rule.new(
       id: "PERF-24-FRESH-AP-INIT",
       spec: "PERF.md#-10-minutes",

@@ -876,7 +876,6 @@ pub fn load_catalog(
         options,
     };
 
-    // 1. Optional routes.yml
     let routes = match loader.read_catalog_file("routes.yml", false)? {
         None => BTreeMap::new(),
         Some(content) => {
@@ -894,7 +893,6 @@ pub fn load_catalog(
         }
     };
 
-    // 2. Optional models.yml
     let models = match loader.read_catalog_file("models.yml", false)? {
         None => Vec::new(),
         Some(content) => {
@@ -920,7 +918,6 @@ pub fn load_catalog(
         }
     };
 
-    // 3. Optional rules/*.star
     let mut rules = Vec::new();
     for relpath in loader.list_rule_files() {
         let source = loader.read_confined_catalog_file(&relpath)?;
@@ -932,7 +929,6 @@ pub fn load_catalog(
         rules.push(SerializableRule { name, source });
     }
 
-    // 4. Templates
     let template_files = loader.list_template_files()?;
     let mut templates = BTreeMap::new();
     let mut raw_templates = BTreeMap::new();
@@ -966,7 +962,6 @@ pub fn load_catalog(
         templates.insert(tpl.name.clone(), tpl);
     }
 
-    // 5. Projects (repo_rules.yml + projects/<slug>/ + legacy projects.yml)
     let mut project_slugs = BTreeMap::new();
     let (projects, project_rules) = load_projects(
         &loader,
@@ -1715,7 +1710,6 @@ fn load_projects(
     let mut rules = Vec::new();
     let mut global_default: Option<String> = None;
 
-    // 1. Optional repo_rules.yml or repo_rules.yaml
     let (rr_source, repo_rules_content) = match loader.read_catalog_file("repo_rules.yml", false)? {
         Some(c) => (Some("repo_rules.yml"), Some(c)),
         None => match loader.read_catalog_file("repo_rules.yaml", false)? {
@@ -1734,7 +1728,6 @@ fn load_projects(
         rules.extend(parse_project_rules(raw_rules, global_default.as_deref(), src)?);
     }
 
-    // 2. Folder-based projects/<slug>/project.{yml,yaml}
     let project_files = loader.list_project_files()?;
     for relpath in &project_files {
         let slug = relpath.split('/').nth(1).unwrap_or("").to_owned();
@@ -1996,7 +1989,6 @@ fn load_projects(
         );
     }
 
-    // 3. Optional legacy projects.yml
     if let Some(legacy_content) = loader.read_catalog_file("projects.yml", false)? {
         let data = parse_yaml_object(&legacy_content, "projects.yml")?;
         let legacy_default = opt_str(&data, "default_template")

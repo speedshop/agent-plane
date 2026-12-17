@@ -210,7 +210,6 @@ fn parse_ipv4_cidr(cidr: &str) -> Result<(u32, u32)> {
     let mask = !0u32 << (32 - prefix);
     let network = base & mask;
     let total = 1u32 << (32 - prefix);
-    // Exclude network (.0) and broadcast (.255) addresses.
     Ok((network + 1, total - 2))
 }
 

@@ -54,7 +54,6 @@ class SessionTranscriptsApiTest < ActionDispatch::IntegrationTest
       assert_response :created
       assert_equal 1, response.parsed_body["sequence"]
 
-      # Duplicate sequence is rejected (append-only)
       post path,
         params: {sequence: 1, kind: "assistant_text", payload: {text: "overwrite"}},
         headers: AUTH,
@@ -62,7 +61,6 @@ class SessionTranscriptsApiTest < ActionDispatch::IntegrationTest
       assert_response :conflict
       assert_equal({"error" => "operation_conflict"}, response.parsed_body)
 
-      # Raw SQLite rows must NOT contain plaintext transcript content
       raw_rows = ActiveRecord::Base.connection.select_all("SELECT * FROM transcript_entries").to_a
       assert_equal 2, raw_rows.size
       raw_rows.each do |row|
@@ -71,23 +69,19 @@ class SessionTranscriptsApiTest < ActionDispatch::IntegrationTest
         refute_includes row.values.map(&:to_s).join(" "), secret_phrase
       end
 
-      # Model-level update and delete are forbidden
       entry = TranscriptEntry.order(:sequence).first
       assert_raises(ActiveRecord::ReadOnlyRecord) { entry.update!(kind: "tampered") }
       assert_raises(ActiveRecord::ReadOnlyRecord) { entry.destroy! }
 
-      # HTTP mutation verbs are not routed
       patch path, params: {kind: "tampered", payload: {text: "x"}}, headers: AUTH, as: :json
       assert_response :not_found
       delete path, headers: AUTH
       assert_response :not_found
 
-      # Pagination via ?after=
       get "#{path}?after=0", headers: AUTH
       assert_response :ok
       assert_equal [1], response.parsed_body["entries"].map { |e| e["sequence"] }
 
-      # Transcript remains readable after session is suspended and even after compute placement is removed
       HostedPlacement.where(session_id: SESSION_ID).update_all(status: "exited")
       get path, headers: AUTH
       assert_response :ok
@@ -158,7 +152,6 @@ class SessionTranscriptsApiTest < ActionDispatch::IntegrationTest
         deltas: {"input_tokens" => 120, "output_tokens" => 45, "cache_read_tokens" => 30, "cost_usd_micros" => 500, "request_count" => 2}
       )
 
-      # Turn 1: legacy transcript entry (no blocks/tool_results) backed by SessionEvent stream
       inv1 = "1" * 32
       TranscriptEntry.append!(
         owner: "operator",
@@ -194,7 +187,6 @@ class SessionTranscriptsApiTest < ActionDispatch::IntegrationTest
         }
       )
 
-      # Turn 2: modern transcript entry with structured blocks and usage already persisted
       inv2 = "2" * 32
       TranscriptEntry.append!(
         owner: "operator",
@@ -243,7 +235,6 @@ class SessionTranscriptsApiTest < ActionDispatch::IntegrationTest
       assert_includes entries[0].dig("context", "harness_instructions").to_s, "Project: test-project"
       assert_includes entries[0].dig("context", "harness_instructions").to_s, "Repository: owner/repo"
 
-      # Turn 1 reconstructed interleaved blocks from SessionEvent
       turn1_blocks = entries[2]["blocks"]
       assert_equal %w[thinking text tool_call tool_result text], turn1_blocks.map { |b| b["type"] }
       assert_equal "Let me inspect the repo.", turn1_blocks[0]["text"]
@@ -253,13 +244,11 @@ class SessionTranscriptsApiTest < ActionDispatch::IntegrationTest
       assert_equal "All clean.", turn1_blocks[4]["text"]
       assert_equal 50, entries[2].dig("usage", "input_tokens")
 
-      # Turn 2 uses persisted blocks directly
       turn2_blocks = entries[4]["blocks"]
       assert_equal %w[tool_call tool_result text], turn2_blocks.map { |b| b["type"] }
       assert_equal "updated app.rb", turn2_blocks[1]["output"]
       assert_equal "Done!", turn2_blocks[2]["text"]
 
-      # Survives HostedPlacement deletion (archived session)
       HostedPlacement.where(session_id: SESSION_ID).delete_all
       get export_path, headers: AUTH
       assert_response :ok

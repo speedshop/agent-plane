@@ -176,7 +176,6 @@ class HarnessesTest < PlacementsTest
 
     assert_equal 2, SandboxLease.count
 
-    # 3rd attempt under same policy_revision is rejected immediately with 422 and dispatches no sandbox.
     travel 2.seconds
     demand(harness, key, issued: Time.now.to_i)
     assert_response :unprocessable_entity
@@ -261,13 +260,11 @@ class HarnessesTest < PlacementsTest
       travel 2.seconds if attempt == 0
     end
 
-    # Breaker is tripped under commit 1
     travel 2.seconds
     demand(harness, key, issued: Time.now.to_i)
     assert_response :unprocessable_entity
     assert_equal "workspace_startup_failed", response.parsed_body.fetch("error")
 
-    # Commit fixed setup script and reload catalog -> reports setup_changed_projects and resets breaker for same harness
     File.write(File.join(catalog_dir, "projects.yml"), YAML.dump({
       "default_template" => "puma",
       "projects" => [
@@ -287,7 +284,6 @@ class HarnessesTest < PlacementsTest
     assert_response :ok
     assert_equal ["puma/puma"], response.parsed_body.fetch("setup_changed_projects")
 
-    # Same running harness now has a clean breaker under the new resolved commit SHA
     @provider.replies << lambda do |request|
       claims = payload(request.body.fetch("lease"))
       ["200 OK", JSON.generate(sandbox_id: claims.fetch("sub"), status: "running")]
@@ -762,7 +758,6 @@ class HarnessesTest < PlacementsTest
     @provider.requests.pop(true)
     @env["BROKER_MAX_MEMORY_MIB"] = "4096"
     configure
-    # A suspended harness can be resumed immediately without waiting for its initial lease window
     provider_status("running")
     place(hosted("resume_from" => lease.harness_id, "interface" => "tui"))
     assert_response :ok

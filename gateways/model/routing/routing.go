@@ -190,7 +190,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	callerBearer := extractBearerToken(r.Header.Get("Authorization"))
 
-	// Refuse spoofed session/harness identity headers when no bearer identity token is presented.
 	if (strings.TrimSpace(r.Header.Get("X-Agent-Plane-Session-Id")) != "" ||
 		strings.TrimSpace(r.Header.Get("X-Agent-Plane-Harness-Id")) != "") &&
 		callerBearer == "" {
@@ -235,8 +234,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// On transient 429 rate limits, retry the winning route (honoring Retry-After)
-	// rather than silently failing over to a lower-priority route.
 	const maxRateLimitRetries = 2
 	for attempt := 0; attempt < maxRateLimitRetries && resp.StatusCode == http.StatusTooManyRequests; attempt++ {
 		delay := parseRetryAfterDelay(resp.Header.Get("Retry-After"), attempt)

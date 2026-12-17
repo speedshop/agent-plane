@@ -1,10 +1,3 @@
-# Agent Plane Egress Gateway (`gateways/egress`) — Nomad service job
-#
-# Placement:
-#   - namespace = "services"
-#   - control-plane host (`meta.ap_role == "control-plane"`, unprivileged Docker only)
-#   - Fail-closed HTTP stand-in credential-swap proxy; exchanges stand-in tokens with Broker.
-
 variable "image" {
   type        = string
   default     = "ghcr.io/example/agent-plane/egress-gateway:latest"

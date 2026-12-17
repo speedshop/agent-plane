@@ -194,8 +194,6 @@ class NativeScopeValidator
     cred_kind, cred_scopes, enforces_downscoping = extract_credential_descriptor(credential)
     return if cred_kind == "dynamic" || enforces_downscoping
 
-    # Static credentials cannot enforce finer control than the underlying credential allows
-    # when delivered via a stand-in or direct disclosure.
     return unless %w[stand_in disclosed].include?(delivery.to_s)
 
     if cred_scopes.nil? || (cred_scopes.is_a?(Hash) && cred_scopes.empty?) || (cred_scopes.is_a?(Array) && cred_scopes.empty?)

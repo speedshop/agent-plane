@@ -142,7 +142,6 @@ class DynamicInferenceForwardingTest < PlacementsTest
       "data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":4}}\n\n" \
       "data: {\"type\":\"message_stop\"}\n\n"
 
-    # 1. Anthropic api_key route injects x-api-key and anthropic-version
     with_stub_upstream(content, expected_path: "/v1/messages", expected_headers: {"x-api-key" => @anthropic_key, "anthropic-version" => "2023-06-01"}) do |base_url, peer|
       configure_dynamic_catalog(
         default_model: "claude-sonnet-4-6",
@@ -180,7 +179,6 @@ class DynamicInferenceForwardingTest < PlacementsTest
       assert_equal [9, 4, "completed"], InferenceCall.order(:id).last.values_at(:input_tokens, :output_tokens, :outcome)
     end
 
-    # 2. claude-code subscription route injects Authorization: Bearer, anthropic-version, anthropic-beta, and user-agent
     with_stub_upstream(
       content,
       expected_path: "/v1/messages",
@@ -227,7 +225,6 @@ class DynamicInferenceForwardingTest < PlacementsTest
       assert_equal "claude-sonnet-4-6", peer.value.fetch("model")
     end
 
-    # 3. claude-code explicit oauth_egress route injects anthropic-beta and user-agent headers
     with_stub_upstream(
       content,
       expected_path: "/v1/messages",
@@ -277,7 +274,6 @@ class DynamicInferenceForwardingTest < PlacementsTest
   end
 
   test "translates chatgpt OAuth chat/completions requests to codex responses API and translates SSE back" do
-    # Verify default upstream URL for chatgpt OAuth route is chatgpt.com/backend-api/codex/responses
     configure_dynamic_catalog(
       default_model: "gpt-5.4",
       routes_yaml: <<~YAML,
@@ -480,20 +476,17 @@ class DynamicInferenceForwardingTest < PlacementsTest
         lease_seconds: 60
       )
 
-      # Skips unrestricted-cheap (policy mismatch) and zdr-missing-auth (no auth) -> uses zdr-openai
       ticket = exchange_ticket(lease, route: "chat/completions", model: "gpt-5")
       invoke_stream(ticket, route: "chat/completions", model: "gpt-5")
       assert_response :ok
       assert_equal "gpt-5", peer.value.fetch("model")
 
-      # Rotating the route's API key fences an already-exchanged ticket
       stale_ticket = exchange_ticket(lease, route: "chat/completions", model: "gpt-5")
       @env["BROKER_ROUTE_ZDR_OPENAI_API_KEY"] = "test-openai-rotated-#{SecureRandom.hex(12)}"
       configure
       invoke_stream(stale_ticket, route: "chat/completions", model: "gpt-5")
       assert_error 403, "inference_not_authorized"
 
-      # Revoking the only compliant route with auth fails closed with 403
       ModelRoute.create!(
         name: "zdr-openai",
         compartment: "acme",
@@ -508,7 +501,6 @@ class DynamicInferenceForwardingTest < PlacementsTest
       post_exchange(lease, route: "chat/completions", model: "gpt-5")
       assert_error 403, "inference_not_authorized"
 
-      # Session resume works cleanly in dynamic mode (nil inference_digest)
       ModelRoute.delete_all
       lease.update!(status: "suspended")
       resumed = launch_harness(
@@ -561,11 +553,9 @@ class DynamicInferenceForwardingTest < PlacementsTest
       model_id: "gpt-5"
     )
 
-    # Unbound model is rejected before Dispatcher switches the lease (SEC-P18)
     post_exchange(lease, route: "chat/completions", model: "gpt-5-mini")
     assert_response :forbidden
 
-    # Dispatcher switches lease model to another catalog-authorized model
     post "/v1/harnesses/#{lease.harness_id}/model",
       params: JSON.generate(model_id: "gpt-5-mini"),
       headers: headers
@@ -575,7 +565,6 @@ class DynamicInferenceForwardingTest < PlacementsTest
     post_exchange(lease, route: "chat/completions", model: "gpt-5-mini")
     assert_response :ok
 
-    # Switch back to the original model
     post "/v1/harnesses/#{lease.harness_id}/model",
       params: JSON.generate(model_id: "gpt-5"),
       headers: headers
@@ -584,7 +573,6 @@ class DynamicInferenceForwardingTest < PlacementsTest
     post_exchange(lease, route: "chat/completions", model: "gpt-5")
     assert_response :ok
 
-    # Unauthorized model not in catalog/routes is rejected
     post "/v1/harnesses/#{lease.harness_id}/model",
       params: JSON.generate(model_id: "unlisted-model"),
       headers: headers

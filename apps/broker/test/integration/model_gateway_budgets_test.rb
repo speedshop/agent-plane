@@ -59,7 +59,6 @@ class ModelGatewayBudgetsTest < PlacementsTest
         assert_equal 1000, lease.token_budget
         assert_equal 5_000_000, lease.spend_budget_usd_micros
 
-        # First call succeeds and consumes 1100 tokens (> 1000 budget)
         ticket = exchange_ticket(lease, route: "chat/completions", model: "gpt-5")
         invoke_stream(ticket, route: "chat/completions", model: "gpt-5")
         assert_response :ok
@@ -68,7 +67,6 @@ class ModelGatewayBudgetsTest < PlacementsTest
         assert_equal [600, 500, 100, "completed"], call.values_at(:input_tokens, :output_tokens, :cache_read_tokens, :outcome)
         assert_operator call.cost_usd_micros, :>, 0
 
-        # Verify broker reported usage to dispatcher
         report = reported.pop(true)
         assert_equal "/v1/sessions/#{lease.session_id}/usage", report[:path]
         assert_equal "Bearer #{@env["BROKER_DISPATCHER_TOKEN"]}", report[:authorization]
@@ -83,7 +81,6 @@ class ModelGatewayBudgetsTest < PlacementsTest
           report[:body]
         )
 
-        # Verify GET /v1/sessions/:session_id/usage on broker
         get "/v1/sessions/#{lease.session_id}/usage"
         assert_response :unauthorized
 
@@ -101,7 +98,6 @@ class ModelGatewayBudgetsTest < PlacementsTest
         assert_equal 1000, body.dig("limits", "token_budget")
         assert_equal 5_000_000, body.dig("limits", "spend_budget_usd_micros")
 
-        # Next exchange is refused with 429 token_budget_exceeded
         post_exchange(lease, route: "chat/completions", model: "gpt-5")
         assert_response 429
         assert_equal "session_budget_exhausted", response.parsed_body["error"]
@@ -113,7 +109,6 @@ class ModelGatewayBudgetsTest < PlacementsTest
   end
 
   test "enforces per-session dollar spend budget from model pricing on both exchange and consume" do
-    # Pricing: $10/1M input, $20/1M output -> 1000 input ($0.01 = 10_000 micros) + 1000 output ($0.02 = 20_000 micros) = 30_000 micros ($0.03)
     content = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\r\n\r\n" \
       "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1000,\"completion_tokens\":1000}}\n\ndata: [DONE]\n\n"
 
@@ -138,17 +133,14 @@ class ModelGatewayBudgetsTest < PlacementsTest
       lease = launch_harness(harness: "pi", interface: "rpc", model_id: "gpt-5")
       assert_equal 20_000, lease.spend_budget_usd_micros
 
-      # Exchange two tickets before streaming the first (simulates concurrent in-flight requests)
       ticket_one = exchange_ticket(lease, route: "chat/completions", model: "gpt-5")
       ticket_two = exchange_ticket(lease, route: "chat/completions", model: "gpt-5")
 
-      # First stream finishes and spends 30_000 micros (> 20_000 micros budget)
       invoke_stream(ticket_one, route: "chat/completions", model: "gpt-5")
       assert_response :ok
       assert_equal 30_000, InferenceCall.find_by!(number: 1).cost_usd_micros
       assert_equal 30_000, SessionUsage.find_by!(session_id: lease.session_id).cost_usd_micros
 
-      # Second already-exchanged ticket is rejected on consume! with 429 spend_budget_exceeded
       invoke_stream(ticket_two, route: "chat/completions", model: "gpt-5")
       assert_response 429
       assert_equal "session_budget_exhausted", response.parsed_body["error"]
@@ -156,7 +148,6 @@ class ModelGatewayBudgetsTest < PlacementsTest
       assert_equal 30_000, response.parsed_body.dig("usage", "cost_usd_micros")
       assert_equal 20_000, response.parsed_body.dig("limits", "spend_budget_usd_micros")
 
-      # New exchange is also rejected with 429 spend_budget_exceeded
       post_exchange(lease, route: "chat/completions", model: "gpt-5")
       assert_response 429
       assert_equal "session_budget_exhausted", response.parsed_body["error"]
@@ -205,7 +196,6 @@ class ModelGatewayBudgetsTest < PlacementsTest
 
       usage = SessionUsage.find_by!(session_id: lease.session_id)
       assert_equal [1000, 200, 500, 1200], [usage.input_tokens, usage.output_tokens, usage.cache_read_tokens, usage.total_tokens]
-      # claude-sonnet default: $3/1M in (3000) + $15/1M out (3000) + $0.30/1M cache (150) = 6150 micros
       assert_equal 6150, usage.cost_usd_micros
 
       post_exchange(lease, route: "messages", model: "claude-sonnet-4-6")

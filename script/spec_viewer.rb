@@ -8,8 +8,6 @@ require "json"
 ROOT = File.expand_path("..", __dir__)
 OUT_PATH = File.join(ROOT, "tmp", "spec.html")
 
-# Stub Varar's DSL so we can load test/varar/*.steps.rb purely as a rule registry
-# without running tests.
 def steps(_factory = nil, &_block)
   nil
 end

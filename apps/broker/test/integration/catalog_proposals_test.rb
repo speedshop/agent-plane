@@ -100,17 +100,14 @@ class CatalogProposalsTest < PlacementsTest
     assert_includes created.fetch("diff_preview"), "bundle install && yarn install"
     assert_includes created.fetch("diff_preview"), "git fetch --all"
 
-    # Never self-applies: catalog still has old setup
     assert_nil BrokerSettings.current.catalog.projects.fetch("acme/web-app").setup_script
 
-    # List pending proposals
     get "/v1/catalog/proposals?status=pending", headers: headers
     assert_response :ok
     listed = response.parsed_body.fetch("proposals")
     assert_equal 1, listed.length
     assert_equal proposal_id, listed.first.fetch("proposal_id")
 
-    # Approve proposal
     post "/v1/catalog/proposals/#{proposal_id}/approve", headers: headers
     assert_response :ok
     approved = response.parsed_body
@@ -121,14 +118,12 @@ class CatalogProposalsTest < PlacementsTest
     refute_equal @rev1, commit_sha
     assert_equal commit_sha, approved.fetch("policy_revision")
 
-    # Verify Git commit was created and BrokerSettings reloaded immediately
     assert_equal commit_sha, git(@catalog_dir, "rev-parse", "HEAD").strip
     assert_includes git(@catalog_dir, "log", "-1", "--pretty=%B"), "Catalog proposal #{proposal_id}"
     assert_equal commit_sha, BrokerSettings.current.policy_revision
     assert_equal "bundle install && yarn install", BrokerSettings.current.catalog.projects.fetch("acme/web-app").setup_script
     assert_equal "git fetch --all", BrokerSettings.current.catalog.projects.fetch("acme/web-app").resume_script
 
-    # Re-approving returns 409 conflict
     post "/v1/catalog/proposals/#{proposal_id}/approve", headers: headers
     assert_response :conflict
   end
@@ -168,7 +163,6 @@ class CatalogProposalsTest < PlacementsTest
   end
 
   test "out-of-scope edits and invalid network CIDRs are rejected" do
-    # Attempt to rename template is forbidden
     post "/v1/catalog/proposals",
       params: JSON.generate(
         session_id: "sess-dev-3",
@@ -182,7 +176,6 @@ class CatalogProposalsTest < PlacementsTest
       headers: headers
     assert_response :unprocessable_entity
 
-    # Attempt to modify forbidden loopback CIDR in sandbox.network
     post "/v1/catalog/proposals",
       params: JSON.generate(
         session_id: "sess-dev-3",
@@ -200,7 +193,6 @@ class CatalogProposalsTest < PlacementsTest
       headers: headers
     assert_response :unprocessable_entity
 
-    # Attempt to modify non-setup/resume field on project
     post "/v1/catalog/proposals",
       params: JSON.generate(
         session_id: "sess-dev-3",
@@ -214,7 +206,6 @@ class CatalogProposalsTest < PlacementsTest
       headers: headers
     assert_response :unprocessable_entity
 
-    # Session token trying to target another template is forbidden
     cap_token = SandboxCapabilityToken.mint({
       "session_id" => "sess-dev-3",
       "compartment" => "acme",
@@ -265,7 +256,6 @@ class CatalogProposalsTest < PlacementsTest
   end
 
   test "POST /mcp/catalog JSON-RPC tools/call propose_catalog_change works end-to-end with McpToken" do
-    # Issue a plane-provided catalog MCP token without needing an external Connection
     post "/v1/mcp/tokens",
       params: JSON.generate(
         session_id: "sess-mcp-1",
@@ -284,7 +274,6 @@ class CatalogProposalsTest < PlacementsTest
       "Content-Type" => "application/json"
     }
 
-    # initialize
     post "/mcp/catalog",
       params: JSON.generate(jsonrpc: "2.0", id: 1, method: "initialize", params: {}),
       headers: mcp_headers
@@ -293,7 +282,6 @@ class CatalogProposalsTest < PlacementsTest
     assert_includes response.parsed_body.dig("result", "instructions").to_s, "get_catalog_config"
     assert_includes response.parsed_body.dig("result", "instructions").to_s, "propose_catalog_change"
 
-    # tools/list
     post "/mcp/catalog",
       params: JSON.generate(jsonrpc: "2.0", id: 2, method: "tools/list", params: {}),
       headers: mcp_headers
@@ -301,7 +289,6 @@ class CatalogProposalsTest < PlacementsTest
     tool_names = response.parsed_body.dig("result", "tools").map { |t| t.fetch("name") }
     assert_equal %w[get_catalog_config propose_catalog_change], tool_names
 
-    # tools/call get_catalog_config
     post "/mcp/catalog",
       params: JSON.generate(
         jsonrpc: "2.0",
@@ -317,7 +304,6 @@ class CatalogProposalsTest < PlacementsTest
     assert_equal "acme/web-app", read_content.dig("project_config", "name")
     assert_includes read_content["template_yaml"], "propose_catalog_change"
 
-    # tools/call propose_catalog_change
     post "/mcp/catalog",
       params: JSON.generate(
         jsonrpc: "2.0",
@@ -342,7 +328,6 @@ class CatalogProposalsTest < PlacementsTest
     assert_equal "acme/web-app", proposal_data.fetch("project")
     assert_equal "catalog-list", proposal_data.fetch("template")
 
-    # Attempting to target another template via MCP returns isError: true
     post "/mcp/catalog",
       params: JSON.generate(
         jsonrpc: "2.0",
@@ -447,7 +432,6 @@ class CatalogProposalsTest < PlacementsTest
     catalog_token = dev_tokens.dig("mcp_tokens", "catalog")
     assert catalog_token.start_with?(McpToken::TOKEN_PREFIX)
 
-    # Verify the minted token works against /mcp/catalog
     post "/mcp/catalog",
       params: JSON.generate(jsonrpc: "2.0", id: 1, method: "tools/list"),
       headers: {"Authorization" => "Bearer #{catalog_token}", "Content-Type" => "application/json"}

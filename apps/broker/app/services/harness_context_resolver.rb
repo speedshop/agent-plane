@@ -51,7 +51,6 @@ class HarnessContextResolver
       result = {}
       total_bytes = 0
 
-      # Also pick up local template-bundled or project-bundled skills
       local_dirs = [File.join(catalog.path.to_s, "templates", template.name.to_s, "skills")]
       if catalog.respond_to?(:project_slugs)
         Array(template.allowed_projects).each do |proj_name|

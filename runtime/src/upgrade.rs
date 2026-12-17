@@ -224,7 +224,6 @@ impl UpgradeStore {
         if !self.release_dir(&spec.version)?.try_exists()? {
             self.install_release(spec, runtime_bytes, sandbox_image_bytes)?;
         } else {
-            // Verify existing immutable release matches the requested spec before switching.
             let existing = self.load_release(&spec.version)?;
             ensure!(
                 existing.runtime_sha256 == spec.runtime_sha256

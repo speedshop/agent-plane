@@ -62,7 +62,6 @@ export function hostedExtension(config, token, CustomEditor, { mcpClient, mcpToo
             body = JSON.stringify(parsed);
           }
         } catch {
-          // Leave body unchanged if not JSON.
         }
       }
       const target = input instanceof Request

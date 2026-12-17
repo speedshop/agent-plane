@@ -57,7 +57,6 @@ async fn lease_verification_accepts_valid_network_policies() {
     let key = SigningKey::from_bytes(&[31u8; 32]);
     let verifying = key.verifying_key();
 
-    // Omitted network claim
     let omitted = Lease::verify(
         &sign_lease(&key, &base_command_lease()),
         &verifying,
@@ -67,7 +66,6 @@ async fn lease_verification_accepts_valid_network_policies() {
     .expect("omitted network claim should verify");
     assert_eq!(omitted.network, None);
 
-    // Explicit mode: "none"
     let mut none_payload = base_command_lease();
     none_payload["network"] = json!({ "mode": "none" });
     let none_lease = Lease::verify(&sign_lease(&key, &none_payload), &verifying, "runtime-test")
@@ -78,7 +76,6 @@ async fn lease_verification_accepts_valid_network_policies() {
         Some(policy("none", &[], &[], &[], &[]))
     );
 
-    // mode: "public" with allow_private and deny_cidrs
     let mut public_payload = base_command_lease();
     public_payload["network"] = json!({
         "mode": "public",
@@ -103,7 +100,6 @@ async fn lease_verification_accepts_valid_network_policies() {
         ))
     );
 
-    // mode: "allowlist" with hosts, patterns, private CIDRs, and deny CIDRs
     let mut allowlist_payload = base_command_lease();
     allowlist_payload["network"] = json!({
         "mode": "allowlist",
@@ -137,40 +133,31 @@ async fn lease_verification_rejects_invalid_network_policies() {
     let verifying = key.verifying_key();
 
     let invalid_cases = [
-        // Unknown mode
         json!({ "mode": "open" }),
-        // Unknown field (deny_unknown_fields)
         json!({ "mode": "none", "extra_field": true }),
-        // mode=none with non-empty allow lists
         json!({ "mode": "none", "allow_hosts": ["github.com"] }),
         json!({ "mode": "none", "allow_patterns": ["*.github.com"] }),
         json!({ "mode": "none", "allow_private": ["10.0.0.1/32"] }),
-        // mode=public with allow_hosts or allow_patterns
         json!({ "mode": "public", "allow_hosts": ["github.com"] }),
         json!({ "mode": "public", "allow_patterns": ["*.github.com"] }),
-        // Loopback CIDRs in allow_private
         json!({ "mode": "public", "allow_private": ["127.0.0.1/32"] }),
         json!({ "mode": "public", "allow_private": ["127.0.0.0/8"] }),
         json!({ "mode": "public", "allow_private": ["::1/128"] }),
         json!({ "mode": "public", "allow_private": ["::ffff:127.0.0.1/128"] }),
-        // Unspecified CIDRs in allow_private
         json!({ "mode": "public", "allow_private": ["0.0.0.0/8"] }),
         json!({ "mode": "public", "allow_private": ["0.0.0.0/0"] }),
         json!({ "mode": "public", "allow_private": ["::/128"] }),
         json!({ "mode": "public", "allow_private": ["::/0"] }),
-        // Cloud metadata / link-local CIDRs in allow_private
         json!({ "mode": "public", "allow_private": ["169.254.169.254/32"] }),
         json!({ "mode": "public", "allow_private": ["169.254.0.0/16"] }),
         json!({ "mode": "public", "allow_private": ["169.0.0.0/8"] }),
         json!({ "mode": "public", "allow_private": ["fe80::1/128"] }),
         json!({ "mode": "public", "allow_private": ["fe80::/10"] }),
-        // Invalid allow_patterns (globs)
         json!({ "mode": "allowlist", "allow_patterns": ["*.com"] }),
         json!({ "mode": "allowlist", "allow_patterns": ["*.*.github.com"] }),
         json!({ "mode": "allowlist", "allow_patterns": ["github.com"] }),
         json!({ "mode": "allowlist", "allow_patterns": ["foo*.github.com"] }),
         json!({ "mode": "allowlist", "allow_patterns": ["*."] }),
-        // Invalid allow_hosts
         json!({ "mode": "allowlist", "allow_hosts": ["*.github.com"] }),
         json!({ "mode": "allowlist", "allow_hosts": [".github.com"] }),
         json!({ "mode": "allowlist", "allow_hosts": ["github.com."] }),
@@ -178,7 +165,6 @@ async fn lease_verification_rejects_invalid_network_policies() {
         json!({ "mode": "allowlist", "allow_hosts": ["github.com-"] }),
         json!({ "mode": "allowlist", "allow_hosts": ["foo..bar.com"] }),
         json!({ "mode": "allowlist", "allow_hosts": [""] }),
-        // Invalid CIDRs
         json!({ "mode": "allowlist", "allow_private": ["10.0.0.1"] }),
         json!({ "mode": "allowlist", "allow_private": ["10.0.0.1/33"] }),
         json!({ "mode": "allowlist", "deny_cidrs": ["not-a-cidr"] }),
@@ -264,11 +250,9 @@ fn network_args_public_never_adds_allow_host_or_allow_cidr() {
     assert!(!args.iter().any(|a| a == "--allow-host"));
     assert!(!args.iter().any(|a| a == "--allow-cidr"));
 
-    // Without an egress gateway, Tailscale CGNAT is explicitly denied in addition to --block-private
     let args_no_gw = network_args(Some(&p), None);
     assert!(args_no_gw.windows(2).any(|w| w == ["--deny-cidr", "100.64.0.0/10"]));
 
-    // Hostname egress gateway in public mode also must not add --allow-host
     let args_host_gw = network_args(Some(&p), Some("https://egress.example.com"));
     assert!(!args_host_gw.iter().any(|a| a == "--allow-host"));
     assert!(!args_host_gw.iter().any(|a| a == "--allow-cidr"));

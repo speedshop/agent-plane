@@ -40,18 +40,15 @@ class LifecycleRecoverySuspendCleanupTest < ActionDispatch::IntegrationTest
     end
   end
 
-  # 1. LIFECYCLE-STARTUP-FAILURE-CLEANUP
   test "startup failure with eager sandbox closes opened identities and releases acquired sandbox resources" do
     with_mock_provisioner do |prov_requests|
       with_broker do
-        # First create an eager workspace sandbox for SESSION_ID
         workspace = launch_claims.except("command").merge("workspace" => {"session_id" => SESSION_ID, "resume_from" => nil})
         reply 200, {"sandbox_id" => SANDBOX_ID, "status" => "running"}
         post "/v1/sandboxes", params: {launch: sign(workspace)}, headers: AUTH, as: :json
         assert_response :ok
         @broker_requests.pop(true)
 
-        # Now attempt hosted harness launch referencing the eager sandbox, and fail harness placement
         hosted = launch_claims.except("command", "cpus", "memory_mib").merge(
           "session_id" => SESSION_ID,
           "harness" => "claude",
@@ -62,7 +59,6 @@ class LifecycleRecoverySuspendCleanupTest < ActionDispatch::IntegrationTest
         )
         token = sign(hosted, header: {alg: "EdDSA", typ: "ap-host+jwt"})
 
-        # Broker rejects harness placement -> triggers rollback: revoke_session + revoke_sandbox_identity
         reply 502, {"error" => "provisioner_unconfirmed"}
         reply 200, {"session_id" => SESSION_ID, "status" => "revoked", "cancelled_sandbox_ids" => [SANDBOX_ID]}
         reply 200, {"sandbox_id" => SANDBOX_ID, "revoked" => 1}
@@ -71,7 +67,6 @@ class LifecycleRecoverySuspendCleanupTest < ActionDispatch::IntegrationTest
         assert_response :bad_gateway
         assert_equal({"error" => "provisioner_unconfirmed"}, response.parsed_body)
 
-        # Verify broker received launch, session identity close, and sandbox identity close
         req1 = @broker_requests.pop(true)
         req2 = @broker_requests.pop(true)
         req3 = @broker_requests.pop(true)
@@ -79,10 +74,8 @@ class LifecycleRecoverySuspendCleanupTest < ActionDispatch::IntegrationTest
         assert_equal ["POST", "/v1/sessions/#{SESSION_ID}/revoke"], req2.first(2)
         assert_equal ["POST", "/v1/stand_ins/#{SANDBOX_ID}/revoke"], req3.first(2)
 
-        # Verify Dispatcher did not bypass Broker to post directly to Provisioner
         assert_empty prov_requests
 
-        # Verify local state reflects released sandbox and closed identities
         assert_equal "archived", SandboxOperation.find_by!(sandbox_id: SANDBOX_ID).status
         placement = HostedPlacement.find_by!(session_id: SESSION_ID)
         assert_equal "released", placement.sandbox_state
@@ -93,7 +86,6 @@ class LifecycleRecoverySuspendCleanupTest < ActionDispatch::IntegrationTest
     end
   end
 
-  # 2. LIFECYCLE-ENCRYPTED-TRANSCRIPT-SAVE
   test "saves encrypted transcript at rest outside harness host after every invocation completion, failure, and cancellation" do
     with_broker do
       create_running_session
@@ -101,7 +93,6 @@ class LifecycleRecoverySuspendCleanupTest < ActionDispatch::IntegrationTest
       canary_prompt = "prompt-secret-alpha-7001"
       canary_answer = "assistant-secret-beta-7002"
 
-      # Invocation 1: completes with assistant output
       post "/v1/sessions/#{SESSION_ID}/invocations", params: {prompt: canary_prompt}, headers: AUTH, as: :json
       assert_response :created
       inv1_id = response.parsed_body.fetch("invocation_id")
@@ -112,7 +103,6 @@ class LifecycleRecoverySuspendCleanupTest < ActionDispatch::IntegrationTest
         as: :json
       assert_response :created
 
-      # Invocation 2: fails
       post "/v1/sessions/#{SESSION_ID}/invocations", params: {prompt: "second prompt"}, headers: AUTH, as: :json
       assert_response :created
       inv2_id = response.parsed_body.fetch("invocation_id")
@@ -123,7 +113,6 @@ class LifecycleRecoverySuspendCleanupTest < ActionDispatch::IntegrationTest
         as: :json
       assert_response :created
 
-      # Invocation 3: cancelled
       post "/v1/sessions/#{SESSION_ID}/invocations", params: {prompt: "third prompt"}, headers: AUTH, as: :json
       assert_response :created
       inv3_id = response.parsed_body.fetch("invocation_id")
@@ -131,7 +120,6 @@ class LifecycleRecoverySuspendCleanupTest < ActionDispatch::IntegrationTest
       post "/v1/sessions/#{SESSION_ID}/invocations/#{inv3_id}/cancel", headers: AUTH
       assert_response :ok
 
-      # Raw SQLite ciphertext must never expose plaintext
       raw_rows = ActiveRecord::Base.connection.select_all(
         "SELECT ciphertext, role FROM session_transcripts WHERE session_id = '#{SESSION_ID}' ORDER BY sequence"
       ).to_a
@@ -141,7 +129,6 @@ class LifecycleRecoverySuspendCleanupTest < ActionDispatch::IntegrationTest
         refute_includes row.fetch("ciphertext"), canary_answer
       end
 
-      # Decrypted API transcript contains every invocation's prompt and outcome
       get "/v1/sessions/#{SESSION_ID}/transcript", headers: AUTH
       assert_response :ok
       entries = response.parsed_body.fetch("entries")
@@ -154,7 +141,6 @@ class LifecycleRecoverySuspendCleanupTest < ActionDispatch::IntegrationTest
     end
   end
 
-  # 3. LIFECYCLE-SANDBOX-RECOVERY
   test "recovers from sandbox loss by waiting for closure confirmation, failing interrupted commands without retry, rejecting cross-session disks, and replacing endpoint while harness stays running" do
     with_broker do
       placement = create_running_session
@@ -172,12 +158,10 @@ class LifecycleRecoverySuspendCleanupTest < ActionDispatch::IntegrationTest
         status: "running"
       )
 
-      # Submit an active invocation that will be interrupted by sandbox loss
       post "/v1/sessions/#{SESSION_ID}/invocations", params: {prompt: "run tests"}, headers: AUTH, as: :json
       assert_response :created
       inv_id = response.parsed_body.fetch("invocation_id")
 
-      # 3a. Cross-session preserved disk is strictly forbidden
       post "/v1/sessions/#{SESSION_ID}/sandbox/recover",
         params: {preserved_disk_session_id: OTHER_SESSION_ID},
         headers: AUTH,
@@ -185,7 +169,6 @@ class LifecycleRecoverySuspendCleanupTest < ActionDispatch::IntegrationTest
       assert_response :forbidden
       assert_equal "cross_session_disk_forbidden", response.parsed_body["error"]
 
-      # 3b. Must wait for closure confirmation: if broker fails to confirm closure, fail closed with 502 and do NOT provision replacement
       reply 502, {"error" => "broker_error"}
       post "/v1/sessions/#{SESSION_ID}/sandbox/recover",
         params: {interrupted_command: "bundle exec rake test"},
@@ -196,7 +179,6 @@ class LifecycleRecoverySuspendCleanupTest < ActionDispatch::IntegrationTest
       assert_equal SANDBOX_ENDPOINT_ID, placement.sandbox_endpoint_id
       @broker_requests.pop(true)
 
-      # 3c. Once broker confirms sandbox identity closure, fail interrupted command (no retry) and provision replacement from newest snapshot
       reply 200, {"sandbox_id" => SANDBOX_ID, "revoked" => 1}
       post "/v1/sessions/#{SESSION_ID}/sandbox/recover",
         params: {interrupted_command: "bundle exec rake test", snapshot_id: "snap-20261215-latest"},
@@ -219,18 +201,15 @@ class LifecycleRecoverySuspendCleanupTest < ActionDispatch::IntegrationTest
       assert_equal false, body["retried"]
       assert_equal true, body["caller_notified"]
 
-      # Interrupted invocation is marked failed and was never retried (count stays 1)
       assert_equal 1, SessionInvocation.where(session_id: SESSION_ID).count
       assert_equal "failed", SessionInvocation.find_by!(invocation_id: inv_id).status
 
-      # Hosted harness kept running with same harness_id and replacement endpoint
       placement.reload
       assert_equal HARNESS_ID, placement.harness_id
       assert_equal "running", placement.status
       assert_equal body["sandbox_id"], placement.sandbox_id
       assert_equal body["sandbox_endpoint_id"], placement.sandbox_endpoint_id
 
-      # Same-session preserved disk recovery is allowed
       reply 200, {"sandbox_id" => placement.sandbox_id, "revoked" => 1}
       post "/v1/sessions/#{SESSION_ID}/sandbox/recover",
         params: {preserved_disk_session_id: SESSION_ID},
@@ -242,7 +221,6 @@ class LifecycleRecoverySuspendCleanupTest < ActionDispatch::IntegrationTest
     end
   end
 
-  # 4. LIFECYCLE-HARNESS-RECOVERY-AND-HANDOFF
   test "recovers and hands off hosted harness after waiting for session identity closure confirmation and validating policy" do
     @catalog_dir = Dir.mktmpdir("ap-disp-recover-catalog-")
     write_catalog(@catalog_dir, allowed_harnesses: %w[claude codex])
@@ -257,7 +235,6 @@ class LifecycleRecoverySuspendCleanupTest < ActionDispatch::IntegrationTest
       placement = create_running_session(model_id: "anthropic/claude-opus-4-6")
       SessionTranscript.append!(placement: placement, role: "user", content: "context before harness crash")
 
-      # Disallowed harness fails closed before closing identity
       post "/v1/sessions/#{SESSION_ID}/recover",
         params: {target_harness: "agy"},
         headers: AUTH,
@@ -266,7 +243,6 @@ class LifecycleRecoverySuspendCleanupTest < ActionDispatch::IntegrationTest
       assert_equal "harness_not_in_template", response.parsed_body["error"]
       assert @broker_requests.empty?
 
-      # Wait for closure confirmation: if broker fails to confirm, fail closed without placing new harness
       reply 502, {"error" => "broker_down"}
       post "/v1/sessions/#{SESSION_ID}/recover",
         params: {target_harness: "codex", model: "openai/gpt-5.4", reason: "host_crash"},
@@ -276,7 +252,6 @@ class LifecycleRecoverySuspendCleanupTest < ActionDispatch::IntegrationTest
       assert_equal 1, HostedPlacement.where(session_id: SESSION_ID).count
       assert_equal ["POST", "/v1/sessions/#{SESSION_ID}/revoke"], @broker_requests.pop(true).first(2)
 
-      # Once broker confirms closure, opens fresh session identity on same session resuming from transcript & existing sandbox endpoint
       reply 200, {"session_id" => SESSION_ID, "status" => "revoked"}
       post "/v1/sessions/#{SESSION_ID}/recover",
         params: {target_harness: "codex", model: "openai/gpt-5.4", reason: "host_crash"},
@@ -300,7 +275,6 @@ class LifecycleRecoverySuspendCleanupTest < ActionDispatch::IntegrationTest
     end
   end
 
-  # 5 & 6. LIFECYCLE-SANDBOX-SUSPEND-AND-WAKE and LIFECYCLE-HARNESS-SUSPEND-AND-WAKE
   test "suspends and wakes sandbox and hosted harness independently according to attachment state and thresholds" do
     with_mock_provisioner do |prov_requests|
       with_broker do
@@ -310,21 +284,17 @@ class LifecycleRecoverySuspendCleanupTest < ActionDispatch::IntegrationTest
         placement = create_running_session
         SessionTranscript.append!(placement: placement, role: "user", content: "durable conversation state")
 
-        # Client pane attaches to the hosted harness
         post "/v1/sessions/#{SESSION_ID}/clients/attach", headers: AUTH
         assert_response :ok
         assert_equal 1, placement.reload.attached_clients_count
 
-        # Make both sandbox and harness idle for 180s (past BOTH thresholds) while client pane is still attached
         stale_time = Time.current - 180.seconds
         placement.update!(last_sandbox_activity_at: stale_time, last_harness_activity_at: stale_time)
 
-        # Direct harness suspend is refused while client pane is attached
         post "/v1/sessions/#{SESSION_ID}/harness/suspend", headers: AUTH
         assert_response :conflict
         assert_equal "client_attached", response.parsed_body["error"]
 
-        # Sweep suspends ONLY the sandbox (even while client pane is attached); harness stays running!
         reply 200, {"sandbox_id" => SANDBOX_ID, "revoked" => 1}
         post "/v1/sessions/lifecycle/sweep",
           params: {confirm_broker_closure: true},
@@ -343,7 +313,6 @@ class LifecycleRecoverySuspendCleanupTest < ActionDispatch::IntegrationTest
         assert_equal "running", placement.status
         assert_equal 1, placement.attached_clients_count
 
-        # Next invocation wakes the suspended sandbox while harness kept running
         post "/v1/sessions/#{SESSION_ID}/invocations", params: {prompt: "wake my sandbox"}, headers: AUTH, as: :json
         assert_response :created
         inv = response.parsed_body
@@ -351,14 +320,12 @@ class LifecycleRecoverySuspendCleanupTest < ActionDispatch::IntegrationTest
         assert inv["sandbox_endpoint_id"].present?
         assert_empty prov_requests
 
-        # Complete the invocation so the session is idle again
         post "/v1/sessions/#{SESSION_ID}/events",
           params: {type: "invocation_complete", invocation_id: inv["invocation_id"], payload: {status: "finished", content: "done"}},
           headers: AUTH,
           as: :json
         assert_response :created
 
-        # Detach client pane; now once idle past harness threshold, hosted harness suspends
         post "/v1/sessions/#{SESSION_ID}/clients/detach", headers: AUTH
         assert_response :ok
         assert_equal 0, placement.reload.attached_clients_count
@@ -379,7 +346,6 @@ class LifecycleRecoverySuspendCleanupTest < ActionDispatch::IntegrationTest
         assert_equal "suspended", placement.harness_state
         assert placement.identity_closed_at.present?
 
-        # Next attach request wakes the suspended hosted harness with a fresh broker-issued session identity
         SandboxOperation.create!(
           owner: "operator",
           broker_id: BROKER_ID,
@@ -420,14 +386,12 @@ class LifecycleRecoverySuspendCleanupTest < ActionDispatch::IntegrationTest
     end
   end
 
-  # 7. LIFECYCLE-SESSION-END-CLEANUP
   test "ending a session by client or session closes all identities, notifies provisioner to release resources, preserves durable transcript, and refuses further invocations" do
     with_mock_provisioner do |prov_requests|
       with_broker do
         placement = create_running_session
         SessionTranscript.append!(placement: placement, role: "user", content: "important final work")
 
-        # Client-initiated DELETE /v1/sessions/:id
         reply 200, {"session_id" => SESSION_ID, "status" => "revoked", "cancelled_sandbox_ids" => [SANDBOX_ID]}
         delete "/v1/sessions/#{SESSION_ID}", headers: AUTH
         assert_response :ok
@@ -445,17 +409,14 @@ class LifecycleRecoverySuspendCleanupTest < ActionDispatch::IntegrationTest
         assert_equal ["POST", "/v1/sessions/#{SESSION_ID}/revoke"], @broker_requests.pop(true).first(2)
         assert_empty prov_requests
 
-        # Durable encrypted transcript remains readable after session end
         get "/v1/sessions/#{SESSION_ID}/transcript", headers: AUTH
         assert_response :ok
         assert_equal ["important final work"], response.parsed_body.fetch("entries").map { |e| e["content"] }
 
-        # Further invocations are refused with 409 session_ended
         post "/v1/sessions/#{SESSION_ID}/invocations", params: {prompt: "too late"}, headers: AUTH, as: :json
         assert_response :conflict
         assert_equal "session_ended", response.parsed_body["error"]
 
-        # Session-initiated end via POST /v1/sessions/:id/end with ended_by: "session"
         create_running_session(session_id: OTHER_SESSION_ID, harness_id: "d8" * 16, sandbox_id: "e8" * 16)
         reply 200, {"session_id" => OTHER_SESSION_ID, "status" => "revoked"}
         post "/v1/sessions/#{OTHER_SESSION_ID}/end",

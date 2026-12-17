@@ -168,12 +168,7 @@ func readRequest(w http.ResponseWriter, r *http.Request, allowNonStream bool) (m
 	streamVal, hasStream := request["stream"]
 	nonStream := false
 	if hasStream && streamVal == true {
-		// Standard streaming request.
 	} else if allowNonStream && (!hasStream || streamVal == false) {
-		// Non-streaming /v1/messages requests (e.g. Claude CLI's set_model
-		// max_tokens=1 validation probe) are upgraded to stream:true on the
-		// wire so agentgateway and Broker still enforce the single audited SSE
-		// pipeline, then reassembled into a JSON Message response at ingress.
 		nonStream = true
 		request["stream"] = true
 	} else {

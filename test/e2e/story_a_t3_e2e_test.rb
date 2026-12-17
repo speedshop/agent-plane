@@ -9,16 +9,6 @@ require "securerandom"
 require "socket"
 require "tmpdir"
 
-# End-to-end Story A test booting the real provisioner, broker, and dispatcher
-# Rails services with a real Git template catalog, driving:
-#   1. Dynamic model discovery + inference policy + allowed_harnesses filtering
-#   2. Up-front (harness, model, thinking_level) validation before launch
-#   3. Real `harnesses/adapter/bin/ap-adapter.mjs` normalizing native `pi`, `claude`,
-#      `codex`, and `agy` streams (meta-tool unwrapping + uniform structured diffs)
-#   4. Real `POST /v1/sessions/:id/{invocations,events,state,usage,attachments,transcript}`
-#      including encrypted-at-rest SQLite transcript verification and SSE cursor resume
-#   5. Real `agent-plane-t3/bin/ap-t3.mjs` driven over ACP JSON-RPC stdio across all
-#      4 harnesses (when `AP_T3_BIN` or adjacent `agent-plane-t3` checkout is present).
 class StoryAT3E2ETest < Minitest::Test
   ROOT = File.expand_path("../..", __dir__)
   ADAPTER_BIN = File.join(ROOT, "harnesses", "adapter", "bin", "ap-adapter.mjs")
@@ -169,22 +159,18 @@ class StoryAT3E2ETest < Minitest::Test
   private
 
   def verify_control_plane_and_adapter!(harnesses)
-    # 1. Dynamic model discovery filters by effective inference_policy & allowed_harnesses
     status, claude_models = dispatcher_json("GET", "/v1/models?repository=#{@repo}&harness=claude")
     assert_equal 200, status, "GET /v1/models failed: #{claude_models.inspect}"
     assert_equal "zero_data_retention", claude_models["inference_policy"]
     assert_equal "claude-sonnet-4-5", claude_models.dig("default", "model")
     assert_equal "medium", claude_models.dig("default", "thinking_level")
-    # ZDR project must NOT expose unrestricted-only gpt-5.4
     assert_equal ["claude-sonnet-4-5"], claude_models["models"].map { |m| m["id"] }
 
-    # Personal unrestricted project exposes both ZDR and unrestricted routes (for harnesses that allow them)
     status, personal_codex = dispatcher_json("GET", "/v1/models?project=personal-app&harness=codex")
     assert_equal 200, status
     assert_equal "unrestricted", personal_codex["inference_policy"]
     assert_equal %w[claude-sonnet-4-5 gpt-5.4], personal_codex["models"].map { |m| m["id"] }
 
-    # 2. Up-front model validation rejects bad thinking_level / disallowed route before any launch
     status, bad_thinking = dispatcher_json("POST", "/v1/models/validate", {
       repository: @repo, harness: "claude", model: "claude-sonnet-4-5", thinking_level: "xhigh"
     })
@@ -198,7 +184,6 @@ class StoryAT3E2ETest < Minitest::Test
     assert_equal "route_not_allowed", bad_policy["error"]
     assert_empty @runtime_events, "rejected validations must never launch compute"
 
-    # 3. Launch a real hosted session and push adapter-normalized events for each harness
     harnesses.each do |harness|
       iface = harness == "claude" ? "stream-json" : "rpc"
       session_id = SecureRandom.hex(16)
@@ -214,7 +199,6 @@ class StoryAT3E2ETest < Minitest::Test
       assert_equal session_id, created["session_id"]
       assert_equal "running", created["status"]
 
-      # Upload a base64 image attachment and reject an external URL
       status, bad_att = dispatcher_json("POST", "/v1/sessions/#{session_id}/attachments", {
         data_uri: "https://evil.example/a.png"
       })
@@ -227,7 +211,6 @@ class StoryAT3E2ETest < Minitest::Test
       assert_equal 201, status, "POST attachment failed: #{att.inspect}"
       assert_equal "image/png", att["media_type"]
 
-      # Create an invocation
       status, inv = dispatcher_json("POST", "/v1/sessions/#{session_id}/invocations", {
         prompt: "Update app.rb for #{harness}",
         model: "claude-sonnet-4-5",
@@ -237,7 +220,6 @@ class StoryAT3E2ETest < Minitest::Test
       assert_equal 201, status, "POST invocation failed: #{inv.inspect}"
       inv_id = inv["invocation_id"]
 
-      # Run real harnesses/adapter/bin/ap-adapter.mjs to normalize native stream -> Dispatcher events
       normalized = run_adapter(harness, sample_native_stream(harness))
       dispatcher_events = normalized.filter_map { |ev| adapter_event_to_dispatcher(ev, inv_id) }
       dispatcher_events << {type: "thread_title", invocation_id: inv_id, payload: {title: "#{harness} edit"}}
@@ -246,7 +228,6 @@ class StoryAT3E2ETest < Minitest::Test
       status, pushed = dispatcher_json("POST", "/v1/sessions/#{session_id}/events", {events: dispatcher_events})
       assert_equal 201, status, "POST events failed: #{pushed.inspect}"
 
-      # Verify SSE streaming + Last-Event-ID resume without duplicates
       sse_status, sse_body = dispatcher_raw("GET", "/v1/sessions/#{session_id}/events?invocation_id=#{inv_id}", {
         "Accept" => "text/event-stream"
       })
@@ -265,7 +246,6 @@ class StoryAT3E2ETest < Minitest::Test
       assert_equal 200, sse_status2
       assert_equal "", sse_body2, "resuming at last_sequence must not duplicate events"
 
-      # Record state hooks, usage, and encrypted durable transcript
       status, st = dispatcher_json("POST", "/v1/sessions/#{session_id}/state", {state: "finished", invocation_id: inv_id})
       assert_equal 201, status
       assert_equal "finished", st.dig("current", "state")
@@ -283,11 +263,9 @@ class StoryAT3E2ETest < Minitest::Test
       assert_equal 201, status
       assert_equal secret_note, tx.dig("payload", "text")
 
-      # Verify raw SQLite database file on disk does NOT contain plaintext transcript
       raw_db = File.binread(File.join(@dispatcher_data_dir, "production.sqlite3"))
       refute_includes raw_db, secret_note.b, "transcript must be encrypted at rest in SQLite!"
 
-      # Suspend harness to free compute capacity for the next harness
       suspend_jws = sign_suspend_jws(session_id: session_id, harness_id: created["harness_id"])
       status, suspended = dispatcher_json("POST", "/v1/sessions/#{session_id}/suspend", {launch: suspend_jws})
       assert_equal 200, status, "POST /v1/sessions/#{session_id}/suspend failed: #{suspended.inspect}"
@@ -299,7 +277,6 @@ class StoryAT3E2ETest < Minitest::Test
     t3_bin = self.class.t3_binary
     skip "agent-plane-t3 checkout not found adjacent to workspace" unless t3_bin
 
-    # 1. Verify --provider-all returns all 4 T3 providerInstances with live discovered models
     stdout, stderr, status = Open3.capture3(
       "node", t3_bin, "--ap", "/bin/true", "--home", @tmpdir, "--provider-all"
     )
@@ -311,7 +288,6 @@ class StoryAT3E2ETest < Minitest::Test
       assert_equal "claude-sonnet-4-5", entry.dig("models", "currentModelId"), "#{key} default model from live Dispatcher"
     end
 
-    # 2. Drive ap-t3 over ACP JSON-RPC stdio against the real stack!
     harnesses.each do |harness|
       drive_t3_acp_session!(t3_bin, harness)
     end
@@ -338,25 +314,21 @@ class StoryAT3E2ETest < Minitest::Test
         end
       end
 
-      # Initialize as interactive T3 Code
       rpc.call(id: 1, method: "initialize", params: {protocolVersion: 1, clientInfo: {name: "t3-code"}})
       init_reply, = read_until_id.call(1)
       assert_nil init_reply["error"], "initialize failed (#{harness}): #{init_reply.inspect}"
       assert_equal true, init_reply.dig("result", "agentCapabilities", "promptCapabilities", "image")
 
-      # Up-front rejection of invalid thinking_level before creating a session
       rpc.call(id: 2, method: "session/new", params: {modelId: "claude-sonnet-4-5", thinkingLevel: "xhigh"})
       bad_reply, = read_until_id.call(2)
       assert bad_reply["error"], "expected invalid thinking_level to be rejected up front (#{harness})"
 
-      # Valid session/new -> real Broker Ed25519 lease + real Dispatcher HostedPlacement
       rpc.call(id: 3, method: "session/new", params: {modelId: "claude-sonnet-4-5", thinkingLevel: "high"})
       new_reply, = read_until_id.call(3)
       assert_nil new_reply["error"], "session/new failed (#{harness}): #{new_reply.inspect}"
       session_id = new_reply.dig("result", "sessionId")
       assert_match(/\A[0-9a-f]{32}\z/, session_id)
 
-      # Prompt with text + base64 PNG attachment; background thread pushes real adapter-normalized events
       feeder = Thread.new do
         inv_id = wait_until(10) do
           st, body = dispatcher_json("GET", "/v1/sessions/#{session_id}/invocations")
@@ -384,7 +356,6 @@ class StoryAT3E2ETest < Minitest::Test
       assert_nil prompt_reply["error"], "session/prompt failed (#{harness}): #{prompt_reply.inspect}"
       assert_equal "end_turn", prompt_reply.dig("result", "stopReason")
 
-      # Verify uniform ACP updates: title, text_delta, unwrapped bare `edit` tool_call, structured diff!
       assert updates.any? { |u| u["sessionUpdate"] == "session_info_update" && u["title"] == "Live #{harness}" },
         "missing session_info_update for #{harness}: #{updates.inspect}"
       assert updates.any? { |u| u["sessionUpdate"] == "tool_call" && u["title"] == "edit" && u["kind"] == "edit" },
@@ -394,7 +365,6 @@ class StoryAT3E2ETest < Minitest::Test
       assert updates.any? { |u| u["sessionUpdate"] == "agent_message_chunk" && u.dig("content", "text").include?("Updated app.rb") },
         "missing agent_message_chunk for #{harness}: #{updates.inspect}"
 
-      # Mid-flight cancel leaves session healthy for a follow-up prompt
       cancel_feeder = Thread.new do
         inv_id = wait_until(10) do
           st, body = dispatcher_json("GET", "/v1/sessions/#{session_id}/invocations")
@@ -410,7 +380,6 @@ class StoryAT3E2ETest < Minitest::Test
         sessionId: session_id,
         prompt: [{type: "text", text: "Run long task"}]
       })
-      # Wait until first text_delta arrives, then cancel mid-flight!
       cancel_feeder.join
       sleep 0.1
       rpc.call(method: "session/cancel", params: {sessionId: session_id})
@@ -418,7 +387,6 @@ class StoryAT3E2ETest < Minitest::Test
       assert_nil cancel_reply["error"], "cancel reply errored (#{harness}): #{cancel_reply.inspect}"
       assert_equal "cancelled", cancel_reply.dig("result", "stopReason")
 
-      # Follow-up prompt after cancel proves session stays healthy and cursor does not duplicate old events!
       followup_feeder = Thread.new do
         inv_id = wait_until(10) do
           st, body = dispatcher_json("GET", "/v1/sessions/#{session_id}/invocations")
@@ -444,7 +412,6 @@ class StoryAT3E2ETest < Minitest::Test
       refute followup_updates.any? { |u| u["sessionUpdate"] == "agent_message_chunk" && u.dig("content", "text").include?("Updated app.rb") },
         "follow-up turn must not duplicate earlier events"
 
-      # Cleanly delete/suspend session via signed ap-host-suspend+jwt
       rpc.call(id: 7, method: "session/delete", params: {sessionId: session_id})
       del_reply, = read_until_id.call(7)
       assert_nil del_reply["error"], "session/delete failed (#{harness}): #{del_reply.inspect}"

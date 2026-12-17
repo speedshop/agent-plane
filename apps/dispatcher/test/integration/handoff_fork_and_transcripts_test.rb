@@ -51,7 +51,6 @@ class HandoffForkAndTranscriptsTest < ActionDispatch::IntegrationTest
         harness: "claude"
       )
 
-      # Raw SQLite rows must NEVER contain plaintext canary strings
       raw_rows = ActiveRecord::Base.connection.select_all(
         "SELECT * FROM session_transcripts WHERE session_id = '#{SOURCE_SESSION_ID}'"
       ).to_a
@@ -64,21 +63,17 @@ class HandoffForkAndTranscriptsTest < ActionDispatch::IntegrationTest
         assert_equal 16, row.fetch("key_fingerprint").length
       end
 
-      # Tampered ciphertext fails AES-256-GCM authentication
       tampered = raw_rows.first.fetch("ciphertext").dup
       tampered[-2] = (tampered[-2] == "A" ? "B" : "A")
       assert_raises(TranscriptCipher::DecryptionError) { TranscriptCipher.decrypt(tampered) }
 
-      # Model is append-only
       record = SessionTranscript.where(session_id: SOURCE_SESSION_ID).first
       assert_raises(ActiveRecord::ReadOnlyRecord) { record.update!(role: "system") }
       assert_raises(ActiveRecord::ReadOnlyRecord) { record.destroy! }
 
-      # Unauthenticated request is rejected
       get "/v1/sessions/#{SOURCE_SESSION_ID}/transcript"
       assert_response :unauthorized
 
-      # Owning operator reads decrypted transcript entries in sequence order
       get "/v1/sessions/#{SOURCE_SESSION_ID}/transcript", headers: AUTH
       assert_response :ok
       body = response.parsed_body
@@ -89,7 +84,6 @@ class HandoffForkAndTranscriptsTest < ActionDispatch::IntegrationTest
       assert_equal %w[claude claude], body["entries"].map { |e| e["harness"] }
       assert_equal [invocation_id, invocation_id], body["entries"].map { |e| e["invocation_id"] }
 
-      # Another owner's session transcript is strictly refused
       other_placement = create_running_session(
         owner: "other-operator",
         session_id: OTHER_OWNER_SESSION_ID,
@@ -133,7 +127,6 @@ class HandoffForkAndTranscriptsTest < ActionDispatch::IntegrationTest
       SessionTranscript.append!(placement: placement, role: "user", content: "Initial claude prompt")
       SessionTranscript.append!(placement: placement, role: "assistant", content: "Initial claude reply")
 
-      # Unsupported harness fails closed with 422
       post "/v1/sessions/#{SOURCE_SESSION_ID}/handoff",
         params: {target_harness: "not-a-harness"},
         headers: AUTH,
@@ -141,7 +134,6 @@ class HandoffForkAndTranscriptsTest < ActionDispatch::IntegrationTest
       assert_response :unprocessable_entity
       assert_equal "invalid_harness", response.parsed_body["error"]
 
-      # Harness disallowed by template's allowed_harnesses fails closed with 422
       post "/v1/sessions/#{SOURCE_SESSION_ID}/handoff",
         params: {target_harness: "agy"},
         headers: AUTH,
@@ -149,7 +141,6 @@ class HandoffForkAndTranscriptsTest < ActionDispatch::IntegrationTest
       assert_response :unprocessable_entity
       assert_equal "harness_not_in_template", response.parsed_body["error"]
 
-      # Valid cross-harness handoff: claude -> codex (confirms Broker identity closure by default)
       reply 200, {"status" => "revoked"}
       post "/v1/sessions/#{SOURCE_SESSION_ID}/handoff",
         params: {target_harness: "codex", model: "openai/gpt-5.4"},
@@ -166,7 +157,6 @@ class HandoffForkAndTranscriptsTest < ActionDispatch::IntegrationTest
       assert_equal SOURCE_SANDBOX_ENDPOINT_ID, handoff["sandbox_endpoint_id"]
       assert_equal 3, handoff["transcript_entries"]
 
-      # Previous placement closed; new placement preserves session_id, sandbox_id, and sandbox_endpoint_id
       previous = HostedPlacement.find(placement.id)
       assert_equal "exited", previous.status
 
@@ -178,7 +168,6 @@ class HandoffForkAndTranscriptsTest < ActionDispatch::IntegrationTest
       assert_equal SOURCE_SANDBOX_ENDPOINT_ID, latest.sandbox_endpoint_id
       assert_equal "running", latest.status
 
-      # State change event emitted
       get "/v1/sessions/#{SOURCE_SESSION_ID}/events", headers: AUTH.merge("Accept" => "application/json")
       assert_response :ok
       handoff_event = response.parsed_body["events"].find { |e| e["type"] == "state_change" && e.dig("payload", "state") == "handed_off" }
@@ -187,7 +176,6 @@ class HandoffForkAndTranscriptsTest < ActionDispatch::IntegrationTest
       assert_equal "codex", handoff_event.dig("payload", "to_harness")
       assert_equal latest.harness_id, handoff_event.dig("payload", "harness_id")
 
-      # Full transcript preserved across handoff, including system handoff entry
       get "/v1/sessions/#{SOURCE_SESSION_ID}/transcript", headers: AUTH
       assert_response :ok
       entries = response.parsed_body["entries"]
@@ -234,7 +222,6 @@ class HandoffForkAndTranscriptsTest < ActionDispatch::IntegrationTest
       assert_nil forked_body["sandbox_endpoint_id"]
       assert_equal 2, forked_body["seeded_entries"]
 
-      # Isolated placement: same compartment, zero shared sandbox or invocations
       forked = HostedPlacement.find_by!(session_id: forked_session_id)
       assert_equal source.compartment, forked.compartment
       assert_equal source.project, forked.project
@@ -243,7 +230,6 @@ class HandoffForkAndTranscriptsTest < ActionDispatch::IntegrationTest
       assert_nil forked.sandbox_endpoint_id
       assert_equal 0, SessionInvocation.where(session_id: forked_session_id).count
 
-      # Transcript entries were re-encrypted with fresh IVs and no plaintext in SQLite
       source_ciphers = ActiveRecord::Base.connection.select_values(
         "SELECT ciphertext FROM session_transcripts WHERE session_id = '#{SOURCE_SESSION_ID}' ORDER BY sequence"
       )
@@ -254,7 +240,6 @@ class HandoffForkAndTranscriptsTest < ActionDispatch::IntegrationTest
       refute_equal source_ciphers, forked_ciphers
       forked_ciphers.each { |c| refute_includes c, canary }
 
-      # Forked session transcript has seeded context and diverges independently from source
       get "/v1/sessions/#{forked_session_id}/transcript", headers: AUTH
       assert_response :ok
       assert_equal [canary, "Explored options A and B"], response.parsed_body["entries"].map { |e| e["content"] }

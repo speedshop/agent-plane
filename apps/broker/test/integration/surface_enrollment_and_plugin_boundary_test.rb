@@ -23,7 +23,6 @@ class SurfaceEnrollmentAndPluginBoundaryTest < PlacementsTest
   test "enrolling surfaces stores credentials encrypted in broker only and seals per-operation credentials bound to surface+operation+sandbox" do
     raw_secret = "modal-live-token-very-secret-value-12345"
 
-    # 1. Enroll an elastic cloud surface via POST /v1/surfaces
     post "/v1/surfaces",
       params: JSON.generate({
         name: "modal-us",
@@ -52,12 +51,10 @@ class SurfaceEnrollmentAndPluginBoundaryTest < PlacementsTest
     assert_equal true, body["credential_configured"]
     refute_includes response.body, raw_secret, "API response must never echo raw credentials"
 
-    # Stored encrypted at rest in Broker DB (never plaintext)
     record = EnrolledSurface.find_by!(name: "modal-us")
     assert record.encrypted_credential.start_with?(Connection::ENCRYPTION_PREFIX)
     refute_includes record.encrypted_credential, raw_secret
 
-    # 2. GET /v1/surfaces lists capabilities and tier without ever leaking secrets
     get "/v1/surfaces", headers: dispatcher_auth_header
     assert_response :ok
     surfaces = response.parsed_body.fetch("surfaces")
@@ -66,7 +63,6 @@ class SurfaceEnrollmentAndPluginBoundaryTest < PlacementsTest
     assert_equal %w[prepare_image snapshot], surfaces.first["optional_operations"]
     refute_includes response.body, raw_secret
 
-    # 3. Seal a per-operation credential bound to (modal-us, create, op-1, sb-1)
     post "/v1/surfaces/modal-us/seal_operation",
       params: JSON.generate({
         compartment: "acme",
@@ -85,7 +81,6 @@ class SurfaceEnrollmentAndPluginBoundaryTest < PlacementsTest
     assert_equal "op-1", envelope["operation_id"]
     assert_equal "sb-1", envelope["sandbox_id"]
 
-    # Unsealing succeeds ONLY for the exact (surface, operation, operation_id, sandbox_id)
     unsealed = SurfaceOperationCredentialService.unseal!(
       envelope,
       expected_surface: "modal-us",
@@ -95,7 +90,6 @@ class SurfaceEnrollmentAndPluginBoundaryTest < PlacementsTest
     )
     assert_equal raw_secret, unsealed["credential"]
 
-    # Cross-operation replay fails cryptographically
     assert_raises(SurfaceOperationCredentialService::VerificationError) do
       SurfaceOperationCredentialService.unseal!(
         envelope,
@@ -106,7 +100,6 @@ class SurfaceEnrollmentAndPluginBoundaryTest < PlacementsTest
       )
     end
 
-    # Cross-sandbox replay fails cryptographically
     assert_raises(SurfaceOperationCredentialService::VerificationError) do
       SurfaceOperationCredentialService.unseal!(
         envelope,
@@ -117,7 +110,6 @@ class SurfaceEnrollmentAndPluginBoundaryTest < PlacementsTest
       )
     end
 
-    # Expired envelope fails verification
     assert_raises(SurfaceOperationCredentialService::VerificationError) do
       SurfaceOperationCredentialService.unseal!(
         envelope,
@@ -129,7 +121,6 @@ class SurfaceEnrollmentAndPluginBoundaryTest < PlacementsTest
       )
     end
 
-    # 4. Revoking the surface immediately blocks future per-operation sealing
     post "/v1/surfaces/modal-us/revoke", headers: dispatcher_auth_header
     assert_response :ok
     assert_equal "revoked", response.parsed_body["status"]

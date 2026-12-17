@@ -157,7 +157,6 @@ describe("08: Real KVM + smolvm microVM black-box E2E", () => {
         sandboxId = launchRes.json.sandbox_id;
         assert.match(sandboxId, /^[0-9a-f]{32}$/);
 
-        // 1. Wait for real smolvm microVM to boot, clone repo, run setup & resume, and expose tool socket.
         const running = await pollSandbox(
           target,
           sandboxId,
@@ -175,7 +174,6 @@ describe("08: Real KVM + smolvm microVM black-box E2E", () => {
         const wsToken = computeWorkspaceToken(target.keys.lease_private_pem, sessionId, sandboxId);
         const toolAuth = { Authorization: `Bearer ${wsToken}` };
 
-        // 2. Endpoint auth isolation: missing/wrong bearer token must be rejected with 401.
         const unauth = await unixJsonRequest(toolSock, "/v1/tools", {
           body: { tool: "bash", arguments: { command: "echo nope" } },
         });
@@ -187,7 +185,6 @@ describe("08: Real KVM + smolvm microVM black-box E2E", () => {
         });
         assert.equal(wrongAuth.status, 401, `expected 401 with wrong token, got ${wrongAuth.status}`);
 
-        // 3. Real bash / write / read / edit roundtrip + compute verification + setup/resume verification.
         const sysInfo = await unixJsonRequest(toolSock, "/v1/tools", {
           headers: toolAuth,
           body: {
@@ -205,7 +202,6 @@ describe("08: Real KVM + smolvm microVM black-box E2E", () => {
         const memMatch = sysInfo.json.stdout.match(/mem_kb=(\d+)/);
         assert.ok(memMatch && Number(memMatch[1]) >= 700_000, `expected ~1024 MiB RAM, got ${sysInfo.json.stdout}`);
 
-        // Catalog setup & resume scripts ran inside the microVM.
         const setupMarker = await unixJsonRequest(toolSock, "/v1/tools", {
           headers: toolAuth,
           body: { tool: "read", arguments: { path: ".ap-setup-marker" } },
@@ -222,7 +218,6 @@ describe("08: Real KVM + smolvm microVM black-box E2E", () => {
         assert.equal(resumeMarker1.json.exit_code, 0, `resume marker read failed: ${resumeMarker1.text}`);
         assert.equal(resumeMarker1.json.stdout.trim().split("\n").length, 1);
 
-        // File write -> read -> edit -> read roundtrip.
         const writeRes = await unixJsonRequest(toolSock, "/v1/tools", {
           headers: toolAuth,
           body: { tool: "write", arguments: { path: "kvm-roundtrip.txt", content: "hello-kvm-v1\n" } },
@@ -249,7 +244,6 @@ describe("08: Real KVM + smolvm microVM black-box E2E", () => {
         });
         assert.equal(readRes2.json.stdout, "hello-kvm-v2\n");
 
-        // 4. Sandbox isolation: broker/gateway/operator/provisioner tokens & host secrets MUST NOT leak into guest.
         const envRes = await unixJsonRequest(toolSock, "/v1/tools", {
           headers: toolAuth,
           body: { tool: "bash", arguments: { command: "env" } },
@@ -292,7 +286,6 @@ describe("08: Real KVM + smolvm microVM black-box E2E", () => {
         });
         assert.match(loopbackIso.json.stdout, /BLOCKED/, `guest should not reach host broker loopback`);
 
-        // 5. Network allowlist + private/RFC1918 blocking enforcement inside real smolvm microVM.
         const netCheck = await unixJsonRequest(toolSock, "/v1/tools", {
           headers: toolAuth,
           body: {
@@ -315,7 +308,6 @@ describe("08: Real KVM + smolvm microVM black-box E2E", () => {
         assert.match(netCheck.json.stdout, /meta=blocked/, `metadata 169.254.169.254 must be blocked: ${netCheck.json.stdout}`);
         assert.match(netCheck.json.stdout, /rfc1918=blocked/, `private 10.0.0.1 must be blocked: ${netCheck.json.stdout}`);
 
-        // 6. Suspend workspace microVM via Broker -> Provisioner -> ap-runtime.
         const suspendRes = await lifecycleSandbox(target, sandboxId, "suspend", {
           sessionId,
           project,
@@ -328,13 +320,11 @@ describe("08: Real KVM + smolvm microVM black-box E2E", () => {
         });
         assert.equal(suspended.status, "suspended");
 
-        // Query pinned policy revision for wake.
         const policyRes = await httpRequest(`${target.urls.broker}/v1/sessions/${sessionId}/policy`, {
           headers: { Authorization: `Bearer ${target.tokens.dispatcher}` },
         });
         const wakePolicyRev = policyRes.json?.policy_revision || target.policy_revision;
 
-        // 7. Wake workspace via Broker (resume_from: sandboxId) and verify persistence + resume re-run.
         const wakeNow = Math.floor(Date.now() / 1000);
         const wakeRes = await launchSandbox(target, {
           aud: target.broker_id,
@@ -367,7 +357,6 @@ describe("08: Real KVM + smolvm microVM black-box E2E", () => {
         const wokenToken = computeWorkspaceToken(target.keys.lease_private_pem, sessionId, wokenSandboxId);
         const wokenAuth = { Authorization: `Bearer ${wokenToken}` };
 
-        // File written before suspend must still exist after wake!
         const persisted = await unixJsonRequest(wokenSock, "/v1/tools", {
           headers: wokenAuth,
           body: { tool: "read", arguments: { path: "kvm-roundtrip.txt" } },
@@ -376,14 +365,12 @@ describe("08: Real KVM + smolvm microVM black-box E2E", () => {
         assert.equal(persisted.json.exit_code, 0, `persisted file read failed: ${persisted.text}`);
         assert.equal(persisted.json.stdout, "hello-kvm-v2\n");
 
-        // Resume script ran a second time on wake.
         const resumeMarker2 = await unixJsonRequest(wokenSock, "/v1/tools", {
           headers: wokenAuth,
           body: { tool: "read", arguments: { path: ".ap-resume-marker" } },
         });
         assert.equal(resumeMarker2.json.stdout.trim().split("\n").length, 2);
 
-        // 8. Suspend + archive woken workspace to verify full cleanup lifecycle.
         const suspend2 = await lifecycleSandbox(target, wokenSandboxId, "suspend", {
           sessionId,
           project,
@@ -417,7 +404,7 @@ describe("08: Real KVM + smolvm microVM black-box E2E", () => {
         project: target.project,
         compartment: target.compartment,
         policy_revision: target.policy_revision,
-        template: "scratch", // network: none
+        template: "scratch",
         repository: target.repository,
         command: "echo should-not-run-without-network",
         cpus: 1,

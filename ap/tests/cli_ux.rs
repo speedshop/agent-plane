@@ -173,7 +173,6 @@ fn route_list_and_credential_list_aliases_render_styled_tables_and_respect_no_co
     let dir = TempDir::new().unwrap();
     let home = dir.path().join("ap-home");
 
-    // 1. `ap route list` with AP_FORCE_COLOR=1 renders styled table
     let routes_body = json!({
         "routes": [{
             "name": "anthropic-direct",
@@ -205,7 +204,6 @@ fn route_list_and_credential_list_aliases_render_styled_tables_and_respect_no_co
     assert!(stdout.contains("anthropic-direct"), "{stdout}");
     assert!(stdout.contains('\x1b'), "expected ANSI styling: {stdout}");
 
-    // 2. `ap credential list` with NO_COLOR=1 suppresses ANSI even if AP_FORCE_COLOR=1
     let creds_body = json!({
         "connections": [{
             "name": "gh-prod",

@@ -211,7 +211,6 @@ class McpController < ActionController::API
     end
 
     connection = mcp_token.resolve_connection!
-    # Verify connection credential is resolvable without returning raw secrets to gateways.
     resolve_upstream_authorization!(connection)
 
     Rails.logger.info(

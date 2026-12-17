@@ -42,8 +42,6 @@ function runApCustom(homeDir, args, { cwd = REPO_ROOT, input = undefined, env = 
   };
 }
 
-// Runs `ap` attached to a real PTY (via Python stdlib pty.fork) asynchronously
-// so in-process loopback HTTP servers continue serving requests without blocking.
 async function runApInPty(homeDir, args, { cwd = REPO_ROOT, stdinText = "", env = {}, timeout = 25_000 } = {}) {
   const bin = findApBinary();
   const pyScript = `
@@ -228,10 +226,6 @@ function walkContainsName(rootDir, substr) {
   return null;
 }
 
-// Starts a loopback Dispatcher proxy that:
-// - Optionally forwards POST /v1/sessions to the real ephemeral Dispatcher (validating Ed25519 JWS + catalog + Broker)
-// - Records all verified launch JWS claims
-// - Serves POST /v1/sessions/:id/pane frames for real `ap` terminal pane attach testing
 async function startDispatcherPaneProxy(target, { forwardToRealDispatcher = true, echoStdin = false } = {}) {
   const launches = [];
   const paneExchanges = [];
@@ -245,7 +239,6 @@ async function startDispatcherPaneProxy(target, { forwardToRealDispatcher = true
 
     const urlPath = new URL(req.url, "http://127.0.0.1").pathname;
 
-    // 1. POST /v1/sessions
     if (req.method === "POST" && urlPath === "/v1/sessions") {
       const parsed = JSON.parse(rawBody);
       const { header, claims } = decodeAndVerifyJws(parsed.launch, target.keys.operator_public_pem);
@@ -294,7 +287,6 @@ async function startDispatcherPaneProxy(target, { forwardToRealDispatcher = true
       return;
     }
 
-    // 2. GET /v1/sessions (used by `ap <harness> --continue`)
     if (req.method === "GET" && urlPath === "/v1/sessions") {
       const list = Array.from(sessions.values());
       res.writeHead(200, { "content-type": "application/json" });
@@ -302,7 +294,6 @@ async function startDispatcherPaneProxy(target, { forwardToRealDispatcher = true
       return;
     }
 
-    // 3. GET /v1/sessions/:id
     const showMatch = urlPath.match(/^\/v1\/sessions\/([0-9a-f]{32})$/);
     if (req.method === "GET" && showMatch) {
       const rec = sessions.get(showMatch[1]);
@@ -316,7 +307,6 @@ async function startDispatcherPaneProxy(target, { forwardToRealDispatcher = true
       return;
     }
 
-    // 4. POST /v1/sessions/:id/pane
     const paneMatch = urlPath.match(/^\/v1\/sessions\/([0-9a-f]{32})\/pane$/);
     if (req.method === "POST" && paneMatch) {
       const body = JSON.parse(rawBody);
@@ -346,7 +336,6 @@ async function startDispatcherPaneProxy(target, { forwardToRealDispatcher = true
           );
           return;
         }
-        // Waiting for stdin from PTY
         await new Promise((r) => setTimeout(r, 80));
         const curOffset = typeof body.offset === "number" ? body.offset : Buffer.byteLength(greeting);
         res.writeHead(200, { "content-type": "application/json" });
@@ -405,7 +394,6 @@ describe("14: Real ap CLI ergonomics, trust, statelessness, and control-plane op
         });
         assert.ok([200, 201].includes(appendRes.status), `POST transcript failed: ${appendRes.text}`);
 
-        // Client A (configured ONLY with dispatcher_url, no broker_url) lists, inspects, and reads transcript.
         const listA = runApCustom(homeA, ["sessions"]);
         assert.equal(listA.status, 0, `ap sessions failed: ${listA.stderr}`);
         assert.match(listA.stdout, new RegExp(sessionId));
@@ -418,7 +406,6 @@ describe("14: Real ap CLI ergonomics, trust, statelessness, and control-plane op
         assert.equal(transcriptA.status, 0, `ap transcript failed: ${transcriptA.stderr}`);
         assert.match(transcriptA.stdout, /stateless-client-check/);
 
-        // Independent fresh Client B sees the exact same session from Dispatcher and ends it cleanly.
         const inspectB = runApCustom(homeB, ["inspect", sessionId, "--json"]);
         assert.equal(inspectB.status, 0, `second client ap inspect failed: ${inspectB.stderr}`);
         assert.equal(JSON.parse(inspectB.stdout).session_id, sessionId);
@@ -427,7 +414,6 @@ describe("14: Real ap CLI ergonomics, trust, statelessness, and control-plane op
         assert.equal(endB.status, 0, `second client ap end failed: ${endB.stderr}`);
         assert.ok(["ended", "exited"].includes(JSON.parse(endB.stdout).status));
 
-        // Verify neither client home persisted any local session state files.
         const expectedFiles = ["client.json", "operator-private.pem", "operator.token"];
         assert.deepEqual(fs.readdirSync(homeA).sort(), expectedFiles, "client A must not store local session state");
         assert.deepEqual(fs.readdirSync(homeB).sort(), expectedFiles, "client B must not store local session state");
@@ -445,7 +431,6 @@ describe("14: Real ap CLI ergonomics, trust, statelessness, and control-plane op
     }
 
     await verifyOaths(["CLI-LAUNCH-BY-REPO"], SCENARIO, async () => {
-      // 1. Multi-project listing in native JSON format.
       const listRes = await httpRequest(`${target.urls.dispatcher}/v1/projects`, { headers: opHeaders });
       assert.equal(listRes.status, 200, `GET /v1/projects failed: ${listRes.text}`);
       const projectNames = (listRes.json?.projects || []).map((p) => p.name);
@@ -453,7 +438,6 @@ describe("14: Real ap CLI ergonomics, trust, statelessness, and control-plane op
       assert.ok(projectNames.includes("strict-app"), `expected strict-app in ${projectNames}`);
       assert.ok(projectNames.includes("scratch"), `expected scratch in ${projectNames}`);
 
-      // 2. Resolve project by repository name without knowing the project name.
       const resolveDemo = await httpRequest(`${target.urls.dispatcher}/v1/projects/resolve`, {
         method: "POST",
         headers: opHeaders,
@@ -473,7 +457,6 @@ describe("14: Real ap CLI ergonomics, trust, statelessness, and control-plane op
       assert.equal(resolveStrict.json?.project?.name, "strict-app");
       assert.equal(resolveStrict.json?.template, "client-strict");
 
-      // 3. Disallowed or invalid repositories are cleanly rejected.
       const resolveUnknown = await httpRequest(`${target.urls.dispatcher}/v1/projects/resolve`, {
         method: "POST",
         headers: opHeaders,
@@ -488,7 +471,6 @@ describe("14: Real ap CLI ergonomics, trust, statelessness, and control-plane op
       });
       assert.equal(resolveInvalid.status, 422, `expected 422 for invalid repo, got ${resolveInvalid.status}`);
 
-      // 4. Launch a session using the resolved project and template.
       const { res: launchRes, sessionId } = await createHostedSession(target, {
         template: resolveDemo.json.template,
         harness: "pi",
@@ -511,7 +493,6 @@ describe("14: Real ap CLI ergonomics, trust, statelessness, and control-plane op
     }
 
     await verifyOaths(["CLI-AP-HARNESS-ZERO-FLAG", "CLI-TERMINAL-PANE-ATTACH"], SCENARIO, async () => {
-      // A. Verify real Dispatcher pane endpoint enforces operator authentication.
       const { res: sessRes, sessionId } = await createHostedSession(target, {
         template: "scratch",
         harness: "pi",
@@ -529,9 +510,6 @@ describe("14: Real ap CLI ergonomics, trust, statelessness, and control-plane op
         body: { reason: "pane-auth-check-done" },
       });
 
-      // B. Exercise real `ap` CLI zero-flag launches + real terminal pane attach.
-      // Loopback proxy forwards POST /v1/sessions to the real Dispatcher & Broker,
-      // and serves /v1/sessions/:id/pane frames for end-to-end terminal pane I/O.
       const proxy = await startDispatcherPaneProxy(target, { forwardToRealDispatcher: true, echoStdin: true });
       const homeDir = createClientHome(target, {
         dispatcherUrl: proxy.url,
@@ -541,7 +519,6 @@ describe("14: Real ap CLI ergonomics, trust, statelessness, and control-plane op
       const emptyDir = makeTempDir("ap-bb-empty-");
 
       try {
-        // Initialize a real git checkout with a GitHub origin remote.
         const gitInit = spawnSync("git", ["init", "-q"], { cwd: gitDir, encoding: "utf8" });
         assert.equal(gitInit.status, 0, `git init failed: ${gitInit.stderr}`);
         const gitRemote = spawnSync("git", ["remote", "add", "origin", "git@github.com:octocat/Hello-World.git"], {
@@ -550,11 +527,9 @@ describe("14: Real ap CLI ergonomics, trust, statelessness, and control-plane op
         });
         assert.equal(gitRemote.status, 0, `git remote add failed: ${gitRemote.stderr}`);
 
-        // 1. Non-TTY invocation must be refused for TUI pane attach ("Only terminal clients attach to a hosted harness's pane").
         const nonTty = runApCustom(homeDir, ["pi"], { cwd: gitDir });
         assert.notEqual(nonTty.status, 0, "expected non-TTY `ap pi` to refuse TUI pane attach");
 
-        // 2. Inside git checkout with real PTY: `ap pi` with zero flags infers octocat/Hello-World and echoes stdin over pane.
         const gitLaunch = await runApInPty(homeDir, ["pi"], { cwd: gitDir, stdinText: "hello-from-terminal\n" });
         assert.equal(gitLaunch.status, 0, `zero-flag git ap pi failed: stdout=${gitLaunch.stdout} stderr=${gitLaunch.stderr}`);
         assert.match(gitLaunch.stdout, /PANE_READY:/, `expected pane greeting in ${gitLaunch.stdout}`);
@@ -567,7 +542,6 @@ describe("14: Real ap CLI ergonomics, trust, statelessness, and control-plane op
         assert.equal(proxy.launches[0].upstreamStatus, 200);
         assert.ok(proxy.paneExchanges.some((p) => p.input.includes("hello-from-terminal")));
 
-        // 3. Outside a git checkout: `ap pi` falls back to the declared `scratch` project & compartment.
         const scratchLaunch = await runApInPty(homeDir, ["pi"], { cwd: emptyDir, stdinText: "scratch-ping\n" });
         assert.equal(
           scratchLaunch.status,
@@ -579,7 +553,6 @@ describe("14: Real ap CLI ergonomics, trust, statelessness, and control-plane op
         assert.equal(proxy.launches[1].claims.repository, "scratch");
         assert.equal(proxy.launches[1].upstreamStatus, 200);
 
-        // 4. Direct `ap pi owner/repo` without `--github` from outside a git checkout.
         const directRepoLaunch = await runApInPty(homeDir, ["pi", "octocat/Hello-World"], {
           cwd: emptyDir,
           stdinText: "direct-repo-ping\n",
@@ -593,7 +566,6 @@ describe("14: Real ap CLI ergonomics, trust, statelessness, and control-plane op
         assert.equal(proxy.launches[2].claims.repository, "octocat/Hello-World");
         assert.equal(proxy.launches[2].upstreamStatus, 200);
 
-        // End the real sessions created in Dispatcher so we leave no leaked active sessions.
         for (const entry of proxy.launches) {
           await httpRequest(`${target.urls.dispatcher}/v1/sessions/${entry.session.session_id}/end`, {
             method: "POST",
@@ -625,7 +597,6 @@ describe("14: Real ap CLI ergonomics, trust, statelessness, and control-plane op
       const workDir = makeTempDir("ap-bb-passthrough-");
 
       try {
-        // 1. Forward native flags & prompt via `--` separator, preserving stdio and exit 0.
         const passRes = await runApInPty(homeDir, ["pi", "octocat/Hello-World", "--", "--verbose", "explain the diff"], {
           cwd: workDir,
           stdinText: "passthrough-stdin\n",
@@ -638,7 +609,6 @@ describe("14: Real ap CLI ergonomics, trust, statelessness, and control-plane op
 
         const firstSessionId = proxy.launches[0].session.session_id;
 
-        // 2. `--continue` finds the last `pi` session for that project from GET /v1/sessions and reattaches to its pane.
         const contRes = await runApInPty(homeDir, ["pi", "octocat/Hello-World", "--continue"], {
           cwd: workDir,
           stdinText: "continue-stdin\n",
@@ -647,7 +617,6 @@ describe("14: Real ap CLI ergonomics, trust, statelessness, and control-plane op
         assert.match(contRes.stdout, new RegExp(`Session: ${firstSessionId}`));
         assert.match(contRes.stdout, /ECHO:continue-stdin/);
 
-        // 3. Missing previous session for another harness with `--continue` exits non-zero cleanly.
         const noPrev = await runApInPty(homeDir, ["claude", "--continue"], { cwd: workDir });
         assert.notEqual(noPrev.status, 0, "expected non-zero exit when no prior claude session exists");
         assert.match(noPrev.stdout + noPrev.stderr, /no previous claude session found/i);
@@ -683,17 +652,14 @@ describe("14: Real ap CLI ergonomics, trust, statelessness, and control-plane op
           "utf8"
         );
 
-        // 1. Before `ap trust`: bare `ap` must refuse untrusted .agent-plane.
         const untrusted = await runApInPty(homeDir, [], { cwd: projDir });
         assert.notEqual(untrusted.status, 0, "expected bare ap to refuse untrusted .agent-plane");
         assert.match(untrusted.stdout + untrusted.stderr, /ap trust/i);
 
-        // 2. Run `ap trust` -> allowlists SHA-256 of .agent-plane.
         const trustRes = runApCustom(homeDir, ["trust"], { cwd: projDir });
         assert.equal(trustRes.status, 0, `ap trust failed: ${trustRes.stderr}`);
         assert.ok(fs.existsSync(path.join(homeDir, "trusted-configs.json")), "expected trusted-configs.json");
 
-        // 3. After `ap trust`: bare `ap` launches using .agent-plane defaults against real Dispatcher!
         const trustedLaunch = await runApInPty(homeDir, [], { cwd: projDir });
         assert.equal(
           trustedLaunch.status,
@@ -713,7 +679,6 @@ describe("14: Real ap CLI ergonomics, trust, statelessness, and control-plane op
           body: { reason: "trust-test-cleanup" },
         });
 
-        // 4. Modifying .agent-plane invalidates trust until operator re-runs `ap trust`.
         fs.writeFileSync(
           cfgPath,
           ["plane: default", "project: octocat/Hello-World", "template: scratch", "harness: pi", "model: gpt-5.4-mini"].join(
@@ -725,17 +690,14 @@ describe("14: Real ap CLI ergonomics, trust, statelessness, and control-plane op
         assert.notEqual(modified.status, 0, "expected modified .agent-plane to be refused");
         assert.match(modified.stdout + modified.stderr, /ap trust|modified|changed|untrusted/i);
 
-        // 5. Rejects arbitrary dispatcher URL keys in .agent-plane.
         fs.writeFileSync(path.join(badDir, ".agent-plane"), "dispatcher_url: https://evil.example\nharness: pi\n", "utf8");
         const badUrl = runApCustom(homeDir, ["trust"], { cwd: badDir });
         assert.notEqual(badUrl.status, 0, "expected .agent-plane with dispatcher_url to be rejected");
 
-        // 6. Rejects shell command injection syntax in .agent-plane.
         fs.writeFileSync(path.join(badDir, ".agent-plane"), "harness: $(whoami)\n", "utf8");
         const badShell = runApCustom(homeDir, ["trust"], { cwd: badDir });
         assert.notEqual(badShell.status, 0, "expected .agent-plane with shell syntax to be rejected");
 
-        // 7. Rejects unregistered named plane (must be pre-registered in local planes.json).
         fs.writeFileSync(path.join(badDir, ".agent-plane"), "plane: unregistered-plane\nharness: pi\n", "utf8");
         const trustUnreg = runApCustom(homeDir, ["trust"], { cwd: badDir });
         assert.equal(trustUnreg.status, 0, `ap trust on valid schema failed: ${trustUnreg.stderr}`);
@@ -762,10 +724,8 @@ describe("14: Real ap CLI ergonomics, trust, statelessness, and control-plane op
         const init1 = runApCustom(home, ["init", "--skip-download", "--no-register"]);
         assert.equal(init1.status, 0, `ap init failed: stdout=${init1.stdout} stderr=${init1.stderr}`);
 
-        // Home directory permissions (0700).
         assert.equal(fs.lstatSync(home).mode & 0o777, 0o700, "home must be 0700");
 
-        // Ed25519 keypair + operator token.
         const privPath = path.join(home, "operator-private.pem");
         const pubPath = path.join(home, "operator.pem");
         const tokenPath = path.join(home, "operator.token");
@@ -783,7 +743,6 @@ describe("14: Real ap CLI ergonomics, trust, statelessness, and control-plane op
           .toString();
         assert.equal(pubPem.trim(), derivedPubPem.trim(), "operator.pem must match operator-private.pem");
 
-        // Starter Git template catalog with public GitHub default rule and scratch project.
         const catalogDir = path.join(home, "catalog");
         assert.ok(fs.statSync(path.join(catalogDir, ".git")).isDirectory(), "catalog must be a git repo");
         const gitLog = spawnSync("git", ["-C", catalogDir, "log", "-1", "--oneline"], { encoding: "utf8" });
@@ -794,7 +753,6 @@ describe("14: Real ap CLI ergonomics, trust, statelessness, and control-plane op
         assert.match(projectsYml, /name:\s*scratch/);
         assert.ok(fs.existsSync(path.join(catalogDir, "templates", "default.yml")));
 
-        // Daemon manifest + OS service unit (launchd on macOS, systemd --user on Linux).
         const manifestPath = path.join(home, "daemon", "services.json");
         assert.equal(fs.lstatSync(manifestPath).mode & 0o777, 0o600);
         const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
@@ -807,17 +765,14 @@ describe("14: Real ap CLI ergonomics, trust, statelessness, and control-plane op
         const unitContent = fs.readFileSync(unitPath, "utf8");
         assert.match(unitContent, /daemon/);
 
-        // No Nomad files anywhere under home.
         assert.equal(fs.existsSync(path.join(home, "cluster")), false);
         assert.equal(walkContainsName(home, "nomad"), null, "single-machine ap init must not create Nomad files");
 
-        // Idempotency: re-running ap init preserves keypair & token.
         const init2 = runApCustom(home, ["init", "--skip-download", "--no-register"]);
         assert.equal(init2.status, 0, `second ap init failed: ${init2.stderr}`);
         assert.equal(fs.readFileSync(privPath, "utf8"), privPem);
         assert.equal(fs.readFileSync(tokenPath, "utf8").trim(), token);
 
-        // Bundle initialization populates daemon/services.json.
         fs.mkdirSync(bundleDir, { recursive: true });
         fs.writeFileSync(
           path.join(bundleDir, "services.json"),
@@ -839,7 +794,6 @@ describe("14: Real ap CLI ergonomics, trust, statelessness, and control-plane op
 
   test("ap status reports health/version and ap upgrade rolls forward, auto-rolls-back on broken healthcheck, and preserves detached processes", async () => {
     await verifyOaths(["OP-STATUS-REPORTING", "OP-UPGRADE-SINGLE-MACHINE"], SCENARIO, async () => {
-      // 1. Verify /health endpoints on running control-plane services.
       for (const [name, url] of [
         ["dispatcher", target.urls.dispatcher],
         ["broker", target.urls.broker],
@@ -850,7 +804,6 @@ describe("14: Real ap CLI ergonomics, trust, statelessness, and control-plane op
         assert.equal(health.status, 200, `${name} /health failed: ${health.status} ${health.text}`);
       }
 
-      // 2. Boot real `ap daemon` in a fresh temp home and exercise `ap status` + `ap upgrade` + rollback + detached PID survival.
       const rootTmp = makeTempDir("ap-bb-upgrade-");
       const home = path.join(rootTmp, "home");
       const scriptsDir = path.join(rootTmp, "scripts");
@@ -915,14 +868,12 @@ with ReusableTCPServer(('127.0.0.1', ${port}), Handler) as httpd:
           0o600
         );
 
-        // Start real `ap daemon`.
         const bin = findApBinary();
         daemonChild = spawn(bin, ["--home", home, "daemon"], {
           stdio: "ignore",
           cwd: REPO_ROOT,
         });
 
-        // Poll `ap status` until healthy v1.0.0 + detached process spawned.
         const deadline = Date.now() + 15_000;
         let healthyV1 = false;
         while (Date.now() < deadline) {
@@ -941,7 +892,6 @@ with ReusableTCPServer(('127.0.0.1', ${port}), Handler) as httpd:
         assert.ok(Number.isInteger(detachedPid) && detachedPid > 0);
         assert.equal(pidAlive(detachedPid), true, "detached sandbox process must be alive");
 
-        // Upgrade to v2.0.0 via `ap upgrade --bundle`.
         const bundleV2 = path.join(rootTmp, "bundle-v2");
         fs.mkdirSync(bundleV2, { recursive: true });
         fs.writeFileSync(
@@ -969,7 +919,6 @@ with ReusableTCPServer(('127.0.0.1', ${port}), Handler) as httpd:
         assert.match(statusV2.stdout, /version=2\.0\.0/);
         assert.match(statusV2.stdout, /health=Healthy/);
 
-        // Broken upgrade to v3.0.0-broken must fail, auto-rollback to v2.0.0, and leave detached process alive.
         const brokenManifest = path.join(rootTmp, "broken-manifest.json");
         fs.writeFileSync(
           brokenManifest,
@@ -1005,7 +954,6 @@ with ReusableTCPServer(('127.0.0.1', ${port}), Handler) as httpd:
         assert.match(statusRollback.stdout, /version=2\.0\.0/);
         assert.match(statusRollback.stdout, /health=Healthy/);
 
-        // Clean daemon stop leaves detached process alive.
         const stopRes = runApCustom(home, ["stop"]);
         assert.equal(stopRes.status, 0, `ap stop failed: ${stopRes.stderr}`);
         assert.equal(pidAlive(detachedPid), true, "detached process must survive daemon stop");
@@ -1017,7 +965,6 @@ with ReusableTCPServer(('127.0.0.1', ${port}), Handler) as httpd:
           try {
             process.kill(detachedPid, "SIGKILL");
           } catch {
-            // ignore
           }
         }
         fs.rmSync(rootTmp, { recursive: true, force: true });
@@ -1044,11 +991,9 @@ with ReusableTCPServer(('127.0.0.1', ${port}), Handler) as httpd:
       const brokerHeaders = { Authorization: `Bearer ${target.tokens.dispatcher}` };
 
       try {
-        // 1. Missing --stdin for --api-key must be rejected (prevents shell-history secret exposure).
         const missingStdin = runApCustom(adminHome, ["route", "add", "bad-no-stdin", "--api-key"]);
         assert.notEqual(missingStdin.status, 0, "expected ap route add --api-key without --stdin to fail");
 
-        // 2. Add API-key route via stdin against real Broker.
         const addApi = runApCustom(
           adminHome,
           [
@@ -1077,7 +1022,6 @@ with ReusableTCPServer(('127.0.0.1', ${port}), Handler) as httpd:
         assert.equal(walkContainsToken(adminHome, rawKey), null, "raw API key must never be written to client home");
         assert.equal(walkContainsToken(target.catalog_dir, rawKey), null, "raw API key must never be written to catalog");
 
-        // 3. Add personal subscription route against real Broker.
         const addSub = runApCustom(adminHome, [
           "route",
           "add",
@@ -1096,7 +1040,6 @@ with ReusableTCPServer(('127.0.0.1', ${port}), Handler) as httpd:
         assert.match(addSub.stdout, /harnesses=claude,pi/);
         assert.match(addSub.stdout, new RegExp(`${target.urls.broker}/operator/routes/${subRoute}/sign-in`));
 
-        // 4. `ap routes` lists active routes and tags without printing secrets.
         const listRes = runApCustom(adminHome, ["routes"]);
         assert.equal(listRes.status, 0, `ap routes failed: ${listRes.stderr}`);
         assert.match(listRes.stdout, new RegExp(`${apiRoute}.*api_key.*priority=15`));
@@ -1136,7 +1079,6 @@ with ReusableTCPServer(('127.0.0.1', ${port}), Handler) as httpd:
       const brokerHeaders = { Authorization: `Bearer ${target.tokens.dispatcher}` };
 
       try {
-        // 1. Unsafe / invalid invocations are rejected.
         const missingStdin = runApCustom(adminHome, ["credential", "add", "bad-cred", "--capability", "github"]);
         assert.notEqual(missingStdin.status, 0, "expected missing --stdin to fail");
         const badRepo = runApCustom(
@@ -1146,7 +1088,6 @@ with ReusableTCPServer(('127.0.0.1', ${port}), Handler) as httpd:
         );
         assert.notEqual(badRepo.status, 0, "expected invalid --repo to fail");
 
-        // 2. Register repo-scoped credential via stdin against real Broker.
         const addCred = runApCustom(
           adminHome,
           ["credential", "add", credName, "--capability", "github", "--repo", "acme/web-app", "--stdin"],
@@ -1160,13 +1101,11 @@ with ReusableTCPServer(('127.0.0.1', ${port}), Handler) as httpd:
         assert.equal(addCred.stderr.includes(rawToken), false, "raw credential must never appear in stderr");
         assert.equal(walkContainsToken(adminHome, rawToken), null, "raw credential must never be written to client home");
 
-        // 3. `ap credentials` lists registered credential and scope without printing secret values.
         const listCreds = runApCustom(adminHome, ["credentials"]);
         assert.equal(listCreds.status, 0, `ap credentials failed: ${listCreds.stderr}`);
         assert.match(listCreds.stdout, new RegExp(`${credName} github static_token active scope=repo:acme/web-app`));
         assert.equal(listCreds.stdout.includes(rawToken), false, "ap credentials must never print secret values");
 
-        // 4. Broker enforces repo scoping on stand-in egress: allows acme/web-app, refuses other-org/other-repo.
         const scopedConnRes = await httpRequest(`${target.urls.broker}/v1/connections`, {
           method: "POST",
           headers: brokerHeaders,
@@ -1239,7 +1178,6 @@ with ReusableTCPServer(('127.0.0.1', ${port}), Handler) as httpd:
     await verifyOaths(["OP-NOMAD-DYNAMIC-CATALOG-AND-ROUTES"], SCENARIO, async () => {
       const brokerHeaders = { Authorization: `Bearer ${target.tokens.dispatcher}` };
 
-      // 1. Atomic catalog reload on live Dispatcher without restart.
       const dispReload = await httpRequest(`${target.urls.dispatcher}/v1/admin/catalog/reload`, {
         method: "POST",
         headers: opHeaders,
@@ -1249,7 +1187,6 @@ with ReusableTCPServer(('127.0.0.1', ${port}), Handler) as httpd:
       assert.equal(dispReload.json?.reloaded, true);
       assert.ok(dispReload.json?.policy_revision, "expected policy_revision from Dispatcher reload");
 
-      // 2. Atomic catalog reload on live Broker without restart.
       const brokerReload = await httpRequest(`${target.urls.broker}/v1/admin/catalog/reload`, {
         method: "POST",
         headers: brokerHeaders,
@@ -1259,7 +1196,6 @@ with ReusableTCPServer(('127.0.0.1', ${port}), Handler) as httpd:
       assert.equal(brokerReload.json?.reloaded, true);
       assert.ok(brokerReload.json?.policy_revision, "expected policy_revision from Broker reload");
 
-      // 3. Dynamic route registration takes effect immediately without redeploying/restarting.
       const suffix = crypto.randomBytes(4).toString("hex");
       const dynRoute = `bb-dynamic-${suffix}`;
       const adminHome = createClientHome(target, {

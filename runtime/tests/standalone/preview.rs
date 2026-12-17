@@ -595,8 +595,6 @@ async fn preview_tunnel_connects_over_tcp_mtls_when_addr_is_configured() {
         let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = tcp.local_addr().unwrap().to_string();
 
-        // Provision CA + server (SAN=DNS:preview.internal) + client certs in dir/preview,
-        // then remove preview.sock so only the TCP listener exists.
         let gateway = Gateway::new(dir.path());
         drop(gateway.listener);
         let _ = fs::remove_file(dir.path().join("preview.sock"));

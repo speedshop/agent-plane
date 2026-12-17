@@ -116,7 +116,6 @@ def check_template(template, routes):
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("OK: checked 1 template(s) against 1 rule(s)"), "stdout={stdout}");
 
-    // Also verify --json output
     let json_out = Command::new(ap_bin())
         .args(["catalog", "check", "--catalog", dir.path().to_str().unwrap(), "--json"])
         .output()
@@ -188,7 +187,6 @@ fn catalog_check_rejects_cycles_path_escape_symlink_escape_and_io_in_starlark() 
     let outside = tempfile::tempdir().unwrap();
     fs::write(outside.path().join("secret.yml"), "network: public\n").unwrap();
 
-    // 1. Cycle detection
     let dir_cycle = tempfile::tempdir().unwrap();
     write_base_catalog(dir_cycle.path());
     fs::write(dir_cycle.path().join("shared/a.yml"), "$include: ./b.yml\n").unwrap();
@@ -206,7 +204,6 @@ fn catalog_check_rejects_cycles_path_escape_symlink_escape_and_io_in_starlark() 
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("Include cycle detected"), "stderr={stderr}");
 
-    // 2. Path escape via ..
     let dir_escape = tempfile::tempdir().unwrap();
     write_base_catalog(dir_escape.path());
     fs::write(
@@ -222,7 +219,6 @@ fn catalog_check_rejects_cycles_path_escape_symlink_escape_and_io_in_starlark() 
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("escapes catalog root"), "stderr={stderr}");
 
-    // 3. Symlink escape outside catalog root
     let dir_sym = tempfile::tempdir().unwrap();
     write_base_catalog(dir_sym.path());
     symlink(
@@ -243,7 +239,6 @@ fn catalog_check_rejects_cycles_path_escape_symlink_escape_and_io_in_starlark() 
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("escapes catalog root"), "stderr={stderr}");
 
-    // 4. Zero-I/O Starlark sandbox rejects open() and import
     let dir_io = tempfile::tempdir().unwrap();
     write_base_catalog(dir_io.path());
     fs::write(

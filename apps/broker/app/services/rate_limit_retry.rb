@@ -1,8 +1,5 @@
 require "time"
 
-# Sidekiq-style exponential backoff with jitter for transient upstream 429
-# rate limits on a chosen model route. Honors numeric and HTTP-date
-# Retry-After headers when present and never spills across routes.
 class RateLimitRetry
   DEFAULT_MAX_RETRIES = 4
   DEFAULT_BASE_DELAY_SECONDS = 1.0

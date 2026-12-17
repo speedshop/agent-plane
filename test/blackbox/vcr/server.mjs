@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Roach-style zero-dependency recording/replaying VCR proxy + optional fake runtime socket.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -140,7 +139,6 @@ function loadAllCassettes(cassettesDir) {
         entries.push({ cassette: cassetteName, ...interaction });
       }
     } catch {
-      // Ignore malformed cassette files during scan; miss will surface loudly if needed.
     }
   }
   return entries;
@@ -162,14 +160,11 @@ function matchInteraction(candidates, sig, sessionCassette, usedKeys) {
     return true;
   };
 
-  // Prefer exact model + turn_hint match, then wildcard model match.
   const exact = scoped.filter((c) => matches(c) && c.request?.model && c.request.model !== "*");
   const wildcard = scoped.filter((c) => matches(c) && (!c.request?.model || c.request.model === "*"));
   const ordered = [...exact, ...wildcard];
   if (ordered.length === 0) return null;
 
-  // If multiple turns match and we haven't used one yet, pick the next unused interaction for sequential multi-turn replay;
-  // otherwise loop/reuse the last matching interaction so repeated calls stay deterministic.
   for (let i = 0; i < ordered.length; i++) {
     const key = `${ordered[i].cassette}:${ordered[i].id || i}`;
     if (!usedKeys.has(key)) {
@@ -389,7 +384,6 @@ export function createVcrServer(options = {}) {
         });
       }
 
-      // Match proxy route prefixes.
       const route = PROXY_PREFIXES.find((p) => pathname === p.prefix || pathname.startsWith(`${p.prefix}/`));
       if (!route) {
         return sendJson(res, 404, { error: "vcr_unknown_route", path: pathname });
@@ -415,7 +409,6 @@ export function createVcrServer(options = {}) {
         model: sig.model,
       });
 
-      // Deterministic fault injection check (scoped to this session).
       const faultIdx = session.faults.findIndex(
         (f) => f.remaining > 0 && (!f.route || f.route === route.provider || pathname.startsWith(f.route))
       );
@@ -432,7 +425,6 @@ export function createVcrServer(options = {}) {
         return sendJson(res, fault.status, fault.body, extra);
       }
 
-      // Replay path.
       if (effectiveMode === "replay" || effectiveMode === "auto") {
         const isInferencePost =
           req.method === "POST" &&
@@ -493,7 +485,6 @@ export function createVcrServer(options = {}) {
         }
       }
 
-      // Record or auto-miss -> forward upstream and persist cassette.
       const upstreamBase = upstreamOverrides[route.provider] || process.env[route.envKey] || route.defaultUpstream;
       const upstreamRes = await forwardUpstream(upstreamBase, subPath + urlObj.search, req.method, req.headers, bodyBuf);
       const cassetteName = sessionCassette || `${route.provider}_recorded`;
@@ -508,7 +499,6 @@ export function createVcrServer(options = {}) {
     }
   });
 
-  // Optional fake compute runtime over Unix socket so Provisioner can verify & forward real Broker leases.
   let runtimeServer = null;
   function startFakeRuntime(socketPath, expectedToken) {
     if (!socketPath) return null;
@@ -516,7 +506,6 @@ export function createVcrServer(options = {}) {
     try {
       fs.chmodSync(path.dirname(socketPath), 0o777);
     } catch {
-      // ignore
     }
     if (fs.existsSync(socketPath)) fs.unlinkSync(socketPath);
 
@@ -623,7 +612,6 @@ export function createVcrServer(options = {}) {
       try {
         fs.chmodSync(socketPath, 0o666);
       } catch {
-        // Ignore chmod errors in restricted containers.
       }
     });
     return runtimeServer;

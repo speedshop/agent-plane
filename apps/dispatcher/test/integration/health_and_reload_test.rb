@@ -33,26 +33,22 @@ class HealthAndReloadTest < ActionDispatch::IntegrationTest
   end
 
   test "POST /v1/admin/catalog/reload atomically reloads catalog to new revision and preserves previous catalog on invalid revision" do
-    # Initial catalog at rev1
     get "/v1/projects", headers: auth_headers
     assert_response :ok
     assert_equal @rev1, response.parsed_body.fetch("policy_revision")
     refute_includes response.parsed_body.fetch("projects").map { |p| p["name"] }, "client/new-app"
 
-    # Reload to explicit valid rev2
     post "/v1/admin/catalog/reload",
       params: JSON.generate(policy_revision: @rev2),
       headers: json_auth_headers
     assert_response :ok
     assert_equal({"reloaded" => true, "policy_revision" => @rev2}, response.parsed_body)
 
-    # Verify new project from rev2 is immediately visible without restart
     get "/v1/projects", headers: auth_headers
     assert_response :ok
     assert_equal @rev2, response.parsed_body.fetch("policy_revision")
     assert_includes response.parsed_body.fetch("projects").map { |p| p["name"] }, "client/new-app"
 
-    # Attempt reload to invalid catalog commit (@bad_rev): must fail with 422 and keep @rev2 intact
     post "/v1/admin/catalog/reload",
       params: JSON.generate(policy_revision: @bad_rev),
       headers: json_auth_headers
@@ -64,14 +60,12 @@ class HealthAndReloadTest < ActionDispatch::IntegrationTest
     assert_equal @rev2, response.parsed_body.fetch("policy_revision")
     assert_includes response.parsed_body.fetch("projects").map { |p| p["name"] }, "client/new-app"
 
-    # Attempt reload to unknown revision: must fail with 422 and keep @rev2 intact
     post "/v1/admin/catalog/reload",
       params: JSON.generate(policy_revision: "f" * 40),
       headers: json_auth_headers
     assert_response :unprocessable_entity
     assert_equal "invalid_catalog", response.parsed_body.fetch("error")
 
-    # Reset HEAD back to rev2 and reload with empty body (defaults to HEAD)
     git(@catalog_dir, "reset", "--hard", @rev2)
     post "/v1/admin/catalog/reload", headers: auth_headers
     assert_response :ok
@@ -139,7 +133,6 @@ class HealthAndReloadTest < ActionDispatch::IntegrationTest
     git(dir, "commit", "-m", "rev1")
     rev1 = git(dir, "rev-parse", "HEAD").strip
 
-    # rev2: add client/new-app project
     File.write(File.join(dir, "projects.yml"), <<~YAML)
       default_template: github
       projects:
@@ -159,7 +152,6 @@ class HealthAndReloadTest < ActionDispatch::IntegrationTest
     git(dir, "commit", "-m", "rev2")
     rev2 = git(dir, "rev-parse", "HEAD").strip
 
-    # bad_rev: corrupt YAML in projects.yml
     File.write(File.join(dir, "projects.yml"), "not: [valid: yaml\n")
     git(dir, "add", ".")
     git(dir, "commit", "-m", "bad")

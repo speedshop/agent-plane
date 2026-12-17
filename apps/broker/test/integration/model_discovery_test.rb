@@ -118,12 +118,10 @@ class ModelDiscoveryTest < PlacementsTest
     assert_response :ok
     assert_equal "no-store", response.headers["Cache-Control"]
 
-    # Secrets must never appear in response
     [baseten_key, openai_key, vercel_key, anthropic_key, google_key].each do |secret|
       refute_includes response.body, secret
     end
 
-    # Verify provider-specific upstream auth headers
     assert_equal "Bearer #{baseten_key}", captured_headers["/baseten/v1/models"]["authorization"]
     assert_equal "Bearer #{openai_key}", captured_headers["/openai/v1/models"]["authorization"]
     assert_equal "Bearer #{vercel_key}", captured_headers["/vercel/v1/models"]["authorization"]
@@ -131,14 +129,12 @@ class ModelDiscoveryTest < PlacementsTest
     assert_equal "2023-06-01", captured_headers["/anthropic/v1/models"]["anthropic-version"]
     assert_equal google_key, captured_headers["/google/v1beta/models"]["x-goog-api-key"]
 
-    # Revoked route was never queried
     assert_equal 0, hits["/revoked/v1/models"]
 
     body = response.parsed_body
     models = body.fetch("models")
     by_id_route = models.index_by { |m| [m["id"], m["route"]] }
 
-    # Live chat models discovered across all 5 providers
     assert by_id_route.key?(["deepseek-ai/DeepSeek-V3", "baseten"])
     assert_equal %w[pi claude], by_id_route[["deepseek-ai/DeepSeek-V3", "baseten"]]["harnesses"]
     assert_equal "live", by_id_route[["deepseek-ai/DeepSeek-V3", "baseten"]]["source"]
@@ -148,20 +144,17 @@ class ModelDiscoveryTest < PlacementsTest
     assert by_id_route.key?(["claude-sonnet-4-6-live", "anthropic-api"])
     assert by_id_route.key?(["gemini-2.5-pro", "google-api"])
 
-    # Enriched with models.yml metadata when ID matches
     vercel_opus = by_id_route[["claude-opus-5-5", "vercel"]]
     assert vercel_opus
     assert_equal "live", vercel_opus["source"]
     assert_equal %w[low medium high xhigh max], vercel_opus["thinking_levels"]
     assert_equal %w[anthropic fallback], vercel_opus["tags"]
 
-    # Fallback entries for non-HTTP routes (claude-code oauth, agy host_auth) preserved
     assert by_id_route.key?(["claude-opus-5-5", "claude-code"])
     assert_equal "catalog", by_id_route[["claude-opus-5-5", "claude-code"]]["source"]
     assert by_id_route.key?(["gemini-4-neon", "agy"])
     assert_equal "catalog", by_id_route[["gemini-4-neon", "agy"]]["source"]
 
-    # Non-chat models and revoked models excluded
     all_ids = models.map { |m| m["id"] }
     %w[
       whisper-1 tts-1-hd dall-e-3 text-embedding-3-small text-embedding-3-large
@@ -172,14 +165,12 @@ class ModelDiscoveryTest < PlacementsTest
       refute_includes all_ids, excluded
     end
 
-    # Second call within TTL hits cache (no additional upstream requests)
     baseten_version = 2
     get "/v1/models/discover", headers: headers
     assert_response :ok
     assert_equal 1, hits["/baseten/v1/models"]
     refute_includes response.parsed_body["models"].map { |m| m["id"] }, "deepseek-ai/DeepSeek-V4"
 
-    # After TTL expires, upstream is re-queried and new model appears
     travel 6.minutes do
       get "/v1/models/discover", headers: headers
       assert_response :ok

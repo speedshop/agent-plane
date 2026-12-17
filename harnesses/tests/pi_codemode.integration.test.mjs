@@ -58,7 +58,6 @@ async function withCodemodeMockNetwork(fn, { mcpDelayMs = 350 } = {}) {
         try {
           logs = execFileSync('docker', ['logs', containerName], { encoding: 'utf8' });
         } catch {
-          // Ignore
         }
         throw new Error(`Codemode mock server container did not become ready in time.\n${logs}`);
       }
@@ -86,7 +85,6 @@ async function withCodemodeMockNetwork(fn, { mcpDelayMs = 350 } = {}) {
     try {
       execFileSync('docker', ['rm', '-f', containerName], { stdio: 'ignore' });
     } catch {
-      // Container may already be gone.
     }
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

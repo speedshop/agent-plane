@@ -73,7 +73,6 @@ export async function withMockNetwork(
         try {
           logs = execFileSync('docker', ['logs', containerName], { encoding: 'utf8' });
         } catch {
-          // Ignore
         }
         throw new Error(`Mock server container did not become ready in time.\n${logs}`);
       }
@@ -102,7 +101,6 @@ export async function withMockNetwork(
     try {
       execFileSync('docker', ['rm', '-f', containerName], { stdio: 'ignore' });
     } catch {
-      // Container may already be gone.
     }
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -138,7 +136,7 @@ export function prepareConfigAndData({ session, agentsMd = null, skills = null }
       try {
         fs.rmSync(root, { recursive: true, force: true });
       } catch {
-        // Container uid (e.g. node=1000) may create 0700 subdirs under dataDir
+        // PLATFORM: Container uid (e.g. node=1000) may create 0700 subdirs under dataDir
         // that a different host uid (e.g. GitHub Actions runner=1001) cannot traverse.
         try {
           execFileSync(
@@ -158,7 +156,6 @@ export function prepareConfigAndData({ session, agentsMd = null, skills = null }
           );
           fs.rmSync(root, { recursive: true, force: true });
         } catch {
-          // Best-effort temp dir cleanup.
         }
       }
     },
@@ -311,18 +308,15 @@ export function startHarnessSession({
       try {
         child.stdin.end();
       } catch {
-        // Ignore
       }
       if (!closed) {
         try {
           execFileSync('docker', ['rm', '-f', containerName], { stdio: 'ignore' });
         } catch {
-          // Ignore
         }
         try {
           child.kill('SIGTERM');
         } catch {
-          // Ignore
         }
       }
       await exitPromise;

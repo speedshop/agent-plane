@@ -517,7 +517,6 @@ class InvocationBridge
     def expand_invoked_skills(placement:, prompt:)
       return prompt unless prompt.is_a?(String) && prompt.include?("$")
 
-      # Strip fenced code blocks and inline code spans before matching explicit $skill mentions
       scannable = prompt.gsub(/```[\s\S]*?```/, " ").gsub(/`[^`\n]+`/, " ")
       mentioned = scannable.scan(SKILL_MENTION_RE).flatten.uniq
       return prompt if mentioned.empty?
@@ -533,7 +532,6 @@ class InvocationBridge
       end
       return prompt unless skills_content.is_a?(Hash) && skills_content.any?
 
-      # Case-insensitive lookup keyed by downcased skill name
       by_lower = {}
       skills_content.each { |k, v| by_lower[k.to_s.downcase] = [k.to_s, v.to_s] if v.is_a?(String) && !v.empty? }
 

@@ -31,12 +31,10 @@ class DirtyTreeLaunchTest < ActionDispatch::IntegrationTest
       assert_equal "POST", forwarded[0]
       assert_equal "/v1/sessions/#{SESSION_ID}/scratch_snapshot", forwarded[1]
 
-      # Rejects invalid git_ref format in signed launch JWT
       bad_token = sign_hosted("git_ref" => "refs/heads/../../evil")
       post PATH, params: {launch: bad_token}, headers: AUTH, as: :json
       assert_response :forbidden
 
-      # Accepts valid refs/scratch/... git_ref in signed launch JWT
       reply 200, {"harness_id" => HARNESS_ID, "status" => "running"}
       good_token = sign_hosted("git_ref" => scratch_ref)
       post PATH, params: {launch: good_token}, headers: AUTH, as: :json

@@ -130,7 +130,6 @@ try {
         }
       }
     } catch {
-      // Ignore unreadable skills directory.
     }
   }
   writeFileSync(promptPath, promptParts.join('\n\n'));

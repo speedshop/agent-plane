@@ -34,7 +34,6 @@ pub fn inspect_catalog(dir: &Path) -> Result<InspectReport> {
     let mut errors: Vec<String> = Vec::new();
     let mut validated_files: Vec<String> = Vec::new();
 
-    // 1. Optional routes.yml
     let mut routes: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut routes_json = JsonValue::Object(serde_json::Map::new());
     let routes_path = dir.join("routes.yml");
@@ -74,7 +73,6 @@ pub fn inspect_catalog(dir: &Path) -> Result<InspectReport> {
         }
     }
 
-    // 2. Optional models.yml
     let models_path = dir.join("models.yml");
     if models_path.is_file() {
         match load_yaml_checked(&models_path, "models.yml") {
@@ -113,7 +111,6 @@ pub fn inspect_catalog(dir: &Path) -> Result<InspectReport> {
         }
     }
 
-    // 3. Templates in templates/*.{yml,yaml}
     let templates_dir = dir.join("templates");
     let mut template_files: Vec<PathBuf> = Vec::new();
     if templates_dir.is_dir() {
@@ -157,7 +154,6 @@ pub fn inspect_catalog(dir: &Path) -> Result<InspectReport> {
         }
     }
 
-    // 4a. Optional repo_rules.yml (or repo_rules.yaml)
     let mut global_default_owned: Option<String> = None;
     let mut repo_rules_entries: Vec<(String, String, Option<String>)> = Vec::new();
     let repo_rules_path = if dir.join("repo_rules.yml").is_file() {
@@ -197,7 +193,6 @@ pub fn inspect_catalog(dir: &Path) -> Result<InspectReport> {
         }
     }
 
-    // 4b. Optional projects/<slug>/project.{yml,yaml} folders
     let projects_dir = dir.join("projects");
     let mut project_refs_to_check: Vec<(String, String, Option<String>, Option<String>)> =
         Vec::new();
@@ -470,7 +465,6 @@ pub fn inspect_catalog(dir: &Path) -> Result<InspectReport> {
         }
     }
 
-    // 4c. Optional legacy projects.yml
     let projects_path = dir.join("projects.yml");
     if projects_path.is_file() {
         match load_yaml_checked(&projects_path, "projects.yml") {
@@ -543,7 +537,6 @@ pub fn inspect_catalog(dir: &Path) -> Result<InspectReport> {
         }
     }
 
-    // 5. Optional Starlark rules in rules/*.star
     let rules = load_starlark_rules(&canonical_root, dir, &mut errors)?;
     let mut violations = Vec::new();
     if !rules.is_empty() {

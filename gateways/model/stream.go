@@ -182,11 +182,6 @@ func stream(w http.ResponseWriter, response *http.Response, err error, p protoco
 	}
 }
 
-// collectMessagesJSON consumes a validated Anthropic Messages SSE stream and
-// writes a single non-streaming JSON Message response. Used when a client
-// (such as Claude CLI's set_model validation probe) posts to /v1/messages
-// without stream:true; the upstream call still runs over the audited SSE
-// pipeline in agentgateway and Broker.
 func collectMessagesJSON(w http.ResponseWriter, response *http.Response, err error, p protocol, confirmCompletion func() bool) {
 	if err != nil {
 		log.Printf("stream upstream error route=%s err=%v", p.route, err)

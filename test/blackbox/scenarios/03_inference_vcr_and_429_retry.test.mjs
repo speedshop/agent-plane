@@ -78,8 +78,6 @@ describe("03: Inference via Broker -> VCR replay, deterministic 429 retry, and b
         model_id: "gpt-5.4",
       });
 
-      // Inject 2 deterministic 429 Retry-After faults specifically on /openai/v1/chat/completions
-      // so parallel model discovery (GET /openai/v1/models) never consumes them.
       const faultRes = await httpRequest(`${target.urls.vcr}/__vcr/sessions/default/faults`, {
         method: "POST",
         body: { route: "/openai/v1/chat/completions", status: 429, retry_after: 0.05, count: 2 },
@@ -115,7 +113,6 @@ describe("03: Inference via Broker -> VCR replay, deterministic 429 retry, and b
         statsAfter.faults_injected >= statsBefore.faults_injected + 2,
         `expected at least 2 injected 429s, before=${statsBefore.faults_injected} after=${statsAfter.faults_injected}`
       );
-      // Verify no spillover to anthropic or baseten during openai 429 retries.
       const newReqs = statsAfter.requests.slice(statsBefore.requests.length);
       const openaiCalls = newReqs.filter((r) => r.provider === "openai" && r.path === "/v1/chat/completions");
       assert.ok(openaiCalls.length >= 3, `expected >= 3 openai attempts (2x429 + 1x200), got ${openaiCalls.length}`);
@@ -135,7 +132,6 @@ describe("03: Inference via Broker -> VCR replay, deterministic 429 retry, and b
         model_id: "gpt-5.4",
       });
 
-      // Turn 1: 150 tokens (under 250 token_budget, request 1 of 2) -> succeeds.
       const t1 = await exchangeTicket(target, { sessionId, harnessId, route: "chat/completions", model: "gpt-5.4" });
       assert.equal(t1.status, 200, `turn 1 exchange failed: ${t1.text}`);
       const s1 = await httpRequest(`${target.urls.broker}/v1/inference/chat/completions`, {
@@ -145,7 +141,6 @@ describe("03: Inference via Broker -> VCR replay, deterministic 429 retry, and b
       });
       assert.equal(s1.status, 200, `turn 1 stream failed: ${s1.text}`);
 
-      // Turn 2: +150 tokens -> cumulative 300 tokens > 250 token_budget (and request 2 of 2).
       const t2 = await exchangeTicket(target, { sessionId, harnessId, route: "chat/completions", model: "gpt-5.4" });
       assert.equal(t2.status, 200, `turn 2 exchange failed: ${t2.text}`);
       const s2 = await httpRequest(`${target.urls.broker}/v1/inference/chat/completions`, {
@@ -155,12 +150,10 @@ describe("03: Inference via Broker -> VCR replay, deterministic 429 retry, and b
       });
       assert.equal(s2.status, 200, `turn 2 stream failed: ${s2.text}`);
 
-      // Turn 3: must be refused with 429 session_budget_exhausted!
       const t3 = await exchangeTicket(target, { sessionId, harnessId, route: "chat/completions", model: "gpt-5.4" });
       assert.equal(t3.status, 429, `expected 429 budget exhaustion on turn 3, got ${t3.status}: ${t3.text}`);
       assert.equal(t3.json?.error, "session_budget_exhausted");
 
-      // Broker usage endpoint confirms cumulative tokens recorded.
       const usageRes = await httpRequest(`${target.urls.broker}/v1/sessions/${sessionId}/usage`, {
         headers: { Authorization: `Bearer ${target.tokens.dispatcher}` },
       });

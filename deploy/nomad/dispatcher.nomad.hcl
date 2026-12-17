@@ -1,10 +1,3 @@
-# Agent Plane Dispatcher (`apps/dispatcher`) — Nomad service job
-#
-# Placement:
-#   - namespace = "services"
-#   - control-plane host (`meta.ap_role == "control-plane"`, unprivileged Docker only)
-#   - Binds to the control-plane host's private Nomad client network_interface
-
 variable "image" {
   type        = string
   default     = "ghcr.io/example/agent-plane/dispatcher:latest"

@@ -41,7 +41,6 @@ class OrderedRoutesAndRateLimitRetryTest < PlacementsTest
       route_b_url: "http://127.0.0.1:19902/v1/chat/completions"
     )
 
-    # Template A lists [route-a, route-b] even though route-b has lower (better) global priority (5 vs 50)
     post "/v1/inference/resolve",
       params: JSON.generate(
         harness: "pi",
@@ -53,7 +52,6 @@ class OrderedRoutesAndRateLimitRetryTest < PlacementsTest
     assert_response :ok
     assert_equal "route-a", response.parsed_body["route_name"]
 
-    # Template B lists [route-b, route-a] -> route-b wins
     post "/v1/inference/resolve",
       params: JSON.generate(
         harness: "pi",
@@ -65,7 +63,6 @@ class OrderedRoutesAndRateLimitRetryTest < PlacementsTest
     assert_response :ok
     assert_equal "route-b", response.parsed_body["route_name"]
 
-    # If the first route in template order does not permit the harness (codex), the second route in order wins
     post "/v1/inference/resolve",
       params: JSON.generate(
         harness: "codex",
@@ -122,11 +119,9 @@ class OrderedRoutesAndRateLimitRetryTest < PlacementsTest
         assert_equal 3, route_a_timestamps.length, "expected 2 retries + 1 success on route-a"
         assert_equal 0, route_b_hits, "429 on route-a must NEVER silently spill to route-b"
 
-        # Verify Retry-After: 0.05 was honored on first retry
         first_gap = route_a_timestamps[1] - route_a_timestamps[0]
         assert_operator first_gap, :>=, 0.04, "expected first retry to honor Retry-After >= 0.05s, got #{first_gap}"
 
-        # Verify exponential backoff on second retry (attempt 1 -> base * 2^1 = 0.06s)
         second_gap = route_a_timestamps[2] - route_a_timestamps[1]
         assert_operator second_gap, :>=, 0.05, "expected exponential backoff on second retry, got #{second_gap}"
 

@@ -505,7 +505,6 @@ class ModelDiscovery
     merged = []
     seen = {}
 
-    # Emit live-discovered and provider-discovered models enriched with any optional models.yml metadata
     active_routes.each do |route_name, route|
       discovered_entries = live_by_route[route_name] || derived_by_route[route_name]
       next unless discovered_entries
@@ -554,7 +553,6 @@ class ModelDiscovery
       end
     end
 
-    # Append remaining catalog models.yml entries for active routes (fallback for OAuth/host-auth/static routes)
     catalog_models.each do |entry|
       route_name = entry["route"]
       next unless active_routes.key?(route_name)

@@ -5,12 +5,6 @@ require "open3"
 require "rbconfig"
 require "tmpdir"
 
-# Executes all untrusted sandbox code (exec, one-shot commands, .agents/setup,
-# .agents/resume, .agents/services.yaml, and service ready_cmd) strictly inside
-# an OS/container isolation boundary.
-#
-# Never falls back to unisolated host /bin/sh execution: if no real isolation
-# backend is available, raises IsolationUnavailableError (fail closed).
 class SandboxIsolationRunner
   class Error < StandardError; end
   class IsolationUnavailableError < Error; end

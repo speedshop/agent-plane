@@ -2,8 +2,6 @@
 
 require_relative "spec_rules"
 
-# Traceability and implementation status for spec/5_sandbox.md.
-# spec/5_sandbox.md itself stays untouched; status lives here.
 module SandboxSteps
   Rule = SpecRules::Rule
 

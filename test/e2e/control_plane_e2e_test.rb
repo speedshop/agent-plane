@@ -9,9 +9,6 @@ require "securerandom"
 require "socket"
 require "tmpdir"
 
-# End-to-end test booting the real provisioner, broker, and dispatcher Rails
-# processes over Unix sockets and driving them through the real `ap` Rust CLI
-# against an in-process fake compute runtime that verifies Broker Ed25519 leases.
 class ControlPlaneE2ETest < Minitest::Test
   ROOT = File.expand_path("../..", __dir__)
 
@@ -149,7 +146,6 @@ class ControlPlaneE2ETest < Minitest::Test
   end
 
   def test_ap_cancel_propagates_signed_cancel_lease_to_runtime
-    # Start a sandbox that stays running until cancelled.
     t = Thread.new { run_ap("run", "--github", @repo, "--", "sleep-until-cancelled") }
 
     sandbox_id = wait_until(10) do
@@ -157,7 +153,6 @@ class ControlPlaneE2ETest < Minitest::Test
     end
     assert sandbox_id, "expected sandbox to start on fake runtime"
 
-    # Wait until dispatcher has recorded the running sandbox before cancelling.
     recorded = wait_until(10) do
       out, _err, st = run_ap("sandbox", sandbox_id)
       st.exitstatus == 0 && out.include?("running")

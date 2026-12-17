@@ -115,7 +115,6 @@ class ModelsDevAndStarlarkPreviewTest < ActionDispatch::IntegrationTest
             "DISPATCHER_CATALOG_PATH" => @catalog_dir,
             "DISPATCHER_POLICY_REVISION" => @rev)
 
-          # 1. Preview prefer-claude with explain=true
           reply 200, discovery_payload
           get "/v1/models/preview?template=prefer-claude&explain=true", headers: AUTH
           assert_response :ok
@@ -125,11 +124,9 @@ class ModelsDevAndStarlarkPreviewTest < ActionDispatch::IntegrationTest
           assert_equal %w[claude-code baseten], body["ordered_routes"]
 
           models_by_id = body["models"].index_by { |m| m["id"] }
-          # claude-sonnet-4-5 kept, older claude-sonnet-4-0 dropped by Starlark latest_per_family rule
           assert models_by_id.key?("claude-sonnet-4-5"), "latest model in family must be kept"
           refute models_by_id.key?("claude-sonnet-4-0"), "older model in same family should be filtered by Starlark"
 
-          # Winning route follows template order [claude-code, baseten], NOT global priority (5 vs 50)
           sonnet = models_by_id["claude-sonnet-4-5"]
           assert_equal "claude-code", sonnet["route"]
           assert_equal "claude-sonnet", sonnet["family"]
@@ -139,19 +136,16 @@ class ModelsDevAndStarlarkPreviewTest < ActionDispatch::IntegrationTest
           assert_equal({"context" => 200_000, "output" => 64_000}, sonnet["limit"])
           assert_equal({"input" => 3.0, "output" => 15.0}, sonnet["cost"])
 
-          # Day-0 model absent from models.dev is NEVER hidden!
           assert models_by_id.key?("day0-brand-new-model"), "day-0 model absent from models.dev must not be hidden"
           day0 = models_by_id["day0-brand-new-model"]
           assert_equal "baseten", day0["route"]
           assert_nil day0["release_date"]
 
-          # Excluded list explains both Starlark filter and route exclusion
           excluded_by_id = body["excluded"].index_by { |e| e["id"] }
           assert_equal "filtered_by_rule:latest_per_family", excluded_by_id.dig("claude-sonnet-4-0", "reason")
           assert_equal "route_not_in_template", excluded_by_id.dig("unlisted-other-model", "reason")
           @broker_requests.pop
 
-          # 2. Preview prefer-baseten -> opposite route order [baseten, claude-code] picks baseten for claude-sonnet-4-5
           reply 200, discovery_payload
           get "/v1/models/preview?template=prefer-baseten", headers: AUTH
           assert_response :ok
@@ -163,7 +157,6 @@ class ModelsDevAndStarlarkPreviewTest < ActionDispatch::IntegrationTest
           assert_nil body_b["excluded"]
           @broker_requests.pop
 
-          # 3. GET /v1/models also enriches with models.dev and applies Starlark filter_models
           reply 200, discovery_payload
           get "/v1/models?project=scratch&template=prefer-claude", headers: AUTH
           assert_response :ok
@@ -288,7 +281,6 @@ class ModelsDevAndStarlarkPreviewTest < ActionDispatch::IntegrationTest
             "DISPATCHER_CATALOG_PATH" => @catalog_dir,
             "DISPATCHER_POLICY_REVISION" => @rev)
 
-          # 1. GET /v1/models exposes both models.dev structured effort values and broker-discovered thinking_levels
           reply 200, discovery_payload
           get "/v1/models?project=scratch&harness=pi", headers: AUTH
           assert_response :ok
@@ -297,7 +289,6 @@ class ModelsDevAndStarlarkPreviewTest < ActionDispatch::IntegrationTest
           assert_equal %w[low medium high xhigh max ultra persistent], models.dig("gpt-6.3-astra", "thinking_levels")
           @broker_requests.pop
 
-          # 2. POST /v1/models/validate accepts persistent for gpt-6.3-astra and max for claude-sonnet-4-5
           reply 200, discovery_payload
           post "/v1/models/validate",
             params: JSON.generate(project: "scratch", harness: "pi", model: "gpt-6.3-astra", thinking_level: "persistent"),
@@ -314,7 +305,6 @@ class ModelsDevAndStarlarkPreviewTest < ActionDispatch::IntegrationTest
           assert_equal "max", response.parsed_body["thinking_level"]
           @broker_requests.pop
 
-          # 3. HostedLaunch rescues invalid_thinking_level and validates against live broker discovery
           reply 200, discovery_payload
           now = Time.now.to_i
           claims = {

@@ -547,7 +547,6 @@ class SessionLifecycleService
 
         thresholds = resolve_thresholds(placement, configuration)
 
-        # Independent sandbox idle-suspend (hands): suspends even when a client pane is attached
         if placement.sandbox_id.present? && !placement.sandbox_suspended? && placement.sandbox_state != "released"
           last_sbx = placement.last_sandbox_activity_at || placement.updated_at || placement.created_at
           if last_sbx && last_sbx <= now - thresholds[:sandbox_idle_suspend_seconds].seconds
@@ -562,7 +561,6 @@ class SessionLifecycleService
           end
         end
 
-        # Independent hosted harness idle-suspend (head): stays running while a client pane is attached
         if %w[starting running].include?(placement.status) && placement.attached_clients_count.to_i == 0
           last_hrn = placement.last_harness_activity_at || placement.updated_at || placement.created_at
           if last_hrn && last_hrn <= now - thresholds[:harness_idle_suspend_seconds].seconds
@@ -616,7 +614,6 @@ class SessionLifecycleService
         return build_end_response(placement, closure_confirmed: true, closed_sandbox_ids: [])
       end
 
-      # Cancel any active invocations
       SessionInvocation.where(
         owner: placement.owner,
         broker_id: placement.broker_id,
@@ -634,7 +631,6 @@ class SessionLifecycleService
         session_id: placement.session_id
       ).pluck(:sandbox_id)).compact.uniq
 
-      # Close session identity and all sandbox identities
       revoke_body = revoke_session_with_body!(
         broker,
         placement.session_id,
@@ -658,7 +654,6 @@ class SessionLifecycleService
         closure_confirmed &&= confirmed
       end
 
-      # Notify provisioner to preserve durable transcript and release/delete sandboxes & hosted harness
       sandbox_ids.each do |sid|
         notify_provisioner_post!("/v1/managed_sandboxes/#{sid}/archive", {"reason" => "session_ended"})
       end
@@ -1012,8 +1007,6 @@ class SessionLifecycleService
     end
 
     def notify_provisioner_post!(_path, _payload)
-      # Dispatcher mediates lifecycle operations through the Access Broker, never
-      # by posting directly to Provisioner.
       nil
     end
   end

@@ -2,8 +2,6 @@
 
 require_relative "spec_rules"
 
-# Traceability and implementation status for spec/7_session-lifecycle.md.
-# spec/7_session-lifecycle.md itself stays untouched; status lives here.
 module LifecycleSteps
   Rule = SpecRules::Rule
 

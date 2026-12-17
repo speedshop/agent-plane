@@ -59,7 +59,6 @@ class ComputeSurfaceContractAndPluginTest < ActionDispatch::IntegrationTest
       )
     ])
 
-    # Placement filters by required_operations: only nomad-pool advertises preview_tunnel + egress_policy
     post "/v1/surfaces/place",
       params: JSON.generate({
         workload: "sandbox",
@@ -72,7 +71,6 @@ class ComputeSurfaceContractAndPluginTest < ActionDispatch::IntegrationTest
     assert_equal ComputeSurfaceContract::MANDATORY_OPERATIONS, response.parsed_body.dig("operations", "mandatory")
     assert_includes response.parsed_body.dig("operations", "optional"), "preview_tunnel"
 
-    # Placement rejects when no surface advertises a required optional operation
     post "/v1/surfaces/place",
       params: JSON.generate({
         workload: "sandbox",
@@ -83,7 +81,6 @@ class ComputeSurfaceContractAndPluginTest < ActionDispatch::IntegrationTest
     assert_response :service_unavailable
     assert_equal "no_qualifying_surface", response.parsed_body["error"]
 
-    # Mandatory contract lifecycle on local-box: create -> state -> write_file -> read_file -> exec_bounded -> terminate (idempotent)
     post "/v1/surfaces/local-box/operations/create",
       params: JSON.generate({sandbox_id: "sb-local-1", runtime: "smolvm", identity: "id-1"}),
       headers: broker_json_headers
@@ -108,7 +105,6 @@ class ComputeSurfaceContractAndPluginTest < ActionDispatch::IntegrationTest
     assert_response :ok
     assert_equal "world", response.parsed_body.dig("result", "content")
 
-    # exec_bounded enforces max_output_bytes truncation
     post "/v1/surfaces/local-box/operations/exec_bounded",
       params: JSON.generate({
         sandbox_id: "sb-local-1",
@@ -122,7 +118,6 @@ class ComputeSurfaceContractAndPluginTest < ActionDispatch::IntegrationTest
     assert_equal false, response.parsed_body.dig("result", "timed_out")
     assert_operator response.parsed_body.dig("result", "stdout").bytesize, :<=, 32
 
-    # exec_bounded enforces timeout_ms
     post "/v1/surfaces/local-box/operations/exec_bounded",
       params: JSON.generate({
         sandbox_id: "sb-local-1",
@@ -134,7 +129,6 @@ class ComputeSurfaceContractAndPluginTest < ActionDispatch::IntegrationTest
     assert_response :ok
     assert_equal true, response.parsed_body.dig("result", "timed_out")
 
-    # Unadvertised optional operation on local-box (preview_tunnel) returns structured unsupported_operation error
     post "/v1/surfaces/local-box/operations/preview_tunnel",
       params: JSON.generate({sandbox_id: "sb-local-1", port: 3000}),
       headers: broker_json_headers
@@ -144,7 +138,6 @@ class ComputeSurfaceContractAndPluginTest < ActionDispatch::IntegrationTest
     assert_predicate err["message"], :present?
     assert_predicate err["corrective_action"], :present?
 
-    # Idempotent terminate: first removes sandbox, second succeeds with already_absent=true
     post "/v1/surfaces/local-box/operations/terminate",
       params: JSON.generate({sandbox_id: "sb-local-1"}),
       headers: broker_json_headers
@@ -170,7 +163,6 @@ class ComputeSurfaceContractAndPluginTest < ActionDispatch::IntegrationTest
     plugin_path = write_mock_plugin("modal_plugin.py")
     plugin_sha256 = Digest::SHA256.file(plugin_path).hexdigest
 
-    # 1. Provisioner rejects raw credentials during surface enrollment (SEC-SURFACE-PLUGIN-BOUNDARY)
     post "/v1/surfaces",
       params: JSON.generate({
         id: "modal-us",
@@ -185,7 +177,6 @@ class ComputeSurfaceContractAndPluginTest < ActionDispatch::IntegrationTest
     assert_response :unprocessable_entity
     assert_equal "credentials_forbidden_in_provisioner", response.parsed_body.dig("error", "reason_code")
 
-    # 2. Enroll non-secret surface descriptor with verified plugin digest
     post "/v1/surfaces",
       params: JSON.generate({
         id: "modal-us",
@@ -201,14 +192,12 @@ class ComputeSurfaceContractAndPluginTest < ActionDispatch::IntegrationTest
     assert_response :created
     assert_equal %w[prepare_image], response.parsed_body.dig("surface", "operations", "optional")
 
-    # Set sentinel broker env vars in parent process to verify plugin NEVER inherits them
     prev_broker_secret = ENV["BROKER_MASTER_SECRET"]
     prev_db_url = ENV["BROKER_DATABASE_PATH"]
     ENV["BROKER_MASTER_SECRET"] = "top-secret-broker-key"
     ENV["BROKER_DATABASE_PATH"] = "/var/lib/broker/private.sqlite3"
 
     begin
-      # 3. Invoke plugin `create` with per-operation sealed credential envelope
       sealed_envelope = {
         "v" => 1,
         "surface" => "modal-us",
@@ -235,14 +224,12 @@ class ComputeSurfaceContractAndPluginTest < ActionDispatch::IntegrationTest
       assert_includes result["env_keys"], "AP_SURFACE_ID"
       assert_includes result["env_keys"], "AP_PLUGIN_BOUNDARY"
 
-      # 4. Unadvertised optional operation (`suspend`) fails closed without calling plugin
       post "/v1/surfaces/modal-us/operations/suspend",
         params: JSON.generate({sandbox_id: "sb-modal-1"}),
         headers: broker_json_headers
       assert_response :unprocessable_entity
       assert_equal "unsupported_operation", response.parsed_body.dig("error", "reason_code")
 
-      # 5. Structured error scrubbing: plugin tries to leak Bearer token, API key, prompt, and raw HTML/JSON body
       post "/v1/surfaces/modal-us/operations/exec_bounded",
         params: JSON.generate({
           sandbox_id: "sb-modal-1",
@@ -260,7 +247,6 @@ class ComputeSurfaceContractAndPluginTest < ActionDispatch::IntegrationTest
       refute_includes err["message"], "confidential user prompt"
       refute_includes err["corrective_action"], "ghp_1234567890abcdef"
 
-      # 6. Transport failure / crash on `state` MUST NOT infer `missing`
       post "/v1/surfaces/modal-us/operations/state",
         params: JSON.generate({sandbox_id: "crash-now"}),
         headers: broker_json_headers
@@ -269,7 +255,6 @@ class ComputeSurfaceContractAndPluginTest < ActionDispatch::IntegrationTest
       assert_equal "plugin_crashed", err["reason_code"]
       assert_nil response.parsed_body["result"]
 
-      # 7. Tampered plugin binary fails SHA-256 verification before spawn
       File.write(plugin_path, "#!/bin/sh\necho tampered\n")
       post "/v1/surfaces/modal-us/operations/state",
         params: JSON.generate({sandbox_id: "sb-modal-1"}),

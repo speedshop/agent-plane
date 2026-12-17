@@ -140,55 +140,46 @@ class ModelRoutesTest < PlacementsTest
     ModelRoute.create!(name: "lab-claude", compartment: "lab", provider: "claude", billing: "subscription")
     ModelRoute.create!(name: "prod-claude", compartment: "prod", provider: "claude", billing: "subscription")
 
-    # Duplicate in same compartment
     post "/v1/routes",
       params: JSON.generate(name: "lab-claude", provider: "claude", billing: "subscription"),
       headers: headers
     assert_error 409, "route_exists"
 
-    # Duplicate across compartments
     post "/v1/routes",
       params: JSON.generate(name: "prod-claude", provider: "claude", billing: "subscription"),
       headers: headers
     assert_error 409, "route_exists"
 
-    # Invalid billing type
     post "/v1/routes",
       params: JSON.generate(name: "bad-billing", provider: "anthropic", billing: "oauth", secret: "sk-test"),
       headers: headers
     assert_error 422, "invalid_route"
 
-    # api_key route without secret rejected
     post "/v1/routes",
       params: JSON.generate(name: "missing-secret", provider: "anthropic", billing: "api_key"),
       headers: headers
     assert_error 422, "invalid_route"
 
-    # api_key route with empty secret rejected
     post "/v1/routes",
       params: JSON.generate(name: "empty-secret", provider: "anthropic", billing: "api_key", secret: ""),
       headers: headers
     assert_error 422, "invalid_route"
 
-    # subscription route with secret rejected
     post "/v1/routes",
       params: JSON.generate(name: "sub-with-secret", provider: "claude", billing: "subscription", secret: "sk-not-allowed"),
       headers: headers
     assert_error 422, "invalid_route"
 
-    # Negative priority rejected
     post "/v1/routes",
       params: JSON.generate(name: "neg-prio", provider: "claude", billing: "subscription", priority: -1),
       headers: headers
     assert_error 422, "invalid_route"
 
-    # Non-integer priority rejected
     post "/v1/routes",
       params: JSON.generate(name: "str-prio", provider: "claude", billing: "subscription", priority: "10"),
       headers: headers
     assert_error 400, "invalid_request"
 
-    # Invalid inference_policies / allowed_harnesses rejected
     post "/v1/routes",
       params: JSON.generate(name: "bad-policies", provider: "claude", billing: "subscription", inference_policies: "standard"),
       headers: headers
@@ -199,17 +190,14 @@ class ModelRoutesTest < PlacementsTest
       headers: headers
     assert_error 422, "invalid_route"
 
-    # Unknown top-level key rejected
     post "/v1/routes",
       params: JSON.generate(name: "extra-key", provider: "claude", billing: "subscription", extra: true),
       headers: headers
     assert_error 400, "invalid_request"
 
-    # Invalid JSON rejected
     post "/v1/routes", params: "{not-json", headers: headers
     assert_error 400, "invalid_request"
 
-    # DB check constraints enforce billing and priority invariants
     bad_db_billing = ModelRoute.new(name: "db-bad-billing", compartment: "lab", provider: "claude", billing: "other")
     assert_raises(ActiveRecord::StatementInvalid) { bad_db_billing.save!(validate: false) }
 
@@ -241,24 +229,20 @@ class ModelRoutesTest < PlacementsTest
     assert_equal "revoked", first_body["status"]
     assert first_body["revoked_at"].present?
 
-    # Revoked route excluded from active listing
     get "/v1/routes", headers: headers
     assert_response :ok
     assert_equal ["claude-sub"], response.parsed_body.fetch("routes").map { |r| r["name"] }
 
-    # Resolve fails closed
     assert_raises(ModelRoute::NotFound) do
       ModelRoute.resolve!(name: "anthropic-primary", compartment: "lab")
     end
 
-    # Repeated revoke is idempotent
     travel 5.seconds do
       post "/v1/routes/anthropic-primary/revoke", headers: headers
       assert_response :ok
       assert_equal first_body["revoked_at"], response.parsed_body["revoked_at"]
     end
 
-    # Unknown route returns 404
     post "/v1/routes/nonexistent/revoke", headers: headers
     assert_error 404, "unknown_route"
   end

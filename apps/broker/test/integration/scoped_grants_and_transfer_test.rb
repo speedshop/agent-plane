@@ -70,7 +70,6 @@ class ScopedGrantsAndTransferTest < PlacementsTest
       }
     ]
 
-    # 1. Attached sandbox issued a narrower subset of the template's sandbox grants
     post "/v1/grants/sandbox", params: JSON.generate(
       sandbox_id: attached_sb,
       session_id: session_id,
@@ -111,7 +110,6 @@ class ScopedGrantsAndTransferTest < PlacementsTest
     assert_equal session_id, attached_body["session_id"]
     assert_equal 3, attached_body["grants"].size
 
-    # Narrowed grants allow the exact narrowed scope
     post "/v1/grants/authorize", params: JSON.generate(
       identity_type: "sandbox",
       identity_id: attached_sb,
@@ -122,7 +120,6 @@ class ScopedGrantsAndTransferTest < PlacementsTest
     assert_response :ok
     assert_equal true, response.parsed_body["authorized"]
 
-    # But refuse the wider template repo/permission/branch that was narrowed away
     post "/v1/grants/authorize", params: JSON.generate(
       identity_type: "sandbox",
       identity_id: attached_sb,
@@ -142,7 +139,6 @@ class ScopedGrantsAndTransferTest < PlacementsTest
     ), headers: headers
     assert_response :forbidden
 
-    # Upstream API stand-in & dynamic secret work for exact narrowed scope and fail for wider scope
     post "/v1/grants/authorize", params: JSON.generate(
       identity_type: "sandbox",
       identity_id: attached_sb,
@@ -167,7 +163,6 @@ class ScopedGrantsAndTransferTest < PlacementsTest
     ), headers: headers
     assert_response :ok
 
-    # 2. Standalone sandbox (no session_id) gets template sandbox grants directly
     post "/v1/grants/sandbox", params: JSON.generate(
       sandbox_id: standalone_sb,
       template_sandbox_grants: template_sandbox_grants
@@ -186,7 +181,6 @@ class ScopedGrantsAndTransferTest < PlacementsTest
     ), headers: headers
     assert_response :ok
 
-    # 3. Escalation outside template sandbox grants is rejected with 403 grant_escalation_forbidden
     post "/v1/grants/sandbox", params: JSON.generate(
       sandbox_id: "sb-escalate-#{SecureRandom.hex(4)}",
       session_id: session_id,
@@ -205,7 +199,6 @@ class ScopedGrantsAndTransferTest < PlacementsTest
     assert_response :forbidden
     assert_equal "grant_escalation_forbidden", response.parsed_body["error"]
 
-    # 4. Sandbox cannot receive or access session-only grants (inference, harness-only MCP, approved_access_request)
     post "/v1/grants", params: JSON.generate(
       identity_type: "sandbox",
       identity_id: attached_sb,
@@ -238,7 +231,6 @@ class ScopedGrantsAndTransferTest < PlacementsTest
     assert_response :forbidden
     assert_equal "grant_escalation_forbidden", response.parsed_body["error"]
 
-    # Session has an inference grant and harness-only MCP grant, but sandbox still cannot access them
     post "/v1/grants", params: JSON.generate(
       identity_type: "session",
       identity_id: session_id,
@@ -262,7 +254,6 @@ class ScopedGrantsAndTransferTest < PlacementsTest
   test "enforces narrowest scope per capability across one repository, one channel, one inference provider, one MCP tool, and one database role" do
     session_id = "sess-narrow-#{SecureRandom.hex(6)}"
 
-    # Issue narrow grants: one repo, one channel, one inference provider, one MCP tool, one readonly DB role
     [
       ["git", {"repositories" => ["acme/repo-one"], "permissions" => {"contents" => "write"}, "branches" => ["main"]}],
       ["channel", {"provider" => "slack", "channel" => "#eng-alerts", "actions" => ["post_message"]}],
@@ -279,7 +270,6 @@ class ScopedGrantsAndTransferTest < PlacementsTest
       assert_response :created, "failed issuing #{cap}: #{response.body}"
     end
 
-    # Allowed exact matches
     [
       ["git", {"repository" => "acme/repo-one", "permission" => "contents:write", "branch" => "main"}],
       ["channel", {"provider" => "slack", "channel" => "#eng-alerts", "action" => "post_message"}],
@@ -297,7 +287,6 @@ class ScopedGrantsAndTransferTest < PlacementsTest
       assert_equal true, response.parsed_body["authorized"]
     end
 
-    # Non-matching repo, channel, provider, tool, role all refused with 403 and audited
     refusals = [
       ["git", {"repository" => "acme/repo-two", "permission" => "contents:write", "branch" => "main"}],
       ["git", {"repository" => "acme/repo-one", "permission" => "contents:admin", "branch" => "main"}],
@@ -321,7 +310,6 @@ class ScopedGrantsAndTransferTest < PlacementsTest
       assert_equal "grant_denied", response.parsed_body["error"]
     end
 
-    # Verify refusals were recorded in the immutable audit log
     refusal_entries = AuditEntry.where(session_id: session_id, event_type: "refusal", action: "authorize_grant")
     assert_equal refusals.size, refusal_entries.count
   end
@@ -332,7 +320,6 @@ class ScopedGrantsAndTransferTest < PlacementsTest
     sb2 = "sb-child2-#{SecureRandom.hex(4)}"
     standalone_sb = "sb-solo-#{SecureRandom.hex(4)}"
 
-    # 1. Grant expiry
     post "/v1/grants", params: JSON.generate(
       identity_type: "session",
       identity_id: session_id,
@@ -351,7 +338,6 @@ class ScopedGrantsAndTransferTest < PlacementsTest
     ), headers: headers
     assert_response :ok
 
-    # Expire the grant in DB and verify authorization is refused with grant_expired
     CapabilityGrant.find_by!(grant_id: expiring_grant_id).update!(expires_at: 2.seconds.ago)
     post "/v1/grants/authorize", params: JSON.generate(
       identity_type: "session",
@@ -363,7 +349,6 @@ class ScopedGrantsAndTransferTest < PlacementsTest
     assert_equal "grant_denied", response.parsed_body["error"]
     assert_equal "grant_expired", response.parsed_body["reason"]
 
-    # 2. Sandbox end revokes ALL of that sandbox's grants, dynamic secrets, identity tokens, and stand-ins within 1 minute
     Connection.create!(
       name: "gh-conn",
       compartment: "lab",
@@ -410,7 +395,6 @@ class ScopedGrantsAndTransferTest < PlacementsTest
     ), headers: headers
     assert_response :created
 
-    # Close sb1 -> revokes sb1 grants, token, stand-in, dynamic secret, with max_propagation_seconds <= 60
     post "/v1/identities/sandbox/#{sb1}/close", headers: headers
     assert_response :ok
     close_sb1 = response.parsed_body
@@ -433,7 +417,6 @@ class ScopedGrantsAndTransferTest < PlacementsTest
     post "/v1/tokens/verify", params: JSON.generate(token: sb1_token, expected_audience: "broker"), headers: headers
     assert_response :unauthorized
 
-    # sb2 (same session) is still active until session ends
     post "/v1/grants/authorize", params: JSON.generate(
       identity_type: "sandbox",
       identity_id: sb2,
@@ -442,8 +425,6 @@ class ScopedGrantsAndTransferTest < PlacementsTest
     ), headers: headers
     assert_response :ok
 
-    # 3. Ending the session revokes BOTH the session's grants AND sb2's grants within 1 minute,
-    #    while leaving standalone_sb untouched!
     post "/v1/sessions/#{session_id}/revoke", headers: headers
     assert_response :ok
     rev_body = response.parsed_body
@@ -468,7 +449,6 @@ class ScopedGrantsAndTransferTest < PlacementsTest
     assert_response :forbidden
     assert_equal "grant_revoked", response.parsed_body["reason"]
 
-    # Standalone sandbox is unaffected by unrelated session revocation
     post "/v1/grants/authorize", params: JSON.generate(
       identity_type: "sandbox",
       identity_id: standalone_sb,
@@ -501,7 +481,6 @@ class ScopedGrantsAndTransferTest < PlacementsTest
       compartment: "lab"
     )
 
-    # 1. Active template grant
     post "/v1/grants", params: JSON.generate(
       identity_type: "session",
       identity_id: old_harness_id,
@@ -512,7 +491,6 @@ class ScopedGrantsAndTransferTest < PlacementsTest
     ), headers: headers
     assert_response :created
 
-    # 2. Active approved_access_request grant
     post "/v1/grants", params: JSON.generate(
       identity_type: "session",
       identity_id: old_harness_id,
@@ -524,7 +502,6 @@ class ScopedGrantsAndTransferTest < PlacementsTest
     ), headers: headers
     assert_response :created
 
-    # 3. Expired grant (must NOT be revived)
     post "/v1/grants", params: JSON.generate(
       identity_type: "session",
       identity_id: old_harness_id,
@@ -536,7 +513,6 @@ class ScopedGrantsAndTransferTest < PlacementsTest
     ), headers: headers
     assert_response :created
 
-    # 4. Already-revoked grant (must NOT be revived)
     post "/v1/grants", params: JSON.generate(
       identity_type: "session",
       identity_id: old_harness_id,
@@ -548,7 +524,6 @@ class ScopedGrantsAndTransferTest < PlacementsTest
     assert_response :created
     CapabilityGrant.find_by!(grant_id: response.parsed_body.fetch("grant_id")).revoke!
 
-    # Replace session identity via POST /v1/sessions/:id/replace
     post "/v1/sessions/#{session_id}/replace", params: JSON.generate(
       from_identity_id: old_harness_id,
       to_identity_id: new_harness_id
@@ -560,7 +535,6 @@ class ScopedGrantsAndTransferTest < PlacementsTest
     transferred_sources = rep["transferred_grants"].map { |g| [g["capability"], g["source"]] }.sort
     assert_equal [["inference", "template"], ["mcp", "approved_access_request"]], transferred_sources
 
-    # New identity has both template and approved_access_request grants
     post "/v1/grants/authorize", params: JSON.generate(
       identity_type: "session",
       identity_id: new_harness_id,
@@ -577,7 +551,6 @@ class ScopedGrantsAndTransferTest < PlacementsTest
     ), headers: headers
     assert_response :ok
 
-    # Expired and already-revoked grants were NOT revived on the new identity
     post "/v1/grants/authorize", params: JSON.generate(
       identity_type: "session",
       identity_id: new_harness_id,
@@ -594,7 +567,6 @@ class ScopedGrantsAndTransferTest < PlacementsTest
     ), headers: headers
     assert_response :forbidden
 
-    # Old identity's grants and tokens are revoked
     post "/v1/grants/authorize", params: JSON.generate(
       identity_type: "session",
       identity_id: old_harness_id,
@@ -607,7 +579,6 @@ class ScopedGrantsAndTransferTest < PlacementsTest
     post "/v1/tokens/verify", params: JSON.generate(token: old_harness_token, expected_audience: "mcp-gateway"), headers: headers
     assert_response :unauthorized
 
-    # Sandbox replacement via POST /v1/sandboxes/:id/replace also transfers active grants and revokes old sandbox
     old_sb = "sb-old-#{SecureRandom.hex(4)}"
     new_sb = "sb-new-#{SecureRandom.hex(4)}"
     post "/v1/grants", params: JSON.generate(
@@ -642,7 +613,6 @@ class ScopedGrantsAndTransferTest < PlacementsTest
     ), headers: headers
     assert_response :forbidden
 
-    # GET /v1/grants filters cleanly
     get "/v1/grants?identity_type=session&identity_id=#{new_harness_id}&active_only=true", headers: headers
     assert_response :ok
     assert_equal 2, response.parsed_body["grants"].size

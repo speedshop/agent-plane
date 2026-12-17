@@ -85,8 +85,6 @@ const workDir = join(runtime, 'work');
 const agentsDir = join(workDir, '.agents');
 mkdirSync(agentsDir, { recursive: true, mode: 0o700 });
 
-// Stage host-authenticated agy OAuth credentials from read-only /agy-auth mount
-// into session-private /data/agy and XDG_CONFIG_HOME without writing back to /agy-auth.
 const agyAuthRoot = '/agy-auth';
 const agyCliDir = join(agyHome, '.gemini', 'antigravity-cli');
 const agyConfigDir = join(runtime, 'antigravity');
@@ -179,7 +177,7 @@ const settings = {
 };
 const settingsPath = join(runtime, 'settings.json');
 writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 });
-// Mirror settings into ~/.gemini/antigravity-cli/settings.json so `agy acp` (used for
+// VENDOR: Mirror settings into ~/.gemini/antigravity-cli/settings.json so `agy acp` (used for
 // multimodal image turns) enforces the exact same deny/allow policy as `--settings`.
 mkdirSync(agyCliDir, { recursive: true, mode: 0o700 });
 writeFileSync(join(agyCliDir, 'settings.json'), `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 });

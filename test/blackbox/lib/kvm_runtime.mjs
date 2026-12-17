@@ -74,12 +74,6 @@ function findHarnessGuestBinary() {
   return null;
 }
 
-/**
- * Pure raw Unix-socket byte-stream pass-through bridging container-readable
- * `bridgeSocket` (0666) to host-owned `realRuntimeSocket` inside 0700 `runtimeDir`.
- * Zero HTTP interception and zero in-memory stubs: every request (/v1/sandboxes,
- * /v1/harnesses, /v1/harnesses/:id/pane, /v1/previews) hits real ap-runtime.
- */
 function startRawSocketProxy({ bridgeSocket, realRuntimeSocket }) {
   if (fs.existsSync(bridgeSocket)) fs.unlinkSync(bridgeSocket);
 
@@ -141,7 +135,7 @@ export async function startKvmRuntime({ stateDir, stack }) {
   const runtimeBin = ensureRuntimeBinary();
   const smolvmBin = findSmolvmBinary();
 
-  // Keep runtimeDir under /tmp so <runtimeDir>/tools/<32-hex> stays well under Linux's 108-byte sun_path limit.
+  // PLATFORM: Keep runtimeDir under /tmp so <runtimeDir>/tools/<32-hex> stays well under Linux's 108-byte sun_path limit.
   const runtimeDir = path.join(os.tmpdir(), `ap-kvm-${process.pid}`);
   fs.rmSync(runtimeDir, { recursive: true, force: true });
   fs.mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
@@ -155,8 +149,6 @@ export async function startKvmRuntime({ stateDir, stack }) {
   fs.mkdirSync(kvmSocketsDir, { recursive: true, mode: 0o755 });
   fs.chmodSync(kvmSocketsDir, 0o755);
 
-  // Symlink runtimeDir/gateway.sock -> kvmSocketsDir/gateway.sock so real model-gateway
-  // binds /run/ap-kvm/gateway.sock and ap-runtime relay::model connects directly to it.
   const sharedGatewaySock = path.join(kvmSocketsDir, "gateway.sock");
   if (fs.existsSync(sharedGatewaySock)) fs.unlinkSync(sharedGatewaySock);
   fs.symlinkSync(sharedGatewaySock, path.join(runtimeDir, "gateway.sock"));
@@ -168,8 +160,6 @@ export async function startKvmRuntime({ stateDir, stack }) {
     );
   }
 
-  // Note: ap-runtime's `broker_url` serves POST /v1/harnesses/:id/workspace (WorkspaceDemandsController
-  // on Dispatcher, which verifies the runtime's HMAC proof and forwards authenticated to Broker).
   const config = {
     host_id: stack.runtime_id,
     smolvm: smolvmBin,
@@ -317,7 +307,6 @@ export async function startKvmRuntime({ stateDir, stack }) {
         }
         if (child.exitCode === null) child.kill("SIGKILL");
       }
-      // Make read-only sealed/cleaned runtime dirs writable before rmSync in cleanup.
       const makeWritable = (dir) => {
         if (!fs.existsSync(dir)) return;
         try {
@@ -332,7 +321,6 @@ export async function startKvmRuntime({ stateDir, stack }) {
             fs.chmodSync(dir, 0o600);
           }
         } catch {
-          // ignore
         }
       };
       makeWritable(runtimeDir);

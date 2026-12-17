@@ -379,7 +379,6 @@ func TestFailsClosedOnBadAuthBrokerRefusalAndUnreachable(t *testing.T) {
 		mcpToken     = "ap_mcp_fail_closed_token_12345"
 	)
 
-	// 1. Broker refuses with 403
 	refusingBroker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/tokens/exchange" {
 			w.Header().Set("Content-Type", "application/json")
@@ -404,7 +403,6 @@ func TestFailsClosedOnBadAuthBrokerRefusalAndUnreachable(t *testing.T) {
 	gw := httptest.NewServer(h)
 	defer gw.Close()
 
-	// Missing Authorization -> 403
 	resp, err := http.Post(gw.URL+"/mcp/sentry", "application/json", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
 	if err != nil {
 		t.Fatalf("Post: %v", err)
@@ -414,7 +412,6 @@ func TestFailsClosedOnBadAuthBrokerRefusalAndUnreachable(t *testing.T) {
 		t.Fatalf("expected 403 for missing auth, got %d", resp.StatusCode)
 	}
 
-	// Wrong token prefix -> 403
 	req, _ := http.NewRequest(http.MethodPost, gw.URL+"/mcp/sentry", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
 	req.Header.Set("Authorization", "Bearer ap_si_wrong_prefix")
 	resp, err = http.DefaultClient.Do(req)
@@ -426,7 +423,6 @@ func TestFailsClosedOnBadAuthBrokerRefusalAndUnreachable(t *testing.T) {
 		t.Fatalf("expected 403 for wrong token prefix, got %d", resp.StatusCode)
 	}
 
-	// Broker 403 refusal -> 403
 	req, _ = http.NewRequest(http.MethodPost, gw.URL+"/mcp/sentry", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"delete_issue"}}`))
 	req.Header.Set("Authorization", "Bearer "+mcpToken)
 	resp, err = http.DefaultClient.Do(req)
@@ -442,7 +438,6 @@ func TestFailsClosedOnBadAuthBrokerRefusalAndUnreachable(t *testing.T) {
 		t.Fatalf("mcp token leaked in response or logs")
 	}
 
-	// 2. Unreachable broker -> 502
 	deadBroker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	deadURL := deadBroker.URL
 	deadBroker.Close()
@@ -634,13 +629,11 @@ func TestUnifiedSandboxCapabilityRoutingAndToolFiltering(t *testing.T) {
 		return resp, body
 	}
 
-	// 1. initialize
 	resp, body := postSandbox(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}`)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("initialize expected 200, got %d: %s", resp.StatusCode, string(body))
 	}
 
-	// 2. tools/list filters out forbidden cancel_sandbox while preserving the other 8 sandbox tools
 	resp, body = postSandbox(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("tools/list expected 200, got %d: %s", resp.StatusCode, string(body))
@@ -673,7 +666,6 @@ func TestUnifiedSandboxCapabilityRoutingAndToolFiltering(t *testing.T) {
 		t.Fatalf("filtered sandbox tools = %v, want %v", gotTools, wantTools)
 	}
 
-	// 3. Permitted tools/call requests succeed across unified sandbox tools
 	for i, tool := range []string{"create_sandbox", "exec", "read_file", "write_file", "wait_sandbox", "sandbox_logs", "read_sandbox_artifact", "list_sandboxes"} {
 		payload := `{"jsonrpc":"2.0","id":` + strconv.Itoa(3+i) + `,"method":"tools/call","params":{"name":"` + tool + `","arguments":{}}}`
 		resp, body = postSandbox(payload)
@@ -682,13 +674,11 @@ func TestUnifiedSandboxCapabilityRoutingAndToolFiltering(t *testing.T) {
 		}
 	}
 
-	// 4. Forbidden tool is denied by Broker with 403
 	resp, _ = postSandbox(`{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"cancel_sandbox","arguments":{"sandbox_id":"sbx-1"}}}`)
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 for forbidden cancel_sandbox, got %d", resp.StatusCode)
 	}
 
-	// 5. Unlisted tool is denied by Broker with 403
 	resp, _ = postSandbox(`{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"destroy_host","arguments":{}}}`)
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 for unlisted tool, got %d", resp.StatusCode)

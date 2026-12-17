@@ -72,7 +72,6 @@ class AccessRequestsController < ActionController::API
     return refuse("invalid_request", 400) unless compartment.is_a?(String)
     return refuse("compartment_not_authorized", 403) unless @settings.authorized_compartment?(compartment)
 
-    # Note: explanation / agent_explanation / reason are intentionally ignored and never stored or displayed as fact.
     req = AccessRequestService.file!(
       identity_type: identity_type,
       identity_id: identity_id,
@@ -184,7 +183,6 @@ class AccessRequestsController < ActionController::API
           return
         end
       rescue IdentityTokenService::Error
-        # fall through to 401
       end
     end
 
@@ -204,8 +202,6 @@ class AccessRequestsController < ActionController::API
         return refuse("dispatcher_cannot_decide_approval", 403, detail: "the dispatcher cannot decide access requests")
       end
     end
-    # Approval decisions are authenticated cryptographically by the configured ApprovalProvider
-    # (WebAuthn hardware authenticator assertion or signed external provider callback + hardware proof).
   end
 
   def authenticate_dispatcher_or_operator

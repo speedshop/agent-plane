@@ -11,18 +11,6 @@ require "sqlite3"
 require "time"
 require "tmpdir"
 
-# Consistent online SQLite backup and automated restore verification for the
-# agent-plane control plane (access broker DB + dispatcher DB with encrypted
-# session transcripts).
-#
-# Enforces SEC-P26-DURABLE-BACKUPS:
-# - Rejects backup destinations inside sandbox/workspace/runtime/harness paths
-#   or symlinked/group-or-world-writable directories.
-# - Writes immutable timestamped bundles (0500 bundle dir, 0400 artifacts) so no
-#   session or untrusted component can overwrite or delete them.
-# - Tests restores into a clean temporary directory: verifies SHA-256 checksums,
-#   SQLite PRAGMA integrity_check & foreign_key_check, table row counts, and
-#   end-to-end AES-256-GCM decryption of persisted session transcripts.
 module ControlPlaneBackup
   SCHEMA_VERSION = 1
   BUNDLE_ID_PATTERN = /\A[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}\z/

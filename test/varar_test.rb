@@ -4,8 +4,6 @@ require "minitest/autorun"
 require "varar/minitest"
 require_relative "varar/spec_rules"
 
-# Run Varar across SECURITY.md and spec/**/*.md so every bound sentence in
-# test/varar/*.steps.rb stays verbatim-synchronized with the pristine spec.
 Varar::Minitest.generate_tests(Object, root: File.expand_path("..", __dir__))
 
 class SpecRulesIntegrityTest < Minitest::Test

@@ -75,30 +75,25 @@ class ConnectionsTest < PlacementsTest
     Connection.create!(name: "lab-conn", compartment: "lab", kind: "oauth", service: "linear")
     other = Connection.create!(name: "prod-conn", compartment: "prod", kind: "github_app", service: "github", secret: "prod-secret")
 
-    # Listing only returns connections in the broker's compartment
     get "/v1/connections", headers: headers
     assert_response :ok
     assert_equal ["lab-conn"], response.parsed_body.fetch("connections").map { |c| c["name"] }
     refute_includes response.body, "prod-conn"
     refute_includes response.body, "prod-secret"
 
-    # Explicit matching compartment query succeeds
     get "/v1/connections?compartment=lab", headers: headers
     assert_response :ok
     assert_equal ["lab-conn"], response.parsed_body.fetch("connections").map { |c| c["name"] }
 
-    # Explicit cross-compartment query is refused
     get "/v1/connections?compartment=prod", headers: headers
     assert_error 403, "compartment_not_authorized"
 
-    # Creating a connection in another compartment is refused
     post "/v1/connections",
       params: JSON.generate(name: "evil-prod", compartment: "prod", kind: "oauth", service: "linear"),
       headers: headers
     assert_error 403, "compartment_not_authorized"
     assert_nil Connection.find_by(name: "evil-prod")
 
-    # Revoking a connection belonging to another compartment fails closed with 404
     post "/v1/connections/prod-conn/revoke", headers: headers
     assert_error 404, "unknown_connection"
     assert other.reload.active?
@@ -108,43 +103,36 @@ class ConnectionsTest < PlacementsTest
     Connection.create!(name: "acme-linear", compartment: "lab", kind: "oauth", service: "linear")
     Connection.create!(name: "prod-linear", compartment: "prod", kind: "oauth", service: "linear")
 
-    # Duplicate in same compartment
     post "/v1/connections",
       params: JSON.generate(name: "acme-linear", kind: "oauth", service: "linear"),
       headers: headers
     assert_error 409, "connection_exists"
 
-    # Duplicate of a name in another compartment still rejected as conflict
     post "/v1/connections",
       params: JSON.generate(name: "prod-linear", kind: "oauth", service: "linear"),
       headers: headers
     assert_error 409, "connection_exists"
 
-    # Invalid kind
     post "/v1/connections",
       params: JSON.generate(name: "acme-bad-kind", kind: "personal_token", service: "github"),
       headers: headers
     assert_error 422, "invalid_connection"
 
-    # Invalid name slug
     post "/v1/connections",
       params: JSON.generate(name: "Bad_Name", kind: "oauth", service: "github"),
       headers: headers
     assert_error 422, "invalid_connection"
 
-    # Empty secret rejected
     post "/v1/connections",
       params: JSON.generate(name: "acme-empty-secret", kind: "static_token", service: "sentry", secret: ""),
       headers: headers
     assert_error 422, "invalid_connection"
 
-    # Unknown top-level key rejected
     post "/v1/connections",
       params: JSON.generate(name: "acme-extra", kind: "oauth", service: "linear", extra: true),
       headers: headers
     assert_error 400, "invalid_request"
 
-    # Invalid JSON rejected
     post "/v1/connections", params: "{not-json", headers: headers
     assert_error 400, "invalid_request"
   end
@@ -159,19 +147,16 @@ class ConnectionsTest < PlacementsTest
     assert_equal "revoked", first_body["status"]
     assert first_body["revoked_at"].present?
 
-    # Resolve now fails closed
     assert_raises(Connection::NotFound) do
       Connection.resolve!(name: "acme-github", compartment: "lab")
     end
 
-    # Repeated revoke is idempotent
     travel 5.seconds do
       post "/v1/connections/acme-github/revoke", headers: headers
       assert_response :ok
       assert_equal first_body["revoked_at"], response.parsed_body["revoked_at"]
     end
 
-    # Unknown connection returns 404
     post "/v1/connections/nonexistent/revoke", headers: headers
     assert_error 404, "unknown_connection"
   end

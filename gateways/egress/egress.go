@@ -59,7 +59,7 @@ type handler struct {
 }
 
 type authInfo struct {
-	mode  string // "bearer" or "basic"
+	mode  string
 	token string
 }
 
@@ -351,7 +351,6 @@ func extractRepositoryOrIdentity(r *http.Request, reqPath string) (string, bool)
 	trimmed := strings.TrimPrefix(reqPath, "/")
 	segments := strings.Split(trimmed, "/")
 
-	// GitHub REST API: /repos/{owner}/{repo}... or /api/v3/repos/{owner}/{repo}...
 	if len(segments) >= 3 && segments[0] == "repos" && segments[1] != "" && segments[2] != "" {
 		return segments[1] + "/" + segments[2], false
 	}
@@ -359,7 +358,6 @@ func extractRepositoryOrIdentity(r *http.Request, reqPath string) (string, bool)
 		return segments[3] + "/" + segments[4], false
 	}
 
-	// Git HTTP smart protocol: /{owner}/{repo}.git/... or /{owner}/{repo}/info/refs or /git-receive-pack or /git-upload-pack
 	if len(segments) >= 2 && segments[0] != "" && segments[1] != "" {
 		owner := segments[0]
 		repo := segments[1]
@@ -374,7 +372,6 @@ func extractRepositoryOrIdentity(r *http.Request, reqPath string) (string, bool)
 		}
 	}
 
-	// Safe read-only GitHub REST identity/discovery endpoints used by `gh auth status`
 	if r.Method == http.MethodGet {
 		apiPath := strings.TrimPrefix(trimmed, "api/v3")
 		apiPath = strings.Trim(apiPath, "/")
@@ -384,8 +381,6 @@ func extractRepositoryOrIdentity(r *http.Request, reqPath string) (string, bool)
 		}
 	}
 
-	// GitHub GraphQL API (used by `gh issue list`, `gh pr list`, `gh repo view`, `gh auth status`, etc.):
-	// extract owner/repo from JSON variables while restoring r.Body for forwarding.
 	if (trimmed == "graphql" || trimmed == "api/graphql") && r.Method == http.MethodPost && r.Body != nil {
 		const maxGraphQLPeek = 256 * 1024
 		peek, err := io.ReadAll(io.LimitReader(r.Body, maxGraphQLPeek))
@@ -405,11 +400,9 @@ func extractRepositoryOrIdentity(r *http.Request, reqPath string) (string, bool)
 					if validRepoPart(owner) && validRepoPart(repoName) {
 						return owner + "/" + repoName, false
 					}
-					// gh CLI RepositoryNetwork queries use repo_0_owner / repo_0_name (etc.)
 					if indexedRepo := extractIndexedGraphQLRepo(gql.Variables); indexedRepo != "" {
 						return indexedRepo, false
 					}
-					// gh issue list / gh pr list use GraphQL search with variables.query containing repo:owner/name
 					if searchQuery, ok := gql.Variables["query"].(string); ok {
 						if searchRepo := extractSearchQueryRepo(searchQuery); searchRepo != "" {
 							return searchRepo, false

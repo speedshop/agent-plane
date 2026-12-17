@@ -326,7 +326,6 @@ if (mode === 'tui') {
         }
       }
     } catch {
-      // Plain text fallback.
     }
     return { prompt: rawLine, thinkingLevel: null, model: null, invocationId: null, images: [] };
   }
@@ -452,7 +451,7 @@ if (mode === 'tui') {
       child.on('close', (code, signal) => {
         activeChild = null;
         for (const p of imagePaths) {
-          try { rmSync(p, { force: true }); } catch { /* ignore */ }
+          try { rmSync(p, { force: true }); } catch {}
         }
         if (code === 75) {
           console.error('Hosted Codex data directory already has an active writer');

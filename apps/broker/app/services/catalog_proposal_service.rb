@@ -516,7 +516,6 @@ class CatalogProposalService
     commit_sha = commit_catalog_change_if_git!(proposal, catalog_dir: work_dir)
     run_git!(work_dir, "push", "origin", "HEAD:refs/heads/#{git_branch}")
 
-    # Best-effort local sync so Broker immediately sees the updated catalog without waiting for GitOps.
     local_target = safe_catalog_file_path!(proposal.target_path)
     if File.writable?(File.dirname(local_target)) && (!File.exist?(local_target) || File.writable?(local_target))
       atomic_write(local_target, after_content)

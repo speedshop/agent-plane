@@ -185,7 +185,6 @@ module ComputeSurfaceContract
       text = text.gsub(pattern, "[REDACTED]")
     end
 
-    # Never emit raw JSON payloads from upstream bodies inside error messages.
     if text.include?("{") && text.include?("}")
       text = text.gsub(/\{[^}]*\}/, "[REDACTED_BODY]")
     end

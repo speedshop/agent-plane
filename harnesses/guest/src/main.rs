@@ -155,7 +155,6 @@ async fn serve(mut command: Command, wait_for_editor: bool) -> Result<ExitCode> 
 async fn serve_pool(mut command: Command) -> Result<ExitCode> {
     let mut pool_control = UnixStream::connect("/run/agent-plane/control.sock").await?;
     let mut terminate = signal(SignalKind::terminate())?;
-    // Signal host pool manager that this blank microVM is isolated and ready for binding.
     pool_control.write_u8(2).await?;
     let wake = tokio::select! {
         msg = pool_control.read_u8() => msg,

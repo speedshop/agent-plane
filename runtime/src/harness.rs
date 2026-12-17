@@ -814,7 +814,6 @@ async fn run_pooled(
         return Ok(Completion::suspended());
     }
 
-    // Wake the pre-warmed blank VM via the pool manager's claim socket.
     let mut claim = tokio::net::UnixStream::connect(&slot.claim_sock)
         .await
         .context("waking pooled blank harness VM")?;
@@ -893,9 +892,6 @@ async fn run_pooled(
     }
 }
 
-/// Pre-builds smolvm image seeds for local harness tarballs in `harnesses/*.tar`
-/// using `smolvm` directly (outside `engine-entry`'s single-VMM guard) so subsequent
-/// harness launches hit the shared `image-seeds/` cache instead of unpacking on boot.
 pub async fn prewarm_image_seeds(smolvm: PathBuf) {
     let Ok(root) = env::current_dir() else {
         return;

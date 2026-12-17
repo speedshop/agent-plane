@@ -119,7 +119,6 @@ func TestEgressRequiresSandboxAttestation(t *testing.T) {
 	proxy := httptest.NewServer(h)
 	defer proxy.Close()
 
-	// Without X-Agent-Plane-Sandbox-Attestation: fail closed with 403 before calling broker
 	reqNoAttest, _ := http.NewRequest(http.MethodGet, proxy.URL+"/repos/acme/web-app", nil)
 	reqNoAttest.Header.Set("Authorization", "Bearer "+standInToken)
 	respNoAttest, err := http.DefaultClient.Do(reqNoAttest)
@@ -134,7 +133,6 @@ func TestEgressRequiresSandboxAttestation(t *testing.T) {
 		t.Fatalf("expected broker not to be called without attestation")
 	}
 
-	// With X-Agent-Plane-Sandbox-Attestation: forwards to broker /v1/stand_ins/proxy
 	reqAttest, _ := http.NewRequest(http.MethodGet, proxy.URL+"/repos/acme/web-app", nil)
 	reqAttest.Header.Set("Authorization", "Bearer "+standInToken)
 	reqAttest.Header.Set("X-Agent-Plane-Sandbox-Attestation", attestation)
@@ -264,7 +262,6 @@ func TestFailsClosedOnBrokerRefusalUnreachableAndBadAuth(t *testing.T) {
 		standInToken = "ap_si_fail_closed_example"
 	)
 
-	// 1. Broker refuses with 403 -> proxy returns 403
 	refusingBroker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte(`{"error":"repository_not_authorized"}`))
@@ -284,7 +281,6 @@ func TestFailsClosedOnBrokerRefusalUnreachableAndBadAuth(t *testing.T) {
 	proxy := httptest.NewServer(h)
 	defer proxy.Close()
 
-	// Missing Authorization -> 403
 	resp, err := http.Get(proxy.URL + "/repos/acme/web-app")
 	if err != nil {
 		t.Fatalf("Get: %v", err)
@@ -294,7 +290,6 @@ func TestFailsClosedOnBrokerRefusalUnreachableAndBadAuth(t *testing.T) {
 		t.Fatalf("expected 403 for missing auth, got %d", resp.StatusCode)
 	}
 
-	// Non-stand-in bearer token -> 403
 	req, _ := http.NewRequest(http.MethodGet, proxy.URL+"/repos/acme/web-app", nil)
 	req.Header.Set("Authorization", "Bearer ghp_not_a_stand_in")
 	resp, err = http.DefaultClient.Do(req)
@@ -306,7 +301,6 @@ func TestFailsClosedOnBrokerRefusalUnreachableAndBadAuth(t *testing.T) {
 		t.Fatalf("expected 403 for non-stand-in token, got %d", resp.StatusCode)
 	}
 
-	// Broker 403 refusal -> 403
 	req, _ = http.NewRequest(http.MethodGet, proxy.URL+"/repos/acme/other-repo", nil)
 	req.Header.Set("Authorization", "Bearer "+standInToken)
 	req.Header.Set("X-Agent-Plane-Sandbox-Attestation", "test-attestation-refusal")
@@ -323,7 +317,6 @@ func TestFailsClosedOnBrokerRefusalUnreachableAndBadAuth(t *testing.T) {
 		t.Fatalf("stand-in token leaked in response or logs")
 	}
 
-	// 2. Unreachable broker -> 502 Bad Gateway
 	deadBroker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	deadURL := deadBroker.URL
 	deadBroker.Close()
@@ -352,7 +345,6 @@ func TestFailsClosedOnBrokerRefusalUnreachableAndBadAuth(t *testing.T) {
 		t.Fatalf("expected 502 when broker unreachable, got %d", resp.StatusCode)
 	}
 
-	// Unauthenticated git smart HTTP request -> 401 + WWW-Authenticate: Basic so `git push` sends Basic auth
 	req, _ = http.NewRequest(http.MethodGet, proxy.URL+"/acme/web-app.git/info/refs?service=git-receive-pack", nil)
 	resp, err = http.DefaultClient.Do(req)
 	if err != nil {
@@ -527,7 +519,6 @@ func TestGhCLIRepositoryNetworkAndIdentityCheck(t *testing.T) {
 	proxy := httptest.NewServer(h)
 	defer proxy.Close()
 
-	// 1. gh 2.23+ RepositoryNetwork query uses repo_0_owner / repo_0_name variables
 	req1, _ := http.NewRequest(http.MethodPost, proxy.URL+"/api/graphql", strings.NewReader(`{"query":"query RepositoryNetwork($repo_0_owner:String!,$repo_0_name:String!){repo_0:repository(owner:$repo_0_owner,name:$repo_0_name){id}}","variables":{"repo_0_owner":"puma","repo_0_name":"puma"}}`))
 	req1.Header.Set("Authorization", "token "+standInToken)
 	req1.Header.Set("X-Agent-Plane-Sandbox-Attestation", "test-attestation-gh")
@@ -540,7 +531,6 @@ func TestGhCLIRepositoryNetworkAndIdentityCheck(t *testing.T) {
 		t.Fatalf("expected repo_0_owner/repo_0_name to resolve puma/puma, got %q", lastRepo)
 	}
 
-	// 2. gh auth status calls GET /api/v3/ (rewritten to / or /api/v3/) -> identity_check: true
 	req2, _ := http.NewRequest(http.MethodGet, proxy.URL+"/api/v3/", nil)
 	req2.Header.Set("Authorization", "token "+standInToken)
 	req2.Header.Set("X-Agent-Plane-Sandbox-Attestation", "test-attestation-gh")
@@ -553,7 +543,6 @@ func TestGhCLIRepositoryNetworkAndIdentityCheck(t *testing.T) {
 		t.Fatalf("expected X-Agent-Plane-Identity-Check=true for GET /api/v3/, got %q", lastIdentityCheck)
 	}
 
-	// 3. gh auth status GraphQL viewer query -> identity_check: true
 	req3, _ := http.NewRequest(http.MethodPost, proxy.URL+"/api/graphql", strings.NewReader(`{"query":"query UserCurrent{viewer{login}}"}`))
 	req3.Header.Set("Authorization", "token "+standInToken)
 	req3.Header.Set("X-Agent-Plane-Sandbox-Attestation", "test-attestation-gh")
@@ -566,7 +555,6 @@ func TestGhCLIRepositoryNetworkAndIdentityCheck(t *testing.T) {
 		t.Fatalf("expected X-Agent-Plane-Identity-Check=true for viewer GraphQL query, got %q", lastIdentityCheck)
 	}
 
-	// 4. gh issue list / gh pr list GraphQL search query with variables.query = "repo:puma/puma is:issue state:open"
 	lastRepo = ""
 	lastIdentityCheck = ""
 	req4, _ := http.NewRequest(http.MethodPost, proxy.URL+"/api/graphql", strings.NewReader(`{"query":"query IssueSearch($query:String!){search(type:ISSUE,query:$query,first:2){nodes{... on Issue{number}}}}","variables":{"query":"repo:puma/puma is:issue state:open"}}`))
@@ -581,7 +569,6 @@ func TestGhCLIRepositoryNetworkAndIdentityCheck(t *testing.T) {
 		t.Fatalf("expected search query repo:puma/puma to resolve puma/puma, got %q", lastRepo)
 	}
 
-	// 5. gh 2.23+ runs read-only GraphQL schema introspection (__type / __schema) before `gh issue list`
 	lastRepo = ""
 	lastIdentityCheck = ""
 	req5, _ := http.NewRequest(http.MethodPost, proxy.URL+"/api/graphql", strings.NewReader(`{"query":"query Issue_fields{Issue: __type(name: \"Issue\"){fields(includeDeprecated: true){name}}}"}`))

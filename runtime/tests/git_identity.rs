@@ -188,7 +188,6 @@ fn bootstrap_configures_split_author_committer_and_deduped_co_author_hook() {
         .unwrap();
     assert!(status.success());
 
-    // 1. Plain commit gets split author/committer + model/harness Co-authored-by trailer.
     fs::write(repo.join("a.txt"), "one\n").unwrap();
     assert!(git_cmd(&repo, &cfg, &["add", "a.txt"]).status.success());
     let commit1 = git_cmd(&repo, &cfg, &["commit", "-q", "-m", "First change"]);
@@ -215,7 +214,6 @@ fn bootstrap_configures_split_author_committer_and_deduped_co_author_hook() {
         "expected co-author trailer in: {log1_text}"
     );
 
-    // 2. Commit already containing an Anthropic Co-Authored-By trailer is not duplicated.
     fs::write(repo.join("b.txt"), "two\n").unwrap();
     assert!(git_cmd(&repo, &cfg, &["add", "b.txt"]).status.success());
     let commit2 = git_cmd(
@@ -236,7 +234,6 @@ fn bootstrap_configures_split_author_committer_and_deduped_co_author_hook() {
         .collect();
     assert_eq!(co_lines.len(), 1, "expected no duplicate trailer: {body2}");
 
-    // 3. Commit with a different co-author still receives the model/harness trailer.
     fs::write(repo.join("c.txt"), "three\n").unwrap();
     assert!(git_cmd(&repo, &cfg, &["add", "c.txt"]).status.success());
     let commit3 = git_cmd(

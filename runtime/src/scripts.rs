@@ -457,7 +457,7 @@ async fn run_script(
 }
 
 async fn spawn_script(resolved: &Path, root: &Path) -> std::io::Result<tokio::process::Child> {
-    // On Linux, a concurrent fork() in another thread can briefly inherit a
+    // PLATFORM: On Linux, a concurrent fork() in another thread can briefly inherit a
     // freshly written script's writable FD before execve closes O_CLOEXEC FDs,
     // causing execve to fail transiently with ETXTBSY.
     let mut attempts = 0;

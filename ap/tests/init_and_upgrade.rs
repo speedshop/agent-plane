@@ -110,7 +110,6 @@ fn ap_init_creates_private_home_keypair_catalog_manifest_and_unit_without_nomad(
     assert!(home_meta.is_dir());
     assert_eq!(home_meta.mode() & 0o777, 0o700);
 
-    // Operator Ed25519 keypair + bearer token
     let priv_path = home.join("operator-private.pem");
     let pub_path = home.join("operator.pem");
     let token_path = home.join("operator.token");
@@ -137,7 +136,6 @@ fn ap_init_creates_private_home_keypair_catalog_manifest_and_unit_without_nomad(
         .unwrap();
     assert_eq!(pub_pem.trim(), derived_pub.trim());
 
-    // Starter local Git template catalog
     let catalog = home.join("catalog");
     assert!(
         catalog.join(".git").is_dir(),
@@ -160,7 +158,6 @@ fn ap_init_creates_private_home_keypair_catalog_manifest_and_unit_without_nomad(
         String::from_utf8_lossy(&git_log.stderr)
     );
 
-    // Daemon manifest + OS service unit
     let manifest_path = home.join("daemon/services.json");
     assert_eq!(
         fs::symlink_metadata(&manifest_path).unwrap().mode() & 0o777,
@@ -188,11 +185,9 @@ fn ap_init_creates_private_home_keypair_catalog_manifest_and_unit_without_nomad(
     assert!(unit_content.contains("daemon"));
     assert!(unit_content.contains(home.canonicalize().unwrap().to_str().unwrap()));
 
-    // No Nomad installation or cluster files
     assert!(!home.join("cluster").exists());
     assert!(!walk_contains_nomad(&home));
 
-    // Idempotency: running ap init again preserves existing keypair and token
     let out2 = Command::new(ap_bin())
         .args([
             "--home",
@@ -362,7 +357,6 @@ fn ap_daemon_and_upgrade_succeeds_rolls_back_on_broken_healthcheck_and_leaves_de
     .unwrap();
     fs::set_permissions(&manifest_path, Permissions::from_mode(0o600)).unwrap();
 
-    // Boot real `ap daemon`
     let daemon_child = Command::new(ap_bin())
         .args(["--home", home.to_str().unwrap(), "daemon"])
         .stdin(Stdio::null())
@@ -372,7 +366,6 @@ fn ap_daemon_and_upgrade_succeeds_rolls_back_on_broken_healthcheck_and_leaves_de
         .expect("spawn ap daemon");
     let mut daemon_guard = ChildGuard(Some(daemon_child));
 
-    // Wait for daemon socket, detached PID file, and healthy status
     let socket = home.join("daemon/daemon.sock");
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
@@ -408,7 +401,6 @@ fn ap_daemon_and_upgrade_succeeds_rolls_back_on_broken_healthcheck_and_leaves_de
     let _pid_guard = PidGuard(Some(detached_pid));
     assert!(pid_alive(detached_pid), "detached process should be alive");
 
-    // 1. Successful upgrade via `ap upgrade --bundle <DIR>`
     let bundle_v2 = tmp.path().join("bundle-v2");
     fs::create_dir(&bundle_v2).unwrap();
     fs::write(
@@ -464,8 +456,6 @@ fn ap_daemon_and_upgrade_succeeds_rolls_back_on_broken_healthcheck_and_leaves_de
     assert!(status_v2_out.contains("version=2.0.0"));
     assert!(status_v2_out.contains("health=Healthy"));
 
-    // 2. Broken healthcheck upgrade via `ap upgrade --manifest <JSON> --service dispatcher`
-    //    must fail, surface automatic rollback, keep v2.0.0 healthy, and leave detached PID alive!
     let broken_manifest = tmp.path().join("broken-manifest.json");
     fs::write(
         &broken_manifest,
@@ -526,7 +516,6 @@ fn ap_daemon_and_upgrade_succeeds_rolls_back_on_broken_healthcheck_and_leaves_de
         "expected rolled-back v2.0.0 healthy, got: {rollback_out}"
     );
 
-    // 3. Stop daemon cleanly and verify detached process is still untouched
     let stop_out = Command::new(ap_bin())
         .args(["--home", home.to_str().unwrap(), "stop"])
         .output()

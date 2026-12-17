@@ -110,7 +110,6 @@ func TestBrokerRetryRecoversFrom502And503WithBodyReplay(t *testing.T) {
 }
 
 func TestPostBrokerWithRetryRecoversFromConnectionRefused(t *testing.T) {
-	// Reserve an ephemeral port, then close it so the initial attempt receives ECONNREFUSED.
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen failed: %v", err)
@@ -225,7 +224,6 @@ func TestPostBrokerWithRetryDoesNotRetryNonTransientStatusesOrCancelledContext(t
 		}
 	}
 
-	// Context cancellation aborts retries promptly.
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancel()
 	hits.Store(0)

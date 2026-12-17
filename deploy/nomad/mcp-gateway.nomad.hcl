@@ -1,10 +1,3 @@
-# Agent Plane MCP Gateway (Maxim Bifrost) — Nomad service job
-#
-# Placement:
-#   - namespace = "services"
-#   - control-plane host (`meta.ap_role == "control-plane"`, unprivileged Docker only)
-#   - Credential-less MCP gateway; all upstream authorization flows through Broker.
-
 variable "image" {
   type        = string
   default     = "docker.io/maximhq/bifrost:v2.9.0"

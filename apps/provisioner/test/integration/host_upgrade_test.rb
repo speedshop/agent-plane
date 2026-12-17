@@ -69,7 +69,6 @@ class HostUpgradeTest < ActionDispatch::IntegrationTest
     assert_equal "v2.0.0", upgrade["active_version"]
     assert_equal ["sb-running-a"], upgrade["untouched_running_sandboxes"]
 
-    # Running sandbox A stays pinned to v1 while current host release is v2.
     get "/v1/host/release", headers: {"Authorization" => "Bearer #{BROKER_TOKEN}"}
     assert_response :ok
     state = JSON.parse(response.body)
@@ -77,7 +76,6 @@ class HostUpgradeTest < ActionDispatch::IntegrationTest
     assert_equal 1, state["running_sandboxes"].size
     assert_equal "v1.0.0", state["running_sandboxes"].first["release_version"]
 
-    # New snapshot builds and newly launched sandboxes use upgraded v2.
     v2_scope = service.snapshot_scope_for(project: "acme/app", compartment: "default", repository: "acme/app")
     refute_equal v1_scope, v2_scope
     pin_b = service.pin_sandbox!(
@@ -88,14 +86,12 @@ class HostUpgradeTest < ActionDispatch::IntegrationTest
     assert_equal "v2.0.0", pin_b["release_version"]
     assert_equal v2_payload["harness_images"], pin_b["harness_images"]
 
-    # GC retains v1 while sb-running-a is still running.
     post "/v1/host/gc", headers: {"Authorization" => "Bearer #{BROKER_TOKEN}"}
     assert_response :ok
     gc_before = JSON.parse(response.body)
     assert_empty gc_before["removed_versions"]
     assert_equal %w[v1.0.0 v2.0.0], gc_before["retained_versions"]
 
-    # Once sb-running-a stops, GC reclaims v1 and keeps v2.
     service.stop_sandbox!(sandbox_id: "sb-running-a")
     post "/v1/host/gc", headers: {"Authorization" => "Bearer #{BROKER_TOKEN}"}
     assert_response :ok

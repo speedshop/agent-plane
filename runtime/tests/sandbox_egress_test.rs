@@ -113,8 +113,6 @@ async fn sandbox_egress_injects_and_overwrites_attestation_and_releases_lock_on_
     let (upstream_url, recorded) = start_stub_egress_gateway().await;
     let lock_dir = TempDir::new().unwrap();
 
-    // Two sandboxes in a /32 loopback test pool cannot share the same IP simultaneously:
-    // use None (loopback) for two distinct forwarders with distinct attestations.
     let egress_a = SandboxEgress::start(
         lock_dir.path(),
         None,
@@ -135,7 +133,6 @@ async fn sandbox_egress_injects_and_overwrites_attestation_and_releases_lock_on_
     .await
     .unwrap();
 
-    // Sandbox A calls its forwarder, attempting to spoof Sandbox B's attestation header.
     let status_a = send_http_get(
         egress_a.url(),
         "/puma/puma.git/info/refs?service=git-upload-pack",
@@ -145,7 +142,6 @@ async fn sandbox_egress_injects_and_overwrites_attestation_and_releases_lock_on_
     .await;
     assert_eq!(status_a, StatusCode::OK);
 
-    // Sandbox B calls its forwarder with Sandbox A's stolen stand-in token.
     let status_b = send_http_get(
         egress_b.url(),
         "/puma/puma.git/info/refs?service=git-upload-pack",
@@ -173,7 +169,6 @@ async fn sandbox_egress_injects_and_overwrites_attestation_and_releases_lock_on_
         "Sandbox B's forwarder must always stamp Sandbox B's attestation even when guest tries to spoof A"
     );
 
-    // Test exclusive CIDR IP locking and release on Drop using 127.0.0.1/32
     let locked_one = SandboxEgress::start(
         lock_dir.path(),
         Some("127.0.0.1/32"),
@@ -202,7 +197,6 @@ async fn sandbox_egress_injects_and_overwrites_attestation_and_releases_lock_on_
 
     drop(locked_one);
 
-    // Once dropped, the flock is released and a new sandbox can bind the IP immediately.
     let locked_two = SandboxEgress::start(
         lock_dir.path(),
         Some("127.0.0.1/32"),

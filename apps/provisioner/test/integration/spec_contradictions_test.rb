@@ -3,9 +3,6 @@
 require "test_helper"
 require "fileutils"
 
-# Skipped-for-CI regression tests tracking direct spec contradictions in Provisioner.
-# Each test is linked to its corresponding `:failing` Varar rule in test/varar/*.steps.rb.
-# Remove the `skip` line as each contradiction is fixed and flip the Varar rule back to `:implemented`.
 class ProvisionerSpecContradictionsTest < ActionDispatch::IntegrationTest
   self.use_transactional_tests = false
 
@@ -71,7 +68,6 @@ class ProvisionerSpecContradictionsTest < ActionDispatch::IntegrationTest
     JSON.parse(response.body).fetch("result")
   end
 
-  # SEC-P21-SANDBOX-ISOLATION, SEC-P22-UNTRUSTED-CODE-ONLY-IN-SANDBOX, SANDBOX-ISOLATION-BOUNDARY
   test "sandbox MCP exec does not execute untrusted code directly on the provisioner host" do
     token = issue_token("allowed_features" => [])
     created = call_mcp_tool("create_sandbox", {"repository" => "speedshop/demo"}, token: token)
@@ -87,7 +83,6 @@ class ProvisionerSpecContradictionsTest < ActionDispatch::IntegrationTest
       "sandbox exec must never run on the Provisioner host or inherit Provisioner secrets"
   end
 
-  # SEC-P23-AUTHENTICATED-CONTROL-PLANE, SANDBOX-ENDPOINT-ISOLATION
   test "SandboxCapabilityToken fails closed instead of using a hardcoded secret when env var is unset" do
     ENV.delete("PROVISIONER_SANDBOX_CAPABILITY_SECRET")
     ENV.delete("PROVISIONER_BROKER_TOKEN")
@@ -98,7 +93,6 @@ class ProvisionerSpecContradictionsTest < ActionDispatch::IntegrationTest
     end
   end
 
-  # SEC-P19-ENCRYPTED-TRANSCRIPTS, LIFECYCLE-ENCRYPTED-TRANSCRIPT-SAVE
   test "archived session transcripts are encrypted at rest rather than written as plaintext JSON" do
     token = issue_token
     created = call_mcp_tool("create_sandbox", {"name" => "transcript-test"}, token: token)
@@ -121,7 +115,6 @@ class ProvisionerSpecContradictionsTest < ActionDispatch::IntegrationTest
     assert_includes decrypted.fetch("content"), secret_line
   end
 
-  # SEC-P05-SCOPED-GRANTS
   test "sandbox MCP enforce_features fails closed when allowed_features is empty" do
     token = issue_token("allowed_features" => [])
     res = call_mcp_tool(
@@ -133,7 +126,6 @@ class ProvisionerSpecContradictionsTest < ActionDispatch::IntegrationTest
       "requesting feature 'docker' with empty allowed_features must be refused with feature_not_allowed"
   end
 
-  # PROV-LEASE-ENFORCEMENT, CAP-PROVIDER-LEASE-ENFORCEMENT
   test "waking a suspended ManagedSandbox requires a verified broker compute lease" do
     token = issue_token
     created = call_mcp_tool("create_sandbox", {"name" => "wake-lease-test"}, token: token)

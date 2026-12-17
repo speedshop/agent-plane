@@ -54,7 +54,7 @@ pub struct Lease {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SandboxNetworkPolicy {
-    pub mode: String, // "none" | "public" | "allowlist"
+    pub mode: String,
     #[serde(default)]
     pub allow_hosts: Vec<String>,
     #[serde(default)]
@@ -654,9 +654,6 @@ impl Lease {
             })
     }
 
-    /// Returns true when a non-workspace lease uses features unsupported by
-    /// the lightweight `machine::run` path (catalog setup/resume scripts or
-    /// `skip_setup`) and must execute via `workspace::standalone`.
     pub fn requires_standalone(&self) -> bool {
         self.command.is_none()
             || self.setup_script.is_some()

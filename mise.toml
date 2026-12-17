@@ -10,7 +10,7 @@ mr-boxington = "2.1.0"
 
 [tasks.lint]
 description = "Run every linter"
-depends = ["lint:links", "lint:typos", "lint:secrets", "lint:test-layout", "lint:test-hygiene", "lint:ruby", "lint:structure"]
+depends = ["lint:links", "lint:typos", "lint:secrets", "lint:test-layout", "lint:test-hygiene", "lint:ruby", "lint:structure", "lint:comments"]
 
 [tasks."lint:links"]
 description = "Check that local Markdown links and anchors resolve"
@@ -51,6 +51,11 @@ run = "ruby script/lint_structure.rb"
 description = "Check Go gateways for forbidden default HTTP clients and raw net.Dial via go/ast"
 sources = ["script/lint_go_gateways.go", "gateways/model/**/*.go", "gateways/mcp/**/*.go", "gateways/egress/**/*.go"]
 run = "go run script/lint_go_gateways.go"
+
+[tasks."lint:comments"]
+description = "Ban narration, banners, commented-out code, and unauthorized lint suppressions"
+sources = ["script/lint_comments.rb"]
+run = "ruby script/lint_comments.rb"
 
 [tasks."spec:test"]
 description = "Verify Varar spec traceability steps against README.md, SECURITY.md, PERF.md, and spec/*.md"

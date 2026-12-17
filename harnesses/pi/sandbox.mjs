@@ -117,7 +117,6 @@ function parseSseJson(text) {
     try {
       lastPayload = JSON.parse(payload);
     } catch {
-      // Ignore non-JSON SSE lines.
     }
   }
   return lastPayload;
@@ -149,7 +148,6 @@ function extractMcpToolOutput(rpc) {
         return parsedText;
       }
     } catch {
-      // Plain text content from MCP tool.
     }
     const isError = Boolean(result.isError);
     return {
@@ -300,7 +298,6 @@ export function createSandboxClient(token, options = {}) {
                     }
                   }
                 } catch {
-                  // Ignore unreadable error body.
                 }
               }
               const message = detail

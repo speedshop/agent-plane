@@ -214,19 +214,16 @@ class GitIdentityTest < PlacementsTest
     token = @captured_leases.last.dig("git", "stand_in_token")
     assert token.start_with?("ap_si_")
 
-    # While running, the stand-in token authorizes egress
     post "/v1/stand_ins/egress",
       params: JSON.generate(repository: "speedshop/agent-plane"),
       headers: headers(token)
     assert_response :ok
 
-    # Sandbox exits on the provisioner; broker observes exit via GET /v1/sandboxes/:id
     sandbox_status = "exited"
     get "/v1/sandboxes/#{sandbox_id}", headers: headers
     assert_response :ok
     assert_equal "exited", response.parsed_body.fetch("status")
 
-    # Stand-in must be revoked immediately (not valid for the remaining ~300s lease)
     stand_in = StandIn.find_by!(sandbox_id: sandbox_id)
     assert stand_in.revoked?, "expected stand-in to be revoked when sandbox exited"
 
@@ -337,7 +334,6 @@ class GitIdentityTest < PlacementsTest
     sandbox_id = response.parsed_body.fetch("sandbox_id")
     token = @captured_leases.last.dig("git", "stand_in_token")
 
-    # Simulate a lease transitioning to exited/expired outside confirm!
     SandboxLease.where(sandbox_id: sandbox_id).update_all(status: "expired")
 
     post "/v1/stand_ins/egress",

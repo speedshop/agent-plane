@@ -54,7 +54,6 @@ async fn discovers_and_executes_default_setup_and_resume_scripts() {
     assert_eq!(setup_out.exit_code, 0);
     assert_eq!(setup_out.stdout.trim(), "setup-ok");
 
-    // Simulate two wakes running resume.
     for _ in 0..2 {
         let resume_out = run_resume(repo.path(), &plan, Duration::from_secs(5))
             .await
@@ -209,7 +208,6 @@ async fn rejects_symlink_escapes_and_non_executable_scripts() {
     let err = ScriptPlan::discover(repo.path(), None, None).unwrap_err();
     assert!(err.to_string().contains("not executable"), "{err}");
 
-    // Absolute and parent-dir overrides must also fail closed.
     let err = ScriptPlan::discover(repo.path(), Some("../outside.sh"), None).unwrap_err();
     assert!(err.to_string().contains("escapes workspace"), "{err}");
     let err = ScriptPlan::discover(repo.path(), Some("/bin/sh"), None).unwrap_err();
@@ -249,7 +247,6 @@ async fn rejects_malformed_services_yaml_and_unsafe_service_fields() {
         assert!(res.is_err(), "expected failure for {label}");
     }
 
-    // Symlink escape via working_dir.
     symlink(outside.path(), repo.path().join("escape_dir")).unwrap();
     fs::write(
         repo.path().join(".agents/services.yaml"),
@@ -258,7 +255,6 @@ async fn rejects_malformed_services_yaml_and_unsafe_service_fields() {
     .unwrap();
     assert!(ScriptPlan::discover(repo.path(), None, None).is_err());
 
-    // Symlink escape on .agents/services.yaml itself.
     fs::remove_file(repo.path().join(".agents/services.yaml")).unwrap();
     fs::write(outside.path().join("services.yaml"), "services: {}\n").unwrap();
     symlink(
@@ -273,7 +269,6 @@ async fn rejects_malformed_services_yaml_and_unsafe_service_fields() {
 async fn fails_closed_on_nonzero_exit_timeout_and_bounds_output() {
     let repo = TempDir::new().unwrap();
 
-    // Non-zero exit fails closed.
     write_executable(
         &repo.path().join(".agents/setup"),
         "#!/bin/sh\necho boom >&2\nexit 23\n",
@@ -284,7 +279,6 @@ async fn fails_closed_on_nonzero_exit_timeout_and_bounds_output() {
         .unwrap_err();
     assert!(err.to_string().contains("exit code 23"), "{err}");
 
-    // Timeout kills process group and fails closed.
     write_executable(
         &repo.path().join(".agents/resume"),
         "#!/bin/sh\nsleep 30 &\necho $! > child.pid\nwait\n",
@@ -304,7 +298,6 @@ async fn fails_closed_on_nonzero_exit_timeout_and_bounds_output() {
         );
     }
 
-    // Large output is bounded.
     write_executable(
         &repo.path().join(".agents/setup"),
         "#!/bin/sh\nhead -c 400000 /dev/zero | tr '\\0' 'a'\n",

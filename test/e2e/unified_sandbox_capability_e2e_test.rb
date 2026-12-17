@@ -11,17 +11,6 @@ require "socket"
 require "tmpdir"
 require "uri"
 
-# End-to-end test booting the real Access Broker (Rails), real Provisioner
-# (Rails), and real Go gateways/mcp binary, exercising the full unified sandbox
-# capability API (#153) across all three live processes:
-#   - Built-in `sandbox` MCP toolkit authorization via Broker -> MCP Gateway -> Provisioner
-#   - All 9 sandbox compute tools (create_sandbox, list_sandboxes, cancel_sandbox,
-#     exec, read_file, write_file, wait_sandbox, sandbox_logs with `until`,
-#     read_sandbox_artifact)
-#   - Ephemeral scratch Git handoff for uncommitted workspace edits
-#   - Pre-teardown artifact capture on both pass and fail
-#   - `supersede_key` cancellation and cross-session isolation
-#   - Parented child sandbox identity automatic cascade revocation on session close
 class UnifiedSandboxCapabilityE2ETest < Minitest::Test
   ROOT = File.expand_path("../..", __dir__)
 
@@ -134,11 +123,9 @@ class UnifiedSandboxCapabilityE2ETest < Minitest::Test
     session_a = "sess-a-#{SecureRandom.hex(6)}"
     session_b = "sess-b-#{SecureRandom.hex(6)}"
 
-    # 1. Issue built-in `sandbox` MCP tokens (no external Connection required!)
     token_a = issue_sandbox_token!(session_a)
     token_b = issue_sandbox_token!(session_b)
 
-    # 2. initialize + tools/list via real Go MCP gateway -> Broker -> Provisioner
     init_res = mcp_rpc(token_a, "initialize", {})
     assert_equal "agent-plane-sandbox", init_res.dig("result", "serverInfo", "name")
 
@@ -148,7 +135,6 @@ class UnifiedSandboxCapabilityE2ETest < Minitest::Test
       assert_includes tool_names, tool, "missing unified sandbox tool #{tool} in tools/list"
     end
 
-    # 3. Interactive default sandbox: create -> write_file -> read_file -> exec
     default_sb = mcp_tool_call(token_a, "create_sandbox", { "name" => "default-ws", "mode" => "interactive" })
     default_id = default_sb["sandbox_id"]
     assert_equal "running", default_sb["status"]
@@ -167,7 +153,6 @@ class UnifiedSandboxCapabilityE2ETest < Minitest::Test
     assert_equal 0, exec_res["exit_code"]
     assert_includes exec_res["stdout"], "UNCOMMITTED_CANARY_153"
 
-    # 4. Ephemeral scratch Git handoff + pre-teardown artifact capture (passing command)
     child_pass = mcp_tool_call(token_a, "create_sandbox", {
       "name" => "handoff-pass",
       "command" => "mkdir -p tmp && cat notes/scratch.txt > tmp/report.txt && echo MUTATED > notes/scratch.txt",
@@ -178,11 +163,9 @@ class UnifiedSandboxCapabilityE2ETest < Minitest::Test
     assert_equal 0, child_pass["exit_code"]
     assert_equal ["tmp/report.txt"], child_pass["artifacts"].map { |a| a["path"] }
 
-    # Verify child mutation did NOT leak back into parent default sandbox (pure Git handoff!)
     parent_after = mcp_tool_call(token_a, "read_file", { "path" => "notes/scratch.txt" })
     assert_equal "UNCOMMITTED_CANARY_153\n", parent_after["content"]
 
-    # Read captured artifact after teardown
     art_pass = mcp_tool_call(token_a, "read_sandbox_artifact", {
       "sandbox_id" => child_pass["sandbox_id"],
       "path" => "tmp/report.txt"
@@ -191,7 +174,6 @@ class UnifiedSandboxCapabilityE2ETest < Minitest::Test
     assert_equal "UNCOMMITTED_CANARY_153\n", art_pass["content"]
     assert_match(/\A[0-9a-f]{64}\z/, art_pass["sha256"])
 
-    # 5. Pre-teardown artifact capture on FAILING command
     child_fail = mcp_tool_call(token_a, "create_sandbox", {
       "name" => "handoff-fail",
       "command" => "mkdir -p tmp && echo BOOM_TRACE > tmp/failure.log && exit 7",
@@ -206,7 +188,6 @@ class UnifiedSandboxCapabilityE2ETest < Minitest::Test
     })
     assert_equal "BOOM_TRACE\n", art_fail["content"]
 
-    # 6. supersede_key cancels older running sandbox + sandbox_logs(until) + wait_sandbox
     old_run = mcp_tool_call(token_a, "create_sandbox", {
       "name" => "build-1",
       "supersede_key" => "ci-build",
@@ -235,7 +216,6 @@ class UnifiedSandboxCapabilityE2ETest < Minitest::Test
     })
     assert_equal "finished", wait_res["sandboxes"].first["status"]
 
-    # 7. Cross-session isolation: Session B cannot see or access Session A's sandboxes or artifacts
     list_b = mcp_tool_call(token_b, "list_sandboxes", {})
     assert_empty list_b["sandboxes"]
 
@@ -245,7 +225,6 @@ class UnifiedSandboxCapabilityE2ETest < Minitest::Test
     })
     assert_equal true, art_b_rpc.dig("result", "isError")
 
-    # 8. Parented child sandbox identity cascade revocation via Access Broker
     st, child_lease = broker_json("POST", "/v1/sandboxes/child", {
       session_id: session_a,
       sandbox_id: default_id,
@@ -276,14 +255,12 @@ class UnifiedSandboxCapabilityE2ETest < Minitest::Test
     }, token: @dispatcher_token)
     assert_equal 201, st, "stand_in issue failed: #{stand_in.inspect}"
 
-    # Revoke Session A on Broker -> cascades to McpToken, StandIn, SandboxLease, and Provisioner!
     st, rev = broker_json("POST", "/v1/sessions/#{session_a}/revoke", {}, token: @dispatcher_token)
     assert_equal 200, st, "session revoke failed: #{rev.inspect}"
     assert_operator rev["revoked_mcp_tokens"], :>=, 1
     assert_operator rev["revoked_stand_ins"], :>=, 1
     assert_includes rev["cancelled_sandbox_ids"], default_id
 
-    # Subsequent MCP call through Go MCP gateway is immediately rejected (401/403)!
     status_after, _body = unix_http(
       @mcp_sock,
       "POST",
@@ -293,7 +270,6 @@ class UnifiedSandboxCapabilityE2ETest < Minitest::Test
     )
     assert_includes [401, 403], status_after, "expected revoked session MCP token to be rejected, got #{status_after}"
 
-    # Scratch Git store for Session A was cleaned up on Provisioner
     scratch_repo = File.join(@provisioner_data_dir, "scratch_git", "#{session_a}.git")
     refute Dir.exist?(scratch_repo), "expected scratch git store #{scratch_repo} to be cleaned up on session revoke"
   end

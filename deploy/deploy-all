@@ -51,11 +51,6 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# Dependency order:
-# 1. Compute provisioner & access broker
-# 2. Credential-less gateways (depend on broker)
-# 3. Dispatcher (depends on broker) & T3 server (depends on dispatcher)
-# 4. Parameterized sandbox/harness compute jobs (dispatched by broker)
 JOBS=(
   "provisioner.nomad.hcl"
   "broker.nomad.hcl"

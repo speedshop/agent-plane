@@ -65,25 +65,20 @@ class ScratchGitBundleTest < ActionDispatch::IntegrationTest
 
     uri = URI.parse(body["scratch_git_url"])
 
-    # Unauthenticated request without token is rejected
     get uri.path
     assert_response :unauthorized
 
-    # Tampered token is rejected
     get "#{uri.path}?token=deadbeef"
     assert_response :unauthorized
 
-    # Cross-session access with valid token from session A is rejected
     other_session = SecureRandom.hex(16)
     get uri.request_uri.sub(session_id, other_session)
     assert_response :unauthorized
 
-    # Valid signed URL returns the bundle
     get uri.request_uri
     assert_response :ok
     assert_equal "application/octet-stream", response.media_type
 
-    # Unpack returned bundle and verify exact files
     Dir.mktmpdir("ap-test-bundle-dst-") do |dst|
       downloaded = File.join(dst, "dl.bundle")
       File.binwrite(downloaded, response.body)
@@ -96,7 +91,6 @@ class ScratchGitBundleTest < ActionDispatch::IntegrationTest
       assert_equal "puts :ok\n", File.read(File.join(checkout, "nested/file.rb"))
     end
 
-    # Session revoke deletes the scratch git store
     post "/v1/sessions/#{session_id}/revoke", headers: AUTH
     assert_response :ok
 

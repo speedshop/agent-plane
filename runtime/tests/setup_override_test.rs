@@ -126,7 +126,6 @@ async fn lease_verify_accepts_valid_and_omitted_setup_and_resume_scripts() {
     let key = SigningKey::from_bytes(&[31u8; 32]);
     let verifying = key.verifying_key();
 
-    // Legacy lease omitting setup_script and resume_script.
     let legacy = base_snapshot_build_lease();
     let verified = Lease::verify(&sign_lease(&key, &legacy), &verifying, "runtime-test")
         .await
@@ -134,7 +133,6 @@ async fn lease_verify_accepts_valid_and_omitted_setup_and_resume_scripts() {
     assert_eq!(verified.setup_script, None);
     assert_eq!(verified.resume_script, None);
 
-    // Valid setup_script and resume_script, including exact 64 KiB boundary.
     let mut valid = base_snapshot_build_lease();
     let max_script = "a".repeat(MAX_SCRIPT_BYTES);
     valid["setup_script"] = json!(max_script);
@@ -225,7 +223,6 @@ fn guest_hook_runs_catalog_script_when_repo_lacks_hook_without_dirtying_repo() {
     let repo = TempDir::new().unwrap();
     init_git_repo(repo.path());
 
-    // With shebang.
     let out = run_guest_hook(
         repo.path(),
         DEFAULT_SETUP_PATH,
@@ -239,7 +236,6 @@ fn guest_hook_runs_catalog_script_when_repo_lacks_hook_without_dirtying_repo() {
     );
     assert_eq!(git_status_porcelain(repo.path()), "");
 
-    // Without shebang (plain shell script) on resume hook.
     let out = run_guest_hook(
         repo.path(),
         DEFAULT_RESUME_PATH,
@@ -252,7 +248,6 @@ fn guest_hook_runs_catalog_script_when_repo_lacks_hook_without_dirtying_repo() {
     );
     assert_eq!(git_status_porcelain(repo.path()), "");
 
-    // Failing catalog script propagates non-zero exit code.
     let out = run_guest_hook(repo.path(), DEFAULT_SETUP_PATH, "#!/bin/sh\nexit 17\n");
     assert_eq!(out.status.code(), Some(17));
     assert_eq!(git_status_porcelain(repo.path()), "");
@@ -276,13 +271,11 @@ async fn command_lease_with_catalog_setup_or_gh_standin_requires_standalone_path
         "command": "gh --version"
     });
 
-    // Plain command lease without setup/resume/skip_setup/gh-standin can use machine::run.
     let plain = Lease::verify(&sign_lease(&key, &base_cmd), &verifying, "runtime-test")
         .await
         .expect("plain command lease");
     assert!(!plain.requires_standalone());
 
-    // Command lease with catalog setup_script must route to workspace::standalone.
     let mut with_setup = base_cmd.clone();
     with_setup["setup_script"] = json!("#!/bin/sh\napt-get install -y gh\n");
     let lease_setup = Lease::verify(&sign_lease(&key, &with_setup), &verifying, "runtime-test")
@@ -290,7 +283,6 @@ async fn command_lease_with_catalog_setup_or_gh_standin_requires_standalone_path
         .expect("setup command lease");
     assert!(lease_setup.requires_standalone());
 
-    // Command lease with catalog resume_script must route to workspace::standalone.
     let mut with_resume = base_cmd.clone();
     with_resume["resume_script"] = json!("#!/bin/sh\necho resume\n");
     let lease_resume = Lease::verify(&sign_lease(&key, &with_resume), &verifying, "runtime-test")
@@ -298,7 +290,6 @@ async fn command_lease_with_catalog_setup_or_gh_standin_requires_standalone_path
         .expect("resume command lease");
     assert!(lease_resume.requires_standalone());
 
-    // Command lease with skip_setup=true must route to workspace::standalone.
     let mut with_skip = base_cmd.clone();
     with_skip["skip_setup"] = json!(true);
     let lease_skip = Lease::verify(&sign_lease(&key, &with_skip), &verifying, "runtime-test")

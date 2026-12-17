@@ -151,10 +151,8 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
             model_id: spec[:model]
           )
 
-          # Broker reply for InvocationBridge's pane_token lookup
           reply 200, {"harness_id" => harness_id, "status" => "running", "pane_token" => PANE_TOKEN}
 
-          # Initial write ack (empty pre-write frame), then streaming chunks with advancing offsets
           offset = 0
           pane_replies << [200, {"offset" => 0, "data" => "", "closed" => false}]
           spec[:chunks].each_with_index do |chunk, chunk_idx|
@@ -176,7 +174,6 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
           end
           InvocationBridge.wait_all(timeout: 5.0)
 
-          # Verify first pane request delivered formatted prompt with bearer token
           requests = []
           requests << pane_requests.pop(true) until pane_requests.empty?
           assert_equal spec[:chunks].size + 1, requests.size
@@ -189,7 +186,6 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
           assert_equal spec[:expected_eof], first_body["eof"]
           assert_equal spec[:expected_input].call(prompt), Base64.urlsafe_decode64(first_body["input"])
 
-          # Verify subsequent polls advanced offsets cleanly
           expected_offset = 0
           requests[1..].each_with_index do |poll, poll_idx|
             poll_body = JSON.parse(poll[:body])
@@ -199,7 +195,6 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
             expected_offset += spec[:chunks][poll_idx].bytesize
           end
 
-          # Verify transcript captured the streamed reply
           get "/v1/sessions/#{session_id}/transcript", headers: AUTH
           assert_response :ok
           entries = response.parsed_body["entries"]
@@ -220,7 +215,6 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
           "DISPATCHER_HARNESS_BRIDGE_CMD" => PANE_BRIDGE_BIN
         )
 
-        # Success over Unix socket
         session_id = "1" * 32
         harness_id = "2" * 32
         create_running_session(
@@ -248,7 +242,6 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
         assert_equal 1, pane_requests.size
         pane_requests.pop(true)
 
-        # Failure when pane returns 410 Gone
         fail_session_id = "4" * 32
         fail_harness_id = "5" * 32
         create_running_session(
@@ -289,7 +282,6 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
           "DISPATCHER_HARNESS_BRIDGE_CMD" => PANE_BRIDGE_BIN
         )
 
-        # 1. Harness starts in "starting", transitions to "running", and delivers prompt (including Pi error surfacing)
         session_id = "7" * 32
         harness_id = "8" * 32
         create_running_session(
@@ -333,7 +325,6 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
         error_events = events.select { |e| e.event_type == "error" }
         assert_equal ["502 Bad Gateway"], error_events.map { |e| e.payload["message"] }
 
-        # 2. Harness already terminated ("exited") fails immediately without waiting for timeout
         exited_session_id = "a" * 31 + "1"
         exited_harness_id = "b" * 31 + "1"
         create_running_session(
@@ -360,7 +351,6 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
         exited_errors = SessionEvent.where(session_id: exited_session_id, event_type: "error").order(:sequence).to_a
         assert_match(/exited/, exited_errors.last.payload["message"])
 
-        # 3. Harness stuck in "starting" past timeout fails with timeout error
         timeout_session_id = "d" * 31 + "1"
         timeout_harness_id = "e" * 31 + "1"
         create_running_session(
@@ -420,8 +410,6 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
         chunk2 = "#{JSON.generate(type: "message_update", assistantMessageEvent: {type: "text_delta", delta: "after restart!"})}\n"
         chunk3 = "#{JSON.generate(type: "agent_end", usage: {input_tokens: 12, output_tokens: 6})}\n"
 
-        # Initial write ack, then chunk 1, then simulated provisioner rolling restart (502, 503, abrupt socket close),
-        # then chunk 2 and completion frame.
         pane_replies << [200, {"offset" => 0, "data" => "", "closed" => false}]
         pane_replies << [200, {"offset" => chunk1.bytesize, "data" => Base64.urlsafe_encode64(chunk1, padding: false), "closed" => false}]
         pane_replies << [502, {"error" => "bad_gateway"}]
@@ -444,14 +432,11 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
 
         requests = []
         requests << pane_requests.pop(true) until pane_requests.empty?
-        # 1 initial write + 1 chunk1 + 3 failed attempts (502, 503, drop) + 1 retry chunk2 + 1 chunk3 = 7
         assert_equal 7, requests.size
 
-        # All 3 failed attempts and the successful retry must preserve the exact byte offset after chunk1.
         retried_offsets = requests[2..5].map { |req| JSON.parse(req[:body])["offset"] }
         assert_equal [chunk1.bytesize] * 4, retried_offsets
 
-        # Final poll advances to chunk1 + chunk2.
         assert_equal chunk1.bytesize + chunk2.bytesize, JSON.parse(requests[6][:body])["offset"]
 
         get "/v1/sessions/#{session_id}/transcript", headers: AUTH
@@ -473,7 +458,6 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
           "DISPATCHER_HARNESS_BRIDGE_CMD" => PANE_BRIDGE_BIN
         )
 
-        # 1. Pi: sends set_thinking_level before prompt and streams thinking_delta SSE events
         pi_session = "a" * 32
         pi_harness = "b" * 32
         create_running_session(
@@ -520,7 +504,6 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
         thinking_events = response.parsed_body["events"].select { |e| e["type"] == "thinking_delta" }
         assert_equal ["Working through it..."], thinking_events.map { |e| e.dig("payload", "text") }
 
-        # 2. Codex: includes thinking_level in prompt payload and streams reasoning as thinking_delta
         codex_session = "d" * 32
         codex_harness = "e" * 32
         create_running_session(
@@ -561,7 +544,6 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
         codex_thinking = response.parsed_body["events"].select { |e| e["type"] == "thinking_delta" }
         assert_equal ["Inspecting files"], codex_thinking.map { |e| e.dig("payload", "text") }
 
-        # 3. AGY: forwards thinking_level in rpc user payload and streams thinking_delta
         agy_session = "1" * 31 + "a"
         agy_harness = "2" * 31 + "a"
         create_running_session(

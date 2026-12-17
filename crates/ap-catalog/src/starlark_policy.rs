@@ -278,10 +278,6 @@ fn extract_field_hint(message: &str) -> Option<String> {
     None
 }
 
-// ---------------------------------------------------------------------------
-// Value representation
-// ---------------------------------------------------------------------------
-
 #[derive(Debug, Clone, PartialEq)]
 enum Value {
     None,
@@ -430,17 +426,12 @@ impl std::fmt::Display for Value {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Lexer
-// ---------------------------------------------------------------------------
-
 #[derive(Debug, Clone, PartialEq)]
 enum TokenKind {
     Ident(String),
     Int(i64),
     Float(f64),
     Str(String),
-    // Keywords
     Def,
     Return,
     If,
@@ -457,7 +448,6 @@ enum TokenKind {
     True,
     False,
     None,
-    // Operators & punctuation
     LParen,
     RParen,
     LBracket,
@@ -481,7 +471,6 @@ enum TokenKind {
     Le,
     Gt,
     Ge,
-    // Indentation
     Newline,
     Indent,
     Dedent,
@@ -506,7 +495,6 @@ fn tokenize(source: &str) -> Result<Vec<Token>, String> {
         let bytes = line.as_bytes();
         let mut pos = 0;
 
-        // Measure indentation at start of logical line
         if paren_depth == 0 {
             let mut indent = 0usize;
             while pos < bytes.len() {
@@ -878,10 +866,6 @@ fn tokenize(source: &str) -> Result<Vec<Token>, String> {
     });
     Ok(tokens)
 }
-
-// ---------------------------------------------------------------------------
-// AST & Parser
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
 struct FuncDef {
@@ -1586,10 +1570,6 @@ impl Parser {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Evaluator (strictly hermetic, zero I/O, step- and depth-bounded)
-// ---------------------------------------------------------------------------
-
 enum EvalError {
     Fail {
         message: String,
@@ -1761,7 +1741,6 @@ impl Evaluator {
                 }
             }
             Stmt::Expr(expr) => {
-                // Support mutating list.append(x) / list.extend(xs) as statement
                 if let Expr::Call { callee, args, .. } = expr
                     && let Expr::Attr { object, name } = callee.as_ref()
                     && let Expr::Var(var_name) = object.as_ref()

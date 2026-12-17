@@ -13,10 +13,6 @@ import (
 	"github.com/speedshop/agent-plane/gateways/mcp"
 )
 
-// Regression tests verifying MCP Gateway adheres to the Broker credential boundary
-// and dual-principal token exchange invariants.
-
-// CAP-MCP-GATEWAY-ENFORCEMENT, SEC-P01-CREDENTIALS-IN-BROKER, SEC-P03-BROKERED-INJECTION
 func TestMcpGatewayDoesNotCallUpstreamDirectlyWithRawCredentials(t *testing.T) {
 	var directUpstreamHits atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -64,7 +60,6 @@ func TestMcpGatewayDoesNotCallUpstreamDirectlyWithRawCredentials(t *testing.T) {
 	}
 }
 
-// CAP-GATEWAY-TOKEN-EXCHANGE
 func TestMcpGatewayUsesDualPrincipalTokenExchangeInsteadOfStaticGatewayToken(t *testing.T) {
 	var sawStaticToken atomic.Bool
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

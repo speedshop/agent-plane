@@ -80,7 +80,6 @@ class GoogleVertexRouteTest < PlacementsTest
           }
         )
 
-        # Resolve endpoint returns normalized URL, google/ prefixed model, and exchanged Bearer token
         post "/v1/inference/resolve",
           params: JSON.generate(harness: "pi", model_id: "gemini-4-neon", inference_policy: "zero_data_retention", compartment: "acme"),
           headers: headers(@gateway_token)
@@ -104,33 +103,28 @@ class GoogleVertexRouteTest < PlacementsTest
           lease_seconds: 900
         )
 
-        # First streaming request uses cached token_1
         ticket_1 = exchange_ticket(lease, route: "chat/completions", model: "gemini-4-neon")
         invoke_stream(ticket_1, route: "chat/completions", model: "gemini-4-neon")
         assert_response :ok
         assert_equal content, response.body
 
-        # Second streaming request within TTL reuses cached token_1 without hitting OAuth2 server again
         ticket_2 = exchange_ticket(lease, route: "chat/completions", model: "gemini-4-neon")
         invoke_stream(ticket_2, route: "chat/completions", model: "gemini-4-neon")
         assert_response :ok
         assert_equal 1, oauth_requests.size
 
-        # Traveling past expires_in - 120s (480s) triggers refresh to token_2
         travel 485.seconds
         ticket_3 = exchange_ticket(lease, route: "chat/completions", model: "gemini-4-neon")
         invoke_stream(ticket_3, route: "chat/completions", model: "gemini-4-neon")
         assert_response :ok
         assert_equal 2, oauth_requests.size
 
-        # Verify OAuth2 form payload
         oauth_form = oauth_requests.first
         assert_equal "refresh_token", oauth_form["grant_type"]
         assert_equal @client_id, oauth_form["client_id"]
         assert_equal @client_secret, oauth_form["client_secret"]
         assert_equal @refresh_token, oauth_form["refresh_token"]
 
-        # Verify upstream payloads had google/ model prefix and usage tracking
         assert_equal 3, captured.size
         captured.each do |payload|
           assert_equal "google/gemini-4-neon", payload.fetch("model")
@@ -189,13 +183,11 @@ class GoogleVertexRouteTest < PlacementsTest
       assert_response :ok
       assert_equal "google/gemini-2.5-pro", captured.first.fetch("model")
 
-      # Reflected bearer token in upstream SSE is blocked
       ticket_2 = exchange_ticket(lease, route: "chat/completions", model: "google/gemini-2.5-pro")
       invoke_stream(ticket_2, route: "chat/completions", model: "google/gemini-2.5-pro")
       assert_error 502, "inference_unavailable"
       refute_includes response.body, direct_token
 
-      # Missing base URL fails closed with 403
       @env.delete("BROKER_ROUTE_GOOGLE_VERTEX_BASE_URL")
       configure
       post_exchange(lease, route: "chat/completions", model: "google/gemini-2.5-pro")

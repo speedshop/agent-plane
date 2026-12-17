@@ -65,7 +65,6 @@ class SandboxInstructionsAndSetupTest < PlacementsTest
     assert_nil plain.setup_script
     assert_nil plain.resume_script
 
-    # Rejects NUL bytes in setup
     Dir.mktmpdir("ap-broker-bad-nul-") do |dir|
       bad_rev = build_catalog_with_projects(dir, projects: [
         {"name" => "bad", "compartment" => "lab", "default_template" => "dev", "setup" => "echo hi\0bad"}
@@ -73,7 +72,6 @@ class SandboxInstructionsAndSetupTest < PlacementsTest
       assert_raises(TemplateCatalog::InvalidCatalog) { TemplateCatalog.load(dir, revision: bad_rev) }
     end
 
-    # Rejects NUL bytes in resume
     Dir.mktmpdir("ap-broker-bad-resume-nul-") do |dir|
       bad_rev = build_catalog_with_projects(dir, projects: [
         {"name" => "bad", "compartment" => "lab", "default_template" => "dev", "resume" => "echo hi\0bad"}
@@ -81,7 +79,6 @@ class SandboxInstructionsAndSetupTest < PlacementsTest
       assert_raises(TemplateCatalog::InvalidCatalog) { TemplateCatalog.load(dir, revision: bad_rev) }
     end
 
-    # Rejects > 65_536 bytes
     Dir.mktmpdir("ap-broker-bad-size-") do |dir|
       bad_rev = build_catalog_with_projects(dir, projects: [
         {"name" => "bad", "compartment" => "lab", "default_template" => "dev", "setup" => "a" * 65_537}
@@ -89,7 +86,6 @@ class SandboxInstructionsAndSetupTest < PlacementsTest
       assert_raises(TemplateCatalog::InvalidCatalog) { TemplateCatalog.load(dir, revision: bad_rev) }
     end
 
-    # Rejects empty/blank string
     Dir.mktmpdir("ap-broker-bad-blank-") do |dir|
       bad_rev = build_catalog_with_projects(dir, projects: [
         {"name" => "bad", "compartment" => "lab", "default_template" => "dev", "setup" => "   \n"}
@@ -97,7 +93,6 @@ class SandboxInstructionsAndSetupTest < PlacementsTest
       assert_raises(TemplateCatalog::InvalidCatalog) { TemplateCatalog.load(dir, revision: bad_rev) }
     end
 
-    # Rejects non-string
     Dir.mktmpdir("ap-broker-bad-type-") do |dir|
       bad_rev = build_catalog_with_projects(dir, projects: [
         {"name" => "bad", "compartment" => "lab", "default_template" => "dev", "resume" => 123}
@@ -146,7 +141,6 @@ class SandboxInstructionsAndSetupTest < PlacementsTest
     refute claims_without.key?("setup_script")
     refute claims_without.key?("resume_script")
 
-    # End-to-end via POST /v1/sandboxes with catalog project setup & resume
     rev = build_catalog_with_projects(@catalog_dir, projects: [
       {
         "name" => "example",
@@ -210,7 +204,6 @@ class SandboxInstructionsAndSetupTest < PlacementsTest
         "network" => {"mode" => "public", "allow_hosts" => [], "allow_patterns" => [], "allow_private" => [], "deny_cidrs" => []}
       }
 
-      # Full grant with warm snapshot and can_propose_catalog_change: true
       post "/v1/mcp/tokens",
         params: JSON.generate(
           session_id: "sess-instr-1",
@@ -259,7 +252,6 @@ class SandboxInstructionsAndSetupTest < PlacementsTest
       assert_equal "warm", claims["snapshot_status"]
       assert_equal true, claims["can_propose_catalog_change"]
 
-      # Minimal grant defaults snapshot_status to "base", can_propose_catalog_change to false, and omits optional network/requestable
       post "/v1/mcp/tokens",
         params: JSON.generate(
           session_id: "sess-instr-2",

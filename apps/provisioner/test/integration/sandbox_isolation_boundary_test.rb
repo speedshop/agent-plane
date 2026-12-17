@@ -3,16 +3,6 @@
 require "test_helper"
 require "fileutils"
 
-# Integration tests verifying the Sandbox host isolation boundary oaths:
-#   - SANDBOX-ISOLATION-BOUNDARY (spec/5_sandbox.md#sandbox)
-#   - SEC-P21-SANDBOX-ISOLATION (SECURITY.md#isolation)
-#   - SEC-P22-UNTRUSTED-CODE-ONLY-IN-SANDBOX (SECURITY.md#isolation)
-#
-# Proves that every untrusted execution path in Provisioner (exec, oneshot,
-# .agents/setup, setup_script, .agents/resume, resume_script, .agents/services.yaml,
-# and service ready_cmd) runs strictly inside an isolated OS/container sandbox,
-# cannot access Provisioner secrets, files, processes, or other sandboxes
-# (even within the same session), and fails closed if isolation is misconfigured.
 class SandboxIsolationBoundaryTest < ActionDispatch::IntegrationTest
   include SignedLeaseFixture
 
@@ -38,7 +28,6 @@ class SandboxIsolationBoundaryTest < ActionDispatch::IntegrationTest
     @prev_provisioner_config = Rails.application.config.x.provisioner
     Rails.application.config.x.provisioner = configure("/tmp/unused-isolation.sock")
 
-    # Drop a canary file in PROVISIONER_DATA_DIR outside any sandbox workspace
     @host_canary_path = File.join(@data_dir, "provisioner-host-canary.secret")
     File.write(@host_canary_path, "PROVISIONER_HOST_SECRET_CANARY")
 
@@ -106,13 +95,11 @@ class SandboxIsolationBoundaryTest < ActionDispatch::IntegrationTest
     rec_a2 = ManagedSandbox.find_by!(sandbox_id: sb_a2["sandbox_id"])
     rec_b1 = ManagedSandbox.find_by!(sandbox_id: sb_b1["sandbox_id"])
 
-    # 1. Environment variables: Provisioner secrets must not leak
     env_res = call_mcp_tool("exec", {"sandbox_id" => sb_a1["sandbox_id"], "command" => "env"}, token: token_a).fetch("structuredContent")
     assert_equal 0, env_res["exit_code"]
     refute_includes env_res["stdout"], PROVISIONER_TOKEN
     refute_includes env_res["stdout"], SECRET
 
-    # 2. Cross-sandbox filesystem isolation (other session)
     cross_session = call_mcp_tool(
       "exec",
       {"sandbox_id" => sb_a1["sandbox_id"], "command" => "cat #{File.join(rec_b1.workspace_dir, "other_session_secret.txt")}"},
@@ -121,7 +108,6 @@ class SandboxIsolationBoundaryTest < ActionDispatch::IntegrationTest
     refute_equal 0, cross_session["exit_code"]
     refute_includes cross_session["stdout"], "OTHER_SESSION_SANDBOX_SECRET"
 
-    # 3. Same-session sibling sandbox filesystem isolation
     same_session = call_mcp_tool(
       "exec",
       {"sandbox_id" => sb_a1["sandbox_id"], "command" => "cat #{File.join(rec_a2.workspace_dir, "same_session_secret.txt")}"},
@@ -130,7 +116,6 @@ class SandboxIsolationBoundaryTest < ActionDispatch::IntegrationTest
     refute_equal 0, same_session["exit_code"]
     refute_includes same_session["stdout"], "SAME_SESSION_OTHER_SANDBOX_SECRET"
 
-    # 4. Provisioner host data directory isolation
     host_canary = call_mcp_tool(
       "exec",
       {"sandbox_id" => sb_a1["sandbox_id"], "command" => "cat #{@host_canary_path}"},
@@ -139,7 +124,6 @@ class SandboxIsolationBoundaryTest < ActionDispatch::IntegrationTest
     refute_equal 0, host_canary["exit_code"]
     refute_includes host_canary["stdout"], "PROVISIONER_HOST_SECRET_CANARY"
 
-    # 5. Provisioner process isolation (cannot signal Provisioner PID)
     sig_res = call_mcp_tool(
       "exec",
       {"sandbox_id" => sb_a1["sandbox_id"], "command" => "kill -0 #{Process.pid}"},
@@ -155,7 +139,6 @@ class SandboxIsolationBoundaryTest < ActionDispatch::IntegrationTest
       "resume_script" => "printf 'RESUME_TOK=%s\\n' \"$PROVISIONER_TOKEN\" > resume_probe.txt\n(cat #{@host_canary_path} 2>/dev/null || echo BLOCKED_HOST) >> resume_probe.txt\n"
     )
 
-    # Interactive sandbox with setup_script, resume_script, and declared background service + ready_cmd
     created = call_mcp_tool(
       "create_sandbox",
       {
@@ -189,7 +172,6 @@ class SandboxIsolationBoundaryTest < ActionDispatch::IntegrationTest
     refute_includes svc_probe, "PROVISIONER_HOST_SECRET_CANARY"
     assert_includes svc_probe, "SVC_BLOCKED"
 
-    # Repo .agents/resume hook on suspend -> wake also runs isolated
     call_mcp_tool(
       "write_file",
       {
@@ -208,7 +190,6 @@ class SandboxIsolationBoundaryTest < ActionDispatch::IntegrationTest
     refute_includes wake_probe, "PROVISIONER_HOST_SECRET_CANARY"
     assert_includes wake_probe, "WAKE_BLOCKED"
 
-    # Oneshot command runs isolated
     oneshot = call_mcp_tool(
       "create_sandbox",
       {

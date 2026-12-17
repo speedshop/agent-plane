@@ -439,7 +439,6 @@ async fn connect(
 ) -> Result<(Connection, Deadline)> {
     let stream = tunnel_endpoint(&runtime.config)?.connect().await?;
     let connector = TlsConnector::from(Arc::new(tls_config()?));
-    // preview-gateway requires SNI == "preview.internal" for both Unix and TCP mTLS tunnels.
     let mut io = connector
         .connect(ServerName::try_from("preview.internal")?, stream)
         .await?;

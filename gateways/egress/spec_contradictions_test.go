@@ -13,10 +13,6 @@ import (
 	"github.com/speedshop/agent-plane/gateways/egress"
 )
 
-// Regression tests verifying Egress Gateway proxies through Access Broker without
-// receiving or injecting raw upstream secrets.
-
-// CAP-SANDBOX-STAND-INS, SEC-P01-CREDENTIALS-IN-BROKER, SEC-P03-BROKERED-INJECTION
 func TestEgressGatewayDoesNotReceiveRawUpstreamSecretsFromBroker(t *testing.T) {
 	var upstreamSawRawSecretFromGateway atomic.Bool
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

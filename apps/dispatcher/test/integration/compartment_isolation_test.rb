@@ -42,7 +42,6 @@ class CompartmentIsolationTest < ActionDispatch::IntegrationTest
       "DISPATCHER_CATALOG_PATH" => @catalog_dir,
       "DISPATCHER_POLICY_REVISION" => @rev1)
 
-    # Repo-only resolution for declared multi-repo client project (Acme)
     post "/v1/projects/resolve",
       params: JSON.generate(repository: "https://github.com/acme/backend.git"),
       headers: AUTH
@@ -54,7 +53,6 @@ class CompartmentIsolationTest < ActionDispatch::IntegrationTest
     assert_equal "acme", body["template"]
     assert_equal @rev1, body["policy_revision"]
 
-    # Secondary repository for Acme resolves to the same project and compartment
     post "/v1/projects/resolve",
       params: JSON.generate(repository: "acme/cloudwatch"),
       headers: AUTH
@@ -62,14 +60,12 @@ class CompartmentIsolationTest < ActionDispatch::IntegrationTest
     assert_equal "acme", response.parsed_body.dig("project", "name")
     assert_equal "acme", response.parsed_body.dig("project", "compartment")
 
-    # Public wildcard rule matches only when visibility is public
     post "/v1/projects/resolve",
       params: JSON.generate(repository: "rails/rails", visibility: "public"),
       headers: AUTH
     assert_response :success
     assert_equal "oss", response.parsed_body.dig("project", "compartment")
 
-    # Unmatched private repo or omitted visibility fails closed with 403 repository_not_allowed
     [
       {repository: "stranger/private-repo", visibility: "private"},
       {repository: "stranger/private-repo"}
@@ -79,26 +75,22 @@ class CompartmentIsolationTest < ActionDispatch::IntegrationTest
       assert_equal({"error" => "repository_not_allowed"}, response.parsed_body)
     end
 
-    # GET /v1/models also fails closed on unmatched repo
     get "/v1/models?repository=stranger/private-repo&harness=pi", headers: AUTH
     assert_response :forbidden
     assert_equal({"error" => "repository_not_allowed"}, response.parsed_body)
 
-    # Declared repo-less project rejects arbitrary repository
     post "/v1/projects/resolve",
       params: JSON.generate(project: "advisory_only", repository: "stranger/private-repo"),
       headers: AUTH
     assert_response :forbidden
     assert_equal({"error" => "repository_not_allowed"}, response.parsed_body)
 
-    # Declared project with mismatched repository from another client fails closed
     post "/v1/projects/resolve",
       params: JSON.generate(project: "acme", repository: "globex/web"),
       headers: AUTH
     assert_response :forbidden
     assert_equal({"error" => "repository_not_allowed"}, response.parsed_body)
 
-    # Unknown project combined with a valid repository fails closed instead of silently ignoring project
     post "/v1/projects/resolve",
       params: JSON.generate(project: "unknown-client", repository: "speedshop/new-app"),
       headers: AUTH
@@ -112,28 +104,24 @@ class CompartmentIsolationTest < ActionDispatch::IntegrationTest
         "DISPATCHER_CATALOG_PATH" => @catalog_dir,
         "DISPATCHER_POLICY_REVISION" => @rev1)
 
-      # Globex cannot resolve using Acme's compartment-pinned template
       post "/v1/projects/resolve",
         params: JSON.generate(repository: "globex/web", template: "acme"),
         headers: AUTH
       assert_response :forbidden
       assert_equal({"error" => "template_not_allowed"}, response.parsed_body)
 
-      # Acme cannot resolve using Globex's template
       post "/v1/projects/resolve",
         params: JSON.generate(repository: "acme/backend", template: "globex"),
         headers: AUTH
       assert_response :forbidden
       assert_equal({"error" => "template_not_allowed"}, response.parsed_body)
 
-      # Same-compartment second project cannot use a project-pinned template
       post "/v1/projects/resolve",
         params: JSON.generate(repository: "acme/acme-secondary", template: "acme-pinned"),
         headers: AUTH
       assert_response :forbidden
       assert_equal({"error" => "template_not_allowed"}, response.parsed_body)
 
-      # GET /v1/models and POST /v1/models/validate enforce template compartment allowlists
       get "/v1/models?repository=globex/web&template=acme&harness=pi", headers: AUTH
       assert_response :forbidden
       assert_equal({"error" => "template_not_allowed"}, response.parsed_body)
@@ -144,7 +132,6 @@ class CompartmentIsolationTest < ActionDispatch::IntegrationTest
       assert_response :forbidden
       assert_equal({"error" => "template_not_allowed"}, response.parsed_body)
 
-      # POST /v1/sessions rejects cross-compartment template, tampered compartment, and unmatched repo
       bad_launches = [
         catalog_hosted_claims(
           project: "globex/web",
@@ -215,7 +202,6 @@ class CompartmentIsolationTest < ActionDispatch::IntegrationTest
       assert_response :ok
       @broker_requests.pop(true)
 
-      # Populate state, transcript, usage, event, and invocation for Acme session
       post "/v1/sessions/#{acme_session}/state", params: JSON.generate(state: "running"), headers: AUTH
       assert_response :created
       post "/v1/sessions/#{acme_session}/transcript",
@@ -233,7 +219,6 @@ class CompartmentIsolationTest < ActionDispatch::IntegrationTest
         headers: AUTH
       assert_response :created
 
-      # GET /v1/sessions?compartment= strictly isolates compartments
       get "/v1/sessions?compartment=acme", headers: AUTH
       assert_response :ok
       assert_equal [acme_session], response.parsed_body["sessions"].map { |s| s["session_id"] }
@@ -246,11 +231,9 @@ class CompartmentIsolationTest < ActionDispatch::IntegrationTest
       assert_response :ok
       assert_equal [acme_session], response.parsed_body["sessions"].map { |s| s["session_id"] }
 
-      # Unknown query parameter on GET /v1/sessions is rejected
       get "/v1/sessions?unknown=1", headers: AUTH
       assert_response :bad_request
 
-      # Cross-compartment suspend token targeting Acme session with Globex claims is refused
       now = Time.now.to_i
       cross_suspend = sign_hosted({
         "aud" => "test-broker",
@@ -268,7 +251,6 @@ class CompartmentIsolationTest < ActionDispatch::IntegrationTest
       assert_equal({"error" => "launch_not_authorized"}, response.parsed_body)
       assert @broker_requests.empty?
 
-      # Advance dispatcher to policy revision rev2: rev1 sessions and ALL sub-resources must not leak
       configure(broker_origin,
         "DISPATCHER_CATALOG_PATH" => @catalog_dir,
         "DISPATCHER_POLICY_REVISION" => @rev2)

@@ -1,11 +1,3 @@
-# Agent Plane T3 Code Server (`agent-plane-t3`) — Nomad service job
-#
-# Placement:
-#   - namespace = "services"
-#   - control-plane host (`meta.ap_role == "control-plane"`, unprivileged Docker only)
-#   - Binds strictly to the control-plane host's private Nomad client network_interface.
-#   - Runs `agent-plane-t3` ACP bridge against `dispatcher` via `nomadService`.
-
 variable "image" {
   type        = string
   default     = "ghcr.io/example/agent-plane-t3/t3-server:latest"

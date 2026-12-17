@@ -43,7 +43,6 @@ class AccessRequestStateSyncTest < ActionDispatch::IntegrationTest
         status: "running"
       )
 
-      # Submit an active invocation
       post "/v1/sessions/#{SESSION_ID}/invocations",
         params: {prompt: "Merge PR #42 after operator approval"},
         headers: AUTH,
@@ -52,7 +51,6 @@ class AccessRequestStateSyncTest < ActionDispatch::IntegrationTest
       invocation_id = response.parsed_body.fetch("invocation_id")
       assert_equal "running", response.parsed_body["status"]
 
-      # 1. Dispatcher refuses any attempt to decide an approval inside dispatcher/client
       post "/v1/sessions/#{SESSION_ID}/access_requests",
         params: {request_id: "req_bad", status: "approved", decision: "approve"},
         headers: AUTH,
@@ -60,7 +58,6 @@ class AccessRequestStateSyncTest < ActionDispatch::IntegrationTest
       assert_response :forbidden
       assert_equal "dispatcher_cannot_decide_approvals", response.parsed_body["error"]
 
-      # 2. Broker reports pending access request -> invocation enters needs_approval with approval_url in SSE event
       approval_url = "https://broker.local/approvals/req_1234567890abcdef"
       post "/v1/sessions/#{SESSION_ID}/access_requests",
         params: {
@@ -81,11 +78,9 @@ class AccessRequestStateSyncTest < ActionDispatch::IntegrationTest
       assert_equal approval_url, sync_body.dig("event", "payload", "approval_url")
       assert_equal "req_1234567890abcdef", sync_body.dig("event", "payload", "request_id")
 
-      # Invocation record is now in needs_approval
       inv = SessionInvocation.find_by!(invocation_id: invocation_id)
       assert_equal "needs_approval", inv.status
 
-      # GET /v1/sessions/:id surfaces needs_approval state and approval_url
       reply(200, {
         session_id: SESSION_ID,
         harness_id: HARNESS_ID,
@@ -100,12 +95,10 @@ class AccessRequestStateSyncTest < ActionDispatch::IntegrationTest
       assert_equal 1, show_body["pending_access_requests"].size
       assert_equal "req_1234567890abcdef", show_body["pending_access_requests"].first["request_id"]
 
-      # GET /v1/sessions/:id/access_requests lists the broker-reported request
       get "/v1/sessions/#{SESSION_ID}/access_requests", headers: AUTH
       assert_response :ok
       assert_equal 1, response.parsed_body["access_requests"].size
 
-      # 3. Broker reports approval -> invocation returns to running, pending_access_requests clears
       post "/v1/sessions/#{SESSION_ID}/access_requests",
         params: {
           request_id: "req_1234567890abcdef",
@@ -119,7 +112,6 @@ class AccessRequestStateSyncTest < ActionDispatch::IntegrationTest
       assert_equal "running", response.parsed_body.dig("state", "state")
       assert_equal "running", inv.reload.status
 
-      # 4. Second request that expires transitions invocation cleanly to failed
       post "/v1/sessions/#{SESSION_ID}/access_requests",
         params: {
           request_id: "req_expired_001",

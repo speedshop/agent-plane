@@ -146,7 +146,6 @@ const modelServer = http.createServer(async (req, res) => {
   try {
     parsed = bodyText ? JSON.parse(bodyText) : {};
   } catch {
-    // Ignore non-JSON body
   }
 
   const urlPath = (req.url || '/').split('?')[0];
@@ -156,7 +155,6 @@ const modelServer = http.createServer(async (req, res) => {
     const messages = Array.isArray(parsed.messages) ? parsed.messages : [];
     const lastMessage = messages[messages.length - 1];
 
-    // If Pi is returning a tool result, finish the turn and echo the result back.
     if (lastMessage && lastMessage.role === 'tool') {
       const toolResultText = extractText(lastMessage.content);
       writeOpenAIChatTextSse(res, model, `CODEMODE_TURN_COMPLETE\n${toolResultText}`);
@@ -202,7 +200,6 @@ const mcpServer = http.createServer(async (req, res) => {
   try {
     parsed = bodyText ? JSON.parse(bodyText) : {};
   } catch {
-    // Ignore
   }
 
   if (req.method === 'GET') {

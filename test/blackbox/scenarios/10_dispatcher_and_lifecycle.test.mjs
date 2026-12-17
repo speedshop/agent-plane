@@ -107,7 +107,6 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
       ],
       SCENARIO,
       async () => {
-        // 1. Project model: declared projects with compartment, repos, inference_policy, default_template, setup/resume, scratch.
         const projRes = await httpRequest(`${target.urls.dispatcher}/v1/projects`, { headers: opHeaders });
         assert.equal(projRes.status, 200, `GET /v1/projects failed: ${projRes.text}`);
         const projects = projRes.json.projects;
@@ -139,7 +138,6 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
         assert.match(kvmDemo.setup_script || "", /setup-ran-ok/);
         assert.match(kvmDemo.resume_script || "", /resume-ran/);
 
-        // 2. Project resolution by repository + scratch project (no repository) + fail-closed refusal.
         const resolveDemo = await httpRequest(`${target.urls.dispatcher}/v1/projects/resolve`, {
           method: "POST",
           headers: opHeaders,
@@ -185,7 +183,6 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
         assert.equal(resolveInvalid.status, 422, `expected 422 for invalid repo syntax, got ${resolveInvalid.status}`);
         assert.equal(resolveInvalid.json.error, "invalid_repository");
 
-        // 3. Template resolution: explicit override vs default, and refusal of unknown/disallowed template.
         const resolveExplicitTpl = await httpRequest(`${target.urls.dispatcher}/v1/projects/resolve`, {
           method: "POST",
           headers: opHeaders,
@@ -202,7 +199,6 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
         assert.equal(resolveBadTpl.status, 403, `expected 403 for unknown template, got ${resolveBadTpl.status}`);
         assert.equal(resolveBadTpl.json.error, "template_not_allowed");
 
-        // 4. Template catalog validation + plane-wide rules via CLI and admin reload.
         const checkCli = runAp(target, ["catalog", "check", "--catalog", target.catalog_dir, "--json"]);
         assert.equal(checkCli.status, 0, `ap catalog check failed: ${checkCli.stderr}`);
         assert.equal(JSON.parse(checkCli.stdout).ok, true);
@@ -214,7 +210,6 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
         });
         assert.equal(reloadRes.status, 200, `POST /v1/admin/catalog/reload failed: ${reloadRes.text}`);
 
-        // 5. Model & route resolution: effective inference_policy, allowed_harnesses, unknown model refusal, and launch refusal.
         const validStrict = await httpRequest(`${target.urls.dispatcher}/v1/models/validate`, {
           method: "POST",
           headers: opHeaders,
@@ -270,7 +265,6 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
         });
         assert.equal(unknownModel.status, 422, `expected 422 for unknown model, got ${unknownModel.status}`);
 
-        // Actual session launch with disallowed harness/model combination is refused by Dispatcher.
         const refusedLaunch = await createHostedSessionCustom(target, {
           harness: "claude",
           interface: "stream-json",
@@ -300,7 +294,6 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
       ],
       SCENARIO,
       async () => {
-        // 1. Hosted session launch -> Dispatcher -> Broker -> Provisioner -> Runtime.
         const { res: createRes, sessionId } = await createHostedSessionCustom(
           target,
           { template: "scratch", harness: "pi", model_id: "gpt-5.4" },
@@ -312,7 +305,6 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
         assert.match(harnessId, /^[0-9a-f]{32}$/);
         assert.equal(createRes.json.status, "running");
 
-        // Record usage deltas (tokens + cost_usd_micros) and verify registry exposes full metadata.
         const usageRes = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/usage`, {
           method: "POST",
           headers: opHeaders,
@@ -346,7 +338,6 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
         assert.equal(entry.usage.total_tokens, 1650);
         assert.equal(entry.usage.cost_usd_micros, 15_500);
 
-        // Verify harness placement reached runtime (in non-KVM VCR runtime) + Provisioner surface placement API.
         if (process.env.AP_E2E_KVM !== "1") {
           const stats = (await httpRequest(`${target.urls.vcr}/__vcr/stats`)).json;
           const harnessLease = stats.runtime_leases.find((l) => l.kind === "harness" && l.sub === harnessId);
@@ -371,7 +362,6 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
         assert.equal(placeHarnessRes.status, 200, `POST /v1/surfaces/place (harness) failed: ${placeHarnessRes.text}`);
         assert.ok(placeHarnessRes.json.compute_surface, "expected selected compute_surface for harness");
 
-        // 2. Capability operation: standalone sandbox through Dispatcher -> Broker -> Provisioner + cleanup.
         const { res: sbRes, launch: rawOperatorLaunch } = await createStandaloneSandbox(
           target,
           { command: "echo cap-op-ok" },
@@ -381,7 +371,6 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
         const sandboxId = sbRes.json.sandbox_id;
         assert.match(sandboxId, /^[0-9a-f]{32}$/);
 
-        // Provisioner rejects raw operator launch tokens directly (Dispatcher never hands provider a whole launch).
         const directProvReject = await httpRequest(`${target.urls.provisioner}/v1/sandboxes`, {
           method: "POST",
           headers: { Authorization: `Bearer ${target.tokens.operator}` },
@@ -389,7 +378,6 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
         });
         assert.equal(directProvReject.status, 401, `expected Provisioner to reject operator token, got ${directProvReject.status}`);
 
-        // Registry lists standalone sandbox with starter metadata, runtime, and compute surface.
         const sbListRes = await httpRequest(`${target.urls.dispatcher}/v1/sandboxes`, { headers: opHeaders });
         assert.equal(sbListRes.status, 200, `GET /v1/sandboxes failed: ${sbListRes.text}`);
         const sbEntry = sbListRes.json.sandboxes.find((s) => s.sandbox_id === sandboxId);
@@ -399,7 +387,6 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
         assert.equal(sbEntry.started_by_type, "operator");
         assert.equal(sbEntry.started_by_client, "blackbox-cap-client");
 
-        // Verify Broker recorded the capability operation in its immutable audit log and coordinate session cleanup.
         const auditRes = await httpRequest(`${target.urls.broker}/v1/audit?limit=50`, {
           headers: { Authorization: `Bearer ${target.tokens.dispatcher}` },
         });
@@ -442,7 +429,6 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
         const harnessId = createRes.json.harness_id;
         assert.match(harnessId, /^[0-9a-f]{32}$/);
 
-        // 1. Client attach returns attach handle and increments attached_clients_count.
         const attachRes = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/clients/attach`, {
           method: "POST",
           headers: opHeaders,
@@ -454,7 +440,6 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
         assert.equal(attachRes.json.attach_handle.pane_path, `/v1/sessions/${sessionId}/pane`);
         assert.equal(attachRes.json.attached_clients_count, 1);
 
-        // 2. Submit invocation -> automatically saves encrypted user transcript entry.
         const invRes = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/invocations`, {
           method: "POST",
           headers: opHeaders,
@@ -464,7 +449,6 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
         const invocationId = invRes.json.invocation_id;
         assert.ok(invocationId);
 
-        // 3. Report per-harness state hooks across transitions and reject invalid state.
         const badState = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/state_hooks`, {
           method: "POST",
           headers: opHeaders,
@@ -494,7 +478,6 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
           assert.equal(hookRes.json.event.type, "state_change");
         }
 
-        // Verify persisted state + history.
         const stateRes = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/state`, {
           headers: opHeaders,
         });
@@ -503,7 +486,6 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
         const statesSeen = stateRes.json.history.map((h) => h.state);
         assert.deepEqual(statesSeen, ["running", "needs_input", "needs_approval", "finished"]);
 
-        // 4. Watch via JSON events and SSE stream (with cursor).
         const eventsJsonRes = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/events`, {
           headers: opHeaders,
         });
@@ -518,7 +500,6 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
         assert.match(sseRes.text, /event: state_change/);
         assert.match(sseRes.text, /needs_approval/);
 
-        // 5. Submit & cancel a second invocation -> verify automatic encrypted transcript persistence of both prompt & cancellation.
         const inv2Res = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/invocations`, {
           method: "POST",
           headers: opHeaders,
@@ -534,7 +515,6 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
         assert.equal(cancelInvRes.status, 200, `cancel invocation failed: ${cancelInvRes.text}`);
         assert.equal(cancelInvRes.json.status, "cancelled");
 
-        // Detach client cleanly.
         const detachRes = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/clients/detach`, {
           method: "POST",
           headers: opHeaders,
@@ -543,7 +523,6 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
         assert.equal(detachRes.status, 200, `POST clients/detach failed: ${detachRes.text}`);
         assert.equal(detachRes.json.attached_clients_count, 0);
 
-        // End session and verify durable encrypted transcript remains readable and cannot be deleted via HTTP.
         const endRes = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/end`, {
           method: "POST",
           headers: opHeaders,
@@ -580,7 +559,6 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
       ],
       SCENARIO,
       async () => {
-        // 1. Deferred workspace launch: workspace_seconds set, sandbox_id null -> no eager sandbox reserved.
         const { res: deferredRes, sessionId: defSessionId } = await createHostedSessionCustom(
           target,
           {
@@ -596,7 +574,6 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
         assert.equal(deferredRes.json.sandbox_id, null);
         assert.equal(deferredRes.json.workspace_seconds, 120);
 
-        // Workspace demand endpoint requires valid proof token (rejects missing/invalid proof).
         const badDemand = await httpRequest(`${target.urls.dispatcher}/v1/harnesses/${defHarnessId}/workspace`, {
           method: "POST",
           headers: { Authorization: "Bearer invalid-proof" },
@@ -604,9 +581,6 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
         });
         assert.equal(badDemand.status, 401, `expected 401 for invalid demand proof, got ${badDemand.status}`);
 
-        // 2. Startup failure cleanup: start an eager workspace sandbox, then fail harness startup at Broker
-        // (lease_seconds=600 passes Dispatcher's 1..3600 validation, rejected by Broker's max_lease_seconds=300)
-        // -> HostedLaunch.start_with_rollback! closes session & eager sandbox identities and releases the sandbox.
         const failSessionId = randomHex16();
         const now = Math.floor(Date.now() / 1000);
         const wsLaunch = signEd25519Jws(
@@ -639,14 +613,13 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
         const failedHarness = await createHostedSessionCustom(target, {
           session_id: failSessionId,
           sandbox_id: eagerSandboxId,
-          lease_seconds: 600, // Exceeds Broker BROKER_MAX_LEASE_SECONDS=300
+          lease_seconds: 600,
         });
         assert.ok(
           [400, 403, 422, 502].includes(failedHarness.res.status),
           `expected Broker rejection on lease_seconds=600, got ${failedHarness.res.status}: ${failedHarness.res.text}`
         );
 
-        // Eager sandbox was rolled back (archived) and no confirmed session remains.
         const sbAfterRollback = await httpRequest(`${target.urls.dispatcher}/v1/sandboxes`, { headers: opHeaders });
         assert.equal(sbAfterRollback.status, 200);
         const rolledBackSb = sbAfterRollback.json.sandboxes.find((s) => s.sandbox_id === eagerSandboxId);
@@ -678,7 +651,6 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
       ],
       SCENARIO,
       async () => {
-        // 1. Dispatcher additional sandbox identity lifecycle: narrow grants, escalation refusal, suspend/wake/end, session end cascade.
         const { res: createRes, sessionId } = await createHostedSession(target, {
           template: "scratch",
           harness: "pi",
@@ -696,7 +668,6 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
         assert.equal(openSb.json.identity_state, "open");
         assert.deepEqual(openSb.json.sandbox_grants, ["workspace:read"]);
 
-        // Grant escalation above template's sandbox grants is refused.
         const escalateSb = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/sandboxes`, {
           method: "POST",
           headers: opHeaders,
@@ -705,7 +676,6 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
         assert.equal(escalateSb.status, 403, `expected 403 grant_escalation_forbidden, got ${escalateSb.status}: ${escalateSb.text}`);
         assert.equal(escalateSb.json.error, "grant_escalation_forbidden");
 
-        // Suspend closes sandbox identity with Broker confirmation; wake opens a new identity.
         const suspSb = await httpRequest(
           `${target.urls.dispatcher}/v1/sessions/${sessionId}/sandboxes/${extraSbId}/suspend`,
           { method: "POST", headers: opHeaders, body: { confirm_broker_closure: true } }
@@ -722,7 +692,6 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
         assert.notEqual(wokenSbId, extraSbId, "wake must mint a fresh sandbox identity");
         assert.equal(wakeSb.json.identity_state, "open");
 
-        // Ending the session closes both the session identity AND all remaining open sandbox identities.
         const endSess = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/end`, {
           method: "POST",
           headers: opHeaders,
@@ -738,7 +707,6 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
           assert.equal(sb.identity_state, "closed", `expected sandbox ${sb.sandbox_id} identity closed after session end`);
         }
 
-        // 2. Broker parented child sandbox identities (supersede_key + session revocation cascade).
         const { res: mcpSessRes, sessionId: mcpSessionId } = await createHostedSession(target, {
           template: "scratch",
           harness: "pi",
@@ -784,7 +752,6 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
           `expected child1 ${child1Id} to be superseded: ${child2.text}`
         );
 
-        // Revoking the parent session invalidates child sandbox identities in Broker.
         const revokeParent = await httpRequest(`${target.urls.broker}/v1/sessions/${mcpSessionId}/revoke`, {
           method: "POST",
           headers: { Authorization: `Bearer ${target.tokens.dispatcher}` },
@@ -797,7 +764,6 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
           `expected parent session revoke to cancel child sandbox ${child2.json.sandbox_id}: ${revokeParent.text}`
         );
 
-        // 3. Provisioner unified /mcp/sandbox JSON-RPC tools: initialize, tools/list, list_sandboxes, and compute grant bounds enforcement.
         const capToken = signSandboxCapabilityToken(
           {
             session_id: mcpSessionId,
@@ -844,7 +810,6 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
         assert.equal(listSbRes.status, 200, `/mcp/sandbox list_sandboxes failed: ${listSbRes.text}`);
         assert.equal(listSbRes.json.result.isError, false);
 
-        // Compute grant bounds enforcement: requesting resources exceeding max_cpus is refused.
         const overLimitRes = await httpRequest(`${target.urls.provisioner}/mcp/sandbox`, {
           method: "POST",
           headers: mcpHeaders,
@@ -883,7 +848,6 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
       ],
       SCENARIO,
       async () => {
-        // 1. Sandbox recovery: interrupted command failed without retry, harness kept running, cross-session disk rejected, same-session disk allowed.
         const { res: createRes, sessionId } = await createHostedSession(target, {
           template: "scratch",
           harness: "pi",
@@ -921,7 +885,6 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
         const replacementEndpoint = recoverSb.json.sandbox_endpoint_id;
         assert.ok(replacementEndpoint);
 
-        // Cross-session preserved disk is forbidden (403).
         const crossDisk = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/sandbox/recover`, {
           method: "POST",
           headers: opHeaders,
@@ -933,7 +896,6 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
         assert.equal(crossDisk.status, 403, `expected 403 cross_session_disk_forbidden, got ${crossDisk.status}: ${crossDisk.text}`);
         assert.equal(crossDisk.json.error, "cross_session_disk_forbidden");
 
-        // Same-session preserved disk succeeds.
         const sameDisk = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/sandbox/recover`, {
           method: "POST",
           headers: opHeaders,
@@ -945,7 +907,6 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
         assert.equal(sameDisk.status, 200, `same-session preserved disk recover failed: ${sameDisk.text}`);
         assert.equal(sameDisk.json.recovery_source, "preserved_disk");
 
-        // 2. Harness handoff (pi -> claude) & recovery: policy checked, fresh harness_id, transcript & sandbox endpoint preserved.
         const badHandoff = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/handoff`, {
           method: "POST",
           headers: opHeaders,
@@ -986,7 +947,6 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
         assert.notEqual(recoverHarnessRes.json.harness_id, handedOffHarnessId);
         const recoveredHarnessId = recoverHarnessRes.json.harness_id;
 
-        // 3. Harness suspend & wake: stays running while client attached, suspends when detached, wakes on attach with signed resume_launch.
         const { res: wakeSessionRes, sessionId: wakeSessionId } = await createHostedSession(target, {
           template: "scratch",
           harness: "pi",
@@ -1070,14 +1030,12 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
         assert.notEqual(wakeOnAttach.json.harness_id, wakeInitialHarnessId);
         assert.ok(wakeOnAttach.json.transcript_entries >= 1, "expected transcript continuity on wake");
 
-        // Detach so we can test threshold-driven idle sweep below.
         await httpRequest(`${target.urls.dispatcher}/v1/sessions/${wakeSessionId}/clients/detach`, {
           method: "POST",
           headers: opHeaders,
           body: {},
         });
 
-        // 4. Configurable thresholds: Provisioner surfaces & managed sandbox sweep + Dispatcher idle sweep.
         const surfacesRes = await httpRequest(`${target.urls.provisioner}/v1/surfaces`, {
           headers: { Authorization: `Bearer ${target.tokens.broker}` },
         });
@@ -1103,7 +1061,6 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
         assert.equal(typeof evictRes.json.high_water_percent, "number", `expected numeric high_water_percent: ${evictRes.text}`);
         assert.ok(evictRes.json.high_water_percent >= 1 && evictRes.json.high_water_percent <= 100);
 
-        // Dispatcher idle sweep: does NOT suspend before default 1800s threshold, DOES suspend past it.
         const nearFuture = new Date(Date.now() + 10_000).toISOString();
         const sweepEarly = await httpRequest(`${target.urls.dispatcher}/v1/sessions/lifecycle/sweep`, {
           method: "POST",
@@ -1128,7 +1085,6 @@ describe("10: Dispatcher registry, catalog resolution, identity lifecycle, and s
           `expected session ${sessionId} to be idle-suspended past threshold: ${sweepLate.text}`
         );
 
-        // Next invocation with a signed resume_launch wakes the idle-suspended harness.
         assert.ok(
           (sweepLate.json.suspended_harnesses || []).includes(wakeSessionId),
           `expected wakeSessionId ${wakeSessionId} to be idle-suspended past threshold: ${sweepLate.text}`

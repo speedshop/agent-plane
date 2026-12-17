@@ -100,7 +100,6 @@ class ModelRouteResolutionTest < PlacementsTest
       secret: "openrouter-digest-seed"
     )
 
-    # Highest priority for claude + unrestricted -> claude-sub (first_party_passthrough)
     post_resolve(harness: "claude", model_id: "claude-opus-4-6", inference_policy: "unrestricted")
     assert_response :ok
     first = response.parsed_body
@@ -115,7 +114,6 @@ class ModelRouteResolutionTest < PlacementsTest
     refute first.key?("auth_header")
     refute_includes response.body, @claude_oauth
 
-    # Failover past claude-sub -> anthropic-api (x-api-key)
     post_resolve(harness: "claude", model_id: "claude-opus-4-6", inference_policy: "unrestricted", exclude_routes: ["claude-sub"])
     assert_response :ok
     second = response.parsed_body
@@ -129,7 +127,6 @@ class ModelRouteResolutionTest < PlacementsTest
     refute_includes response.body, @anthropic_key
     assert_equal 20, second["priority"]
 
-    # Failover past both -> openrouter-api (Authorization: Bearer)
     post_resolve(harness: "claude", model_id: "claude-opus-4-6", inference_policy: "unrestricted", exclude_routes: %w[claude-sub anthropic-api])
     assert_response :ok
     third = response.parsed_body
@@ -139,7 +136,6 @@ class ModelRouteResolutionTest < PlacementsTest
     refute_includes response.body, @openrouter_key
     assert_equal 30, third["priority"]
 
-    # All eligible routes excluded -> 429 routes_exhausted
     post_resolve(harness: "claude", model_id: "claude-opus-4-6", inference_policy: "unrestricted", exclude_routes: %w[claude-sub anthropic-api openrouter-api])
     assert_error 429, "routes_exhausted"
   end
@@ -162,14 +158,12 @@ class ModelRouteResolutionTest < PlacementsTest
       allowed_harnesses: %w[agy pi]
     )
 
-    # claude allowed on first-party pass-through
     post_resolve(harness: "claude", model_id: "claude-opus-4-6")
     assert_response :ok
     assert_equal "claude-sub", response.parsed_body["route_name"]
     assert_equal "first_party_passthrough", response.parsed_body["auth_mode"]
     assert_equal ["claude"], response.parsed_body["allowed_harnesses"]
 
-    # agy allowed on host_auth
     post_resolve(harness: "agy", model_id: "gemini-2-5-pro")
     assert_response :ok
     agy = response.parsed_body
@@ -179,11 +173,9 @@ class ModelRouteResolutionTest < PlacementsTest
     assert_nil agy["upstream_url"]
     assert_nil agy["auth_header"]
 
-    # pi rejected on both first_party_passthrough and host_auth even when listed in DB allowed_harnesses
     post_resolve(harness: "pi", model_id: "claude-opus-4-6")
     assert_error 403, "route_not_allowed"
 
-    # codex rejected on both
     post_resolve(harness: "codex", model_id: "claude-opus-4-6")
     assert_error 403, "route_not_allowed"
   end
@@ -210,17 +202,14 @@ class ModelRouteResolutionTest < PlacementsTest
       secret: "anthropic-secret"
     )
 
-    # zero_data_retention skips priority-5 unrestricted route and picks priority-20 ZDR route
     post_resolve(harness: "pi", model_id: "claude-opus-4-6", inference_policy: "zero_data_retention")
     assert_response :ok
     assert_equal "anthropic-api", response.parsed_body["route_name"]
 
-    # Revoking the ZDR route causes zero_data_retention to fail closed with 403
     zdr_route.revoke!
     post_resolve(harness: "pi", model_id: "claude-opus-4-6", inference_policy: "zero_data_retention")
     assert_error 403, "route_not_allowed"
 
-    # unrestricted still resolves to openrouter-unrestricted
     post_resolve(harness: "pi", model_id: "claude-opus-4-6", inference_policy: "unrestricted")
     assert_response :ok
     assert_equal "openrouter-unrestricted", response.parsed_body["route_name"]
@@ -269,7 +258,6 @@ class ModelRouteResolutionTest < PlacementsTest
     assert_response :ok
     lease = HarnessLease.order(:id).last
 
-    # Resolve by harness_id -> enforces speedshop's zero_data_retention policy (skips unrestricted openrouter-api)
     post_resolve(harness_id: lease.harness_id)
     assert_response :ok
     assert_equal "anthropic-api", response.parsed_body["route_name"]
@@ -277,20 +265,16 @@ class ModelRouteResolutionTest < PlacementsTest
     refute response.parsed_body.key?("auth_header")
     refute_includes response.body, @anthropic_key
 
-    # Resolve by session_id also works
     post_resolve(session_id: session_id)
     assert_response :ok
     assert_equal "anthropic-api", response.parsed_body["route_name"]
 
-    # Attempting to weaken policy on lease is refused
     post_resolve(harness_id: lease.harness_id, inference_policy: "unrestricted")
     assert_error 403, "route_not_allowed"
 
-    # Mismatched harness is refused
     post_resolve(harness_id: lease.harness_id, harness: "claude")
     assert_error 403, "route_not_allowed"
 
-    # Revoking route in DB overrides catalog and fails closed
     ModelRoute.create!(
       name: "anthropic-api",
       compartment: "speedshop",

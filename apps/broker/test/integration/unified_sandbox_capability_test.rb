@@ -76,7 +76,6 @@ class UnifiedSandboxCapabilityTest < PlacementsTest
       assert_equal "#{@provider.origin}/mcp/sandbox", issued["upstream_url"]
       assert_equal 3, issued.dig("sandbox_grant", "max_concurrent")
 
-      # Authorize an allowed sandbox tool
       post "/v1/mcp/authorize",
         params: JSON.generate(
           mcp_token: mcp_token,
@@ -96,7 +95,6 @@ class UnifiedSandboxCapabilityTest < PlacementsTest
       assert_equal true, auth_body["credential_configured"]
       refute auth_body.key?("authorization"), "broker must never return raw authorization headers to gateways"
 
-      # Verify Broker internally mints the signed SandboxCapabilityToken for broker-proxied egress
       _svc, svc_token = ServiceIdentity.register!(service_id: "mcp-gateway-sbx-#{SecureRandom.hex(4)}", service_kind: "mcp-gateway", compartment: "lab", allowed_audiences: ["broker"])
       exchanged_record, _raw = IdentityTokenService.exchange!(gateway_token: svc_token, session_token: mcp_token, target_audience: "broker")
       internal_decision = McpGatewayAuthorizationService.authorize_internal!(
@@ -127,11 +125,9 @@ class UnifiedSandboxCapabilityTest < PlacementsTest
       assert_equal Time.now.to_i, claims["iat"]
       assert_equal claims["iat"] + SandboxCapabilityToken::DEFAULT_TTL_SECONDS, claims["exp"]
 
-      # Tampered token and wrong secret fail verification
       assert_nil SandboxCapabilityToken.verify("#{cap_token}x")
       assert_nil SandboxCapabilityToken.verify(cap_token, secret: "wrong-secret")
 
-      # Forbidden tool is rejected even on built-in sandbox toolkit
       post "/v1/mcp/authorize",
         params: JSON.generate(
           mcp_token: mcp_token,
@@ -160,19 +156,16 @@ class UnifiedSandboxCapabilityTest < PlacementsTest
 
     provisioner_headers = headers(@env.fetch("BROKER_PROVISIONER_TOKEN"))
 
-    # Unauthenticated child request is rejected
     post "/v1/sandboxes/child",
       params: JSON.generate(session_id: "sess-child-1", name: "unauth"),
       headers: {"Content-Type" => "application/json"}
     assert_error 401, "unauthorized"
 
-    # Unknown session is rejected
     post "/v1/sandboxes/child",
       params: JSON.generate(session_id: "sess-unknown", name: "nope"),
       headers: provisioner_headers
     assert_error 403, "session_not_authorized"
 
-    # Child 1 with supersede_key
     child1_id = SecureRandom.hex(16)
     post "/v1/sandboxes/child",
       params: JSON.generate(
@@ -198,7 +191,6 @@ class UnifiedSandboxCapabilityTest < PlacementsTest
       response.parsed_body
     )
 
-    # Stand-in issued for child 1 automatically inherits parent_session_id
     post "/v1/stand_ins",
       params: JSON.generate(
         sandbox_id: child1_id,
@@ -211,7 +203,6 @@ class UnifiedSandboxCapabilityTest < PlacementsTest
     child1_stand_in_token = response.parsed_body.fetch("token")
     assert_equal "sess-child-1", response.parsed_body["session_id"]
 
-    # Child 2 with same supersede_key cancels child 1 and revokes child 1's stand-in
     child2_id = SecureRandom.hex(16)
     post "/v1/sandboxes/child",
       params: JSON.generate(
@@ -232,7 +223,6 @@ class UnifiedSandboxCapabilityTest < PlacementsTest
       headers: headers(child1_stand_in_token)
     assert_error 401, "stand_in_revoked"
 
-    # Child 3 fills the 2nd concurrent slot (child 2 + child 3 = 2)
     child3_id = SecureRandom.hex(16)
     post "/v1/sandboxes/child",
       params: JSON.generate(
@@ -245,7 +235,6 @@ class UnifiedSandboxCapabilityTest < PlacementsTest
       headers: provisioner_headers
     assert_response :created
 
-    # Child 4 exceeds max_concurrent=2
     post "/v1/sandboxes/child",
       params: JSON.generate(
         session_id: "sess-child-1",
@@ -256,7 +245,6 @@ class UnifiedSandboxCapabilityTest < PlacementsTest
       headers: provisioner_headers
     assert_error 409, "max_concurrent_exceeded"
 
-    # Cancelling child 3 via POST /v1/sandboxes/:id/cancel also revokes its StandIn
     post "/v1/stand_ins",
       params: JSON.generate(
         sandbox_id: child3_id,
@@ -326,7 +314,6 @@ class UnifiedSandboxCapabilityTest < PlacementsTest
     assert_response :created
     stand_in_token = response.parsed_body.fetch("token")
 
-    # Revoke the parent session
     @provider.replies << ->(_request) { ["200 OK", JSON.generate(status: "revoked")] }
     post "/v1/sessions/#{session_id}/revoke", headers: headers
     assert_response :ok
@@ -338,19 +325,16 @@ class UnifiedSandboxCapabilityTest < PlacementsTest
 
     assert_equal "cancelled", SandboxLease.find_by!(sandbox_id: child_id).status
 
-    # Stand-in egress is rejected
     post "/v1/stand_ins/egress",
       params: JSON.generate(repository: "git/git"),
       headers: headers(stand_in_token)
     assert_error 401, "stand_in_revoked"
 
-    # MCP authorize is rejected
     post "/v1/mcp/authorize",
       params: JSON.generate(mcp_token: mcp_token, toolkit: "sandbox", method: "tools/list"),
       headers: headers(@gateway_token)
     assert_error 403, "mcp_token_revoked"
 
-    # Subsequent child sandbox creation is rejected
     post "/v1/sandboxes/child",
       params: JSON.generate(session_id: session_id, name: "post-revoke"),
       headers: headers(@env.fetch("BROKER_PROVISIONER_TOKEN"))
@@ -391,7 +375,6 @@ class UnifiedSandboxCapabilityTest < PlacementsTest
     harness_id = response.parsed_body.fetch("harness_id")
     @provider.requests.clear
 
-    # Expect suspend_harness + revoke_session calls to Provisioner
     @provider.replies << ->(_req) { ["200 OK", JSON.generate(harness_id: harness_id, status: "suspended")] }
     @provider.replies << ->(_req) { ["200 OK", JSON.generate(status: "revoked")] }
     post "/v1/sessions/#{session_id}/revoke", headers: headers
@@ -449,7 +432,6 @@ class UnifiedSandboxCapabilityTest < PlacementsTest
     session_id = SecureRandom.hex(16)
     now = Time.now.to_i
 
-    # Launch a harness for this session
     harness_token = CompactJws.sign(
       {
         "aud" => "lab-broker",
@@ -480,7 +462,6 @@ class UnifiedSandboxCapabilityTest < PlacementsTest
     harness = HarnessLease.find_by!(session_id: session_id)
     @provider.requests.pop(true)
 
-    # Issue sandbox MCP token, child sandbox, and child stand-in
     post "/v1/mcp/tokens",
       params: JSON.generate(session_id: session_id, toolkit: "sandbox"),
       headers: headers
@@ -504,7 +485,6 @@ class UnifiedSandboxCapabilityTest < PlacementsTest
     assert_response :created
     stand_in_token = response.parsed_body.fetch("token")
 
-    # Suspend the harness
     suspend_now = Time.now.to_i
     suspend_token = CompactJws.sign(
       {
@@ -532,7 +512,6 @@ class UnifiedSandboxCapabilityTest < PlacementsTest
     assert_response :ok
     assert_equal "suspended", harness.reload.status
 
-    # Child sandbox, stand-in, and MCP token are all automatically revoked
     assert_equal "cancelled", SandboxLease.find_by!(sandbox_id: child_id).status
 
     post "/v1/stand_ins/egress",

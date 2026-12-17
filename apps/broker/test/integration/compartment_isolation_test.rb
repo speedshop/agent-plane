@@ -54,7 +54,6 @@ class CompartmentIsolationTest < PlacementsTest
   end
 
   test "broker enforces per-client compartment allowlists on sandbox and harness launches" do
-    # Valid Acme sandbox launch with Acme template succeeds
     submit(launch({
       "project" => "acme",
       "compartment" => "acme",
@@ -64,7 +63,6 @@ class CompartmentIsolationTest < PlacementsTest
     }))
     assert_response :success
 
-    # Cross-compartment template: Globex requesting Acme's template is refused
     submit(launch({
       "project" => "globex/web",
       "compartment" => "globex",
@@ -74,7 +72,6 @@ class CompartmentIsolationTest < PlacementsTest
     }))
     assert_error 403, "launch_not_authorized"
 
-    # Cross-compartment template: Acme requesting Globex's template is refused
     submit(launch({
       "project" => "acme",
       "compartment" => "acme",
@@ -84,7 +81,6 @@ class CompartmentIsolationTest < PlacementsTest
     }))
     assert_error 403, "launch_not_authorized"
 
-    # Tampered compartment on declared project is refused
     submit(launch({
       "project" => "acme",
       "compartment" => "globex",
@@ -94,7 +90,6 @@ class CompartmentIsolationTest < PlacementsTest
     }))
     assert_error 403, "launch_not_authorized"
 
-    # Unmatched repository fails closed
     submit(launch({
       "project" => "stranger/private-repo",
       "compartment" => "oss",
@@ -108,7 +103,6 @@ class CompartmentIsolationTest < PlacementsTest
     session_id = SecureRandom.hex(16)
     now = Time.now.to_i
 
-    # Launch Acme harness
     acme_harness_claims = {
       "aud" => "lab-broker",
       "jti" => SecureRandom.hex(16),
@@ -133,7 +127,6 @@ class CompartmentIsolationTest < PlacementsTest
     assert_response :success
     acme_harness_id = response.parsed_body.fetch("harness_id")
 
-    # Cross-compartment suspend token (Globex claims targeting Acme harness) is refused
     globex_suspend = CompactJws.sign({
       "aud" => "lab-broker",
       "project" => "globex/web",
@@ -150,7 +143,6 @@ class CompartmentIsolationTest < PlacementsTest
       headers: headers
     assert_error 403, "launch_not_authorized"
 
-    # Valid Acme suspend succeeds
     acme_suspend = CompactJws.sign({
       "aud" => "lab-broker",
       "project" => "acme",
@@ -168,7 +160,6 @@ class CompartmentIsolationTest < PlacementsTest
     assert_response :success
     HarnessLease.where(harness_id: acme_harness_id).update_all(expires_at: now - 1)
 
-    # Cross-compartment harness resume (Globex trying to resume Acme's session_id) is refused
     globex_resume = acme_harness_claims.merge(
       "jti" => SecureRandom.hex(16),
       "project" => "globex/web",
@@ -182,7 +173,6 @@ class CompartmentIsolationTest < PlacementsTest
       headers: headers
     assert_error 403, "launch_not_authorized"
 
-    # Cross-compartment workspace resume (Globex trying to resume Acme's workspace) is refused
     ws_session = SecureRandom.hex(16)
     acme_ws_claims = {
       "aud" => "lab-broker",
@@ -217,7 +207,6 @@ class CompartmentIsolationTest < PlacementsTest
   end
 
   test "broker isolates connections and stand-ins strictly to the configured compartment" do
-    # Create connection in Acme compartment
     post "/v1/connections",
       params: JSON.generate(
         name: "acme-sentry",
@@ -229,7 +218,6 @@ class CompartmentIsolationTest < PlacementsTest
       headers: headers
     assert_response :created
 
-    # Undeclared compartments are refused with 403
     post "/v1/connections",
       params: JSON.generate(
         name: "unlisted-sentry",
@@ -244,7 +232,6 @@ class CompartmentIsolationTest < PlacementsTest
     get "/v1/connections?compartment=unlisted", headers: headers
     assert_error 403, "compartment_not_authorized"
 
-    # Declared catalog compartment Globex can hold its own connections isolated from Acme
     post "/v1/connections",
       params: JSON.generate(
         name: "globex-sentry",
@@ -264,7 +251,6 @@ class CompartmentIsolationTest < PlacementsTest
     assert_response :success
     assert_equal ["acme-sentry"], JSON.parse(response.body).fetch("connections").map { |c| c["name"] }
 
-    # Attempting to issue a stand-in for Globex compartment is refused
     post "/v1/stand_ins",
       params: JSON.generate(
         sandbox_id: SecureRandom.hex(16),

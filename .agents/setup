@@ -19,10 +19,6 @@ missing="$(missing_tools)"
 min_free_mib="${AP_SETUP_MIN_FREE_MIB:-4096}"
 avail_mib="$(free_root_mib || true)"
 
-# In root Debian/Ubuntu sandboxes with enough rootfs headroom (e.g. full workspace
-# or snapshot build), bootstrap missing toolchains automatically. Standalone `ap run`
-# sandboxes use a 2 GiB overlay that cannot fit ~2.5 GiB of unpacked Rust/Go/Ruby/Node
-# packages, so skip cold apt-get there rather than crashing dpkg with exit 2.
 if [ -n "$missing" ] && [ "$(id -u)" -eq 0 ] && command -v apt-get >/dev/null 2>&1; then
   if [ -n "$avail_mib" ] && [ "$avail_mib" -ge "$min_free_mib" ] 2>/dev/null; then
     export DEBIAN_FRONTEND=noninteractive
@@ -37,7 +33,6 @@ if [ -n "$missing" ] && [ "$(id -u)" -eq 0 ] && command -v apt-get >/dev/null 2>
     done
     if [ -n "$apt_pkgs" ]; then
       apt-get update -qq
-      # shellcheck disable=SC2086
       apt-get install -y -qq --no-install-recommends $apt_pkgs >/dev/null
       apt-get clean
       rm -rf /var/lib/apt/lists/*

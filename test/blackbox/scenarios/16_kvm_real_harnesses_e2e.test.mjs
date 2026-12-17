@@ -191,7 +191,6 @@ describe("16: Full-stack real-harness E2E (zero fake peers: real ap-runtime + sm
         let activeHarnessId = initialHarnessId;
 
         try {
-          // 1. Turn 1: real harness completion (also exercises real `ap prompt` CLI for Pi).
           const turn1Marker = `REAL_E2E_${cfg.harness.toUpperCase()}_TURN1_OK`;
           let inv1Id = null;
           if (cfg.harness === "pi") {
@@ -222,7 +221,6 @@ describe("16: Full-stack real-harness E2E (zero fake peers: real ap-runtime + sm
             `Turn 1 (${cfg.harness}) expected ${turn1Marker}, got text=${JSON.stringify(turn1.text)} errors=${JSON.stringify(turn1.errors)}`
           );
 
-          // Usage accounting recorded from real harness completion (BUG-012).
           const usageRes = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/usage`, {
             headers: opHeaders,
           });
@@ -232,7 +230,6 @@ describe("16: Full-stack real-harness E2E (zero fake peers: real ap-runtime + sm
             `Expected non-zero usage tokens for ${cfg.harness}, got: ${usageRes.text}`
           );
 
-          // 2. Turn 2: real on-demand smolvm sandbox tool execution via bash.
           const sbxMarker = `REAL_SBX_${cfg.harness.toUpperCase()}_OK`;
           const inv2Res = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/invocations`, {
             method: "POST",
@@ -250,7 +247,6 @@ describe("16: Full-stack real-harness E2E (zero fake peers: real ap-runtime + sm
             `Turn 2 (${cfg.harness}) expected sandbox stdout ${sbxMarker}, got text=${JSON.stringify(turn2.text)} errors=${JSON.stringify(turn2.errors)}`
           );
 
-          // Confirm a real workspace sandbox was materialized and bound to the session.
           const sbListRes = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/sandboxes`, {
             headers: opHeaders,
           });
@@ -260,7 +256,6 @@ describe("16: Full-stack real-harness E2E (zero fake peers: real ap-runtime + sm
           const sandboxId = sandboxes[sandboxes.length - 1]?.sandbox_id;
           assert.match(String(sandboxId || ""), /^[0-9a-f]{32}$/, `expected bound sandbox_id, got: ${sbListRes.text}`);
 
-          // 3. Turn 3: real mid-session model switch (BUG-022 / #252 / #255 / #257).
           const inv3Res = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/invocations`, {
             method: "POST",
             headers: opHeaders,
@@ -276,7 +271,6 @@ describe("16: Full-stack real-harness E2E (zero fake peers: real ap-runtime + sm
             `Turn 3 (${cfg.harness}) expected switched model ${cfg.switchedModel}, got text=${JSON.stringify(turn3.text)} errors=${JSON.stringify(turn3.errors)}`
           );
 
-          // 4. Suspend harness -> sandbox auto-suspends with zero orphans (P2-BUG-003).
           const suspendToken = signScratchSuspend(target, { sessionId, harnessId: activeHarnessId });
           const suspendRes = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/suspend`, {
             method: "POST",
@@ -292,7 +286,6 @@ describe("16: Full-stack real-harness E2E (zero fake peers: real ap-runtime + sm
           const suspendedSb = await pollBrokerSandbox(target, sandboxId, (s) => s.status === "suspended");
           assert.equal(suspendedSb.status, "suspended", "sandbox must auto-suspend when harness suspends (P2-BUG-003)");
 
-          // 5. Wake after model switch + sandbox suspend (P2-BUG-006, P2-BUG-014).
           const resumeOpId = crypto.randomBytes(16).toString("hex");
           const resumeLaunch = signScratchLaunch(target, {
             sessionId,
@@ -329,7 +322,6 @@ describe("16: Full-stack real-harness E2E (zero fake peers: real ap-runtime + sm
             `Turn 4 wake (${cfg.harness}) expected ${wakeMarker}, got text=${JSON.stringify(turn4.text)} errors=${JSON.stringify(turn4.errors)}`
           );
         } finally {
-          // Always suspend harness + workspace so subsequent harness tests have full KVM RAM headroom.
           const cleanupSess = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}`, {
             headers: opHeaders,
           });

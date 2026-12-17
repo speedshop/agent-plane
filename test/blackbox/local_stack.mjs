@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Fast local process-supervisor fallback when Docker is unavailable or AP_E2E_SUPERVISOR=local.
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -18,7 +17,6 @@ async function waitForHealth(url, timeoutMs = 45_000) {
       const res = await fetch(url);
       if (res.ok) return true;
     } catch {
-      // retry
     }
     await new Promise((r) => setTimeout(r, 250));
   }
@@ -200,7 +198,6 @@ export async function startLocalStack(options = {}) {
         try {
           child.kill("SIGTERM");
         } catch {
-          // ignore
         }
       }
       if (runtimeServer) runtimeServer.close();

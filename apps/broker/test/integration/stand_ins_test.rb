@@ -22,7 +22,6 @@ class StandInsTest < PlacementsTest
     assert_error 401, "unauthorized"
     assert_equal "Bearer", response.headers["WWW-Authenticate"]
 
-    # Dispatcher token is NOT accepted as a stand-in bearer token for egress
     post "/v1/stand_ins/egress", params: JSON.generate({}), headers: headers
     assert_error 401, "unauthorized"
 
@@ -66,17 +65,14 @@ class StandInsTest < PlacementsTest
     refute_includes response.body, raw_secret
     refute_includes response.body, Digest::SHA256.hexdigest(raw_secret)
 
-    # Persisted record stores only SHA-256 digest, never plaintext token
     record = StandIn.find_by!(sandbox_id: "sbx-alpha", env_var: "GH_TOKEN")
     assert_equal Digest::SHA256.hexdigest(stand_in_token), record.token_digest
     refute_includes JSON.generate(record.as_json), stand_in_token
     refute_includes JSON.generate(record.as_json), record.token_digest
 
-    # Stand-in token cannot be used to call dispatcher endpoints
     post "/v1/stand_ins/sbx-alpha/revoke", headers: headers(stand_in_token)
     assert_error 401, "unauthorized"
 
-    # Egress with matching repository succeeds and never returns raw secrets
     post "/v1/stand_ins/egress",
       params: JSON.generate(repository: "acme/web-app"),
       headers: headers(stand_in_token)
@@ -97,13 +93,11 @@ class StandInsTest < PlacementsTest
     refute_includes response.body, stand_in_token
     refute_includes response.body, record.token_digest
 
-    # Egress with out-of-scope repository fails closed with 403
     post "/v1/stand_ins/egress",
       params: JSON.generate(repository: "acme/other-repo"),
       headers: headers(stand_in_token)
     assert_error 403, "repository_not_authorized"
 
-    # Egress omitting repository on a repository-scoped stand-in fails closed with 403
     post "/v1/stand_ins/egress",
       params: JSON.generate({}),
       headers: headers(stand_in_token)
@@ -111,27 +105,23 @@ class StandInsTest < PlacementsTest
   end
 
   test "supports unscoped stand-ins and fails closed when backing connection is missing, revoked, or wrong compartment" do
-    # Missing connection fails closed
     post "/v1/stand_ins",
       params: JSON.generate(sandbox_id: "sbx-1", env_var: "GH_TOKEN", connection_name: "missing-conn"),
       headers: headers
     assert_error 404, "connection_unavailable"
     assert_equal 0, StandIn.count
 
-    # Connection in another compartment fails closed
     Connection.create!(name: "prod-github", compartment: "prod", kind: "github_app", service: "github")
     post "/v1/stand_ins",
       params: JSON.generate(sandbox_id: "sbx-1", env_var: "GH_TOKEN", connection_name: "prod-github"),
       headers: headers
     assert_error 404, "connection_unavailable"
 
-    # Explicit cross-compartment issuance refused with 403
     post "/v1/stand_ins",
       params: JSON.generate(sandbox_id: "sbx-1", compartment: "prod", env_var: "GH_TOKEN", connection_name: "prod-github"),
       headers: headers
     assert_error 403, "compartment_not_authorized"
 
-    # Revoked connection fails closed at issuance
     revoked_conn = Connection.create!(name: "revoked-sentry", compartment: "lab", kind: "static_token", service: "sentry")
     revoked_conn.revoke!
     post "/v1/stand_ins",
@@ -139,7 +129,6 @@ class StandInsTest < PlacementsTest
       headers: headers
     assert_error 404, "connection_unavailable"
 
-    # Active unscoped stand-in succeeds on egress with empty body
     conn = Connection.create!(
       name: "acme-sentry",
       compartment: "lab",
@@ -159,7 +148,6 @@ class StandInsTest < PlacementsTest
     assert_equal true, response.parsed_body["authorized"]
     assert_nil response.parsed_body["repository"]
 
-    # Revoking the backing connection immediately blocks egress with 403
     conn.revoke!
     post "/v1/stand_ins/egress", headers: {"Authorization" => "Bearer #{token}"}
     assert_error 403, "connection_unavailable"
@@ -176,7 +164,6 @@ class StandInsTest < PlacementsTest
     )
     Connection.create!(name: "prod-github", compartment: "prod", kind: "github_app", service: "github")
 
-    # Issue two stand-ins for sbx-target and one for sbx-other
     post "/v1/stand_ins",
       params: JSON.generate(sandbox_id: "sbx-target", env_var: "GH_TOKEN", connection_name: "acme-github", ttl_seconds: 60),
       headers: headers
@@ -195,7 +182,6 @@ class StandInsTest < PlacementsTest
     assert_response :created
     other_token = response.parsed_body.fetch("token")
 
-    # Stand-in with same sandbox_id in another compartment must not be affected
     other_compartment_stand_in, _ = StandIn.issue!(
       sandbox_id: "sbx-target",
       compartment: "prod",
@@ -204,7 +190,6 @@ class StandInsTest < PlacementsTest
       ttl_seconds: 60
     )
 
-    # Revoke sbx-target in lab compartment
     post "/v1/stand_ins/sbx-target/revoke", headers: headers
     assert_response :ok
     assert_equal(
@@ -212,7 +197,6 @@ class StandInsTest < PlacementsTest
       response.parsed_body
     )
 
-    # Both stand-ins for sbx-target are immediately rejected on egress
     post "/v1/stand_ins/egress", params: JSON.generate({}), headers: headers(target_gh_token)
     assert_error 401, "stand_in_revoked"
     assert_equal "Bearer", response.headers["WWW-Authenticate"]
@@ -220,17 +204,14 @@ class StandInsTest < PlacementsTest
     post "/v1/stand_ins/egress", params: JSON.generate({}), headers: headers(target_sentry_token)
     assert_error 401, "stand_in_revoked"
 
-    # Other sandbox and other compartment remain active
     post "/v1/stand_ins/egress", params: JSON.generate({}), headers: headers(other_token)
     assert_response :ok
     assert other_compartment_stand_in.reload.active?
 
-    # Repeated revoke is idempotent
     post "/v1/stand_ins/sbx-target/revoke", headers: headers
     assert_response :ok
     assert_equal 0, response.parsed_body["revoked_count"]
 
-    # Expired stand-in is rejected on egress with 401
     travel 61.seconds do
       post "/v1/stand_ins/egress", params: JSON.generate({}), headers: headers(other_token)
       assert_error 401, "stand_in_expired"
@@ -241,19 +222,16 @@ class StandInsTest < PlacementsTest
   test "rejects invalid stand-in parameters and malformed payloads" do
     Connection.create!(name: "acme-github", compartment: "lab", kind: "github_app", service: "github")
 
-    # Invalid env_var (lowercase)
     post "/v1/stand_ins",
       params: JSON.generate(sandbox_id: "sbx-1", env_var: "gh_token", connection_name: "acme-github"),
       headers: headers
     assert_error 422, "invalid_stand_in"
 
-    # Invalid repository format
     post "/v1/stand_ins",
       params: JSON.generate(sandbox_id: "sbx-1", env_var: "GH_TOKEN", connection_name: "acme-github", repository: "not-a-repo"),
       headers: headers
     assert_error 422, "invalid_stand_in"
 
-    # TTL out of bounds
     post "/v1/stand_ins",
       params: JSON.generate(sandbox_id: "sbx-1", env_var: "GH_TOKEN", connection_name: "acme-github", ttl_seconds: 0),
       headers: headers
@@ -264,13 +242,11 @@ class StandInsTest < PlacementsTest
       headers: headers
     assert_error 422, "invalid_stand_in"
 
-    # Unknown top-level key
     post "/v1/stand_ins",
       params: JSON.generate(sandbox_id: "sbx-1", env_var: "GH_TOKEN", connection_name: "acme-github", extra: true),
       headers: headers
     assert_error 400, "invalid_request"
 
-    # Malformed JSON
     post "/v1/stand_ins", params: "{bad", headers: headers
     assert_error 400, "invalid_request"
   end
@@ -344,7 +320,6 @@ class StandInsTest < PlacementsTest
       secret: rsa_key.to_pem
     )
 
-    # Connection listing never leaks private_key_pem
     get "/v1/connections", headers: headers
     assert_response :ok
     refute_includes response.body, "BEGIN RSA PRIVATE KEY"
@@ -364,7 +339,6 @@ class StandInsTest < PlacementsTest
     refute_includes response.body, minted_secret
     refute_includes response.body, "PRIVATE KEY"
 
-    # Direct stand-in call without egress service token does NOT receive minted credentials
     post "/v1/stand_ins/egress",
       params: JSON.generate(repository: "acme/web-app"),
       headers: headers(stand_in_token)
@@ -372,7 +346,6 @@ class StandInsTest < PlacementsTest
     refute response.parsed_body.key?("authorization")
     assert_empty recorded_requests
 
-    # Authenticated egress proxy call mints a downscoped GitHub App installation token
     now = Time.now.to_i
     mint_attestation = CompactJws.sign(
       {"aud" => "egress", "sub" => "sbx-mint", "jti" => "op-mint", "iat" => now, "exp" => now + 600},
@@ -400,7 +373,6 @@ class StandInsTest < PlacementsTest
     assert_equal ["web-app"], body["repositories"]
     assert_equal({"contents" => "write", "pull_requests" => "write"}, body["permissions"])
 
-    # Verify the RS256 JWT sent to GitHub API
     assert_equal 1, recorded_requests.size
     mint_req = recorded_requests.first
     assert_equal "POST", mint_req[:method]
@@ -421,13 +393,11 @@ class StandInsTest < PlacementsTest
       "#{header_b64}.#{payload_b64}"
     )
 
-    # Out-of-scope repository is refused even when called by authenticated egress proxy
     post "/v1/stand_ins/egress",
       params: JSON.generate(stand_in_token: stand_in_token, repository: "acme/other-repo", sandbox_attestation: mint_attestation),
       headers: headers(egress_token)
     assert_error 403, "repository_not_authorized"
 
-    # Revoking the sandbox revokes the minted installation token via DELETE /installation/token
     post "/v1/stand_ins/sbx-mint/revoke", headers: headers
     assert_response :ok
     assert_equal 1, response.parsed_body["revoked_count"]
@@ -500,13 +470,11 @@ class StandInsTest < PlacementsTest
     assert_response :created
     alpha_token = response.parsed_body.fetch("token")
 
-    # 1. Missing sandbox attestation from egress proxy is refused (fail closed)
     post "/v1/stand_ins/egress",
       params: JSON.generate(stand_in_token: alpha_token, repository: "acme/web-app"),
       headers: headers
     assert_error 403, "sandbox_identity_required"
 
-    # 2. Attestation for a different sandbox (Sandbox B presenting Sandbox A's stand-in) is refused
     now = Time.now.to_i
     beta_attestation = CompactJws.sign(
       {"aud" => "egress", "sub" => "sbx-beta", "jti" => "op-beta", "iat" => now, "exp" => now + 300},
@@ -522,7 +490,6 @@ class StandInsTest < PlacementsTest
       headers: headers
     assert_error 403, "sandbox_identity_mismatch"
 
-    # 3. Matching broker-signed attestation for Sandbox A succeeds
     alpha_attestation = CompactJws.sign(
       {"aud" => "egress", "sub" => "sbx-alpha", "jti" => "op-alpha", "iat" => now, "exp" => now + 300},
       BrokerSettings.current.lease_key,
@@ -541,7 +508,6 @@ class StandInsTest < PlacementsTest
     refute response.parsed_body.key?("authorization")
     refute_includes response.body, "github_pat_bound_secret_value"
 
-    # 4. Read-only identity_check with blank repository succeeds for repo-scoped stand-in (used by gh auth status)
     post "/v1/stand_ins/egress",
       params: JSON.generate(
         stand_in_token: alpha_token,
@@ -553,7 +519,6 @@ class StandInsTest < PlacementsTest
     assert_equal "acme/web-app", response.parsed_body["repository"]
     refute response.parsed_body.key?("authorization")
 
-    # 5. identity_check cannot bypass repository scoping when a different repository is requested
     post "/v1/stand_ins/egress",
       params: JSON.generate(
         stand_in_token: alpha_token,

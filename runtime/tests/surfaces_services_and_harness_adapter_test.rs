@@ -56,7 +56,6 @@ async fn workspace_lifecycle_reruns_setup_on_commit_diff_starts_services_with_re
     )
     .unwrap();
 
-    // 1. Warm snapshot match: setup does NOT run, service starts and passes readiness, resume runs.
     let mut warm = prepare_workspace_lifecycle(
         dir.path(),
         Some("1111111111111111111111111111111111111111"),
@@ -74,7 +73,6 @@ async fn workspace_lifecycle_reruns_setup_on_commit_diff_starts_services_with_re
     warm.supervisor.stop_all().await.unwrap();
     assert!(!warm.supervisor.is_running("worker").unwrap());
 
-    // 2. Commit mismatch: setup DOES rerun before services and resume.
     fs::remove_file(dir.path().join(".lifecycle.log")).unwrap();
     fs::remove_file(dir.path().join(".worker_ready")).unwrap();
     let mut cold = prepare_workspace_lifecycle(
@@ -110,7 +108,6 @@ fn uniform_harness_adapter_spec_supports_all_four_harnesses_in_sandbox_optional_
         assert!(is_supported_harness(harness));
         assert!(validate_harness_interface(harness, iface).is_ok());
 
-        // Sandbox-optional mode: sandbox_endpoint is None
         let spec = build_adapter_launch_spec(
             harness,
             iface,

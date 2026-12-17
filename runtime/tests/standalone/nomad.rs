@@ -239,7 +239,6 @@ fn large_harness_body(server: &Server, n: u32) -> String {
 
 #[test]
 fn large_harness_lease_over_64kib_succeeds_in_nomad_and_direct_supervise_modes() {
-    // 1. Nomad placement handoff over allocation.sock
     {
         let (_dir, vm) = fake_harness();
         let server = configured_harness(vm, 1, true);
@@ -260,7 +259,6 @@ fn large_harness_lease_over_64kib_succeeds_in_nomad_and_direct_supervise_modes()
         assert_eq!(harness_status(&server, ID)["status"], "suspended");
     }
 
-    // 2. Direct supervise handoff over stdin
     {
         let (_dir, vm) = fake_harness();
         let server = configured_harness(vm, 1, false);

@@ -54,9 +54,6 @@ class ModelsApiTest < ActionDispatch::IntegrationTest
       "DISPATCHER_CATALOG_PATH" => @catalog_dir,
       "DISPATCHER_POLICY_REVISION" => @rev1)
 
-    # Scratch project (unrestricted) + wildcard model_set ("*") + harness=pi:
-    # Includes claude-code (priority 10), chatgpt (priority 15), universal (no policy list, priority 25), vercel (priority 30)
-    # Excludes agy (allowed_harnesses: [agy]) and revoked-route (status: revoked)
     get "/v1/models?project=scratch&harness=pi", headers: AUTH
     assert_response :ok
     assert_equal "no-store", response.headers["Cache-Control"]
@@ -71,19 +68,13 @@ class ModelsApiTest < ActionDispatch::IntegrationTest
 
     models_by_id = body["models"].index_by { |m| m["id"] }
     assert_equal %w[claude-opus-5-5 claude-sonnet-5-5 gpt-6.3-astra open-universal open-unrestricted], models_by_id.keys.sort
-    # Priority selection: claude-opus-5-5 picks claude-code (priority 10) over vercel (priority 30)
     assert_equal "claude-code", models_by_id["claude-opus-5-5"]["route"]
     assert_equal 10, models_by_id["claude-opus-5-5"]["priority"]
     assert_equal %w[low medium high xhigh max], models_by_id["claude-opus-5-5"]["thinking_levels"]
-    # Default thinking levels when model omits thinking_levels
     assert_equal %w[low medium high xhigh], models_by_id["open-universal"]["thinking_levels"]
-    # Revoked route excluded
     refute models_by_id.key?("revoked-model")
-    # agy-only model excluded for pi
     refute models_by_id.key?("gemini-4-neon")
 
-    # Harness=agy gets agy-route models + unrestricted routes without allowed_harnesses (vercel, universal),
-    # and excludes claude-code-only (claude-sonnet-5-5) and chatgpt-only (gpt-6.3-astra) models.
     get "/v1/models?project=scratch&harness=agy", headers: AUTH
     assert_response :ok
     agy_body = response.parsed_body
@@ -93,22 +84,17 @@ class ModelsApiTest < ActionDispatch::IntegrationTest
     gemini = agy_body["models"].find { |m| m["id"] == "gemini-4-neon" }
     assert_equal %w[low medium high], gemini["thinking_levels"]
 
-    # Harness=codex gets chatgpt + open routes, excludes agy-only and claude-code-only models
     get "/v1/models?project=scratch&harness=codex", headers: AUTH
     assert_response :ok
     assert_equal %w[claude-opus-5-5 gpt-6.3-astra open-universal open-unrestricted], response.parsed_body["models"].map { |m| m["id"] }.sort
 
-    # Repository speedshop/app resolves project rule with inference_policy=usa-no-train (overrides template's unrestricted)
     get "/v1/models?repository=speedshop/app&harness=pi", headers: AUTH
     assert_response :ok
     ss_body = response.parsed_body
     assert_equal "speedshop/app", ss_body["project"]
     assert_equal "usa-no-train", ss_body["inference_policy"]
-    # github template has model_set: ["claude-*", "open-*"], so gpt-6.3-astra is excluded by model_set,
-    # and open-unrestricted is excluded by usa-no-train policy; open-universal has empty inference_policies (no restriction).
     assert_equal %w[claude-opus-5-5 claude-sonnet-5-5 open-universal], ss_body["models"].map { |m| m["id"] }.sort
 
-    # Project unrestricted + template usa-no-train => effective policy is usa-no-train
     get "/v1/models?project=scratch&template=strict-review&harness=pi", headers: AUTH
     assert_response :ok
     strict_body = response.parsed_body
@@ -122,7 +108,6 @@ class ModelsApiTest < ActionDispatch::IntegrationTest
       "DISPATCHER_CATALOG_PATH" => @catalog_dir,
       "DISPATCHER_POLICY_REVISION" => @rev1)
 
-    # Valid combination
     post "/v1/models/validate",
       params: JSON.generate(
         repository: "speedshop/app",
@@ -140,7 +125,6 @@ class ModelsApiTest < ActionDispatch::IntegrationTest
     assert_equal "claude-opus-5-5", body["model"]
     assert_equal "xhigh", body["thinking_level"]
 
-    # Invalid thinking level for model (gemini-4-neon only supports low/medium/high)
     post "/v1/models/validate",
       params: JSON.generate(
         project: "scratch",
@@ -152,7 +136,6 @@ class ModelsApiTest < ActionDispatch::IntegrationTest
     assert_response :unprocessable_entity
     assert_equal "invalid_thinking_level", response.parsed_body["error"]
 
-    # Model outside template's model_set
     post "/v1/models/validate",
       params: JSON.generate(
         repository: "speedshop/app",
@@ -163,7 +146,6 @@ class ModelsApiTest < ActionDispatch::IntegrationTest
     assert_response :unprocessable_entity
     assert_equal "model_not_in_template", response.parsed_body["error"]
 
-    # Model violates effective inference_policy (usa-no-train project rejects unrestricted-only vercel route)
     post "/v1/models/validate",
       params: JSON.generate(
         repository: "speedshop/app",
@@ -174,7 +156,6 @@ class ModelsApiTest < ActionDispatch::IntegrationTest
     assert_response :unprocessable_entity
     assert_equal "route_not_allowed", response.parsed_body["error"]
 
-    # Harness disallowed by allowed_harnesses (pi on agy-only model)
     post "/v1/models/validate",
       params: JSON.generate(
         project: "scratch",
@@ -185,7 +166,6 @@ class ModelsApiTest < ActionDispatch::IntegrationTest
     assert_response :unprocessable_entity
     assert_equal "route_not_allowed", response.parsed_body["error"]
 
-    # Unsupported harness
     post "/v1/models/validate",
       params: JSON.generate(
         project: "scratch",
@@ -196,7 +176,6 @@ class ModelsApiTest < ActionDispatch::IntegrationTest
     assert_response :unprocessable_entity
     assert_equal "invalid_harness", response.parsed_body["error"]
 
-    # Malformed / unknown query or body params rejected with 400
     get "/v1/models?unknown=1", headers: AUTH
     assert_response :bad_request
 
@@ -235,7 +214,6 @@ class ModelsApiTest < ActionDispatch::IntegrationTest
         "exp" => now + 120
       }
 
-      # 1. Invalid thinking_level -> 422, no placement, no broker call
       bad_thinking = sign_hosted(base.merge("jti" => SecureRandom.hex(16), "thinking_level" => "turbo"))
       post "/v1/sessions", params: {launch: bad_thinking}, headers: AUTH, as: :json
       assert_response :unprocessable_entity
@@ -243,7 +221,6 @@ class ModelsApiTest < ActionDispatch::IntegrationTest
       assert_empty HostedPlacement.all
       assert @broker_requests.empty?
 
-      # 2. Model outside template's model_set -> 422, no placement, no broker call
       outside_set = sign_hosted(base.merge("jti" => SecureRandom.hex(16), "model_id" => "gpt-6.3-astra"))
       post "/v1/sessions", params: {launch: outside_set}, headers: AUTH, as: :json
       assert_response :unprocessable_entity
@@ -251,7 +228,6 @@ class ModelsApiTest < ActionDispatch::IntegrationTest
       assert_empty HostedPlacement.all
       assert @broker_requests.empty?
 
-      # 3. Model violates project's usa-no-train inference_policy -> 422, no placement, no broker call
       policy_violation = sign_hosted(base.merge("jti" => SecureRandom.hex(16), "model_id" => "open-unrestricted"))
       post "/v1/sessions", params: {launch: policy_violation}, headers: AUTH, as: :json
       assert_response :unprocessable_entity
@@ -259,7 +235,6 @@ class ModelsApiTest < ActionDispatch::IntegrationTest
       assert_empty HostedPlacement.all
       assert @broker_requests.empty?
 
-      # 4. Harness violates allowed_harnesses (pi on agy-only route in scratch project) -> 422
       harness_violation = sign_hosted(base.merge(
         "jti" => SecureRandom.hex(16),
         "project" => "scratch",
@@ -276,7 +251,6 @@ class ModelsApiTest < ActionDispatch::IntegrationTest
       assert_empty HostedPlacement.all
       assert @broker_requests.empty?
 
-      # 5. Project unrestricted + template usa-no-train -> 422 for unrestricted-only model
       template_policy_violation = sign_hosted(base.merge(
         "jti" => SecureRandom.hex(16),
         "project" => "scratch",
@@ -292,7 +266,6 @@ class ModelsApiTest < ActionDispatch::IntegrationTest
       assert_empty HostedPlacement.all
       assert @broker_requests.empty?
 
-      # 6. Tampered compartment -> 403 launch_not_authorized
       bad_comp = sign_hosted(base.merge("jti" => SecureRandom.hex(16), "compartment" => "personal"))
       post "/v1/sessions", params: {launch: bad_comp}, headers: AUTH, as: :json
       assert_response :forbidden
@@ -300,7 +273,6 @@ class ModelsApiTest < ActionDispatch::IntegrationTest
       assert_empty HostedPlacement.all
       assert @broker_requests.empty?
 
-      # 7. Valid launch succeeds and forwards to broker
       valid_token = sign_hosted(base)
       reply 200, {"harness_id" => HARNESS_ID, "status" => "running"}
       post "/v1/sessions", params: {launch: valid_token}, headers: AUTH, as: :json
@@ -376,7 +348,6 @@ class ModelsApiTest < ActionDispatch::IntegrationTest
     assert_includes ids, "gpt-6.3-astra"
     refute_includes ids, "open-unrestricted"
 
-    # agy is not in template's `harnesses: [pi, claude, codex]` -> rejected
     post "/v1/models/validate",
       params: {project: "acme/web-app", harness: "agy", model: "gemini-4-neon"},
       headers: AUTH, as: :json

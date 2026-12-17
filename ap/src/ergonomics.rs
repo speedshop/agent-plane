@@ -271,7 +271,6 @@ pub fn detect_and_snapshot_local_repo(dir: &Path) -> Result<Option<LocalSnapshot
     )?;
 
     if bundle.len() > MAX_SCRATCH_BUNDLE_BYTES && has_head {
-        // Fall back to a shallow root-commit snapshot of the working tree to stay within budget.
         let tree = match tree_opt {
             Some(t) => t,
             None => git_stdout(&root, &["rev-parse", "HEAD^{tree}"], &git_env)?,
@@ -529,7 +528,6 @@ mod tests {
             Some("speedshop/agent-plane")
         );
 
-        // Non-GitHub or malformed URLs return None
         assert_eq!(
             parse_github_remote("https://gitlab.com/speedshop/agent-plane.git"),
             None
@@ -570,13 +568,11 @@ mod tests {
             .unwrap();
         assert!(status.success());
 
-        // Git remote detected
         assert_eq!(
             resolve_repository(None, None, dir.path()),
             "speedshop/agent-plane"
         );
 
-        // Trusted .agent-plane project takes precedence over git remote
         let local = LocalConfig {
             project: Some("speedshop/override-repo".into()),
             ..Default::default()
@@ -586,7 +582,6 @@ mod tests {
             "speedshop/override-repo"
         );
 
-        // Explicit positional owner/repo takes precedence over .agent-plane and git remote
         assert_eq!(
             resolve_repository(Some("other/repo"), Some(&local), dir.path()),
             "other/repo"
@@ -660,7 +655,6 @@ mod tests {
             })
         );
 
-        // Existing subcommands and unknown verbs must not be captured
         assert_eq!(LaunchArgs::parse(&args(&["new", "--github", "a/b"])), None);
         assert_eq!(LaunchArgs::parse(&args(&["resume"])), None);
         assert_eq!(LaunchArgs::parse(&args(&["sessions"])), None);
@@ -673,7 +667,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let uid = current_uid();
 
-        // Bare `ap` without .agent-plane returns Ok(None) so main prints USAGE
         assert_eq!(
             resolve_launch(
                 LaunchArgs::parse(&args(&[])).unwrap(),
@@ -685,7 +678,6 @@ mod tests {
             None
         );
 
-        // With trusted .agent-plane, bare `ap` resolves harness, project, template, model
         fs::write(
             dir.path().join(CONFIG_FILENAME),
             "project: speedshop/agent-plane\nharness: pi\ntemplate: rails\nmodel: claude-sonnet-4-5\n",

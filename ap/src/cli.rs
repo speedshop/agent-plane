@@ -31,7 +31,6 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Commands {
-    // ── Launch a session ───────────────────────────────────────────────
     /// Start a hosted Claude session in the current repo (or scratch)
     #[command(
         long_about = "Start a hosted Claude session with zero required flags.\n\nInside a git checkout, infers the repository from `git remote`. Outside a git checkout, binds to the `scratch` project. Pass `owner/repo` to target a repository explicitly, `--continue` to resume the last session for that project, and `-- ARGS...` to forward native harness flags."
@@ -56,7 +55,6 @@ pub enum Commands {
     )]
     Agy(HarnessLaunchArgs),
 
-    // ── Sessions ───────────────────────────────────────────────────────
     /// List sessions (or manage a session via subcommands)
     #[command(visible_alias = "session")]
     Sessions(SessionsArgs),
@@ -102,7 +100,6 @@ pub enum Commands {
         session_id: String,
     },
 
-    // ── Workspaces & Previews ──────────────────────────────────────────
     /// Manage sandboxes and workspaces
     #[command(
         after_help = "Notes:\n  `workspace list` shows recorded placements; `ap sandbox ID` checks live status.\n  `workspace archive` deletes the suspended disk."
@@ -164,7 +161,6 @@ pub enum Commands {
         path: Option<PathBuf>,
     },
 
-    // ── Admin & Catalog ────────────────────────────────────────────────
     /// Manage inference routes (add, list)
     Route {
         #[command(subcommand)]
@@ -216,7 +212,6 @@ pub enum Commands {
     /// Check local catalog, credentials, and MCP health
     Doctor(DoctorArgs),
 
-    // ── Appliance & Host Ops ───────────────────────────────────────────
     /// Initialize a local single-machine Agent Plane
     Init(InitArgs),
 
@@ -254,7 +249,6 @@ pub enum Commands {
         shell: Shell,
     },
 
-    // ── Hidden plumbing commands ───────────────────────────────────────
     /// Run the single-machine supervisor daemon
     #[command(hide = true)]
     Daemon,

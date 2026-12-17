@@ -209,7 +209,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
     await verifyOaths(["CAP-INDEPENDENT-CATALOG-REVISION"], SCENARIO, async () => {
       const dispHeaders = { Authorization: `Bearer ${target.tokens.dispatcher}` };
 
-      // 1. Unknown / superseded policy_revision is refused by Broker.
       const supersededToken = signEd25519Jws(
         target.keys.operator_private_pem,
         makeHarnessClaims(target, { policy_revision: "superseded-rev-000" }),
@@ -225,7 +224,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
         `expected 403/409 for superseded policy_revision, got ${supersededRes.status}: ${supersededRes.text}`
       );
 
-      // 2. Unknown template reference is refused.
       const unknownTplToken = signEd25519Jws(
         target.keys.operator_private_pem,
         makeHarnessClaims(target, { template: "nonexistent-template-xyz" }),
@@ -238,7 +236,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
       });
       assert.equal(unknownTplRes.status, 403, `expected 403 for unknown template, got ${unknownTplRes.status}: ${unknownTplRes.text}`);
 
-      // 3. Dispatcher/caller cannot supply an inline grants list in the launch token.
       const injectedGrantsToken = signEd25519Jws(
         target.keys.operator_private_pem,
         makeSandboxClaims(target, { grants: { sandbox: { cpu: 64 } } }),
@@ -252,7 +249,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
       assert.equal(injectedRes.status, 403, `expected 403 for injected grants claim, got ${injectedRes.status}: ${injectedRes.text}`);
       assert.equal(injectedRes.json?.error, "launch_not_authorized");
 
-      // 4. Current reviewed policy_revision + valid template reference succeeds.
       const validClaims = makeHarnessClaims(target, { template: "scratch" });
       const validToken = signEd25519Jws(target.keys.operator_private_pem, validClaims, "ap-host+jwt");
       const validRes = await httpRequest(`${target.urls.broker}/v1/harnesses`, {
@@ -278,7 +274,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
     await verifyOaths(["CAP-ED25519-LAUNCH-VERIFICATION"], SCENARIO, async () => {
       const dispHeaders = { Authorization: `Bearer ${target.tokens.dispatcher}` };
 
-      // 1. Missing launch token -> 400.
       const missingRes = await httpRequest(`${target.urls.broker}/v1/harnesses`, {
         method: "POST",
         headers: dispHeaders,
@@ -286,7 +281,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
       });
       assert.equal(missingRes.status, 400, `expected 400 for missing launch, got ${missingRes.status}`);
 
-      // 2. Rogue Ed25519 keypair -> 403.
       const rogueKey = generateRogueEd25519PrivateKey();
       const rogueToken = signWithKeyObject(rogueKey, makeHarnessClaims(target), "ap-host+jwt");
       const rogueRes = await httpRequest(`${target.urls.broker}/v1/harnesses`, {
@@ -297,7 +291,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
       assert.equal(rogueRes.status, 403, `expected 403 for rogue signature, got ${rogueRes.status}: ${rogueRes.text}`);
       assert.equal(rogueRes.json?.error, "launch_not_authorized");
 
-      // 3. Tampered payload with valid operator signature -> 403.
       const origClaims = makeHarnessClaims(target, { template: "scratch" });
       const origToken = signEd25519Jws(target.keys.operator_private_pem, origClaims, "ap-host+jwt");
       const [hPart, , sPart] = origToken.split(".");
@@ -309,7 +302,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
       });
       assert.equal(tamperedRes.status, 403, `expected 403 for tampered payload, got ${tamperedRes.status}: ${tamperedRes.text}`);
 
-      // 4. Mismatched audience (wrong broker_id) -> 403.
       const wrongAudToken = signEd25519Jws(
         target.keys.operator_private_pem,
         makeHarnessClaims(target, { aud: crypto.randomUUID() }),
@@ -322,7 +314,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
       });
       assert.equal(wrongAudRes.status, 403, `expected 403 for wrong aud, got ${wrongAudRes.status}`);
 
-      // 5. Expired launch token -> 403.
       const past = Math.floor(Date.now() / 1000) - 600;
       const expiredToken = signEd25519Jws(
         target.keys.operator_private_pem,
@@ -336,7 +327,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
       });
       assert.equal(expiredRes.status, 403, `expected 403 for expired launch, got ${expiredRes.status}`);
 
-      // 6. Valid launch succeeds, and reusing the same jti with different arguments is refused (409).
       const validClaims = makeHarnessClaims(target, { model_id: "gpt-5.4" });
       const validToken = signEd25519Jws(target.keys.operator_private_pem, validClaims, "ap-host+jwt");
       const validRes = await httpRequest(`${target.urls.broker}/v1/harnesses`, {
@@ -379,7 +369,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
       const gwHeaders = { Authorization: `Bearer ${target.tokens.gateway}` };
       const dispHeaders = { Authorization: `Bearer ${target.tokens.dispatcher}` };
 
-      // 1. client-strict (zero-data-retention) resolves claude-sonnet-4-5 for claude onto baseten-zdr.
       const strictRes = await httpRequest(`${target.urls.broker}/v1/inference/resolve`, {
         method: "POST",
         headers: gwHeaders,
@@ -395,7 +384,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
       assert.equal(strictRes.json.route_name, "baseten-zdr");
       assert.ok(strictRes.json.allowed_harnesses.includes("claude"));
 
-      // 2. Disallowed harness (codex for claude-sonnet-4-0, which is only on anthropic-direct [claude, pi]) -> 403.
       const badHarnessRes = await httpRequest(`${target.urls.broker}/v1/inference/resolve`, {
         method: "POST",
         headers: gwHeaders,
@@ -409,7 +397,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
       assert.equal(badHarnessRes.status, 403, `expected 403 for disallowed harness, got ${badHarnessRes.status}: ${badHarnessRes.text}`);
       assert.equal(badHarnessRes.json?.error, "route_not_allowed");
 
-      // 3. Policy not accepted by any route (hipaa-baa) is refused with 403 route_not_allowed.
       const badPolicyRes = await httpRequest(`${target.urls.broker}/v1/inference/resolve`, {
         method: "POST",
         headers: gwHeaders,
@@ -423,7 +410,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
       assert.equal(badPolicyRes.status, 403, `expected 403 for unsupported policy, got ${badPolicyRes.status}: ${badPolicyRes.text}`);
       assert.equal(badPolicyRes.json?.error, "route_not_allowed");
 
-      // 4. Launching a harness with a disallowed (harness, model_id) pair fails closed at launch time.
       const disallowedLaunchToken = signEd25519Jws(
         target.keys.operator_private_pem,
         makeHarnessClaims(target, { template: "scratch", harness: "codex", model_id: "claude-sonnet-4-0" }),
@@ -461,7 +447,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
       assert.equal(launchRes.status, 200, `harness launch failed: ${launchRes.text}`);
 
       try {
-        // 1. Inspect pinned policy.
         const policyRes = await httpRequest(`${target.urls.broker}/v1/sessions/${claims.session_id}/policy`, {
           headers: dispHeaders,
         });
@@ -469,7 +454,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
         assert.equal(policyRes.json.policy_revision, target.policy_revision);
         assert.equal(policyRes.json.template_name, "approvals-demo");
 
-        // 2. Record a spent approval and verify duplicate spend is rejected with 409.
         const approvalId = `apr_${randomHex(8)}`;
         const spendRes = await httpRequest(`${target.urls.broker}/v1/sessions/${claims.session_id}/approvals/spend`, {
           method: "POST",
@@ -486,7 +470,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
         assert.equal(doubleSpendRes.status, 409, `expected 409 approval_already_spent, got ${doubleSpendRes.status}`);
         assert.equal(doubleSpendRes.json?.error, "approval_already_spent");
 
-        // 3. Record capacity reservations.
         const reserveRes = await httpRequest(`${target.urls.broker}/v1/sessions/${claims.session_id}/reservations`, {
           method: "POST",
           headers: dispHeaders,
@@ -494,7 +477,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
         });
         assert.equal(reserveRes.status, 200, `update reservations failed: ${reserveRes.text}`);
 
-        // 4. Wake with escalated sandbox grants -> 403 sandbox_grant_escalation.
         const escalateRes = await httpRequest(`${target.urls.broker}/v1/sessions/${claims.session_id}/wake`, {
           method: "POST",
           headers: dispHeaders,
@@ -503,7 +485,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
         assert.equal(escalateRes.status, 403, `expected 403 sandbox_grant_escalation, got ${escalateRes.status}: ${escalateRes.text}`);
         assert.equal(escalateRes.json?.error, "sandbox_grant_escalation");
 
-        // 5. Wake with valid subset preserves pinned revision, spent approvals, and reservations.
         const wakeRes = await httpRequest(`${target.urls.broker}/v1/sessions/${claims.session_id}/wake`, {
           method: "POST",
           headers: dispHeaders,
@@ -517,7 +498,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
         );
         assert.equal(wakeRes.json.reservations?.cpu, 1);
 
-        // 6. Replace identity preserves pinned policy, spent approvals, and reservations.
         const replaceRes = await httpRequest(`${target.urls.broker}/v1/sessions/${claims.session_id}/replace`, {
           method: "POST",
           headers: dispHeaders,
@@ -531,7 +511,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
         );
         assert.equal(replaceRes.json.reservations?.cpu, 1);
 
-        // 7. Previously spent approval is still rejected after wake & replace.
         const replayAfterReplace = await httpRequest(`${target.urls.broker}/v1/sessions/${claims.session_id}/approvals/spend`, {
           method: "POST",
           headers: dispHeaders,
@@ -558,7 +537,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
 
       let sandboxId = null;
       try {
-        // 1. Initial reservation & signed lease launch.
         const firstRes = await httpRequest(`${target.urls.broker}/v1/sandboxes`, {
           method: "POST",
           headers: dispHeaders,
@@ -569,7 +547,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
         assert.match(sandboxId, /^[0-9a-f]{32}$/);
         assert.equal(firstRes.json.status, "running");
 
-        // 2. Retry with identical operation ID and arguments returns the exact same lease/sandbox_id.
         const retryRes = await httpRequest(`${target.urls.broker}/v1/sandboxes`, {
           method: "POST",
           headers: dispHeaders,
@@ -578,7 +555,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
         assert.equal(retryRes.status, 200, `idempotent retry failed: ${retryRes.text}`);
         assert.equal(retryRes.json.sandbox_id, sandboxId);
 
-        // 3. Reusing the same operation ID with different arguments is refused with 409 operation_conflict.
         const conflictToken = signEd25519Jws(
           target.keys.operator_private_pem,
           { ...claims, command: "echo different-command" },
@@ -596,7 +572,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
         );
         assert.equal(conflictRes.json?.error, "operation_conflict");
 
-        // 4. Confirm the signed lease reached the compute runtime (real KVM or VCR fake runtime).
         if (process.env.AP_E2E_KVM === "1") {
           const showRes = await httpRequest(`${target.urls.broker}/v1/sandboxes/${sandboxId}`, {
             headers: dispHeaders,
@@ -625,7 +600,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
     await verifyOaths(["CAP-LEASE-RELEASE-AND-REVOCATION"], SCENARIO, async () => {
       const dispHeaders = { Authorization: `Bearer ${target.tokens.dispatcher}` };
 
-      // 1. Launch hosted session + harness, then create a child sandbox with a supersede_key.
       const hClaims = makeHarnessClaims(target, { template: "scratch", harness: "pi", model_id: "gpt-5.4" });
       const hToken = signEd25519Jws(target.keys.operator_private_pem, hClaims, "ap-host+jwt");
       const hRes = await httpRequest(`${target.urls.broker}/v1/harnesses`, {
@@ -651,7 +625,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
       assert.equal(firstChild.status, 201, `first child sandbox creation failed: ${firstChild.text}`);
       const firstChildId = firstChild.json.sandbox_id;
 
-      // 2. Creating a successor with the same supersede_key releases/cancels the prior child sandbox lease.
       const secondChild = await httpRequest(`${target.urls.broker}/v1/sandboxes/child`, {
         method: "POST",
         headers: dispHeaders,
@@ -671,7 +644,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
         `expected ${firstChildId} in superseded_sandbox_ids: ${secondChild.text}`
       );
 
-      // 3. Session revocation immediately stops the harness and cancels remaining active child sandboxes.
       const revokeRes = await revokeSessionBestEffort(target, hClaims.session_id);
       assert.equal(revokeRes.status, 200, `session revoke failed: ${revokeRes.text}`);
       assert.equal(revokeRes.json.status, "revoked");
@@ -684,7 +656,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
         `expected harness ${harnessId} in stopped_harness_ids: ${revokeRes.text}`
       );
 
-      // 4. Subsequent inference exchange AND new child sandbox creation for the revoked session are immediately refused.
       const postRevokeTicket = await exchangeInferenceTicket(target, {
         sessionId: hClaims.session_id,
         harnessId,
@@ -713,7 +684,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
         `expected 403 for child sandbox after session revocation, got ${postRevokeChild.status}: ${postRevokeChild.text}`
       );
 
-      // 5. Audit log records the session's launch and revocation decisions.
       const auditRes = await httpRequest(`${target.urls.broker}/v1/audit?session_id=${hClaims.session_id}`, {
         headers: dispHeaders,
       });
@@ -736,7 +706,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
       const provUrl = `${target.urls.provisioner_nomad}/v1/nomad/sandboxes`;
       const now = Math.floor(Date.now() / 1000);
 
-      // 1. Malformed / unsigned lease -> refused.
       const malformedRes = await httpRequest(provUrl, {
         method: "POST",
         headers: provHeaders,
@@ -744,7 +713,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
       });
       assert.ok([400, 403].includes(malformedRes.status), `expected 400/403 for malformed lease, got ${malformedRes.status}`);
 
-      // 2. Lease signed by rogue key -> refused (403).
       const rogueKey = generateRogueEd25519PrivateKey();
       const rogueId = randomHex(16);
       const rogueLease = signWithKeyObject(
@@ -769,7 +737,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
       });
       assert.equal(rogueRes.status, 403, `expected 403 for rogue-signed lease, got ${rogueRes.status}: ${rogueRes.text}`);
 
-      // 3. Expired Broker-signed lease -> refused (403).
       const expId = randomHex(16);
       const expiredLease = signEd25519Jws(
         target.keys.lease_private_pem,
@@ -793,7 +760,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
       });
       assert.equal(expiredRes.status, 403, `expected 403 for expired lease, got ${expiredRes.status}: ${expiredRes.text}`);
 
-      // 4. Wrong audience (runtime_id mismatch) -> refused (403).
       const wrongAudId = randomHex(16);
       const wrongAudLease = signEd25519Jws(
         target.keys.lease_private_pem,
@@ -817,7 +783,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
       });
       assert.equal(wrongAudRes.status, 403, `expected 403 for wrong aud lease, got ${wrongAudRes.status}: ${wrongAudRes.text}`);
 
-      // 5. Valid Broker-signed lease -> accepted (200).
       const validId = randomHex(16);
       const validLease = signEd25519Jws(
         target.keys.lease_private_pem,
@@ -861,7 +826,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
       const upstreamSecret = `mcp-upstream-secret-${suffix}`;
       const upstreamUrl = "http://127.0.0.1:8999/mcp/demo";
 
-      // 1. Register a config-driven connection in Broker (zero service-specific code).
       const connRes = await httpRequest(`${target.urls.broker}/v1/connections`, {
         method: "POST",
         headers: dispHeaders,
@@ -876,7 +840,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
       assert.equal(connRes.status, 201, `POST /v1/connections failed: ${connRes.text}`);
 
       try {
-        // 2. Issue toolkit-scoped ap_mcp_ token with granted + forbidden tool lists.
         const tokRes = await httpRequest(`${target.urls.broker}/v1/mcp/tokens`, {
           method: "POST",
           headers: dispHeaders,
@@ -895,7 +858,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
         const mcpToken = tokRes.json.token;
         assert.ok(mcpToken.startsWith("ap_mcp_"), `expected ap_mcp_ prefix, got ${mcpToken}`);
 
-        // 3. Session's MCP token cannot manage Broker MCP token issuance (401).
         const manageAttempt = await httpRequest(`${target.urls.broker}/v1/mcp/tokens`, {
           method: "POST",
           headers: { Authorization: `Bearer ${mcpToken}` },
@@ -903,7 +865,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
         });
         assert.equal(manageAttempt.status, 401, `expected 401 when session MCP token tries to manage tokens, got ${manageAttempt.status}`);
 
-        // 4. Broker /v1/mcp/authorize allows granted tool and injects upstream credential.
         const authOk = await httpRequest(`${target.urls.broker}/v1/mcp/authorize`, {
           method: "POST",
           headers: gwHeaders,
@@ -916,7 +877,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
         assert.equal(authOk.json.authorization, undefined, "broker must never return raw MCP upstream credentials to gateways");
         assert.ok(!authOk.text.includes(upstreamSecret), "upstream secret must not appear in /v1/mcp/authorize response");
 
-        // 5. Broker refuses ungranted tool, explicitly forbidden tool, and wrong toolkit.
         const authUngranted = await httpRequest(`${target.urls.broker}/v1/mcp/authorize`, {
           method: "POST",
           headers: gwHeaders,
@@ -941,7 +901,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
         assert.equal(authWrongToolkit.status, 403);
         assert.equal(authWrongToolkit.json?.error, "toolkit_mismatch");
 
-        // 6. When the real Go mcp-gateway is running (Docker+VCR & KVM+smolvm), exercise Streamable HTTP end-to-end.
         const gwLive = await isMcpGatewayReachable(target);
         if (target.isDocker || gwLive) {
           assert.equal(gwLive, true, "expected mcp-gateway /health to be reachable in Docker stack");
@@ -977,7 +936,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
           assert.equal(callWrongToolkit.status, 403, `expected 403 from mcp-gateway for wrong toolkit, got ${callWrongToolkit.status}`);
         }
 
-        // 7. Revoking the session's MCP token immediately blocks further calls.
         const revRes = await httpRequest(`${target.urls.broker}/v1/mcp/tokens/${sessionId}/revoke`, {
           method: "POST",
           headers: dispHeaders,
@@ -1053,7 +1011,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
           "utf8"
         );
 
-        // 1. Valid catalog passes ap doctor against live MCP tools/list.
         const okDoc = await runApAsync(target, [
           "doctor",
           "--catalog",
@@ -1070,7 +1027,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
           "expected ap doctor to query live MCP tools/list with Bearer token"
         );
 
-        // 2. Drifted template tool name fails ap doctor and names the unknown tool.
         const driftedCat = path.join(tmpDir, "drifted");
         fs.mkdirSync(path.join(driftedCat, "templates"), { recursive: true });
         fs.writeFileSync(
@@ -1090,7 +1046,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
         assert.notEqual(badDoc.status, 0, `expected ap doctor to fail on drifted MCP tool: stdout=${badDoc.stdout}`);
         assert.match(badDoc.stdout, /ghost_drifted_tool/);
 
-        // 3. ap credential plan scaffolds minimal provider permissions and MCP allowlist.
         const planRes = await runApAsync(target, ["credential", "plan", "web-dev", "--catalog", validCat]);
         assert.equal(planRes.status, 0, `ap credential plan failed: stderr=${planRes.stderr}`);
         const plan = JSON.parse(planRes.stdout);
@@ -1126,7 +1081,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
       const harnessId = hRes.json.harness_id || claims.jti;
 
       try {
-        // 1. Exchange single-use gateway ticket -> must never contain raw upstream API key.
         const ticketRes = await exchangeInferenceTicket(target, {
           sessionId: claims.session_id,
           harnessId,
@@ -1137,7 +1091,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
         assert.ok(ticketRes.json.ticket, "expected ticket in exchange response");
         assert.ok(!ticketRes.text.includes(dummyKey), "exchange response leaked raw provider API key!");
 
-        // 2. Unauthenticated inference request is refused (401).
         const unauthRes = await httpRequest(`${target.urls.broker}/v1/inference/chat/completions`, {
           method: "POST",
           headers: { "X-Agent-Plane-Ticket": ticketRes.json.ticket },
@@ -1145,7 +1098,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
         });
         assert.equal(unauthRes.status, 401, `expected 401 without gateway auth, got ${unauthRes.status}`);
 
-        // 3. Broker injects upstream credential on egress to VCR and streams SSE back without leaking key.
         const streamRes = await httpRequest(`${target.urls.broker}/v1/inference/chat/completions`, {
           method: "POST",
           headers: { ...gwHeaders, "X-Agent-Plane-Ticket": ticketRes.json.ticket },
@@ -1155,7 +1107,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
         assert.match(streamRes.text, /from VCR OpenAI/);
         assert.ok(!streamRes.text.includes(dummyKey), "stream response leaked raw provider API key!");
 
-        // 4. Replaying the consumed single-use ticket is refused (403).
         const replayRes = await httpRequest(`${target.urls.broker}/v1/inference/chat/completions`, {
           method: "POST",
           headers: { ...gwHeaders, "X-Agent-Plane-Ticket": ticketRes.json.ticket },
@@ -1163,7 +1114,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
         });
         assert.equal(replayRes.status, 403, `expected 403 on ticket replay, got ${replayRes.status}: ${replayRes.text}`);
 
-        // 5. Audit log for this session never records the raw upstream API key.
         const auditRes = await httpRequest(`${target.urls.broker}/v1/audit?session_id=${claims.session_id}`, {
           headers: dispHeaders,
         });
@@ -1185,7 +1135,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
       const dispHeaders = { Authorization: `Bearer ${target.tokens.dispatcher}` };
       const gwHeaders = { Authorization: `Bearer ${target.tokens.gateway}` };
 
-      // 1. API-key route (openai-direct) permits listed harnesses (pi, codex) and rejects unlisted (claude).
       for (const harness of ["pi", "codex"]) {
         const res = await httpRequest(`${target.urls.broker}/v1/inference/resolve`, {
           method: "POST",
@@ -1205,7 +1154,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
       });
       assert.equal(claudeOnOpenai.status, 403, `expected 403 for claude on openai-direct, got ${claudeOnOpenai.status}`);
 
-      // 2. Live model discovery returns active routes and discovered models.
       const discoverRes = await httpRequest(`${target.urls.broker}/v1/models/discover`, {
         headers: dispHeaders,
       });
@@ -1216,7 +1164,6 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
         `expected gpt-5.4 on openai-direct in discovered models: ${discoverRes.text}`
       );
 
-      // 3. Multi-harness subscription route (chatgpt for pi & codex) enforces subscription billing rules.
       const subRouteName = `chatgpt-sub-${randomHex(4)}`;
       const badSubWithSecret = await httpRequest(`${target.urls.broker}/v1/routes`, {
         method: "POST",

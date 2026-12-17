@@ -43,7 +43,6 @@ class GrantPoliciesTest < PlacementsTest
   end
 
   test "evaluates MCP tools in strict granted -> requestable -> forbidden order" do
-    # 1. Granted tool -> allow
     post "/v1/policies/evaluate",
       params: JSON.generate(grants: sample_policy, use: {capability: "mcp", toolkit: "sentry", tool: "list_issues"}),
       headers: headers
@@ -54,7 +53,6 @@ class GrantPoliciesTest < PlacementsTest
       response.parsed_body
     )
 
-    # 2. Requestable tool -> refuse + offer access request
     post "/v1/policies/evaluate",
       params: JSON.generate(grants: sample_policy, use: {capability: "mcp", toolkit: "sentry", tool: "resolve_issue"}),
       headers: headers
@@ -64,7 +62,6 @@ class GrantPoliciesTest < PlacementsTest
       response.parsed_body
     )
 
-    # 3. Omitted tool -> forbidden (refuse without prompt)
     post "/v1/policies/evaluate",
       params: JSON.generate(grants: sample_policy, use: {capability: "mcp", toolkit: "sentry", tool: "delete_project"}),
       headers: headers
@@ -74,7 +71,6 @@ class GrantPoliciesTest < PlacementsTest
       response.parsed_body
     )
 
-    # Omitted toolkit -> forbidden
     post "/v1/policies/evaluate",
       params: JSON.generate(grants: sample_policy, use: {capability: "mcp", toolkit: "datadog", tool: "list_monitors"}),
       headers: headers
@@ -84,7 +80,6 @@ class GrantPoliciesTest < PlacementsTest
       response.parsed_body
     )
 
-    # Omitted capability -> forbidden
     post "/v1/policies/evaluate",
       params: JSON.generate(grants: sample_policy, use: {capability: "database", action: "query"}),
       headers: headers
@@ -94,7 +89,6 @@ class GrantPoliciesTest < PlacementsTest
       response.parsed_body
     )
 
-    # Overlapping tool present in both granted and requestable evaluates as granted first
     overlapping = {
       "mcp" => {
         "sentry" => {
@@ -114,7 +108,6 @@ class GrantPoliciesTest < PlacementsTest
   end
 
   test "evaluates compute dimension policies including outstanding reservations" do
-    # Fits granted scope
     post "/v1/policies/evaluate",
       params: JSON.generate(
         grants: sample_policy,
@@ -127,7 +120,6 @@ class GrantPoliciesTest < PlacementsTest
       response.parsed_body
     )
 
-    # Fits granted scope with memory_mib and single surface alias
     post "/v1/policies/evaluate",
       params: JSON.generate(
         grants: sample_policy,
@@ -141,7 +133,6 @@ class GrantPoliciesTest < PlacementsTest
       response.parsed_body
     )
 
-    # Exceeds granted when combined with reservations, but fits requestable
     post "/v1/policies/evaluate",
       params: JSON.generate(
         grants: sample_policy,
@@ -155,7 +146,6 @@ class GrantPoliciesTest < PlacementsTest
       response.parsed_body
     )
 
-    # Elastic surface is requestable, not granted
     post "/v1/policies/evaluate",
       params: JSON.generate(
         grants: sample_policy,
@@ -168,7 +158,6 @@ class GrantPoliciesTest < PlacementsTest
       response.parsed_body
     )
 
-    # Exceeds requestable total -> forbidden
     post "/v1/policies/evaluate",
       params: JSON.generate(
         grants: sample_policy,
@@ -182,7 +171,6 @@ class GrantPoliciesTest < PlacementsTest
       response.parsed_body
     )
 
-    # Unknown surface -> forbidden
     post "/v1/policies/evaluate",
       params: JSON.generate(
         grants: sample_policy,
@@ -197,7 +185,6 @@ class GrantPoliciesTest < PlacementsTest
   end
 
   test "evaluates grants.env entries without offering access requests" do
-    # Matching env var, repository, and permissions -> granted
     post "/v1/policies/evaluate",
       params: JSON.generate(
         grants: sample_policy,
@@ -215,7 +202,6 @@ class GrantPoliciesTest < PlacementsTest
       response.parsed_body
     )
 
-    # Wrong repository -> forbidden
     post "/v1/policies/evaluate",
       params: JSON.generate(
         grants: sample_policy,
@@ -228,7 +214,6 @@ class GrantPoliciesTest < PlacementsTest
       response.parsed_body
     )
 
-    # Escalated permission -> forbidden
     post "/v1/policies/evaluate",
       params: JSON.generate(
         grants: sample_policy,
@@ -246,7 +231,6 @@ class GrantPoliciesTest < PlacementsTest
       response.parsed_body
     )
 
-    # Omitted env var -> forbidden
     post "/v1/policies/evaluate",
       params: JSON.generate(
         grants: sample_policy,
@@ -261,7 +245,6 @@ class GrantPoliciesTest < PlacementsTest
   end
 
   test "rejects requestable on grants.env and sandbox: true entries fail-closed with 422" do
-    # requestable on grants.env.<VAR>
     env_entry_requestable = {
       "env" => {
         "GH_TOKEN" => {
@@ -276,7 +259,6 @@ class GrantPoliciesTest < PlacementsTest
       headers: headers
     assert_error 422, "sandbox_requestable_forbidden"
 
-    # requestable directly under grants.env
     env_top_requestable = {
       "env" => {
         "requestable" => {"GH_TOKEN" => {"connection" => "acme-github"}}
@@ -287,7 +269,6 @@ class GrantPoliciesTest < PlacementsTest
       headers: headers
     assert_error 422, "sandbox_requestable_forbidden"
 
-    # sandbox: true with requestable on an MCP toolkit
     mcp_sandbox_requestable = {
       "mcp" => {
         "sentry" => {
@@ -302,7 +283,6 @@ class GrantPoliciesTest < PlacementsTest
       headers: headers
     assert_error 422, "sandbox_requestable_forbidden"
 
-    # sandbox: true with requestable on a generic capability
     generic_sandbox_requestable = {
       "git" => {
         "sandbox" => true,
@@ -315,7 +295,6 @@ class GrantPoliciesTest < PlacementsTest
       headers: headers
     assert_error 422, "sandbox_requestable_forbidden"
 
-    # sandbox: true WITHOUT requestable is allowed
     generic_sandbox_granted_only = {
       "git" => {
         "sandbox" => true,
@@ -333,23 +312,19 @@ class GrantPoliciesTest < PlacementsTest
   end
 
   test "rejects malformed requests and invalid policy structures" do
-    # Unknown top-level key
     post "/v1/policies/evaluate",
       params: JSON.generate(grants: sample_policy, use: {capability: "mcp"}, extra: true),
       headers: headers
     assert_error 400, "invalid_request"
 
-    # Missing use
     post "/v1/policies/evaluate",
       params: JSON.generate(grants: sample_policy),
       headers: headers
     assert_error 400, "invalid_request"
 
-    # Invalid JSON
     post "/v1/policies/evaluate", params: "{broken", headers: headers
     assert_error 400, "invalid_request"
 
-    # Invalid memory dimension in policy
     bad_memory = {
       "sandbox" => {
         "granted" => {"cpu" => 2, "memory" => "not-a-size"}
@@ -360,7 +335,6 @@ class GrantPoliciesTest < PlacementsTest
       headers: headers
     assert_error 422, "invalid_policy"
 
-    # Non-boolean sandbox flag
     bad_sandbox_flag = {
       "git" => {
         "sandbox" => "yes",

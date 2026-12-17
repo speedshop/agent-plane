@@ -2,8 +2,6 @@
 
 require_relative "spec_rules"
 
-# Traceability and implementation status for spec/4_harness.md.
-# spec/4_harness.md itself stays untouched; status lives here.
 module HarnessSteps
   Rule = SpecRules::Rule
 

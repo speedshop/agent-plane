@@ -504,7 +504,6 @@ async function main() {
             done = true;
           }
         } catch {
-          // Non-JSON line will still be passed through to ap-adapter.mjs.
         }
       }
       newlineIndex = lineBuffer.indexOf('\n');
@@ -512,9 +511,6 @@ async function main() {
   }
 
   if (drainHistory) {
-    // Discard buffered output from previous turns on this harness pane before
-    // sending the next prompt so wrapped ring-buffer fragments or prior
-    // turn-completion events cannot corrupt or short-circuit this turn.
     for (let step = 0; step < 64 && !closed && !aborted; step += 1) {
       const frame = await exchangePaneWithRetry({
         harnessId,

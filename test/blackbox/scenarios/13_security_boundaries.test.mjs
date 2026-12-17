@@ -120,7 +120,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
     await verifyOaths(["SEC-P23-AUTHENTICATED-CONTROL-PLANE"], SCENARIO, async () => {
       const badHeader = { Authorization: "Bearer definitely-invalid-token" };
 
-      // 1. Dispatcher endpoints require operator bearer auth.
       const dispEndpoints = [
         { method: "GET", path: "/v1/sessions" },
         { method: "GET", path: "/v1/models" },
@@ -136,7 +135,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
 
       if (target.isLive) return;
 
-      // 2. Broker endpoints enforce authentication and distinct role tokens.
       const brokerChecks = [
         { method: "GET", path: "/v1/audit", wrongRole: target.tokens.operator },
         { method: "GET", path: "/v1/grants", wrongRole: target.tokens.operator },
@@ -163,7 +161,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
         assert.equal(wrongRole.status, 401, `Broker ${ep.method} ${ep.path} with wrong-role token must be 401, got ${wrongRole.status}`);
       }
 
-      // 3. Provisioner (direct and nomad surfaces) rejects missing, invalid, and wrong-role tokens.
       const provUrls = [target.urls.provisioner, target.urls.provisioner_nomad].filter(Boolean);
       for (const baseUrl of provUrls) {
         for (const ep of [
@@ -188,7 +185,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
         }
       }
 
-      // 4. MCP gateway rejects missing or invalid MCP bearer tokens when running.
       if (target.isDocker && target.urls.mcp_gateway) {
         const mcpPayload = { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} };
         const mcpNoAuth = await httpRequest(`${target.urls.mcp_gateway}/mcp/demo-ops`, {
@@ -226,7 +222,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
         const dispHeaders = { Authorization: `Bearer ${target.tokens.dispatcher}` };
         const gwHeaders = { Authorization: `Bearer ${target.tokens.gateway}` };
 
-        // 1. Register a static credential in Broker with a high-entropy sentinel secret.
         const credName = `sec-p01-cred-${crypto.randomBytes(4).toString("hex")}`;
         const sentinelSecret = `sec-p01-sentinel-${crypto.randomBytes(16).toString("hex")}`;
         const createCred = await httpRequest(`${target.urls.broker}/v1/credentials`, {
@@ -244,12 +239,10 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
         assert.equal(createCred.status, 201, `register credential failed: ${createCred.text}`);
         assert.equal(createCred.text.includes(sentinelSecret), false, "POST /v1/credentials must not echo raw secret");
 
-        // 2. Listing credentials never exposes the raw secret.
         const listCreds = await httpRequest(`${target.urls.broker}/v1/credentials`, { headers: dispHeaders });
         assert.equal(listCreds.status, 200, `GET /v1/credentials failed: ${listCreds.text}`);
         assert.equal(listCreds.text.includes(sentinelSecret), false, "GET /v1/credentials must never expose raw secret");
 
-        // 3. Disclose endpoint is strictly operator-only (dispatcher & gateway rejected with 401).
         for (const [role, headers] of [
           ["dispatcher", dispHeaders],
           ["gateway", gwHeaders],
@@ -266,7 +259,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
           assert.equal(discloseDenied.text.includes(sentinelSecret), false);
         }
 
-        // 4. Broker routes listing, Dispatcher models listing, and catalog fixtures never contain upstream API keys.
         const routesRes = await httpRequest(`${target.urls.broker}/v1/routes`, { headers: dispHeaders });
         assert.equal(routesRes.status, 200, `GET /v1/routes failed: ${routesRes.text}`);
         const modelsRes = await httpRequest(`${target.urls.dispatcher}/v1/models`, { headers: opHeaders });
@@ -287,7 +279,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
           }
         }
 
-        // 5. SEC-P02: Harness and sandbox launches return identity only (no static credentials/secrets).
         const { res: harnessRes, sessionId, harnessId } = await launchHarness(target, {
           template: "scratch",
           harness: "pi",
@@ -310,7 +301,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
           assert.equal(sandboxRes.text.includes(key), false, "sandbox launch response must not contain static credentials");
         }
 
-        // Dynamic secret disclosed for a sandbox is scoped and revocable.
         const dynRes = await httpRequest(`${target.urls.broker}/v1/dynamic_secrets`, {
           method: "POST",
           headers: dispHeaders,
@@ -334,8 +324,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
         });
         assert.equal(revokeDyn.status, 200, `revoke dynamic secret failed: ${revokeDyn.text}`);
 
-        // 6. SEC-P03: Brokered inference injects the upstream API key on egress without the caller holding it,
-        // and never returns the injected key in response headers or body.
         const proof = buildModelProof(target, {
           sessionId,
           harnessId,
@@ -383,7 +371,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
 
     await verifyOaths(["SEC-P04-IDENTITY-LIFECYCLE"], SCENARIO, async () => {
       const dispHeaders = { Authorization: `Bearer ${target.tokens.dispatcher}` };
-      // Launch a real harness so the session has an active HarnessLease on Broker.
       const { res: launched, sessionId } = await launchHarness(target, {
         template: "scratch",
         harness: "pi",
@@ -392,7 +379,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
       assert.equal(launched.status, 200, `launch harness for SEC-P04 failed: ${launched.text}`);
       const sandboxId = crypto.randomBytes(16).toString("hex");
 
-      // 1. TTL > 60s must be rejected (guaranteeing <= 1 minute max lifetime).
       const longTtl = await httpRequest(`${target.urls.broker}/v1/tokens`, {
         method: "POST",
         headers: dispHeaders,
@@ -409,7 +395,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
         `expected 400/422 for ttl_seconds > 60, got ${longTtl.status}: ${longTtl.text}`
       );
 
-      // 2. Issue valid 60s tokens for both session and sandbox identities.
       const sessTok = await httpRequest(`${target.urls.broker}/v1/tokens`, {
         method: "POST",
         headers: dispHeaders,
@@ -436,7 +421,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
       });
       assert.equal(sbTok.status, 201, `issue sandbox token failed: ${sbTok.text}`);
 
-      // 3. Close both identities and assert immediate (< 60s) refusal on verify, renew, and re-mint.
       const startedClose = Date.now();
       const closeSess = await httpRequest(`${target.urls.broker}/v1/identities/session/${sessionId}/close`, {
         method: "POST",
@@ -499,7 +483,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
 
     await verifyOaths(["SEC-P05-SCOPED-GRANTS"], SCENARIO, async () => {
       const dispHeaders = { Authorization: `Bearer ${target.tokens.dispatcher}` };
-      // Launch a real harness so the session has an active HarnessLease on Broker.
       const { res: launched, sessionId } = await launchHarness(target, {
         template: "scratch",
         harness: "pi",
@@ -508,7 +491,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
       assert.equal(launched.status, 200, `launch harness for SEC-P04 failed: ${launched.text}`);
       const sandboxId = crypto.randomBytes(16).toString("hex");
 
-      // 1. Issue narrow session MCP grant for one server and one read-only tool.
       const mcpGrant = await httpRequest(`${target.urls.broker}/v1/grants`, {
         method: "POST",
         headers: dispHeaders,
@@ -523,7 +505,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
       });
       assert.equal(mcpGrant.status, 201, `issue mcp grant failed: ${mcpGrant.text}`);
 
-      // Allowed tool -> 200.
       const mcpOk = await httpRequest(`${target.urls.broker}/v1/grants/authorize`, {
         method: "POST",
         headers: dispHeaders,
@@ -538,7 +519,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
       });
       assert.equal(mcpOk.status, 200, `expected allowed mcp tool, got ${mcpOk.status}: ${mcpOk.text}`);
 
-      // Different tool or different server -> 403.
       for (const badTarget of [
         { server: "demo-ops", tool: "delete_all" },
         { server: "other-ops", tool: "read_status" },
@@ -558,7 +538,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
         assert.equal(denied.status, 403, `expected 403 for out-of-scope mcp ${JSON.stringify(badTarget)}, got ${denied.status}`);
       }
 
-      // 2. Issue narrow sandbox grants (one repo, one upstream path/method) as subset of template grants.
       const templateSandboxGrants = [
         {
           capability: "git",
@@ -612,7 +591,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
       });
       assert.equal(sbGrants.status, 201, `issue sandbox grants failed: ${sbGrants.text}`);
 
-      // Exact repo/branch/permission -> 200.
       const gitOk = await httpRequest(`${target.urls.broker}/v1/grants/authorize`, {
         method: "POST",
         headers: dispHeaders,
@@ -627,7 +605,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
       });
       assert.equal(gitOk.status, 200, `expected allowed git grant, got ${gitOk.status}: ${gitOk.text}`);
 
-      // Out-of-scope repo, escalated permission, wrong branch -> 403.
       for (const badGit of [
         { repository: "octocat/Other-Repo", permission: "contents:read", branch: "feat/sec" },
         { repository: target.repository, permission: "contents:write", branch: "feat/sec" },
@@ -648,7 +625,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
         assert.equal(denied.status, 403, `expected 403 for out-of-scope git ${JSON.stringify(badGit)}, got ${denied.status}`);
       }
 
-      // Out-of-scope upstream path or method -> 403.
       const apiDenied = await httpRequest(`${target.urls.broker}/v1/grants/authorize`, {
         method: "POST",
         headers: dispHeaders,
@@ -663,7 +639,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
       });
       assert.equal(apiDenied.status, 403, `expected 403 for ungranted POST method, got ${apiDenied.status}`);
 
-      // Sandbox grant escalation wider than template_sandbox_grants -> refused!
       const escalateRes = await httpRequest(`${target.urls.broker}/v1/grants/sandbox`, {
         method: "POST",
         headers: dispHeaders,
@@ -700,7 +675,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
     await verifyOaths(["SEC-P06-INDEPENDENT-LAUNCH-VERIFICATION"], SCENARIO, async () => {
       const dispHeaders = { Authorization: `Bearer ${target.tokens.dispatcher}` };
 
-      // 1. Compromised dispatcher signs launch with an attacker's Ed25519 key -> 403.
       const attackerKey = crypto.generateKeyPairSync("ed25519").privateKey;
       const forgedToken = signWithRawKey(attackerKey, makeSandboxClaims(target), "JWT");
       const forgedRes = await httpRequest(`${target.urls.broker}/v1/sandboxes`, {
@@ -710,7 +684,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
       });
       assert.equal(forgedRes.status, 403, `forged key launch must be 403, got ${forgedRes.status}: ${forgedRes.text}`);
 
-      // 2. Tampered payload on a validly signed token -> 403.
       const validClaims = makeSandboxClaims(target);
       const validToken = signEd25519Jws(target.keys.operator_private_pem, validClaims, "JWT");
       const parts = validToken.split(".");
@@ -725,7 +698,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
       });
       assert.equal(tamperedRes.status, 403, `tampered payload must be 403, got ${tamperedRes.status}`);
 
-      // 3. Wrong policy_revision signed by operator -> 403.
       const wrongPolicyToken = signEd25519Jws(
         target.keys.operator_private_pem,
         makeSandboxClaims(target, { policy_revision: "rogue-policy-v999" }),
@@ -738,7 +710,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
       });
       assert.equal(wrongPolicyRes.status, 403, `wrong policy_revision must be 403, got ${wrongPolicyRes.status}`);
 
-      // 4. Wrong aud (broker_id mismatch) -> 403.
       const wrongAudToken = signEd25519Jws(
         target.keys.operator_private_pem,
         makeSandboxClaims(target, { aud: crypto.randomUUID() }),
@@ -751,7 +722,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
       });
       assert.equal(wrongAudRes.status, 403, `wrong aud must be 403, got ${wrongAudRes.status}`);
 
-      // 5. Valid launch succeeds once, and replaying the same jti with different claims is rejected!
       const replayJti = crypto.randomBytes(16).toString("hex");
       const firstToken = signEd25519Jws(
         target.keys.operator_private_pem,
@@ -792,7 +762,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
       const dispHeaders = { Authorization: `Bearer ${target.tokens.dispatcher}` };
       const opHeaders = { Authorization: `Bearer ${target.tokens.operator}` };
 
-      // 1. Cross-compartment sandbox launch: demo-app (personal) claiming strict-client compartment -> 403.
       const crossCompLaunch = signEd25519Jws(
         target.keys.operator_private_pem,
         makeSandboxClaims(target, { compartment: "strict-client" }),
@@ -805,7 +774,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
       });
       assert.equal(crossCompRes.status, 403, `cross-compartment sandbox launch must be 403, got ${crossCompRes.status}`);
 
-      // 2. Cross-compartment project mismatch: strict-app claiming personal compartment -> 403.
       const crossProjLaunch = signEd25519Jws(
         target.keys.operator_private_pem,
         makeSandboxClaims(target, {
@@ -823,7 +791,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
       });
       assert.equal(crossProjRes.status, 403, `cross-compartment project launch must be 403, got ${crossProjRes.status}`);
 
-      // 3. Cross-compartment grant issuance & authorization -> 403 compartment_not_authorized.
       const sessionId = crypto.randomBytes(16).toString("hex");
       const crossGrant = await httpRequest(`${target.urls.broker}/v1/grants`, {
         method: "POST",
@@ -855,8 +822,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
       assert.equal(crossAuthz.status, 403, `cross-compartment grant authorize must be 403, got ${crossAuthz.status}`);
       assert.equal(crossAuthz.json?.error, "compartment_not_authorized");
 
-      // 4. Compartment isolation on credentials:
-      // (a) A credential registered in personal is invisible when listing strict-client.
       const personalCredName = `personal-only-${crypto.randomBytes(4).toString("hex")}`;
       const regPersonal = await httpRequest(`${target.urls.broker}/v1/credentials`, {
         method: "POST",
@@ -881,7 +846,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
         "personal compartment credential must never appear in strict-client listing"
       );
 
-      // (b) Unauthorized compartment credential read & write -> 403 compartment_not_authorized.
       const rogueCredList = await httpRequest(`${target.urls.broker}/v1/credentials?compartment=rogue-compartment`, {
         headers: opHeaders,
       });
@@ -921,8 +885,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
       });
       assert.equal(launchRes.status, 200, `launch harness failed: ${launchRes.text}`);
 
-      // --- SEC-P17: Model gateway path enforcement ---
-      // 1. Direct caller using dispatcher or operator token cannot call /v1/inference/exchange or chat/completions.
       const directExchange = await httpRequest(`${target.urls.broker}/v1/inference/exchange`, {
         method: "POST",
         headers: dispHeaders,
@@ -930,7 +892,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
       });
       assert.equal(directExchange.status, 401, `non-gateway exchange must be 401, got ${directExchange.status}`);
 
-      // 2. Gateway with forged HMAC proof -> 403.
       const badProof = await httpRequest(`${target.urls.broker}/v1/inference/exchange`, {
         method: "POST",
         headers: gwHeaders,
@@ -943,7 +904,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
       });
       assert.equal(badProof.status, 403, `forged HMAC proof must be 403, got ${badProof.status}`);
 
-      // 3. Gateway calling /v1/inference/chat/completions without or with forged ticket -> 403.
       const noTicket = await httpRequest(`${target.urls.broker}/v1/inference/chat/completions`, {
         method: "POST",
         headers: gwHeaders,
@@ -951,7 +911,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
       });
       assert.ok([401, 403].includes(noTicket.status), `missing ticket must be 401/403, got ${noTicket.status}`);
 
-      // 4. Valid gateway exchange -> 200, single-use ticket works once and replay is refused with 403.
       const validProof = buildModelProof(target, {
         sessionId,
         harnessId,
@@ -979,8 +938,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
       });
       assert.equal(use2.status, 403, `replayed inference ticket must be 403, got ${use2.status}`);
 
-      // --- SEC-P18: Inference policy & model set enforcement ---
-      // 5. Requesting a model other than the harness's bound model -> 403.
       const wrongModelProof = buildModelProof(target, {
         sessionId,
         harnessId,
@@ -999,7 +956,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
       });
       assert.equal(wrongModelRes.status, 403, `ungranted model exchange must be 403, got ${wrongModelRes.status}`);
 
-      // 6. Route resolution enforces template policy & allowed harnesses.
       const policyMismatch = await httpRequest(`${target.urls.broker}/v1/inference/resolve`, {
         method: "POST",
         headers: gwHeaders,
@@ -1016,7 +972,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
         `mismatched inference_policy against lease must be 403, got ${policyMismatch.status}: ${policyMismatch.text}`
       );
 
-      // Disallowed harness for route (openai-direct does not allow claude; client-strict routes only allow baseten-zdr / anthropic-direct).
       const disallowedRoute = await httpRequest(`${target.urls.broker}/v1/inference/resolve`, {
         method: "POST",
         headers: gwHeaders,
@@ -1045,7 +1000,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
     await verifyOaths(["SEC-P19-ENCRYPTED-TRANSCRIPTS", "SEC-P26-DURABLE-BACKUPS"], SCENARIO, async () => {
       const opHeaders = { Authorization: `Bearer ${target.tokens.operator}` };
 
-      // 1. Create a session and persist a transcript entry containing a unique confidential canary.
       const { res: createRes, sessionId } = await createHostedSession(target, {
         template: "scratch",
         harness: "pi",
@@ -1064,7 +1018,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
       });
       assert.ok([200, 201].includes(appendRes.status), `append transcript failed: ${appendRes.text}`);
 
-      // Authenticated read returns decrypted plaintext; unauthenticated read is refused with 401.
       const readRes = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/transcript`, {
         headers: opHeaders,
       });
@@ -1074,11 +1027,9 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
       const unauthRead = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/transcript`);
       assert.equal(unauthRead.status, 401, `unauthenticated transcript read must be 401, got ${unauthRead.status}`);
 
-      // 2. Verify at-rest encryption in Dispatcher's actual SQLite database file + run ControlPlaneBackup end-to-end.
       if (target.isDocker) {
         const base = composeBaseArgs();
 
-        // 2a. Inspect raw Dispatcher SQLite DB bytes inside container: canary MUST NOT appear in plaintext!
         const inspectScript = `
           require "sqlite3"
           require "json"
@@ -1116,7 +1067,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
         assert.equal(inspected.plaintext_found, false, "transcript plaintext canary MUST NOT exist unencrypted on disk");
         assert.ok(inspected.row_count >= 1 && inspected.has_ciphertext, `expected encrypted ciphertext row: ${inspectRun.stdout}`);
 
-        // 2b. Take a consistent online SQLite snapshot of Dispatcher DB and transfer to Broker container for ControlPlaneBackup.
         const dumpScript = `
           require "sqlite3"
           src = SQLite3::Database.new("/app/storage/production.sqlite3", readonly: true)
@@ -1257,7 +1207,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
         assert.equal(backupOut.verify_ok, true, "restore verification must succeed");
         assert.equal(backupOut.tamper_detected, true, "tampered backup must be detected by verify_restore!");
       } else {
-        // Local process-supervisor mode: DBs live directly under target.state_dir.
         const brokerDb = path.join(target.state_dir, "broker-data", "broker.sqlite3");
         const dispDb = path.join(target.state_dir, "dispatcher-data", "production.sqlite3");
         const rawDisp = fs.readFileSync(dispDb);
@@ -1314,11 +1263,9 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
     }
 
     await verifyOaths(["SEC-P28-OPERATOR-SIGN-IN"], SCENARIO, async () => {
-      // 1. Real `ap` CLI with enrolled operator credentials succeeds.
       const okCli = runAp(target, ["sessions"]);
       assert.equal(okCli.status, 0, `ap sessions with valid operator sign-in failed: ${okCli.stderr}`);
 
-      // 2. Real `ap` CLI with a different/wrong operator token in a separate ap_home is rejected.
       const badHome = fs.mkdtempSync(path.join(os.tmpdir(), "ap-bad-op-"));
       fs.chmodSync(badHome, 0o700);
       try {
@@ -1332,7 +1279,6 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
         fs.rmSync(badHome, { recursive: true, force: true });
       }
 
-      // 3. Valid operator bearer token paired with an unenrolled Ed25519 operator key is rejected with 403.
       const rogueKey = crypto.generateKeyPairSync("ed25519").privateKey;
       const rogueLaunch = signWithRawKey(rogueKey, makeHarnessClaims(target), "ap-host+jwt");
       const rogueRes = await httpRequest(`${target.urls.dispatcher}/v1/sessions`, {

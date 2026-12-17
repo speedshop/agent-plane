@@ -506,7 +506,6 @@ const modelServer = http.createServer(async (req, res) => {
   try {
     parsed = bodyText ? JSON.parse(bodyText) : {};
   } catch {
-    // Non-JSON body
   }
   const urlPath = (req.url || '/').split('?')[0];
   const model = parsed.model || 'test-model';
@@ -548,7 +547,6 @@ const mcpServer = http.createServer(async (req, res) => {
   try {
     parsed = bodyText ? JSON.parse(bodyText) : {};
   } catch {
-    // Ignore
   }
 
   if (req.method === 'GET') {

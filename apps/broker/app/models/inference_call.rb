@@ -83,7 +83,7 @@ class InferenceCall < ActiveRecord::Base
     match = PROOF.match(proof)
     raise Forbidden unless match
     issued, nonce, signature = match.captures
-    # Resolve the inference provider outside the SQLite write transaction so
+    # EXTERNAL: Resolve the inference provider outside the SQLite write transaction so
     # OAuth2 token exchanges (e.g. Google Vertex ADC) never perform HTTP I/O
     # while holding the database write lock.
     pre_lease = active!(settings, id, route, model, Time.now.to_i, resolve_provider: false)
@@ -179,8 +179,6 @@ class InferenceCall < ActiveRecord::Base
       rescue => error
         raise unless error.class.name == "TemplateCatalog::SupersededRevision"
 
-        # A catalog edit affects new launches only: sessions already running on a
-        # pinned policy revision continue inference under their pinned revision.
         pinned = PinnedSessionPolicy.find_by(session_id: lease.session_id)
         raise Forbidden unless pinned && pinned.policy_revision == lease.policy_revision
 

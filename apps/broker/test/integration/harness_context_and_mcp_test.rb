@@ -312,7 +312,6 @@ class HarnessContextAndMcpTest < PlacementsTest
       expires_at: Time.now.to_i + 600
     )
 
-    # Pi launched on claude-haiku-5-5 exchanges a ticket over Anthropic /v1/messages
     now = Time.now.to_i
     nonce = SecureRandom.hex(16)
     message = ["ap-model-request-v1", lease.harness_id, "messages", "claude-haiku-5-5", now.to_s, nonce].join("\n")
@@ -325,7 +324,6 @@ class HarnessContextAndMcpTest < PlacementsTest
     })
     assert result[:ticket].present?
 
-    # Unbound model is still rejected (SEC-P18)
     bad_nonce = SecureRandom.hex(16)
     bad_msg = ["ap-model-request-v1", lease.harness_id, "chat/completions", "gpt-6.1-terra", now.to_s, bad_nonce].join("\n")
     bad_sig = OpenSSL::HMAC.hexdigest("SHA256", lease.token(settings, "model"), bad_msg)
@@ -495,7 +493,6 @@ class HarnessContextAndMcpTest < PlacementsTest
     settings = BrokerSettings.current
     assert_equal false, settings.catalog.resolve_project(project: "scratch").template.propose_catalog_change_granted?
 
-    # Simulate catalog-gitops rsync updating project.yml on disk
     write_catalog_file("projects/scratch/project.yml", <<~YAML)
       name: scratch
       compartment: personal

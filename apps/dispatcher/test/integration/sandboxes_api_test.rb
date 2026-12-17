@@ -851,7 +851,6 @@ class SandboxesApiTest < ActionDispatch::IntegrationTest
         submit(sign(start_claims))
         assert_response :ok
 
-        # Suspend signed with default client.json bindings (project/compartment/repository differ from acme/web)
         now = Time.now.to_i
         suspend_claims = {
           "aud" => launch_claims.fetch("aud"),
@@ -870,7 +869,6 @@ class SandboxesApiTest < ActionDispatch::IntegrationTest
         assert_response :ok
         assert_equal "suspended", response.parsed_body["status"]
 
-        # Wake signed with default client.json bindings (inherits prior acme/web placement)
         wake_claims = launch_claims.except("command").merge(
           "jti" => "b" * 32,
           "project" => "default-project",

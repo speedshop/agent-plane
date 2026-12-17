@@ -25,7 +25,6 @@ class StarlarkRulesAndIncludesTest < PlacementsTest
     assert_equal "usa-no-train", tpl.inference_policy
     assert_equal "claude-opus-5-5", tpl.default_model
     assert_equal %w[claude-code], tpl.allowed_routes
-    # Sibling key overrode included cpu: 2 -> 4, while preserving included memory: 4GiB and network: none
     assert_equal 4, tpl.sandbox_cpus
     assert_equal 4096, tpl.sandbox_memory_mib
     assert_equal "none", tpl.sandbox_network_policy.fetch("mode")
@@ -53,7 +52,6 @@ class StarlarkRulesAndIncludesTest < PlacementsTest
   end
 
   test "path confinement rejects parent traversal, absolute paths, and escaping symlinks" do
-    # 1. Parent traversal (..)
     write_composed_catalog(@catalog_dir)
     File.write(File.join(@catalog_dir, "templates/escape.yml"), <<~YAML)
       name: escape
@@ -64,7 +62,6 @@ class StarlarkRulesAndIncludesTest < PlacementsTest
     end
     assert_match(/escapes catalog root/, err.message)
 
-    # 2. Absolute path
     File.write(File.join(@catalog_dir, "templates/escape.yml"), <<~YAML)
       name: escape
       extends: /etc/hosts
@@ -74,7 +71,6 @@ class StarlarkRulesAndIncludesTest < PlacementsTest
     end
     assert_match(/must be relative/, err.message)
 
-    # 3. Symlink escaping catalog root
     link_path = File.join(@catalog_dir, "shared/outside-link.yml")
     File.symlink(File.join(@outside_dir, "secret.yml"), link_path)
     File.write(File.join(@catalog_dir, "templates/escape.yml"), <<~YAML)
@@ -130,7 +126,6 @@ class StarlarkRulesAndIncludesTest < PlacementsTest
     @env["BROKER_REPOSITORY"] = "acme/web-app"
     configure
 
-    # Violating proposal (network: public) must be rejected with 422 policy_violation
     post "/v1/catalog/proposals",
       params: JSON.generate(
         session_id: "sess-star-1",
@@ -152,7 +147,6 @@ class StarlarkRulesAndIncludesTest < PlacementsTest
     assert_includes body.fetch("detail"), "cannot be public"
     assert_equal 0, CatalogProposal.count
 
-    # Compliant proposal (cpu: 6) passes dry-run and is created
     post "/v1/catalog/proposals",
       params: JSON.generate(
         session_id: "sess-star-1",
@@ -183,7 +177,6 @@ class StarlarkRulesAndIncludesTest < PlacementsTest
 
     catalog = TemplateCatalog.load(@catalog_dir, revision: "v1")
 
-    # Passes with compliant active routes
     resolved = catalog.verify_binding!(
       project: "acme/web-app",
       compartment: "acme",
@@ -194,7 +187,6 @@ class StarlarkRulesAndIncludesTest < PlacementsTest
     )
     assert_equal "dev", resolved.template.name
 
-    # Fails closed at launch if active route loses required tag
     err = assert_raises(TemplateCatalog::PolicyViolation) do
       catalog.verify_binding!(
         project: "acme/web-app",
@@ -218,7 +210,6 @@ class StarlarkRulesAndIncludesTest < PlacementsTest
   end
 
   test "sandboxed Starlark evaluator enforces zero-I/O and supports filter_models" do
-    # Zero-I/O: open() and import are rejected and fail closed
     res_open = StarlarkPolicyEvaluator.check_template(
       rules: [{"name" => "evil_open", "source" => "def check_template(t, r):\n    open('/etc/passwd')\n"}],
       template: {"name" => "dev"},
@@ -235,7 +226,6 @@ class StarlarkRulesAndIncludesTest < PlacementsTest
     assert_equal false, res_import["ok"]
     assert_match(/forbidden in hermetic Starlark sandbox/, res_import["violations"].first["message"])
 
-    # filter_models list comprehension + methods
     filtered = StarlarkPolicyEvaluator.filter_models(
       rules: [{
         "name" => "prefer_modern",

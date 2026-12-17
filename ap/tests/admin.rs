@@ -256,7 +256,6 @@ fn route_add_api_key_reads_stdin_and_never_leaks_secret() {
     assert!(!stdout.contains(raw_key));
     assert!(!stderr.contains(raw_key));
 
-    // Ensure the raw key was never written to any file in the appliance home.
     for entry in fs::read_dir(lab.home.path()).unwrap() {
         let path = entry.unwrap().path();
         if path.is_file() {
@@ -348,7 +347,6 @@ fn route_add_subscription_prints_sign_in_url_and_routes_lists_active_routes() {
     assert!(stdout.contains("harnesses=claude,pi"));
     assert!(stdout.contains(&format!("{origin}/operator/routes/claude/sign-in")));
 
-    // Now test `ap routes` listing
     let list_handle = lab.serve_once_in_background(
         "200 OK",
         json!({
@@ -471,7 +469,6 @@ fn credential_add_and_list_register_scoped_connection_without_leaking_secret() {
     assert!(!stdout.contains(raw_token));
     assert!(!stderr.contains(raw_token));
 
-    // List credentials
     let server_listener = lab.server.try_clone().unwrap();
     let list_handle = thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -542,32 +539,27 @@ fn credential_add_and_list_register_scoped_connection_without_leaking_secret() {
 fn route_and_credential_cli_rejects_unsafe_or_invalid_invocations() {
     let lab = AdminLab::new();
 
-    // Missing --stdin for --api-key
     let out = lab.run_ap(&["route", "add", "anthropic", "--api-key"], None);
     assert!(!out.status.success());
 
-    // Both --api-key and --subscription
     let out = lab.run_ap(
         &["route", "add", "anthropic", "--api-key", "--subscription", "--stdin"],
         Some("sk-test\n"),
     );
     assert!(!out.status.success());
 
-    // Empty stdin for --api-key
     let out = lab.run_ap(
         &["route", "add", "anthropic", "--api-key", "--stdin"],
         Some("   \n"),
     );
     assert!(!out.status.success());
 
-    // Missing --stdin for credential add
     let out = lab.run_ap(
         &["credential", "add", "github-acme-pr", "--capability", "github"],
         None,
     );
     assert!(!out.status.success());
 
-    // Invalid --repo
     let out = lab.run_ap(
         &[
             "credential",

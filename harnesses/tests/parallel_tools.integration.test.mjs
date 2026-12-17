@@ -171,7 +171,6 @@ export async function assertParallelToolCalling({
             try {
               parsed = r.body ? JSON.parse(r.body) : {};
             } catch {
-              // Ignore non-JSON bodies
             }
             return { req: r, parsed };
           })

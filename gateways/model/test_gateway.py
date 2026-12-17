@@ -200,9 +200,6 @@ if __name__ == "__main__":
                     assert status == 200 and b"AP_READY" in data and terminal in data
                     assert calls == ["/v1/inference/exchange", "/v1/inference/" + route]
                 if route == "messages":
-                    # BUG-022: Claude CLI sends a non-streaming max_tokens=1 probe during
-                    # mid-session set_model. Gateway must upgrade it to stream:true for
-                    # agentgateway/Broker and reassemble a JSON Message response.
                     for probe_body in [
                         {"model": bare_model, "max_tokens": 1, "messages": [{"role": "user", "content": "quota"}]},
                         {"model": bare_model, "stream": False, "max_tokens": 1, "messages": [{"role": "user", "content": "quota"}]},

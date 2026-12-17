@@ -1,15 +1,5 @@
 # frozen_string_literal: true
 
-# Shared registry for wiring verbatim sentences in SECURITY.md and spec/*.md
-# to their implementation status (:implemented, :failing, :todo, :someday), tags
-# (:every_harness), and notes.
-#
-# `:failing` marks a spec requirement that is currently contradicted by the
-# codebase and tracked by a skipped-for-CI regression test linked in `files:`.
-#
-# Today most rules are declarative status overlays verified for verbatim match
-# against the spec via Varar. As automated checks are wired up, replace or
-# augment `verify!` with real executable assertions per rule ID.
 require "json"
 require "set"
 

@@ -1,9 +1,3 @@
-// Deterministic Outside-World scripted inference responder for real-harness E2E tests.
-// Speaks real upstream wire protocols behind model-gateway + broker:
-//   - Anthropic POST /v1/messages (streaming SSE + non-streaming JSON probes)
-//   - OpenAI POST /v1/chat/completions (streaming SSE + non-streaming JSON)
-//   - OpenAI POST /v1/responses (streaming SSE)
-
 let scriptedSeq = 0;
 
 function sleep(ms) {
@@ -442,7 +436,6 @@ export async function writeScriptedInferenceResponse({
     return;
   }
 
-  // OpenAI Chat Completions (/v1/chat/completions)
   const chatId = `chatcmpl_script_${seq}`;
   const created = Math.floor(Date.now() / 1000);
   if (!stream) {

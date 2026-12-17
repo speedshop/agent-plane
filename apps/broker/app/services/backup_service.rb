@@ -2,8 +2,6 @@
 
 require_relative "../../lib/control_plane_backup"
 
-# Rails service entry point for operator-managed durable control-plane backups
-# and automated restore verification (SEC-P26-DURABLE-BACKUPS).
 class BackupService
   def self.backup!(broker_db_path: default_broker_db_path, dispatcher_db_path:, destination_dir:, bundle_id: nil, untrusted_roots: [])
     ControlPlaneBackup.backup!(

@@ -4,8 +4,6 @@ require "fileutils"
 require "open3"
 require "timeout"
 
-# Uniform compute surface contract adapter for both built-in surfaces
-# (local, nomad, kubernetes) and out-of-process JSON-RPC plugins.
 class ComputeSurfaceAdapter
   DEFAULT_EXEC_TIMEOUT_MS = 10_000
   DEFAULT_MAX_OUTPUT_BYTES = 64 * 1024

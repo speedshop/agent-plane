@@ -39,7 +39,6 @@ test('pi harness executes multi-turn rpc and enforces blocked RPC commands again
     });
 
     try {
-      // Blocked RPC command must be rejected by launch.mjs without crashing Pi
       proc.sendLine({ id: 'blk-1', type: 'switch_session' });
       const blk = await proc.waitFor(
         events => events.some(e => e.type === 'response' && e.id === 'blk-1'),
@@ -49,7 +48,6 @@ test('pi harness executes multi-turn rpc and enforces blocked RPC commands again
       assert.equal(blkResp.success, false);
       assert.match(String(blkResp.error || ''), /disabled/i);
 
-      // Turn 1
       proc.sendLine({ id: 'req-1', type: 'prompt', message: 'Say hello' });
       const turn1 = await proc.waitFor(
         events => events.some(e => e.type === 'agent_end'),
@@ -62,7 +60,6 @@ test('pi harness executes multi-turn rpc and enforces blocked RPC commands again
       const turn1Text = JSON.stringify(turn1.events);
       assert.match(turn1Text, /HARNESS_INTEGRATION_OK/);
 
-      // Turn 2
       proc.sendLine({ id: 'req-2', type: 'prompt', message: 'Follow up turn' });
       const turn2 = await proc.waitFor(
         events => events.filter(e => e.type === 'agent_end').length >= 2,
@@ -120,7 +117,6 @@ test('pi harness routes Anthropic claude-sonnet-5-5 through clean /v1/messages w
 
       const modelRequests = readRequests().filter(r => r.server === 'model');
       assert.ok(modelRequests.length >= 1, 'expected at least 1 model request');
-      // gateways/model rejects any non-empty RawQuery with HTTP 400, so Pi must strip ?beta=true
       assert.equal(
         modelRequests[0].url,
         '/v1/messages',
@@ -163,7 +159,6 @@ test('pi harness fences cancelled and mid-turn steered output with invocation ID
         { timeoutMs: 25_000, label: 'pi turn 1 first slow chunk' },
       );
 
-      // Cancel mid-stream and send Turn 2
       proc.sendLine({ type: 'ap_cancel', ap_invocation_id: 'inv-1' });
       proc.sendLine({ id: 'after-2', type: 'prompt', ap_invocation_id: 'inv-2', message: 'Reply with AFTER_CANCEL_OK' });
 
@@ -177,7 +172,6 @@ test('pi harness fences cancelled and mid-turn steered output with invocation ID
       assert.match(inv2Text, /AFTER_CANCEL_OK/, `expected AFTER_CANCEL_OK in inv-2, got: ${inv2Text}`);
       assert.doesNotMatch(inv2Text, /TURN1_CHUNK_/, `Turn 1 output bled into inv-2: ${inv2Text}`);
 
-      // Mid-turn steer without explicit cancel
       proc.sendLine({ id: 'slow-3', type: 'prompt', ap_invocation_id: 'inv-3', message: 'SLOW_STREAM: ocean currents' });
       await proc.waitFor(
         events => events.some(e => e.ap_invocation_id === 'inv-3' && JSON.stringify(e).includes('TURN1_CHUNK_01')),
@@ -325,14 +319,12 @@ test('pi harness supports mid-session model switching across OpenAI and Anthropi
     });
 
     try {
-      // Turn 1: initial OpenAI model
       proc.sendLine({ id: 'm1', type: 'prompt', message: 'Turn 1 on gpt' });
       await proc.waitFor(
         events => events.some(e => e.type === 'agent_end'),
         { timeoutMs: 30_000, label: 'pi turn 1 before model switch' },
       );
 
-      // Switch mid-session from gpt-6.3-astra to claude-haiku-5-5
       proc.sendLine({ id: 'sw-1', type: 'set_model', provider: 'agent-plane', modelId: 'claude-haiku-5-5' });
       const sw = await proc.waitFor(
         events => events.some(e => e.type === 'response' && e.id === 'sw-1'),
@@ -341,7 +333,6 @@ test('pi harness supports mid-session model switching across OpenAI and Anthropi
       const swResp = sw.events.find(e => e.type === 'response' && e.id === 'sw-1');
       assert.equal(swResp.success, true, `expected set_model to succeed, got: ${JSON.stringify(swResp)}`);
 
-      // Turn 2: switched Anthropic model
       proc.sendLine({ id: 'm2', type: 'prompt', message: 'Turn 2 on claude' });
       await proc.waitFor(
         events => events.filter(e => e.type === 'agent_end').length >= 2,

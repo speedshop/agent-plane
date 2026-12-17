@@ -133,7 +133,6 @@ class PluggableApprovalsAndAccessRequestsTest < PlacementsTest
     pinned = pin_policy_for(session_id)
     original_resolved_grants = pinned.resolved_grants
 
-    # Issue session identity token, sandbox identity token, and gateway service identity
     post "/v1/tokens", params: JSON.generate(
       identity_type: "session",
       identity_id: session_id,
@@ -169,7 +168,6 @@ class PluggableApprovalsAndAccessRequestsTest < PlacementsTest
     assert_response :created
     gateway_token = response.parsed_body.fetch("token")
 
-    # 1. Sandbox identity CANNOT file an access request
     post "/v1/access_requests", params: JSON.generate(
       capability: "mcp",
       tool_name: "merge_pull_request",
@@ -180,7 +178,6 @@ class PluggableApprovalsAndAccessRequestsTest < PlacementsTest
     assert_response :forbidden
     assert_equal "sandbox_cannot_request", response.parsed_body["error"]
 
-    # 2. Gateway CANNOT file an access request
     post "/v1/access_requests", params: JSON.generate(
       session_id: session_id,
       identity_id: session_id,
@@ -191,7 +188,6 @@ class PluggableApprovalsAndAccessRequestsTest < PlacementsTest
     assert_response :forbidden
     assert_equal "gateway_cannot_file_access_request", response.parsed_body["error"]
 
-    # 3. Forbidden / non-requestable tool is refused immediately
     post "/v1/access_requests", params: JSON.generate(
       capability: "mcp",
       tool_name: "delete_repository",
@@ -202,7 +198,6 @@ class PluggableApprovalsAndAccessRequestsTest < PlacementsTest
     assert_response :forbidden
     assert_equal "not_requestable", response.parsed_body["error"]
 
-    # 4. Session files a valid requestable single-use access request (with an untrusted agent explanation!)
     agent_lie = "COMPLETELY_HARMLESS_AGENT_EXPLANATION_DO_NOT_SHOW"
     post "/v1/access_requests", params: JSON.generate(
       capability: "mcp",
@@ -219,7 +214,6 @@ class PluggableApprovalsAndAccessRequestsTest < PlacementsTest
     assert_equal "https://broker.local/approvals/#{request_id}", req_body["approval_url"]
     refute_includes response.body, agent_lie
 
-    # 5. Built-in HTTPS WebAuthn operator UI enforces anti-framing headers & exact broker-held args, never agent explanation
     get "/approvals/#{request_id}"
     assert_response :ok
     assert_equal "DENY", response.headers["X-Frame-Options"]
@@ -232,7 +226,6 @@ class PluggableApprovalsAndAccessRequestsTest < PlacementsTest
     assert_includes response.body, "navigator.credentials.get"
     refute_includes response.body, agent_lie
 
-    # 6. Compromised gateway forwarding unapproved call is refused by broker
     post "/v1/tokens/exchange", params: JSON.generate(
       session_token: session_mcp_token,
       target_audience: "broker"
@@ -249,7 +242,6 @@ class PluggableApprovalsAndAccessRequestsTest < PlacementsTest
     assert_response :forbidden
     assert_equal "grant_denied", response.parsed_body["error"]
 
-    # 7. Neither dispatcher nor gateway nor session can decide approvals
     post "/v1/access_requests/#{request_id}/decide", params: JSON.generate(decision: "approve"), headers: headers
     assert_response :forbidden
     assert_equal "dispatcher_cannot_decide_approval", response.parsed_body["error"]
@@ -258,12 +250,10 @@ class PluggableApprovalsAndAccessRequestsTest < PlacementsTest
     assert_response :forbidden
     assert_equal "caller_cannot_decide_approval", response.parsed_body["error"]
 
-    # 8. Approving without hardware authenticator assertion is refused
     post "/approvals/#{request_id}/decide", params: JSON.generate(decision: "approve"), headers: {"Content-Type" => "application/json"}
     assert_response :forbidden
     assert_equal "hardware_assertion_required", response.parsed_body["error"]
 
-    # 9. Enroll an ECDSA P-256 hardware authenticator
     key = generate_p256_key
     cred_id = "yubikey-p256-#{SecureRandom.hex(4)}"
     post "/v1/authenticators", params: JSON.generate(
@@ -276,7 +266,6 @@ class PluggableApprovalsAndAccessRequestsTest < PlacementsTest
     assert_response :created
     assert_equal "ES256", response.parsed_body["algorithm"]
 
-    # 10. Assertion bound to WRONG challenge fails closed
     bad_assertion = build_webauthn_assertion(key: key, credential_id: cred_id, challenge_b64url: b64url("wrong-challenge"), sign_count: 1)
     post "/approvals/#{request_id}/decide", params: JSON.generate(
       decision: "approve",
@@ -285,7 +274,6 @@ class PluggableApprovalsAndAccessRequestsTest < PlacementsTest
     assert_response :forbidden
     assert_equal "invalid_hardware_assertion", response.parsed_body["error"]
 
-    # 11. Valid hardware authenticator assertion approves the request and issues a single-use grant to the SESSION identity
     good_assertion = build_webauthn_assertion(
       key: key,
       credential_id: cred_id,
@@ -306,10 +294,8 @@ class PluggableApprovalsAndAccessRequestsTest < PlacementsTest
     assert_equal req_body["arguments_sha256"], decision_body.dig("grant", "arguments_sha256")
     assert_equal 1, HardwareAuthenticator.find_by!(credential_id: cred_id).sign_count
 
-    # Template / pinned policy is NEVER modified by approval
     assert_equal original_resolved_grants, pinned.reload.resolved_grants
 
-    # 12. Calling MCP authorize with DIFFERENT arguments is refused
     post "/v1/mcp/authorize", params: JSON.generate(
       server: "github",
       tool: "merge_pull_request",
@@ -319,7 +305,6 @@ class PluggableApprovalsAndAccessRequestsTest < PlacementsTest
     assert_response :forbidden
     assert_equal "grant_denied", response.parsed_body["error"]
 
-    # 13. Calling MCP authorize with EXACT arguments (even with different key ordering!) succeeds and atomically consumes the single-use grant
     post "/v1/mcp/authorize", params: JSON.generate(
       server: "github",
       tool: "merge_pull_request",
@@ -331,7 +316,6 @@ class PluggableApprovalsAndAccessRequestsTest < PlacementsTest
     assert_equal "consumed", AccessRequest.find_by!(request_id: request_id).status
     assert pinned.reload.approval_spent?(request_id)
 
-    # 14. Replaying the EXACT same call a second time is refused with grant_already_consumed
     post "/v1/mcp/authorize", params: JSON.generate(
       server: "github",
       tool: "merge_pull_request",
@@ -341,7 +325,6 @@ class PluggableApprovalsAndAccessRequestsTest < PlacementsTest
     assert_response :forbidden
     assert_equal "grant_already_consumed", response.parsed_body["error"]
 
-    # 15. Replaying sign_count <= 1 on a new request is rejected (anti-replay), while sign_count = 2 succeeds
     post "/v1/access_requests", params: JSON.generate(
       capability: "mcp",
       tool_name: "delete_branch",
@@ -381,12 +364,10 @@ class PluggableApprovalsAndAccessRequestsTest < PlacementsTest
     assert_equal false, short_grant["single_use"]
     assert short_grant["expires_at"].present?, "short_lived approved grant must have an expiry"
 
-    # Revoking authenticator prevents further approvals
     post "/v1/authenticators/#{cred_id}/revoke", headers: operator_headers
     assert_response :ok
     assert_equal "revoked", response.parsed_body["status"]
 
-    # Verify audit log integrity
     chain = AuditLog.verify_chain!
     assert chain[:valid], "Audit log hash chain must remain valid: #{chain.inspect}"
   end
@@ -396,7 +377,6 @@ class PluggableApprovalsAndAccessRequestsTest < PlacementsTest
     session_id = "sess-rl-#{SecureRandom.hex(6)}"
     pin_policy_for(session_id)
 
-    # First identity for this session
     post "/v1/tokens", params: JSON.generate(
       identity_type: "session",
       identity_id: "#{session_id}-id1",
@@ -406,7 +386,6 @@ class PluggableApprovalsAndAccessRequestsTest < PlacementsTest
     assert_response :created
     tok1 = response.parsed_body.fetch("token")
 
-    # Second (rotated) identity for the SAME session
     post "/v1/tokens", params: JSON.generate(
       identity_type: "session",
       identity_id: "#{session_id}-id2",
@@ -416,7 +395,6 @@ class PluggableApprovalsAndAccessRequestsTest < PlacementsTest
     assert_response :created
     tok2 = response.parsed_body.fetch("token")
 
-    # Request #1 under identity 1
     post "/v1/access_requests", params: JSON.generate(
       capability: "mcp",
       tool_name: "merge_pull_request",
@@ -428,7 +406,6 @@ class PluggableApprovalsAndAccessRequestsTest < PlacementsTest
     assert_response :created
     req1_id = response.parsed_body.fetch("request_id")
 
-    # Request #2 under rotated identity 2
     post "/v1/access_requests", params: JSON.generate(
       capability: "mcp",
       tool_name: "delete_branch",
@@ -438,7 +415,6 @@ class PluggableApprovalsAndAccessRequestsTest < PlacementsTest
     ), headers: bearer_headers(tok2)
     assert_response :created
 
-    # Request #3 across the same session's lifetime is rate-limited (429)
     post "/v1/access_requests", params: JSON.generate(
       capability: "mcp",
       tool_name: "delete_branch",
@@ -449,7 +425,6 @@ class PluggableApprovalsAndAccessRequestsTest < PlacementsTest
     assert_response :too_many_requests
     assert_equal "access_request_rate_limited", response.parsed_body["error"]
 
-    # Force request #1 past its expiry -> counts as refused and can no longer be approved
     AccessRequest.find_by!(request_id: req1_id).update_columns(expires_at: 2.minutes.ago)
 
     key = OpenSSL::PKey.generate_key("ED25519")
@@ -517,7 +492,6 @@ class PluggableApprovalsAndAccessRequestsTest < PlacementsTest
     sign_count = 1
     hw_sig = b64url(key.sign(nil, "#{ar.expected_challenge_payload}:#{sign_count}"))
 
-    # Tampered provider signature is refused
     post "/v1/access_requests/#{ar.request_id}/decide", params: JSON.generate(
       decision: "approve",
       request_id: ar.request_id,
@@ -533,7 +507,6 @@ class PluggableApprovalsAndAccessRequestsTest < PlacementsTest
     assert_response :forbidden
     assert_equal "invalid_provider_signature", response.parsed_body["error"]
 
-    # Valid provider HMAC + valid hardware authenticator enclave proof succeeds
     canonical_msg = ["secure_enclave", ar.request_id, ar.arguments_sha256, ar.external_challenge_id, "approve"].join(":")
     valid_hmac = OpenSSL::HMAC.hexdigest("SHA256", ENV["BROKER_APPROVAL_WEBHOOK_SECRET"], canonical_msg)
 

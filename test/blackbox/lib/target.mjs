@@ -179,7 +179,7 @@ export function buildWebAuthnAssertion({ authenticator, challengeB64Url, origin,
   const clientDataBuf = Buffer.from(clientDataJson, "utf8");
   const rpId = new URL(origin).hostname;
   const rpIdHash = crypto.createHash("sha256").update(rpId).digest();
-  const flags = Buffer.from([0x05]); // UP (0x01) | UV (0x04)
+  const flags = Buffer.from([0x05]); // PROTOCOL: WebAuthn UP (0x01) | UV (0x04)
   const counter = Buffer.alloc(4);
   counter.writeUInt32BE(signCount, 0);
   const authData = Buffer.concat([rpIdHash, flags, counter]);

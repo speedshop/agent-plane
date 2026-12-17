@@ -2,8 +2,6 @@
 
 require_relative "spec_rules"
 
-# Traceability and implementation status for every promise (P1–P29) in
-# SECURITY.md. SECURITY.md itself stays untouched; status lives here.
 module SecuritySteps
   Rule = SpecRules::Rule
 

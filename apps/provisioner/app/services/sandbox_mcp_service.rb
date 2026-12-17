@@ -990,7 +990,6 @@ class SandboxMcpService
       end
     else
       raise ToolError.new("not_found", "File not found: #{rel_path}") unless allow_missing
-      # Ensure no existing ancestor directory is a symlink escaping workspace_real.
       ancestor = File.dirname(candidate)
       while ancestor != workspace_real && ancestor.start_with?("#{workspace_real}/")
         if File.exist?(ancestor) || File.symlink?(ancestor)

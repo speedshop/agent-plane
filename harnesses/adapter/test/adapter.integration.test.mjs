@@ -99,7 +99,6 @@ test('CLI: Pi RPC stream normalizes events, unwraps meta-tools, preserves tool i
   assert.deepEqual(events[0], { type: 'state_change', state: 'running' });
   assert.deepEqual(events[1], { type: 'text_delta', text: 'Hello from Pi' });
 
-  // Unwrapped sandbox edit tool call (bare name, no toolkit)
   assert.deepEqual(events[2], {
     type: 'tool_call',
     call_id: 'pi-1',
@@ -108,7 +107,6 @@ test('CLI: Pi RPC stream normalizes events, unwraps meta-tools, preserves tool i
   });
   assert.equal('toolkit' in events[2], false);
 
-  // tool_result retains normalized 'edit' name (not 'call_mcp_tool') and emits uniform diff
   assert.equal(events[3].type, 'tool_result');
   assert.equal(events[3].call_id, 'pi-1');
   assert.equal(events[3].tool, 'edit');
@@ -119,7 +117,6 @@ test('CLI: Pi RPC stream normalizes events, unwraps meta-tools, preserves tool i
   assert.equal(events[3].diff.after, 'v2');
   assert.match(events[3].diff.unified, /-v1\n\+v2/);
 
-  // External MCP tool preserves toolkit grouping on both tool_call and tool_result
   assert.deepEqual(events[4], {
     type: 'tool_call',
     call_id: 'pi-2',
@@ -136,7 +133,6 @@ test('CLI: Pi RPC stream normalizes events, unwraps meta-tools, preserves tool i
     is_error: false,
   });
 
-  // GUI tool unwrapped to bare name
   assert.deepEqual(events[6], {
     type: 'tool_call',
     call_id: 'pi-3',
@@ -233,7 +229,6 @@ test('CLI: Claude Code stream-json normalizes MCP-prefixed tools, deduplicates d
   ]);
 
   assert.deepEqual(events[0], { type: 'state_change', state: 'running' });
-  // Only one text_delta (not duplicated from assistant message after stream_event)
   assert.deepEqual(events[1], { type: 'text_delta', text: 'Checking files...' });
 
   assert.deepEqual(events[2], {
@@ -256,7 +251,6 @@ test('CLI: Claude Code stream-json normalizes MCP-prefixed tools, deduplicates d
     args: { status: 'unresolved' },
   });
 
-  // tool_result blocks had no tool name in raw Claude JSONL; adapter restores normalized tool names + diff
   assert.equal(events[5].type, 'tool_result');
   assert.equal(events[5].call_id, 'tu-1');
   assert.equal(events[5].tool, 'write');
@@ -471,12 +465,10 @@ test('materializeHarnessConfig: sets 0444 files / 0555 skill dirs and configures
         },
       });
 
-      // AGENTS.md exists and is 0444 read-only
       const agentsStat = statSync(manifest.agentsPath);
       assert.equal(agentsStat.mode & 0o777, 0o444, `${harness}: AGENTS.md should be 0444`);
       assert.equal(readFileSync(manifest.agentsPath, 'utf8'), '# Agent Instructions\nFollow sandbox rules.\n');
 
-      // Skills dir is 0555, skill subdir is 0555, skill files are 0444
       assert.equal(statSync(manifest.skillsDir).mode & 0o777, 0o555, `${harness}: skillsDir should be 0555`);
       const skillDir = join(manifest.skillsDir, 'deploy-check');
       assert.equal(statSync(skillDir).mode & 0o777, 0o555, `${harness}: skill dir should be 0555`);
@@ -488,7 +480,6 @@ test('materializeHarnessConfig: sets 0444 files / 0555 skill dirs and configures
       assert.equal(manifest.hasSandbox, true);
       assert.equal(manifest.hasMcp, true);
 
-      // Verify endpoints appear in materialized config
       const combinedConfig = manifest.configFiles.map(file => readFileSync(file, 'utf8')).join('\n');
       assert.match(combinedConfig, /127\.0\.0\.1:4100\/v1/);
       assert.match(combinedConfig, /127\.0\.0\.1:4200\/mcp/);
@@ -508,7 +499,6 @@ test('materializeHarnessConfig: omits shell/workspace tools when sandbox is abse
           skills: [],
           endpoints: {
             model: 'http://127.0.0.1:4100/v1',
-            // sandbox omitted
             mcp: { url: 'http://127.0.0.1:4300/mcp', toolkits: [] },
           },
         },
@@ -595,7 +585,7 @@ test('materializeHarnessConfig: wires mcpToolkits URLs + Bearer tokens across al
           skills: [],
           endpoints: {
             model: { url: 'http://127.0.0.1:4100/v1', modelId: 'claude-sonnet-4-5' },
-            sandbox: { url: 'http://127.0.0.1:4200/mcp' }, // overridden by explicit sandboxEndpoint: null
+            sandbox: { url: 'http://127.0.0.1:4200/mcp' },
           },
         },
       });
@@ -722,7 +712,6 @@ test('materializeHarnessConfig: sandboxCapability registers sandbox MCP endpoint
       assert.deepEqual(manifest.enabledTools, ['bash', 'read', 'write', 'edit']);
       assert.ok(manifest.mcpServers.includes('sandbox'), `${harness}: mcpServers should include sandbox`);
 
-      // Verify sandbox-compute/SKILL.md is injected and read-only (0444) inside 0555 dir
       const skillDir = join(manifest.skillsDir, 'sandbox-compute');
       const skillPath = join(skillDir, 'SKILL.md');
       assert.equal(existsSync(skillPath), true, `${harness}: sandbox-compute/SKILL.md should exist`);
@@ -823,7 +812,6 @@ test('loadHarnessRegistry: validates uniform outside-sandbox adapter manifests f
 });
 
 test('CLI: normalizes thinking/reasoning deltas and deduplicates final thinking blocks across pi, claude, codex, and agy', () => {
-  // Pi: streamed thinking_delta suppresses duplicate thinking block in message_end
   const piEvents = runAdapterCli('pi', [
     { type: 'turn_start' },
     { type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', delta: 'Step 1. ' } },
@@ -837,7 +825,6 @@ test('CLI: normalizes thinking/reasoning deltas and deduplicates final thinking 
     ['Step 1. ', 'Step 2.'],
   );
 
-  // Pi fallback: unstreamed thinking block in message_end still emits thinking_delta
   const piFallback = runAdapterCli('pi', [
     { type: 'message_start' },
     { type: 'message_end', message: { role: 'assistant', content: [{ type: 'thinking', thinking: 'Fallback thought' }] } },
@@ -848,7 +835,6 @@ test('CLI: normalizes thinking/reasoning deltas and deduplicates final thinking 
     ['Fallback thought'],
   );
 
-  // Claude: streamed thinking_delta suppresses duplicate assistant thinking block; unstreamed assistant block falls back
   const claudeEvents = runAdapterCli('claude', [
     { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'Analyzing ' } } },
     { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'code.' } } },
@@ -861,7 +847,6 @@ test('CLI: normalizes thinking/reasoning deltas and deduplicates final thinking 
     ['Analyzing ', 'code.', 'Second turn thought.'],
   );
 
-  // Codex: streamed reasoning delta suppresses duplicate item.completed reasoning; unstreamed summary falls back
   const codexEvents = runAdapterCli('codex', [
     { type: 'response.reasoning_summary_text.delta', item_id: 'r1', delta: 'Checking repo.' },
     { type: 'item.completed', item: { id: 'r1', type: 'reasoning', text: 'Checking repo.' } },
@@ -873,7 +858,6 @@ test('CLI: normalizes thinking/reasoning deltas and deduplicates final thinking 
     ['Checking repo.', 'Line 1\nLine 2'],
   );
 
-  // Agy: thinking_delta and agent_thought_chunk normalize to thinking_delta
   const agyEvents = runAdapterCli('agy', [
     { type: 'thinking_delta', text: 'Plan A. ' },
     { type: 'agent_thought_chunk', content: { type: 'text', text: 'Plan B.' } },
@@ -954,7 +938,6 @@ test('P3-BUG-001 & P3-BUG-006: agy stream-json init/step_update/result emit tool
   assert.equal(results[2].is_error, true);
   assert.match(results[2].output, /No such file/);
 
-  // Streaming text_delta must not be duplicated by result.response
   const texts = out.filter(e => e.type === 'text_delta').map(e => e.text);
   assert.deepEqual(texts, ['All done.']);
   assert.equal(out.filter(e => e.type === 'invocation_complete').length, 1);

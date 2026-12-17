@@ -71,22 +71,18 @@ class SandboxMcpTest < ActionDispatch::IntegrationTest
   end
 
   test "initialize, tools/list, and 401 on missing, tampered, or expired token" do
-    # Missing token
     post "/mcp/sandbox", params: JSON.generate({"jsonrpc" => "2.0", "id" => 1, "method" => "initialize"}), headers: {"Content-Type" => "application/json"}
     assert_response :unauthorized
     assert_equal "Bearer", response.headers["WWW-Authenticate"]
 
-    # Tampered token
     bad_token = "#{issue_token[0..-3]}00"
     mcp_post({"jsonrpc" => "2.0", "id" => 1, "method" => "initialize"}, token: bad_token)
     assert_response :unauthorized
 
-    # Expired token
     expired_token = issue_token("exp" => Time.now.to_i - 10)
     mcp_post({"jsonrpc" => "2.0", "id" => 1, "method" => "initialize"}, token: expired_token)
     assert_response :unauthorized
 
-    # Valid initialize
     token = issue_token
     init_res = mcp_post({"jsonrpc" => "2.0", "id" => 42, "method" => "initialize"}, token: token)
     assert_response :success
@@ -95,7 +91,6 @@ class SandboxMcpTest < ActionDispatch::IntegrationTest
     assert_equal "2024-11-05", init_res.dig("result", "protocolVersion")
     assert_equal "agent-plane-sandbox", init_res.dig("result", "serverInfo", "name")
 
-    # tools/list returns all 9 tools
     list_res = mcp_post({"jsonrpc" => "2.0", "id" => 43, "method" => "tools/list"}, token: token)
     assert_response :success
     tool_names = list_res.dig("result", "tools").map { |t| t["name"] }.sort
@@ -124,12 +119,10 @@ class SandboxMcpTest < ActionDispatch::IntegrationTest
     assert_equal true, sb["is_default"]
     assert sb["endpoint_url"].present?
 
-    # write_file full content
     wr = call_tool("write_file", {"path" => "app/hello.txt", "content" => "line1\nhello world\nline3\n"}, token: token)
     assert_equal false, wr["isError"]
     assert_equal 24, wr.dig("structuredContent", "bytes_written")
 
-    # read_file full and with offset/limit
     rd = call_tool("read_file", {"path" => "app/hello.txt"}, token: token)
     assert_equal false, rd["isError"]
     assert_equal "line1\nhello world\nline3\n", rd.dig("structuredContent", "content")
@@ -137,17 +130,14 @@ class SandboxMcpTest < ActionDispatch::IntegrationTest
     rd_slice = call_tool("read_file", {"path" => "app/hello.txt", "offset" => 2, "limit" => 1}, token: token)
     assert_equal "hello world\n", rd_slice.dig("structuredContent", "content")
 
-    # write_file edit with old_text / new_text
     ed = call_tool("write_file", {"path" => "app/hello.txt", "old_text" => "hello world", "new_text" => "hello agent-plane"}, token: token)
     assert_equal false, ed["isError"]
 
-    # exec inside default sandbox
     ex = call_tool("exec", {"command" => "cat app/hello.txt"}, token: token)
     assert_equal false, ex["isError"]
     assert_equal 0, ex.dig("structuredContent", "exit_code")
     assert_equal "line1\nhello agent-plane\nline3\n", ex.dig("structuredContent", "stdout")
 
-    # Path traversal rejected
     trav_read = call_tool("read_file", {"path" => "../../etc/passwd"}, token: token)
     assert_equal true, trav_read["isError"]
     assert_equal "invalid_path", trav_read.dig("structuredContent", "error")
@@ -156,7 +146,6 @@ class SandboxMcpTest < ActionDispatch::IntegrationTest
     assert_equal true, trav_write["isError"]
     assert_equal "invalid_path", trav_write.dig("structuredContent", "error")
 
-    # Symlink escape rejected
     call_tool("exec", {"command" => "ln -s /etc/hosts evil_link"}, token: token)
     sym_read = call_tool("read_file", {"path" => "evil_link"}, token: token)
     assert_equal true, sym_read["isError"]
@@ -166,11 +155,9 @@ class SandboxMcpTest < ActionDispatch::IntegrationTest
   test "ephemeral scratch git handoff passes uncommitted edits to isolated child sandbox without mutating parent" do
     token = issue_token
 
-    # Create default interactive sandbox and write uncommitted file
     default_sb = call_tool("create_sandbox", {"name" => "workspace"}, token: token)["structuredContent"]
     call_tool("write_file", {"path" => "feature.rb", "content" => "puts 'uncommitted v1'\n"}, token: token)
 
-    # Launch oneshot sandbox with NO ref -> should snapshot parent workspace via ScratchGitStore
     child_res = call_tool(
       "create_sandbox",
       {
@@ -186,11 +173,9 @@ class SandboxMcpTest < ActionDispatch::IntegrationTest
     assert_equal 0, child["exit_code"]
     assert child["ref"].start_with?("refs/scratch/")
 
-    # Child saw the uncommitted file
     logs = call_tool("sandbox_logs", {"sandbox_id" => child["sandbox_id"]}, token: token)["structuredContent"]
     assert_includes logs["output"], "uncommitted v1"
 
-    # Parent default sandbox was NOT mutated by child sandbox
     parent_file = call_tool("read_file", {"path" => "feature.rb", "sandbox_id" => default_sb["sandbox_id"]}, token: token)["structuredContent"]
     assert_equal "puts 'uncommitted v1'\n", parent_file["content"]
 
@@ -198,7 +183,6 @@ class SandboxMcpTest < ActionDispatch::IntegrationTest
     assert_equal true, child_only["isError"]
     assert_equal "not_found", child_only.dig("structuredContent", "error")
 
-    # Parent git index was NOT mutated (feature.rb is still untracked in git status)
     git_status = call_tool("exec", {"command" => "git status --porcelain"}, token: token)["structuredContent"]
     assert_includes git_status["stdout"], "?? feature.rb"
   end
@@ -206,7 +190,6 @@ class SandboxMcpTest < ActionDispatch::IntegrationTest
   test "artifacts are captured before teardown on both passing and failing commands, and size cap is enforced" do
     token = issue_token
 
-    # Passing command with artifacts
     pass_sb = call_tool(
       "create_sandbox",
       {
@@ -221,18 +204,15 @@ class SandboxMcpTest < ActionDispatch::IntegrationTest
     assert_equal 1, pass_sb["artifacts"].length
     assert_equal "reports/summary.txt", pass_sb["artifacts"].first["path"]
 
-    # Workspace directory was torn down
     record = ManagedSandbox.find_by!(sandbox_id: pass_sb["sandbox_id"])
     refute Dir.exist?(record.workspace_dir), "oneshot workspace_dir should be deleted after teardown"
 
-    # Artifact is still readable after teardown with sha256 and untrusted: true
     art = call_tool("read_sandbox_artifact", {"sandbox_id" => pass_sb["sandbox_id"], "path" => "reports/summary.txt"}, token: token)["structuredContent"]
     assert_equal "all tests passed\n", art["content"]
     assert_equal "utf-8", art["encoding"]
     assert_equal Digest::SHA256.hexdigest("all tests passed\n"), art["sha256"]
     assert_equal true, art["untrusted"]
 
-    # Failing command still captures artifacts before teardown!
     fail_sb = call_tool(
       "create_sandbox",
       {
@@ -249,7 +229,6 @@ class SandboxMcpTest < ActionDispatch::IntegrationTest
     assert_equal "failure trace\n", fail_art["content"]
     assert_equal true, fail_art["untrusted"]
 
-    # Size cap enforcement
     ENV["PROVISIONER_MAX_ARTIFACT_BYTES"] = "50"
     capped_sb = call_tool(
       "create_sandbox",
@@ -277,12 +256,10 @@ class SandboxMcpTest < ActionDispatch::IntegrationTest
     )["structuredContent"]
     assert_includes ManagedSandbox::ACTIVE_STATUSES, first["status"]
 
-    # Without supersede_key, concurrency limit rejects a second sandbox
     blocked = call_tool("create_sandbox", {"command" => "echo hi"}, token: token)
     assert_equal true, blocked["isError"]
     assert_equal "concurrency_limit_exceeded", blocked.dig("structuredContent", "error")
 
-    # With same supersede_key, first is cancelled and second succeeds
     second = call_tool(
       "create_sandbox",
       {"command" => "echo superseded-ok", "supersede_key" => "test-suite", "wait_seconds" => 10},
@@ -320,7 +297,6 @@ class SandboxMcpTest < ActionDispatch::IntegrationTest
       token: token
     )["structuredContent"]
 
-    # sandbox_logs with `until` should unblock as soon as READY_ON_PORT_3000 appears
     logs = call_tool(
       "sandbox_logs",
       {"sandbox_id" => sb["sandbox_id"], "until" => "READY_ON_PORT_\\d+", "timeout_seconds" => 10},
@@ -329,7 +305,6 @@ class SandboxMcpTest < ActionDispatch::IntegrationTest
     assert_equal true, logs["matched"]
     assert_includes logs["output"], "READY_ON_PORT_3000"
 
-    # wait_sandbox blocks until terminal state
     waited = call_tool(
       "wait_sandbox",
       {"sandbox_ids" => [sb["sandbox_id"]], "timeout_seconds" => 10},
@@ -338,7 +313,6 @@ class SandboxMcpTest < ActionDispatch::IntegrationTest
     assert_equal false, waited["timed_out"]
     assert_equal "finished", waited["sandboxes"].first["status"]
 
-    # tail and offset work on completed logs
     tail_logs = call_tool("sandbox_logs", {"sandbox_id" => sb["sandbox_id"], "tail" => 1}, token: token)["structuredContent"]
     assert_equal "done\n", tail_logs["output"]
   end
@@ -356,11 +330,9 @@ class SandboxMcpTest < ActionDispatch::IntegrationTest
       token: token_a
     )["structuredContent"]
 
-    # Session B list_sandboxes sees nothing from Session A
     list_b = call_tool("list_sandboxes", {}, token: token_b)["structuredContent"]
     assert_empty list_b["sandboxes"]
 
-    # Session B cannot exec, read_file, write_file, cancel, wait, logs, or read_artifact on Session A
     %w[exec read_file write_file cancel_sandbox wait_sandbox sandbox_logs read_sandbox_artifact].each do |tool|
       args = case tool
       when "exec" then {"sandbox_id" => sb_a["sandbox_id"], "command" => "id"}
@@ -388,11 +360,9 @@ class SandboxMcpTest < ActionDispatch::IntegrationTest
     scratch_repo = ScratchGitStore.bare_repo_path("sess-revoke")
     assert Dir.exist?(scratch_repo), "expected scratch git bare repo to exist"
 
-    # Unauthorized revoke fails with 401
     post "/v1/sessions/sess-revoke/revoke"
     assert_response :unauthorized
 
-    # Authorized revoke succeeds
     post "/v1/sessions/sess-revoke/revoke", headers: {"Authorization" => "Bearer #{PROVISIONER_TOKEN}"}
     assert_response :success
     body = JSON.parse(response.body)

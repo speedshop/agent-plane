@@ -36,7 +36,6 @@ describe("02: Cross-service Broker <-> Provisioner dynamic 2GiB leases and order
       };
       const launchToken = signEd25519Jws(target.keys.operator_private_pem, launchClaims, "JWT");
 
-      // 1. Real Broker -> Real Provisioner -> Fake Runtime with 2048 MiB memory.
       const res = await httpRequest(`${target.urls.broker}/v1/sandboxes`, {
         method: "POST",
         headers: { Authorization: `Bearer ${target.tokens.dispatcher}` },
@@ -47,8 +46,6 @@ describe("02: Cross-service Broker <-> Provisioner dynamic 2GiB leases and order
       assert.match(brokerSandboxId, /^[0-9a-f]{32}$/);
       assert.equal(res.json.status, "running");
 
-      // 2. Real Provisioner with PROVISIONER_SURFACE=nomad directly accepts a 2048 MiB signed Broker lease
-      // (catching the exact `[1, 512]` Nomad pin drift bug!).
       const nomadSandboxId = crypto.randomBytes(16).toString("hex");
       const nomadLease = signEd25519Jws(
         target.keys.lease_private_pem,
@@ -79,12 +76,9 @@ describe("02: Cross-service Broker <-> Provisioner dynamic 2GiB leases and order
       assert.equal(nomadRes.json.sandbox_id, nomadSandboxId);
       assert.equal(nomadRes.json.status, "running");
 
-      // Verify runtime actually received both 2048 MiB leases (direct + nomad surface).
       const stats = (await httpRequest(`${target.urls.vcr}/__vcr/stats`)).json;
       const nomadLeaseRec = stats.runtime_leases.find((l) => l.sub === nomadSandboxId);
       if (process.env.AP_E2E_KVM === "1") {
-        // Direct provisioner is connected to real ap-runtime + smolvm in KVM mode;
-        // verify Broker can inspect the real sandbox placement.
         const showRes = await httpRequest(`${target.urls.broker}/v1/sandboxes/${brokerSandboxId}`, {
           headers: { Authorization: `Bearer ${target.tokens.dispatcher}` },
         });
@@ -108,7 +102,6 @@ describe("02: Cross-service Broker <-> Provisioner dynamic 2GiB leases and order
     await verifyOaths(["CAP-MODEL-ROUTE-PRIORITY-AND-POLICY"], SCENARIO, async () => {
       const gwHeaders = { Authorization: `Bearer ${target.tokens.gateway}` };
 
-      // client-strict lists routes: [baseten-zdr, anthropic-direct]
       const strictRes = await httpRequest(`${target.urls.broker}/v1/inference/resolve`, {
         method: "POST",
         headers: gwHeaders,
@@ -122,7 +115,6 @@ describe("02: Cross-service Broker <-> Provisioner dynamic 2GiB leases and order
       assert.equal(strictRes.status, 200, `resolve client-strict failed: ${strictRes.text}`);
       assert.equal(strictRes.json.route_name, "baseten-zdr");
 
-      // compute-2g lists routes: [anthropic-direct, baseten-zdr] -> anthropic-direct wins despite lower global priority
       const computeRes = await httpRequest(`${target.urls.broker}/v1/inference/resolve`, {
         method: "POST",
         headers: gwHeaders,

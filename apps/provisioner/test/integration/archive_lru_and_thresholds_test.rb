@@ -164,7 +164,6 @@ class ArchiveLruAndThresholdsTest < ActionDispatch::IntegrationTest
     assert_equal 70, with_both[:disk_high_water_percent]
     assert_equal "resume", with_both[:archived_session_reinvocation_policy]
 
-    # Surfaces API exposes configured surface thresholds
     prev_config = Rails.application.config.x.provisioner
     unless prev_config.respond_to?(:broker_authorization) && prev_config.broker_authorization.present?
       Rails.application.config.x.provisioner = Data.define(:broker_authorization).new("Bearer #{PROVISIONER_TOKEN}")
@@ -220,7 +219,6 @@ class ArchiveLruAndThresholdsTest < ActionDispatch::IntegrationTest
       pinned_snapshot_id: "snap-demo-v3"
     )
 
-    # Also keep a running sandbox to ensure reap_archive never touches running sandboxes
     running_token = issue_token("session_id" => "sess-running-untouched")
     running_id = call_tool("create_sandbox", {"name" => "running-box"}, token: running_token)
       .dig("structuredContent", "sandbox_id")
@@ -246,7 +244,6 @@ class ArchiveLruAndThresholdsTest < ActionDispatch::IntegrationTest
     refute Dir.exist?(expired.workspace_dir)
     refute Dir.exist?(expired.harness_state_dir)
 
-    # Durable transcript preserved before disk & harness state deletion
     durable_path = SandboxLifecycleService.durable_transcript_path(expired)
     assert File.file?(durable_path)
     raw = File.read(durable_path)
@@ -256,7 +253,6 @@ class ArchiveLruAndThresholdsTest < ActionDispatch::IntegrationTest
     assert_equal "archive_threshold_exceeded", preserved["archive_reason"]
     assert_equal transcript_payload, preserved["content"]
 
-    # Recent suspended and running sandboxes remain intact with their pinned snapshots
     recent.reload
     assert_equal "suspended", recent.status
     assert_equal "snap-demo-v2", recent.pinned_snapshot_id
@@ -304,7 +300,6 @@ class ArchiveLruAndThresholdsTest < ActionDispatch::IntegrationTest
       pinned_snapshot_id: "snap-3"
     )
 
-    # Running sandbox with even older activity MUST NOT be touched
     running_token = issue_token("session_id" => "sess-running-old")
     running_id = call_tool("create_sandbox", {"name" => "running-old"}, token: running_token)
       .dig("structuredContent", "sandbox_id")
@@ -315,7 +310,6 @@ class ArchiveLruAndThresholdsTest < ActionDispatch::IntegrationTest
       pinned_snapshot_id: "snap-running"
     )
 
-    # Below threshold: no eviction
     post "/v1/managed_sandboxes/evict_disk_pressure",
       params: JSON.generate({"surface_id" => "nomad-pool-a", "disk_usage_percent" => 75}),
       headers: admin_headers
@@ -324,7 +318,6 @@ class ArchiveLruAndThresholdsTest < ActionDispatch::IntegrationTest
     assert_equal 0, below["count"]
     assert_equal [], below["evicted_sandboxes"]
 
-    # Above high-water (92% >= 80%), reclaiming 8% per sandbox -> needs 2 evictions (92 -> 84 -> 76 < 80)
     post "/v1/managed_sandboxes/evict_disk_pressure",
       params: JSON.generate({
         "surface_id" => "nomad-pool-a",
@@ -341,7 +334,6 @@ class ArchiveLruAndThresholdsTest < ActionDispatch::IntegrationTest
     assert_equal [oldest.sandbox_id, middle.sandbox_id], result["evicted_sandboxes"]
     assert_equal 76.0, result["remaining_usage_percent"]
 
-    # Oldest and middle were archived in LRU order, disks & harness state deleted, snapshots released, transcript preserved
     oldest.reload
     middle.reload
     newest.reload
@@ -359,7 +351,6 @@ class ArchiveLruAndThresholdsTest < ActionDispatch::IntegrationTest
     assert_nil middle.pinned_snapshot_id
     refute Dir.exist?(middle.workspace_dir)
 
-    # Newest suspended sandbox and running sandbox were untouched
     assert_equal "suspended", newest.status
     assert_equal "snap-3", newest.pinned_snapshot_id
     assert Dir.exist?(newest.workspace_dir)

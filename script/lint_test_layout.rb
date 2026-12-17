@@ -3,7 +3,6 @@
 
 errors = []
 
-# 1. Rails: only apps/*/test/integration/ may hold tests (plus test_helper.rb & support/ helpers).
 Dir.glob("apps/*/test").sort.each do |test_dir|
   Dir.children(test_dir).sort.each do |entry|
     path = File.join(test_dir, entry)
@@ -18,8 +17,6 @@ Dir.glob("apps/*/test").sort.each do |test_dir|
   end
 end
 
-# 2. Rust: ban #[cfg(test)] and #[test] in src/ (integration tests belong in tests/).
-# Existing files are grandfathered until migrated; no new src/ unit tests may be added.
 rust_legacy = %w[
   ap/src/client.rs
   ap/src/client/pane.rs
@@ -43,7 +40,6 @@ Dir.glob("{ap,crates/*,runtime,harnesses/guest}/src/**/*.rs").sort.each do |file
   end
 end
 
-# 3. Go: require black-box external test packages (`package <name>_test`).
 go_legacy = %w[
   gateways/preview/browser_test.go
   gateways/preview/proxy_test.go

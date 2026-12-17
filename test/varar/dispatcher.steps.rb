@@ -2,8 +2,6 @@
 
 require_relative "spec_rules"
 
-# Traceability and implementation status for spec/2_dispatcher.md.
-# spec/2_dispatcher.md itself stays untouched; status lives here.
 module DispatcherSteps
   Rule = SpecRules::Rule
 

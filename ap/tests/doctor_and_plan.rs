@@ -281,7 +281,6 @@ grants:
     assert_eq!(plan["mcp"]["sentry"]["granted"], json!(["list_issues", "get_issue"]));
     assert_eq!(plan["mcp"]["sentry"]["requestable"], json!(["resolve_issue"]));
 
-    // Also verify YAML output format
     let yaml_out = run_ap(&[
         "credential",
         "plan",

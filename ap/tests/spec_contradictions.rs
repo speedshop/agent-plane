@@ -14,11 +14,6 @@ use std::{
 use ed25519_dalek::{SigningKey, pkcs8::EncodePrivateKey};
 use serde_json::json;
 
-// Skipped-for-CI regression tests tracking direct spec contradictions in the `ap` CLI.
-// Each test is linked to its corresponding `:failing` Varar rule in test/varar/*.steps.rb.
-// Run with `cargo test --test spec_contradictions -- --ignored` to verify it fails on `main`.
-// Remove `#[ignore = ...]` as each contradiction is fixed and flip the Varar rule back to `:implemented`.
-
 fn write_private(path: &Path, content: &str) {
     let mut file = OpenOptions::new()
         .create(true)
@@ -93,7 +88,6 @@ fn handle_sessions_list(mut stream: TcpStream, seen_paths: &Arc<Mutex<Vec<String
     let _ = stream.write_all(resp.as_bytes());
 }
 
-// CLI-AP-HARNESS-PASSTHROUGH
 #[test]
 fn ap_harness_continue_filters_by_current_project() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

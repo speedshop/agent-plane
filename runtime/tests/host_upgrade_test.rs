@@ -26,7 +26,6 @@ fn compute_host_upgrade_preserves_running_sandbox_cow_clone_while_new_builds_and
     let tmp = TempDir::new().expect("tempdir");
     let store = UpgradeStore::open(tmp.path().join("host-runtime")).expect("open store");
 
-    // 1. Install v1 runtime + sandbox image + harness images.
     let runtime_v1 = b"ap-runtime-binary-v1";
     let sandbox_img_v1 = b"sandbox-rootfs-tar-v1";
     let v1_spec = ReleaseSpec {
@@ -41,7 +40,6 @@ fn compute_host_upgrade_preserves_running_sandbox_cow_clone_while_new_builds_and
     assert_eq!(installed_v1.version, "v1.0.0");
     assert_eq!(store.current().expect("current").version, "v1.0.0");
 
-    // Release files must be read-only / immutable.
     let v1_runtime_mode = fs::metadata(&installed_v1.runtime_path)
         .expect("v1 runtime meta")
         .permissions()
@@ -49,7 +47,6 @@ fn compute_host_upgrade_preserves_running_sandbox_cow_clone_while_new_builds_and
         & 0o777;
     assert_eq!(v1_runtime_mode & 0o222, 0, "release runtime must be read-only");
 
-    // 2. Build a snapshot under v1.
     let commit_1 = "1111111111111111111111111111111111111111";
     let snap_v1 = store
         .build_snapshot(
@@ -64,7 +61,6 @@ fn compute_host_upgrade_preserves_running_sandbox_cow_clone_while_new_builds_and
     assert_eq!(snap_v1.runtime_sha256, v1_spec.runtime_sha256);
     assert_eq!(snap_v1.sandbox_image_sha256, v1_spec.sandbox_image_sha256);
 
-    // 3. Launch Sandbox A under v1 -> gets its own private CoW snapshot clone.
     let sb_a = store
         .launch_sandbox(
             "sb-alpha-01",
@@ -87,14 +83,12 @@ fn compute_host_upgrade_preserves_running_sandbox_cow_clone_while_new_builds_and
         "sandbox CoW clone must have its own distinct inode"
     );
 
-    // Sandbox A mutates its private CoW clone; snapshot must remain untouched.
     fs::write(&sb_a.cow_clone_path, b"sandbox-a-live-in-progress-work").expect("write sb_a clone");
     assert_eq!(
         fs::read(&snap_v1.disk_path).expect("read snap v1"),
         b"snapshot-v1-base-filesystem-data"
     );
 
-    // 4. Upgrade compute host to v2 (new runtime binary, new sandbox image, new harness images).
     let runtime_v2 = b"ap-runtime-binary-v2-upgraded";
     let sandbox_img_v2 = b"sandbox-rootfs-tar-v2-upgraded";
     let v2_spec = ReleaseSpec {
@@ -111,7 +105,6 @@ fn compute_host_upgrade_preserves_running_sandbox_cow_clone_while_new_builds_and
     assert_eq!(upgrade.untouched_sandboxes, vec!["sb-alpha-01".to_owned()]);
     assert_eq!(store.current().expect("current after upgrade").version, "v2.0.0");
 
-    // 5. Verify Sandbox A is completely untouched on its v1 CoW clone & v1 release.
     let sb_a_after = store.sandbox_pin("sb-alpha-01").expect("sb_a pin after upgrade");
     assert!(sb_a_after.running);
     assert_eq!(sb_a_after.release_version, "v1.0.0");
@@ -133,7 +126,6 @@ fn compute_host_upgrade_preserves_running_sandbox_cow_clone_while_new_builds_and
         "v1 release directory must remain intact while sb_a is running"
     );
 
-    // 6. GC must NOT delete v1 while Sandbox A is still running.
     let gc_while_running = store.gc_unreferenced_releases().expect("gc while running");
     assert!(
         gc_while_running.is_empty(),
@@ -141,7 +133,6 @@ fn compute_host_upgrade_preserves_running_sandbox_cow_clone_while_new_builds_and
     );
     assert!(store.release_dir("v1.0.0").expect("v1 dir").is_dir());
 
-    // 7. New snapshot build automatically uses upgraded v2 runtime and sandbox image.
     let commit_2 = "2222222222222222222222222222222222222222";
     let snap_v2 = store
         .build_snapshot(
@@ -160,7 +151,6 @@ fn compute_host_upgrade_preserves_running_sandbox_cow_clone_while_new_builds_and
         "upgraded runtime/image must produce a distinct snapshot scope"
     );
 
-    // 8. Newly launched Sandbox B automatically uses upgraded v2 runtime, v2 harness images, and v2 snapshot.
     let sb_b = store
         .launch_sandbox(
             "sb-beta-02",
@@ -181,7 +171,6 @@ fn compute_host_upgrade_preserves_running_sandbox_cow_clone_while_new_builds_and
         b"snapshot-v2-upgraded-filesystem-data"
     );
 
-    // 9. Once Sandbox A stops, GC reclaims v1 while keeping active v2 intact.
     let stopped_a = store.stop_sandbox("sb-alpha-01").expect("stop sb_a");
     assert!(!stopped_a.running);
     let gc_after_stop = store.gc_unreferenced_releases().expect("gc after stop");

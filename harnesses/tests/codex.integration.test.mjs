@@ -40,7 +40,6 @@ test('codex harness executes multi-turn rpc (exec + exec resume) against loopbac
     });
 
     try {
-      // Turn 1: codex exec
       proc.sendLine({ message: 'Say hello', thinking_level: 'low' });
       const turn1 = await proc.waitFor(
         events => events.some(e => e.type === 'turn.completed' || e.type === 'turn.failed'),
@@ -65,7 +64,6 @@ test('codex harness executes multi-turn rpc (exec + exec resume) against loopbac
         `expected assistant message containing mock reply, got: ${JSON.stringify(turn1.events)}`,
       );
 
-      // Turn 2: codex exec resume
       const completedBeforeTurn2 = proc.events.filter(e => e.type === 'turn.completed').length;
       proc.sendLine({ message: 'Follow up turn', thinking_level: 'medium' });
       const turn2 = await proc.waitFor(
@@ -104,7 +102,6 @@ test('codex harness emits turn.failed instead of hanging when codex exits non-ze
       },
     });
 
-    // Hold /data/.codex.lock in a sidecar container so flock exits 75 immediately.
     const lockHolderName = `ap-codex-lock-${process.pid}-${Date.now()}`;
     const lockHolder = spawn(
       'docker',
@@ -127,7 +124,6 @@ test('codex harness emits turn.failed instead of hanging when codex exits non-ze
       { stdio: 'ignore' },
     );
 
-    // Wait briefly for lock file to appear.
     await new Promise(resolve => setTimeout(resolve, 1000));
 
     const proc = startHarnessSession({
@@ -157,7 +153,6 @@ test('codex harness emits turn.failed instead of hanging when codex exits non-ze
       try {
         execFileSync('docker', ['rm', '-f', lockHolderName], { stdio: 'ignore' });
       } catch {
-        // Ignore
       }
       lockHolder.kill('SIGTERM');
       dirs.cleanup();
@@ -193,7 +188,6 @@ test('codex harness fences cancelled and mid-turn steered output with invocation
         { timeoutMs: 25_000, label: 'codex turn 1 started' },
       );
 
-      // Cancel mid-stream and send Turn 2
       proc.sendLine({ type: 'ap_cancel', ap_invocation_id: 'inv-1' });
       proc.sendLine({ type: 'prompt', ap_invocation_id: 'inv-2', message: 'Reply with AFTER_CANCEL_OK' });
 
@@ -378,14 +372,12 @@ test('codex harness passes non-standard thinking_level values (persistent, max) 
     });
 
     try {
-      // Turn 1: inherits session thinking_level="persistent"
       proc.sendLine({ type: 'prompt', message: 'Run with persistent mode' });
       await proc.waitFor(
         events => events.some(e => e.type === 'turn.completed' || e.type === 'turn.failed'),
         { timeoutMs: 30_000, label: 'codex persistent turn completion' },
       );
 
-      // Turn 2: per-turn override thinking_level="max" (must not be rewritten to xhigh)
       proc.sendLine({ type: 'prompt', message: 'Run with max mode', thinking_level: 'max' });
       await proc.waitFor(
         events => events.filter(e => e.type === 'turn.completed').length >= 2 || events.some(e => e.type === 'turn.failed'),
@@ -396,8 +388,6 @@ test('codex harness passes non-standard thinking_level values (persistent, max) 
       assert.ok(modelReqs.length >= 2, `expected at least 2 /v1/responses calls, got ${modelReqs.length}`);
       const body1 = JSON.parse(modelReqs[0].body);
       const body2 = JSON.parse(modelReqs[1].body);
-      // Codex translates model_reasoning_effort="persistent" on the wire into
-      // reasoning.effort="disabled" plus <persistent_mode> developer instructions.
       assert.equal(body1.reasoning?.effort, 'disabled', `expected persistent mode reasoning.effort=disabled, got: ${JSON.stringify(body1.reasoning)}`);
       assert.ok(
         JSON.stringify(body1.input || []).includes('<persistent_mode>'),

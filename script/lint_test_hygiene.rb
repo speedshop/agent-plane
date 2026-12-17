@@ -3,8 +3,6 @@
 
 errors = []
 
-# 1. Rust tests: ban multi-syscall write!(...HTTP/1.1...) on raw sockets
-#    (can trigger BrokenPipe when the server closes early on 4xx).
 Dir.glob("{ap,runtime,harnesses/guest}/tests/**/*.rs").sort.each do |file|
   lines = File.readlines(file)
   lines.each_with_index do |line, idx|
@@ -21,7 +19,6 @@ Dir.glob("{ap,runtime,harnesses/guest}/tests/**/*.rs").sort.each do |file|
   end
 end
 
-# 2. Rust runtime/src/scripts.rs: route all script spawns through spawn_script (retries Linux ETXTBSY).
 scripts_rs = "runtime/src/scripts.rs"
 if File.exist?(scripts_rs)
   in_spawn_script = false
@@ -31,7 +28,6 @@ if File.exist?(scripts_rs)
     elsif in_spawn_script && line.start_with?("}")
       in_spawn_script = false
     elsif !in_spawn_script && line.include?("Command::new(")
-      # Only flag script spawning (ServiceSupervisor uses Command::new("/bin/sh"))
       unless line.include?('Command::new("/bin/sh")')
         errors << "#{scripts_rs}:#{idx + 1}: use spawn_script() instead of raw Command::new() so Linux ETXTBSY is retried"
       end
@@ -39,7 +35,6 @@ if File.exist?(scripts_rs)
   end
 end
 
-# 3. Rails tests: ban 60s wall-clock drift on JWT exp and unguarded .gets.split in mock servers.
 Dir.glob("apps/*/test/**/*.rb").sort.each do |file|
   File.readlines(file).each_with_index do |line, idx|
     if line.match?(/"exp"\s*=>\s*Time\.now\.to_i\s*\+\s*60\b/)

@@ -66,7 +66,6 @@ class McpAuthorizeAndEncryptionTest < PlacementsTest
     assert_equal plaintext_secret, conn.secret
     assert_equal Digest::SHA256.hexdigest(plaintext_secret), conn.secret_digest
 
-    # Flush SQLite WAL and verify raw DB file on disk does not contain plaintext secret
     ActiveRecord::Base.connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     db_path = ActiveRecord::Base.connection_db_config.database
     raw_db_bytes = File.binread(db_path)
@@ -75,19 +74,15 @@ class McpAuthorizeAndEncryptionTest < PlacementsTest
       refute_includes File.binread("#{db_path}-wal"), plaintext_secret.b
     end
 
-    # Fail closed if BROKER_ENCRYPTION_KEY is missing
     ENV.delete("BROKER_ENCRYPTION_KEY")
     assert_raises(Connection::DecryptionError) { conn.reload.secret }
 
-    # Fail closed if BROKER_ENCRYPTION_KEY is wrong
     ENV["BROKER_ENCRYPTION_KEY"] = SecureRandom.hex(32)
     assert_raises(Connection::DecryptionError) { conn.reload.secret }
 
-    # Restoring the right key decrypts cleanly again
     ENV["BROKER_ENCRYPTION_KEY"] = @encryption_key
     assert_equal plaintext_secret, conn.reload.secret
 
-    # Legacy fallback when BROKER_ENCRYPTION_KEY is unset
     ENV.delete("BROKER_ENCRYPTION_KEY")
     legacy = Connection.create!(
       name: "legacy-conn",
@@ -134,7 +129,6 @@ class McpAuthorizeAndEncryptionTest < PlacementsTest
       headers: headers
     assert_response :created
 
-    # 1. Start OAuth2 PKCE flow
     post "/v1/connections/acme-linear-oauth/oauth/start", params: "{}", headers: headers
     assert_response :ok
     start_body = response.parsed_body
@@ -152,20 +146,17 @@ class McpAuthorizeAndEncryptionTest < PlacementsTest
     assert_equal "S256", params["code_challenge_method"]
     assert params["code_challenge"].present?
 
-    # Pending PKCE verifier is encrypted at rest and never exposed in API responses
     conn = Connection.find_by!(name: "acme-linear-oauth")
     assert conn.secret_value.start_with?(Connection::ENCRYPTION_PREFIX)
     get "/v1/connections", headers: headers
     assert_response :ok
     refute_includes response.body, state
 
-    # 2. Callback with wrong state is refused
     post "/v1/connections/acme-linear-oauth/oauth/callback",
       params: JSON.generate(code: "auth-code-123", state: "wrong-state"),
       headers: headers
     assert_error 400, "invalid_oauth_state"
 
-    # 3. Callback with valid state exchanges code + PKCE verifier
     post "/v1/connections/acme-linear-oauth/oauth/callback",
       params: JSON.generate(code: "auth-code-123", state: state),
       headers: headers
@@ -184,13 +175,11 @@ class McpAuthorizeAndEncryptionTest < PlacementsTest
     expected_challenge = Base64.urlsafe_encode64(Digest::SHA256.digest(exchange_form["code_verifier"]), padding: false)
     assert_equal params["code_challenge"], expected_challenge
 
-    # Raw SQLite file does not contain the OAuth access or refresh token
     ActiveRecord::Base.connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     raw_db_bytes = File.binread(ActiveRecord::Base.connection_db_config.database)
     refute_includes raw_db_bytes, "oauth_access_token_v1".b
     refute_includes raw_db_bytes, "oauth_refresh_token_v1".b
 
-    # 4. Automatic refresh because expires_in=30s is within the 60s refresh window
     refreshed_token = OauthConnectionManager.access_token!(conn.reload)
     assert_equal "oauth_access_token_v2_rotated", refreshed_token
     assert_equal 2, captured_requests.size
@@ -199,12 +188,10 @@ class McpAuthorizeAndEncryptionTest < PlacementsTest
     assert_equal "oauth_refresh_token_v1", refresh_form["refresh_token"]
     assert_equal "linear-client-123", refresh_form["client_id"]
 
-    # Subsequent call uses cached rotated token without hitting token server again
     cached_token = OauthConnectionManager.access_token!(conn.reload)
     assert_equal "oauth_access_token_v2_rotated", cached_token
     assert_equal 2, captured_requests.size
 
-    # Rotated tokens are persisted encrypted in Connection
     assert conn.reload.secret_value.start_with?(Connection::ENCRYPTION_PREFIX)
     persisted = JSON.parse(conn.secret)
     assert_equal "oauth_access_token_v2_rotated", persisted["access_token"]
@@ -223,7 +210,6 @@ class McpAuthorizeAndEncryptionTest < PlacementsTest
     ]
     token_url = start_mock_oauth_server(captured_requests, issued_tokens)
 
-    # Create OAuth connection and complete PKCE flow
     post "/v1/connections",
       params: JSON.generate(
         name: "acme-linear",
@@ -246,7 +232,6 @@ class McpAuthorizeAndEncryptionTest < PlacementsTest
       headers: headers
     assert_response :ok
 
-    # Also create a static_token connection with custom auth_scheme
     post "/v1/connections",
       params: JSON.generate(
         name: "acme-sentry-static",
@@ -258,7 +243,6 @@ class McpAuthorizeAndEncryptionTest < PlacementsTest
       headers: headers
     assert_response :created
 
-    # Issue MCP token for linear toolkit
     post "/v1/mcp/tokens",
       params: JSON.generate(
         session_id: "sess-100",
@@ -274,7 +258,7 @@ class McpAuthorizeAndEncryptionTest < PlacementsTest
     issued = response.parsed_body
     mcp_token = issued.fetch("token")
     assert mcp_token.start_with?("ap_mcp_")
-    assert_equal 71, mcp_token.length # "ap_mcp_" (7) + 64 hex chars
+    assert_equal 71, mcp_token.length
     assert_equal "sess-100", issued["session_id"]
     assert_equal "linear", issued["toolkit"]
     assert_equal "acme-linear", issued["connection_name"]
@@ -282,13 +266,11 @@ class McpAuthorizeAndEncryptionTest < PlacementsTest
     assert_equal ["linear_*", "list_teams"], issued["allowed_tools"]
     assert_equal ["linear_delete_*"], issued["forbidden_tools"]
 
-    # Unauthenticated authorize request is rejected with 401
     post "/v1/mcp/authorize",
       params: JSON.generate(mcp_token: mcp_token, toolkit: "linear", method: "tools/call", tool_name: "linear_list_issues"),
       headers: {"Content-Type" => "application/json"}
     assert_error 401, "unauthorized"
 
-    # Gateway-authenticated authorize for allowed tool passes with injected OAuth header
     post "/v1/mcp/authorize",
       params: JSON.generate(mcp_token: mcp_token, toolkit: "linear", method: "tools/call", tool_name: "linear_list_issues"),
       headers: headers(@gateway_token)
@@ -303,38 +285,32 @@ class McpAuthorizeAndEncryptionTest < PlacementsTest
     assert_equal ["linear_*", "list_teams"], auth_body["allowed_tools"]
     assert_equal ["linear_delete_*"], auth_body["forbidden_tools"]
 
-    # tools/list passes without tool_name
     post "/v1/mcp/authorize",
       params: JSON.generate(mcp_token: mcp_token, toolkit: "linear", method: "tools/list"),
       headers: headers(@gateway_token)
     assert_response :ok
     assert_equal true, response.parsed_body["authorized"]
 
-    # Forbidden tool returns 403 tool_forbidden (even though it matches linear_*)
     post "/v1/mcp/authorize",
       params: JSON.generate(mcp_token: mcp_token, toolkit: "linear", method: "tools/call", tool_name: "linear_delete_issue"),
       headers: headers(@gateway_token)
     assert_error 403, "tool_forbidden"
 
-    # Unlisted tool returns 403 tool_not_granted
     post "/v1/mcp/authorize",
       params: JSON.generate(mcp_token: mcp_token, toolkit: "linear", method: "tools/call", tool_name: "create_workspace"),
       headers: headers(@gateway_token)
     assert_error 403, "tool_not_granted"
 
-    # Wrong toolkit returns 403 toolkit_mismatch
     post "/v1/mcp/authorize",
       params: JSON.generate(mcp_token: mcp_token, toolkit: "sentry", method: "tools/call", tool_name: "linear_list_issues"),
       headers: headers(@gateway_token)
     assert_error 403, "toolkit_mismatch"
 
-    # Unknown token returns 403 invalid_mcp_token
     post "/v1/mcp/authorize",
       params: JSON.generate(mcp_token: "ap_mcp_#{"0" * 64}", toolkit: "linear", method: "tools/list"),
       headers: headers(@gateway_token)
     assert_error 403, "invalid_mcp_token"
 
-    # Cross-compartment token fails closed with 403 invalid_mcp_token
     other_conn = Connection.create!(name: "prod-linear", compartment: "prod", kind: "static_token", service: "linear", secret: "prod-secret")
     _other_record, other_token = McpToken.issue!(
       session_id: "sess-prod",
@@ -349,7 +325,6 @@ class McpAuthorizeAndEncryptionTest < PlacementsTest
       headers: headers(@gateway_token)
     assert_error 403, "invalid_mcp_token"
 
-    # Static token connection resolves custom auth_scheme header
     post "/v1/mcp/tokens",
       params: JSON.generate(
         session_id: "sess-100",
@@ -370,7 +345,6 @@ class McpAuthorizeAndEncryptionTest < PlacementsTest
     refute response.parsed_body.key?("authorization")
     refute_includes response.body, "sentry_static_secret_xyz"
 
-    # Revoking the underlying connection causes authorize to fail closed with 403
     post "/v1/connections/acme-sentry-static/revoke", headers: headers
     assert_response :ok
     post "/v1/mcp/authorize",
@@ -378,7 +352,6 @@ class McpAuthorizeAndEncryptionTest < PlacementsTest
       headers: headers(@gateway_token)
     assert_error 403, "connection_unavailable"
 
-    # Revoking the session revokes all active MCP tokens for that session
     post "/v1/mcp/tokens/sess-100/revoke", headers: headers
     assert_response :ok
     assert_equal "revoked", response.parsed_body["status"]

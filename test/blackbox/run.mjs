@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-// Target-agnostic parallel black-box E2E test runner.
-// Usage:
-//   node test/blackbox/run.mjs
-//   AP_E2E_TARGET=live AP_DISPATCHER_URL=https://... AP_OPERATOR_TOKEN=... node test/blackbox/run.mjs
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -65,7 +61,6 @@ async function waitForUrl(url, timeoutMs = 60_000) {
       const res = await fetch(url);
       if (res.ok) return;
     } catch {
-      // retry
     }
     await new Promise((r) => setTimeout(r, 300));
   }

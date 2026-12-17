@@ -12,10 +12,6 @@ import (
 	"github.com/speedshop/agent-plane/gateways/model/routing"
 )
 
-// Regression tests verifying Model Gateway adheres to the Broker credential boundary
-// and dual-principal token exchange invariants.
-
-// CAP-MODEL-GATEWAY-BROKERED-EGRESS, SEC-P01-CREDENTIALS-IN-BROKER, SEC-P03-BROKERED-INJECTION
 func TestModelGatewayDoesNotReceiveRawUpstreamCredentials(t *testing.T) {
 	var upstreamSawRawAuth atomic.Bool
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -77,7 +73,6 @@ func TestModelGatewayDoesNotReceiveRawUpstreamCredentials(t *testing.T) {
 	}
 }
 
-// CAP-GATEWAY-TOKEN-EXCHANGE
 func TestModelGatewayRequiresDualPrincipalTokenExchange(t *testing.T) {
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -115,7 +110,6 @@ func TestModelGatewayRequiresDualPrincipalTokenExchange(t *testing.T) {
 	}
 }
 
-// CAP-MODEL-ROUTE-PRIORITY-AND-POLICY
 func TestModelGatewayRetriesWinningRouteOn429InsteadOfFailingOver(t *testing.T) {
 	var primaryHits atomic.Int32
 	var secondaryHits atomic.Int32

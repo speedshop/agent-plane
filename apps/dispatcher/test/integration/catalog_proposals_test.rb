@@ -39,7 +39,6 @@ class CatalogProposalsTest < ActionDispatch::IntegrationTest
         end
       end
     rescue IOError
-      # server closed
     end
 
     configure("http://127.0.0.1:#{@port}")

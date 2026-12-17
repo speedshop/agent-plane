@@ -41,7 +41,6 @@ describe("04: AccessRequest filing, operator HTML UI, P-256 WebAuthn approval, a
         const dispHeaders = { Authorization: `Bearer ${target.tokens.dispatcher}` };
         const opHeaders = { Authorization: `Bearer ${target.tokens.operator}` };
 
-        // 1. Enroll a real P-256 WebAuthn hardware authenticator on Broker.
         const auth = generateP256Authenticator();
         const enrollRes = await httpRequest(`${target.urls.broker}/v1/authenticators`, {
           method: "POST",
@@ -56,7 +55,6 @@ describe("04: AccessRequest filing, operator HTML UI, P-256 WebAuthn approval, a
         });
         assert.equal(enrollRes.status, 201, `enroll authenticator failed: ${enrollRes.text}`);
 
-        // 2. Create a session on Dispatcher + issue a short-lived session identity token on Broker.
         const { res: createSession, sessionId } = await createHostedSession(target, {
           template: "approvals-demo",
           harness: "pi",
@@ -79,7 +77,6 @@ describe("04: AccessRequest filing, operator HTML UI, P-256 WebAuthn approval, a
         assert.equal(tokenRes.status, 201, `issue session token failed: ${tokenRes.text}`);
         const sessionToken = tokenRes.json.token;
 
-        // 3. Session files an AccessRequest (with untrusted explanation that Broker MUST ignore!).
         const canonicalArgs = { environment: "staging", version: "2.4.1" };
         const fileRes = await httpRequest(`${target.urls.broker}/v1/access_requests`, {
           method: "POST",
@@ -99,7 +96,6 @@ describe("04: AccessRequest filing, operator HTML UI, P-256 WebAuthn approval, a
         const challenge = fileRes.json.challenge || fileRes.json.expected_challenge_b64url;
         assert.ok(reqId);
 
-        // 4. Sync pending access request to Dispatcher so session transitions to needs_approval.
         const syncRes = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/access_requests`, {
           method: "POST",
           headers: opHeaders,
@@ -119,7 +115,6 @@ describe("04: AccessRequest filing, operator HTML UI, P-256 WebAuthn approval, a
         assert.equal(stateRes.status, 200);
         assert.equal(stateRes.json.current?.state ?? stateRes.json.state, "needs_approval");
 
-        // 5. Inspect Broker's out-of-band operator HTML UI (GET /approvals/:id).
         const uiRes = await httpRequest(`${target.urls.broker}/approvals/${reqId}`);
         assert.equal(uiRes.status, 200, `GET /approvals/${reqId} failed: ${uiRes.text}`);
         assert.equal(uiRes.headers.get("x-frame-options"), "DENY");
@@ -128,7 +123,6 @@ describe("04: AccessRequest filing, operator HTML UI, P-256 WebAuthn approval, a
         assert.match(uiRes.text, /staging/);
         assert.doesNotMatch(uiRes.text, /UNTRUSTED_AGENT_EXPLANATION_MUST_NOT_APPEAR/);
 
-        // Extract challenge from HTML CONFIG JSON if not returned in filing JSON.
         let effectiveChallenge = challenge;
         if (!effectiveChallenge) {
           const m = uiRes.text.match(/"challenge":"([^"]+)"/);
@@ -136,14 +130,12 @@ describe("04: AccessRequest filing, operator HTML UI, P-256 WebAuthn approval, a
           effectiveChallenge = m[1];
         }
 
-        // 6. Attempt approval WITHOUT hardware assertion -> MUST be refused!
         const noHwRes = await httpRequest(`${target.urls.broker}/approvals/${reqId}/decide`, {
           method: "POST",
           body: { decision: "approve" },
         });
         assert.ok([400, 403, 422].includes(noHwRes.status), `expected refusal without hardware assertion, got ${noHwRes.status}`);
 
-        // 7. Approve with real P-256 WebAuthn hardware assertion!
         const assertion = buildWebAuthnAssertion({
           authenticator: auth,
           challengeB64Url: effectiveChallenge,
@@ -158,7 +150,6 @@ describe("04: AccessRequest filing, operator HTML UI, P-256 WebAuthn approval, a
         assert.equal(approveRes.json.access_request.status, "approved");
         assert.ok(approveRes.json.grant?.grant_id, `expected issued grant in ${approveRes.text}`);
 
-        // 8. Consume atomic single-use grant once -> allowed; replay second time -> 403 refused!
         const authzPayload = {
           identity_type: "session",
           identity_id: sessionId,

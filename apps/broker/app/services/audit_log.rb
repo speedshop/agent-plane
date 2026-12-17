@@ -56,7 +56,7 @@ class AuditLog
     clean_action = action.nil? ? nil : scrub_string(action.to_s)
     clean_session = session_id.nil? ? nil : scrub_string(session_id.to_s).presence
 
-    # Rely on SQLite's BEGIN IMMEDIATE write lock (via materialize_transactions)
+    # EXTERNAL: Rely on SQLite's BEGIN IMMEDIATE write lock (via materialize_transactions)
     # rather than an in-process Ruby Mutex. A separate Ruby Mutex outside the DB
     # transaction creates a lock-order deadlock whenever another thread calls
     # AuditLog.record! from inside an active transaction (e.g. req.with_lock).

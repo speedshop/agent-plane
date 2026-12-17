@@ -106,7 +106,6 @@ class NativeScopesAndCredentialsTest < PlacementsTest
   end
 
   test "validates canonical native scope dimensions and rejects unsupported constraints loudly" do
-    # Valid canonical scopes for each capability kind
     [
       ["mcp", {"server" => "sentry", "tools" => ["list_issues"], "resources" => ["sentry/proj-1"]}],
       ["git", {"repositories" => ["acme/web-app"], "permissions" => {"contents" => "write"}, "branches" => ["main"]}],
@@ -121,7 +120,6 @@ class NativeScopesAndCredentialsTest < PlacementsTest
       assert_equal true, response.parsed_body["valid"]
     end
 
-    # Unknown/unsupported constraint key must be rejected with 422 rather than silently ignored
     post "/v1/policies/validate_scope",
       params: JSON.generate(
         capability: "git",
@@ -130,7 +128,6 @@ class NativeScopesAndCredentialsTest < PlacementsTest
       headers: headers
     assert_error_code 422, "unsupported_scope_constraint"
 
-    # Unknown budget dimension on inference must be rejected with 422
     post "/v1/policies/validate_scope",
       params: JSON.generate(
         capability: "inference",
@@ -141,7 +138,6 @@ class NativeScopesAndCredentialsTest < PlacementsTest
   end
 
   test "rejects cross-scope mixing between tools/actions and resources from different scopes" do
-    # Mixing git dimension into mcp scope
     post "/v1/policies/validate_scope",
       params: JSON.generate(
         capability: "mcp",
@@ -150,7 +146,6 @@ class NativeScopesAndCredentialsTest < PlacementsTest
       headers: headers
     assert_error_code 422, "cross_scope_mixing"
 
-    # Mixing resource from a different MCP server into sentry scope
     post "/v1/policies/validate_scope",
       params: JSON.generate(
         capability: "mcp",
@@ -159,7 +154,6 @@ class NativeScopesAndCredentialsTest < PlacementsTest
       headers: headers
     assert_error_code 422, "cross_scope_mixing"
 
-    # Combining action from one scope with resource from another scope
     post "/v1/policies/validate_scope",
       params: JSON.generate(
         capability: "mcp",
@@ -186,7 +180,6 @@ class NativeScopesAndCredentialsTest < PlacementsTest
       headers: operator_headers
     assert_response :created
 
-    # Promising narrower repository list than static PAT allows -> 422 coarse_credential
     post "/v1/policies/validate_scope",
       params: JSON.generate(
         capability: "git",
@@ -197,7 +190,6 @@ class NativeScopesAndCredentialsTest < PlacementsTest
       headers: headers
     assert_error_code 422, "coarse_credential"
 
-    # Promising narrower permission level (read vs write) -> 422 coarse_credential
     post "/v1/policies/validate_scope",
       params: JSON.generate(
         capability: "git",
@@ -208,7 +200,6 @@ class NativeScopesAndCredentialsTest < PlacementsTest
       headers: headers
     assert_error_code 422, "coarse_credential"
 
-    # Promising branch restriction not enforced by underlying static PAT -> 422 coarse_credential
     post "/v1/policies/validate_scope",
       params: JSON.generate(
         capability: "git",
@@ -219,7 +210,6 @@ class NativeScopesAndCredentialsTest < PlacementsTest
       headers: headers
     assert_error_code 422, "coarse_credential"
 
-    # Exact match with underlying static PAT -> 200 OK
     post "/v1/policies/validate_scope",
       params: JSON.generate(
         capability: "git",
@@ -230,7 +220,6 @@ class NativeScopesAndCredentialsTest < PlacementsTest
       headers: headers
     assert_response :ok
 
-    # Dynamic credential CAN enforce narrower scope -> 200 OK
     post "/v1/credentials",
       params: JSON.generate(
         name: "github-app-dynamic",
@@ -261,7 +250,6 @@ class NativeScopesAndCredentialsTest < PlacementsTest
       "scopes" => ["project:read", "org:admin", "delete_repo"]
     )
 
-    # 1. Healthy scoped GitHub credential
     post "/v1/credentials",
       params: JSON.generate(
         name: "acme-github-pat",
@@ -278,7 +266,6 @@ class NativeScopesAndCredentialsTest < PlacementsTest
     assert_equal true, response.parsed_body["secret_configured"]
     assert_equal true, response.parsed_body["operator_disclosed_only"]
 
-    # 2. Expired JMAP token
     post "/v1/credentials",
       params: JSON.generate(
         name: "acme-jmap-token",
@@ -291,7 +278,6 @@ class NativeScopesAndCredentialsTest < PlacementsTest
       headers: operator_headers
     assert_response :created
 
-    # 3. Sentry token backed by live introspection endpoint showing missing & over-privileged scopes
     post "/v1/credentials",
       params: JSON.generate(
         name: "acme-sentry-token",
@@ -305,7 +291,6 @@ class NativeScopesAndCredentialsTest < PlacementsTest
       headers: operator_headers
     assert_response :created
 
-    # Listing credentials NEVER leaks raw secret material
     get "/v1/credentials", headers: operator_headers
     assert_response :ok
     assert_equal 3, response.parsed_body["credentials"].size
@@ -313,7 +298,6 @@ class NativeScopesAndCredentialsTest < PlacementsTest
     refute_includes response.body, "jmap_expired_secret"
     refute_includes response.body, "sntrys_live_introspected_secret"
 
-    # Introspect all credentials with expected scopes
     post "/v1/credentials/introspect",
       params: JSON.generate(
         expected_scopes: {
@@ -380,7 +364,6 @@ class NativeScopesAndCredentialsTest < PlacementsTest
     assert_equal ["list_issues", "get_issue"], body.dig("mcp", "sentry", "granted")
     assert_equal ["resolve_issue"], body.dig("mcp", "sentry", "requestable")
 
-    # Missing template -> 404
     get "/v1/credentials/plan?template=nonexistent", headers: operator_headers
     assert_error_code 404, "template_not_found"
   end
@@ -397,7 +380,6 @@ class NativeScopesAndCredentialsTest < PlacementsTest
       headers: operator_headers
     assert_response :created
 
-    # Create a session MCP token, stand-in token, and sandbox capability token to test refusal
     Connection.create!(
       name: "lab-sentry-conn",
       compartment: "lab",
@@ -428,44 +410,37 @@ class NativeScopesAndCredentialsTest < PlacementsTest
       "exp" => Time.now.to_i + 300
     })
 
-    # 1. Dispatcher token -> 403 operator_only_disclosure
     post "/v1/credentials/datadog-static-key/disclose",
       params: JSON.generate({}),
       headers: headers(@env["BROKER_DISPATCHER_TOKEN"])
     assert_error_code 403, "operator_only_disclosure"
 
-    # 2. Gateway token -> 403 operator_only_disclosure
     post "/v1/credentials/datadog-static-key/disclose",
       params: JSON.generate({}),
       headers: headers(@gateway_token)
     assert_error_code 403, "operator_only_disclosure"
 
-    # 3. Session MCP token -> 403 operator_only_disclosure
     post "/v1/credentials/datadog-static-key/disclose",
       params: JSON.generate({}),
       headers: headers(mcp_token)
     assert_error_code 403, "operator_only_disclosure"
 
-    # 4. Stand-in token -> 403 operator_only_disclosure
     post "/v1/credentials/datadog-static-key/disclose",
       params: JSON.generate({}),
       headers: headers(stand_in_token)
     assert_error_code 403, "operator_only_disclosure"
 
-    # 5. Sandbox capability token -> 403 operator_only_disclosure
     post "/v1/credentials/datadog-static-key/disclose",
       params: JSON.generate({}),
       headers: headers(cap_token)
     assert_error_code 403, "operator_only_disclosure"
 
-    # 5. Operator token -> 200 OK with disclosed secret
     post "/v1/credentials/datadog-static-key/disclose",
       params: JSON.generate({}),
       headers: operator_headers
     assert_response :ok
     assert_equal "dd_api_secret_value_123", response.parsed_body["secret"]
 
-    # 6. Operator Ed25519 JWS assertion -> 200 OK with disclosed secret
     now = Time.now.to_i
     operator_jws = CompactJws.sign(
       {"typ" => "operator_disclosure", "sub" => "operator", "iat" => now, "exp" => now + 60},
@@ -499,14 +474,12 @@ class NativeScopesAndCredentialsTest < PlacementsTest
     assert_equal "active", created["status"]
     assert_equal "pending", created["cleanup_status"]
 
-    # Explicit revoke deletes/cleans up the dynamic secret
     post "/v1/dynamic_secrets/#{created["secret_id"]}/revoke", headers: headers
     assert_response :ok
     assert_equal "revoked", response.parsed_body["status"]
     assert_equal "deleted", response.parsed_body["cleanup_status"]
     assert_not_nil response.parsed_body["revoked_at"]
 
-    # Create another dynamic secret and verify session revocation cleans it up automatically
     post "/v1/dynamic_secrets",
       params: JSON.generate(
         session_id: "sess-db-2",
@@ -547,7 +520,6 @@ class NativeScopesAndCredentialsTest < PlacementsTest
       loop do
         client = server.accept
         begin
-          # Read HTTP headers
           content_length = 0
           while (line = client.gets)
             break if line == "\r\n" || line == "\n"
@@ -568,7 +540,6 @@ class NativeScopesAndCredentialsTest < PlacementsTest
         end
       end
     rescue IOError, Errno::EBADF
-      # server closed
     end
 
     {

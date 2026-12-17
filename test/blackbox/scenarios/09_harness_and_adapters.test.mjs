@@ -14,7 +14,6 @@ import { createHostedSession, httpRequest, loadTarget, REPO_ROOT, signEd25519Jws
 const SCENARIO = "09_harness_and_adapters";
 const ADAPTER_BIN = path.join(REPO_ROOT, "harnesses", "adapter", "bin", "ap-adapter.mjs");
 
-// Minimal valid 1x1 transparent PNG (67 bytes).
 const PNG_1X1_DATA_URI =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
@@ -105,7 +104,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
       ["HARNESS-SUPPORTED-RELEASES-OUTSIDE-SANDBOX", "CLI-SUPPORTED-HARNESS-ADAPTER"],
       SCENARIO,
       async () => {
-        // 1. Validate all 4 supported harness adapter manifests & entrypoints on disk.
         const registry = loadHarnessRegistry();
         assert.deepEqual(Object.keys(registry).sort(), ["agy", "claude", "codex", "pi"]);
         for (const name of SUPPORTED_HARNESSES) {
@@ -117,7 +115,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
           assert.ok(fs.existsSync(path.join(manifest.directory, manifest.dockerfile)), `${name}: dockerfile must exist`);
         }
 
-        // 2. Real ap-adapter CLI rejects unsupported harness with exit code 2.
         const badAdapter = spawnSync(process.execPath, [ADAPTER_BIN, "--harness", "unsupported-harness"], {
           cwd: REPO_ROOT,
           input: "",
@@ -127,7 +124,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
 
         if (target.isLive) return;
 
-        // 3. Launch hosted sessions via Dispatcher for pi, claude, codex outside any sandbox.
         const launches = [
           { harness: "pi", iface: "rpc", model_id: "gpt-5.4" },
           { harness: "claude", iface: "stream-json", model_id: "claude-sonnet-4-5" },
@@ -142,7 +138,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
           assert.equal(res.json.sandbox_id ?? null, null, `${cfg.harness}: must run outside any sandbox`);
         }
 
-        // 4. Dispatcher rejects unsupported harness both at launch and model validation.
         const badLaunch = await createSessionWithParams(target, {
           harness: "unsupported-harness",
           iface: "rpc",
@@ -185,7 +180,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
       assert.ok(harnessId, "expected harness_id");
       assert.equal(res.json.sandbox_id ?? null, null, "hosted harness must not run inside a sandbox VM");
 
-      // Attach a client and verify named pane handle is exposed through Dispatcher.
       const attachRes = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/clients/attach`, {
         method: "POST",
         headers: opHeaders,
@@ -197,7 +191,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
       assert.equal(attachRes.json.attach_handle?.pane_path, `/v1/sessions/${sessionId}/pane`);
       assert.ok((attachRes.json.attached_clients_count || 0) >= 1);
 
-      // Detach client -> hosted harness must keep running (outlives any client connection).
       const detachRes = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/clients/detach`, {
         method: "POST",
         headers: opHeaders,
@@ -229,7 +222,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
       assert.equal(res.status, 200, `createHostedSession failed: ${res.text}`);
       const harnessId = res.json.harness_id;
 
-      // Valid session identity proof -> ticket issued -> streaming inference succeeds.
       const now = Math.floor(Date.now() / 1000);
       const nonce = crypto.randomBytes(16).toString("hex");
       const modelToken = deriveModelToken(target.keys.lease_private_pem, sessionId, harnessId);
@@ -264,7 +256,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
       assert.equal(streamRes.status, 200, `inference stream failed: ${streamRes.text}`);
       assert.match(streamRes.text, /from VCR OpenAI/);
 
-      // Forged/wrong-session proof must be rejected.
       const badProof = `v1.${now}.${crypto.randomBytes(16).toString("hex")}.${"0".repeat(64)}`;
       const badTicketRes = await httpRequest(`${target.urls.broker}/v1/inference/exchange`, {
         method: "POST",
@@ -292,7 +283,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
         const modelUrl = `${target.urls.broker}/v1/inference`;
 
         for (const harness of SUPPORTED_HARNESSES) {
-          // A. Full config layout: read-only AGENTS.md (0444), 0555 skills dir, sandbox capability + MCP toolkits.
           withTempDir((dir) => {
             const manifest = materializeHarnessConfig({
               harness,
@@ -325,7 +315,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
             assert.equal(fs.statSync(path.join(skillDir, "SKILL.md")).mode & 0o777, 0o444);
             assert.equal(fs.statSync(path.join(skillDir, "checks", "health.txt")).mode & 0o777, 0o444);
 
-            // Sandbox compute skill injected read-only & MCP servers include both sandbox and demo-ops.
             const sbxSkillPath = path.join(manifest.skillsDir, "sandbox-compute", "SKILL.md");
             assert.equal(fs.existsSync(sbxSkillPath), true, `${harness}: sandbox-compute/SKILL.md missing`);
             assert.equal(fs.statSync(sbxSkillPath).mode & 0o777, 0o444);
@@ -340,7 +329,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
             assert.ok(combined.includes(`${mcpBaseUrl}/mcp/demo-ops`), `${harness}: missing demo-ops MCP endpoint`);
           });
 
-          // B. Optional & independent: neither sandbox nor MCP -> omits shell/workspace and MCP, never enables local exec.
           withTempDir((dir) => {
             const noneManifest = materializeHarnessConfig({
               harness,
@@ -361,7 +349,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
             assert.equal(fs.existsSync(path.join(noneManifest.skillsDir, "sandbox-compute")), false);
           });
 
-          // C. Optional & independent: MCP-only without sandbox -> MCP wired, shell/workspace omitted.
           withTempDir((dir) => {
             const mcpOnly = materializeHarnessConfig({
               harness,
@@ -380,7 +367,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
             assert.deepEqual(mcpOnly.mcpServers, ["demo-ops"]);
           });
 
-          // D. Optional & independent: Sandbox-only without MCP toolkits -> sandbox wired, external MCP omitted.
           withTempDir((dir) => {
             const sbxOnly = materializeHarnessConfig({
               harness,
@@ -400,7 +386,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
           });
         }
 
-        // E. Path traversal in skill name is rejected.
         withTempDir((dir) => {
           assert.throws(
             () =>
@@ -419,7 +404,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
 
         if (target.isLive) return;
 
-        // F. Live Broker MCP token issuance & tool authorization for sandbox compute + catalog MCP toolkits.
         const dispHeaders = { Authorization: `Bearer ${target.tokens.dispatcher}` };
         const gwHeaders = { Authorization: `Bearer ${target.tokens.gateway}` };
         const sessionId = crypto.randomBytes(16).toString("hex");
@@ -440,7 +424,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
         const rawMcpToken = sbxTokRes.json.token;
         assert.ok(rawMcpToken?.startsWith("ap_mcp_"), `expected ap_mcp_ token, got ${sbxTokRes.text}`);
 
-        // Allowed sandbox tool -> authorized.
         const allowRes = await httpRequest(`${target.urls.broker}/v1/mcp/authorize`, {
           method: "POST",
           headers: gwHeaders,
@@ -449,7 +432,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
         assert.equal(allowRes.status, 200, `expected 200 for granted sandbox exec, got ${allowRes.status}: ${allowRes.text}`);
         assert.equal(allowRes.json.authorized, true);
 
-        // Forbidden sandbox tool -> 403 tool_forbidden.
         const forbidRes = await httpRequest(`${target.urls.broker}/v1/mcp/authorize`, {
           method: "POST",
           headers: gwHeaders,
@@ -457,7 +439,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
         });
         assert.equal(forbidRes.status, 403, `expected 403 for forbidden tool, got ${forbidRes.status}: ${forbidRes.text}`);
 
-        // Ungranted tool -> 403 tool_not_granted.
         const ungrantedRes = await httpRequest(`${target.urls.broker}/v1/mcp/authorize`, {
           method: "POST",
           headers: gwHeaders,
@@ -465,7 +446,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
         });
         assert.equal(ungrantedRes.status, 403, `expected 403 for ungranted tool, got ${ungrantedRes.status}: ${ungrantedRes.text}`);
 
-        // If the real Go MCP gateway is running (Docker stack), verify it enforces fail-closed refusal over Streamable HTTP.
         if (target.isDocker && target.urls.mcp_gateway) {
           const gwRefuse = await httpRequest(`${target.urls.mcp_gateway}/mcp/sandbox`, {
             method: "POST",
@@ -495,7 +475,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
       ["HARNESS-ADAPTER-UNIFORM-EVENTS", "HARNESS-META-TOOL-UNWRAPPING", "HARNESS-UNIFORM-DIFFS-AND-TOOL-IDENTITY"],
       SCENARIO,
       async () => {
-        // 1. Uniform events + meta-tool unwrapping + toolkit preservation across all 4 harnesses.
         const piEvents = runAdapterCli("pi", [
           { type: "agent_start" },
           { type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "Working..." } },
@@ -581,7 +560,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
         });
         assert.deepEqual(piEvents[9], { type: "state_change", state: "finished" });
 
-        // 2. Identical diff + tool identity across ALL FOUR harnesses (pi, claude, codex, agy).
         const editStreams = {
           pi: [
             {
@@ -639,7 +617,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
           unified: "--- a/README.txt\n+++ b/README.txt\n@@ -1,1 +1,1 @@\n-alpha\n+beta",
         });
 
-        // 3. Also verify Dispatcher ingests the uniform adapter output directly via POST /v1/sessions/:id/events.
         if (!target.isLive) {
           const { res, sessionId } = await createHostedSession(target, { template: "scratch", harness: "pi", model_id: "gpt-5.4" });
           assert.equal(res.status, 200);
@@ -682,7 +659,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
         assert.equal(hookRes.json.state.state, st);
       }
 
-      // Invalid state must be rejected with 422.
       const badState = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/state_hooks`, {
         method: "POST",
         headers: opHeaders,
@@ -698,7 +674,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
       const recordedStates = stateRes.json.history.map((h) => h.state);
       assert.deepEqual(recordedStates.slice(-5), states);
 
-      // Durable transcript saved off-host survives harness suspension & session end.
       const appendRes = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/transcript`, {
         method: "POST",
         headers: opHeaders,
@@ -742,7 +717,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
         assert.equal(res.status, 200, `createHostedSession failed: ${res.text}`);
         const initialHarnessId = res.json.harness_id;
 
-        // 1. Submit invocation 1.
         const inv1Res = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/invocations`, {
           method: "POST",
           headers: opHeaders,
@@ -752,7 +726,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
         const inv1Id = inv1Res.json.invocation_id;
         assert.ok(inv1Id);
 
-        // 2. Post incremental structured events (text_delta, tool_call, tool_result, thread_title).
         const batch1 = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/events`, {
           method: "POST",
           headers: opHeaders,
@@ -769,7 +742,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
         const seqAfterBatch1 = batch1.json.last_sequence;
         assert.ok(seqAfterBatch1 >= 4);
 
-        // 3. Consume via SSE (Accept: text/event-stream) and verify SSE frames.
         const sse1 = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/events`, {
           headers: { ...opHeaders, Accept: "text/event-stream" },
         });
@@ -778,7 +750,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
         assert.match(sse1.text, /event: text_delta/);
         assert.match(sse1.text, /event: thread_title/);
 
-        // 4. Cancel invocation 1 mid-flight -> cleanly cancelled without breaking session.
         const cancelRes = await httpRequest(
           `${target.urls.dispatcher}/v1/sessions/${sessionId}/invocations/${inv1Id}/cancel`,
           { method: "POST", headers: opHeaders, body: {} }
@@ -786,7 +757,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
         assert.equal(cancelRes.status, 200, `POST cancel failed: ${cancelRes.text}`);
         assert.equal(cancelRes.json.status, "cancelled");
 
-        // 5. Reconnect SSE with Last-Event-ID -> receives only events after batch1 (the cancelled state_change).
         const sseResume = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/events`, {
           headers: { ...opHeaders, Accept: "text/event-stream", "Last-Event-ID": String(seqAfterBatch1) },
         });
@@ -794,8 +764,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
         assert.doesNotMatch(sseResume.text, /event: thread_title/, "Last-Event-ID resume must not replay older events");
         assert.match(sseResume.text, /"state":"cancelled"/);
 
-        // 6. Suspend harness: invoking without resume_launch returns 409 resume_launch_required;
-        //    invoking with a signed resume_launch wakes with a fresh broker-issued harness_id.
         const suspendRes = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/harness/suspend`, {
           method: "POST",
           headers: opHeaders,
@@ -854,7 +822,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
       });
       assert.equal(res.status, 200, `createHostedSession failed: ${res.text}`);
 
-      // Valid PNG data URI attachment -> 201 Created with metadata.
       const attachRes = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/attachments`, {
         method: "POST",
         headers: opHeaders,
@@ -866,7 +833,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
       assert.ok(attachRes.json.byte_size > 0);
       assert.ok(attachRes.json.sha256);
 
-      // Non-image data URI -> 422 invalid_attachment.
       const badAttach = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/attachments`, {
         method: "POST",
         headers: opHeaders,
@@ -874,7 +840,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
       });
       assert.equal(badAttach.status, 422, `expected 422 for non-image attachment, got ${badAttach.status}: ${badAttach.text}`);
 
-      // Forward attachment in invocation.
       const invRes = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/invocations`, {
         method: "POST",
         headers: opHeaders,
@@ -885,7 +850,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
       });
       assert.equal(invRes.status, 201, `POST invocation with attachment failed: ${invRes.text}`);
 
-      // Record and read back cumulative token & cost usage from Dispatcher.
       const rec1 = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/usage`, {
         method: "POST",
         headers: opHeaders,
@@ -928,7 +892,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
       assert.equal(res.status, 200, `createHostedSession failed: ${res.text}`);
       const oldHarnessId = res.json.harness_id;
 
-      // Seed transcript before handoff.
       const trRes = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/transcript`, {
         method: "POST",
         headers: opHeaders,
@@ -936,7 +899,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
       });
       assert.ok([200, 201].includes(trRes.status));
 
-      // Handoff to unsupported harness -> 422 rejected.
       const badHandoff = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/handoff`, {
         method: "POST",
         headers: opHeaders,
@@ -944,7 +906,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
       });
       assert.equal(badHandoff.status, 422, `expected 422 for unsupported handoff target, got ${badHandoff.status}: ${badHandoff.text}`);
 
-      // Handoff to claude with incompatible OpenAI model -> 422 rejected.
       const badModelHandoff = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/handoff`, {
         method: "POST",
         headers: opHeaders,
@@ -952,7 +913,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
       });
       assert.equal(badModelHandoff.status, 422, `expected 422 for incompatible handoff model, got ${badModelHandoff.status}: ${badModelHandoff.text}`);
 
-      // Valid in-place handoff pi -> claude with claude-sonnet-4-5 and Broker closure confirmation.
       const handoffRes = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/handoff`, {
         method: "POST",
         headers: opHeaders,
@@ -963,7 +923,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
       assert.equal(handoffRes.json.harness, "claude");
       assert.ok(handoffRes.json.harness_id && handoffRes.json.harness_id !== oldHarnessId, "handoff must rotate harness_id");
 
-      // Transcript preserves pre-handoff context and records handoff.
       const afterTr = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/transcript`, {
         headers: opHeaders,
       });
@@ -1008,14 +967,12 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
       assert.equal(forkRes.json.sandbox_endpoint_id, null, "fork must not inherit source sandbox_endpoint_id");
       assert.ok((forkRes.json.seeded_entries || 0) >= 1, `expected seeded_entries >= 1, got ${forkRes.text}`);
 
-      // Forked transcript contains seeded context.
       const forkedTr = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${forkedId}/transcript`, {
         headers: opHeaders,
       });
       assert.equal(forkedTr.status, 200);
       assert.match(forkedTr.text, /source-fork-seed-marker/);
 
-      // Writing to forked session via invocation does NOT leak back into source session transcript.
       const forkOnly = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${forkedId}/invocations`, {
         method: "POST",
         headers: opHeaders,
@@ -1034,7 +991,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
   test("up-front model validation rejects invalid (harness, model, thinking_level) cleanly without leaving failed sessions", async (t) => {
     await verifyOaths(["CLI-GUI-UPFRONT-MODEL-VALIDATION"], SCENARIO, async () => {
       if (!target.isLive) {
-        // 1. Valid combination -> 200 OK.
         const okRes = await httpRequest(`${target.urls.dispatcher}/v1/models/validate`, {
           method: "POST",
           headers: opHeaders,
@@ -1048,7 +1004,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
         });
         assert.equal(okRes.status, 200, `expected 200 for valid model selection, got ${okRes.status}: ${okRes.text}`);
 
-        // 2. Incompatible (harness, model) -> 422.
         const badCombo = await httpRequest(`${target.urls.dispatcher}/v1/models/validate`, {
           method: "POST",
           headers: opHeaders,
@@ -1061,7 +1016,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
         });
         assert.equal(badCombo.status, 422, `expected 422 for claude+gpt-5.4, got ${badCombo.status}: ${badCombo.text}`);
 
-        // 3. Invalid thinking_level -> 422.
         const badThinking = await httpRequest(`${target.urls.dispatcher}/v1/models/validate`, {
           method: "POST",
           headers: opHeaders,
@@ -1075,7 +1029,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
         });
         assert.equal(badThinking.status, 422, `expected 422 for invalid thinking_level, got ${badThinking.status}: ${badThinking.text}`);
 
-        // 4. Attempting to launch a session with invalid (harness, model) fails up front and leaves NO stuck session.
         const { res: badLaunch, sessionId: rejectedSessionId } = await createSessionWithParams(target, {
           template: "scratch",
           harness: "claude",
@@ -1093,7 +1046,6 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
           `rejected launch must not leave a stuck session record, got ${showRejected.status}: ${showRejected.text}`
         );
       } else {
-        // Live mode: non-mutating validation check against Dispatcher.
         const badCombo = await httpRequest(`${target.urls.dispatcher}/v1/models/validate`, {
           method: "POST",
           headers: opHeaders,

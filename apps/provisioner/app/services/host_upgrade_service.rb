@@ -5,14 +5,6 @@ require "fileutils"
 require "json"
 require "tmpdir"
 
-# Manages non-disruptive compute host runtime and harness image upgrades.
-#
-# Each release is stored under an immutable versioned directory
-# (<root>/releases/<version>/release.json) and switched atomically via
-# <root>/current.json. Running sandboxes stay pinned to their original release
-# and copy-on-write snapshot clones, while new snapshot builds and newly
-# launched sandboxes automatically resolve the upgraded `current` release.
-# Old releases are only eligible for GC once zero running sandboxes pin them.
 class HostUpgradeService
   class UpgradeError < StandardError; end
   class ValidationError < UpgradeError; end

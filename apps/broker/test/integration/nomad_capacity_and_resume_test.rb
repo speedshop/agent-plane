@@ -109,10 +109,8 @@ class NomadCapacityAndResumeTest < PlacementsTest
     session_id = payload(token1).fetch("session_id")
     @provider.requests.pop(true)
 
-    # Simulate suspend leaving Broker DB in 'stopping' while runtime finishes suspending
     HarnessLease.find_by!(harness_id: first_id).update_columns(status: "stopping")
 
-    # Resume with valid resume_from: Broker should inspect live harness -> suspended, then launch replacement
     @provider.replies << ->(_) { ["200 OK", JSON.generate(harness_id: first_id, status: "suspended")] }
     @provider.replies << lambda do |req|
       next_id = CompactJws.verify(req.body.fetch("lease"), @runtime_key, type: "ap-harness+jwt").fetch("sub")

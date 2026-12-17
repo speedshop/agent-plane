@@ -83,7 +83,6 @@ class ArtifactStore
         next
       end
 
-      # Reject symlinks or paths resolving outside workspace_real.
       next unless within_root?(workspace_real, real_path)
       next unless File.file?(real_path)
 

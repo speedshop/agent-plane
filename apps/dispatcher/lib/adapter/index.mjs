@@ -121,7 +121,6 @@ export function unwrapToolCall(rawTool, rawArgs = {}, explicitServer = undefined
   const argsObj = parseArgsObject(rawArgs);
   const toolName = typeof rawTool === 'string' ? rawTool.trim() : '';
 
-  // Case 1: Explicit meta-tool wrapper (`call_mcp_tool`, etc.)
   if (META_TOOLS.has(toolName.toLowerCase())) {
     const server = String(
       argsObj.ServerName
@@ -151,7 +150,6 @@ export function unwrapToolCall(rawTool, rawArgs = {}, explicitServer = undefined
     return { tool: toolName, args: argsObj };
   }
 
-  // Case 2: Explicit server provided alongside tool name (e.g. Codex `mcp_tool_call` or unwrapped meta-tool)
   if (explicitServer) {
     const serverLower = explicitServer.toLowerCase();
     const bare = canonicalBareTool(toolName);
@@ -172,7 +170,6 @@ export function unwrapToolCall(rawTool, rawArgs = {}, explicitServer = undefined
     return { toolkit: explicitServer, tool: toolName, args: argsObj };
   }
 
-  // Case 3: Prefixed MCP tool name (`mcp__<server>__<tool>`)
   if (toolName.startsWith('mcp__')) {
     const rest = toolName.slice(5);
     const sepIndex = rest.indexOf('__');
@@ -183,21 +180,18 @@ export function unwrapToolCall(rawTool, rawArgs = {}, explicitServer = undefined
     }
   }
 
-  // Case 4: Slash or colon delimited `<server>/<tool>` or `<server>:<tool>`
   const delimited = /^([A-Za-z0-9_-]+)[/:]([A-Za-z0-9_.-]+)$/.exec(toolName);
   if (delimited) {
     const [, server, innerTool] = delimited;
     return unwrapToolCall(innerTool, argsObj, server);
   }
 
-  // Case 4b: Double-underscore delimited `<server>__<tool>` (e.g. Pi MCP adapter `t3__html_render`)
   const dunder = /^([A-Za-z0-9-]+)__([A-Za-z0-9_.-]+)$/.exec(toolName);
   if (dunder) {
     const [, server, innerTool] = dunder;
     return unwrapToolCall(innerTool, argsObj, server);
   }
 
-  // Case 5: Bare or aliased local sandbox / GUI tool
   const bare = canonicalBareTool(toolName);
   if (bare) {
     return { tool: bare, args: argsObj };
@@ -422,7 +416,6 @@ export function createAdapter(harness) {
     let toolkit;
     let args = {};
     if (tracked) {
-      // Always retain the normalized tool identity recorded at tool_call start.
       tool = tracked.tool;
       toolkit = tracked.toolkit;
       args = tracked.args;

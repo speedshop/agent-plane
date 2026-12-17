@@ -98,7 +98,6 @@ fn ap_sessions_json_and_ap_prompt_submit_invocations() {
     let home = setup_client_home(&format!("http://{addr}"));
     let ap_bin = env!("CARGO_BIN_EXE_ap");
 
-    // 1. ap sessions --json
     let out = Command::new(ap_bin)
         .args(["--home", home.path().to_str().unwrap(), "sessions", "--json"])
         .output()
@@ -107,7 +106,6 @@ fn ap_sessions_json_and_ap_prompt_submit_invocations() {
     let listed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(listed["sessions"][0]["session_id"], session_id);
 
-    // 2. ap prompt SESSION_ID "Check status" --json
     let out = Command::new(ap_bin)
         .args([
             "--home",
@@ -123,7 +121,6 @@ fn ap_sessions_json_and_ap_prompt_submit_invocations() {
     let prompted: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(prompted["invocation_id"], "inv_test_123");
 
-    // 3. ap sessions prompt SESSION_ID --stdin
     let mut child = Command::new(ap_bin)
         .args([
             "--home",

@@ -89,7 +89,6 @@ async function renderInViewer(transcriptDoc) {
   };
 
   vm.runInNewContext(scriptMatch[1], sandbox, { filename: VIEWER_HTML_PATH });
-  // Allow async route() microtasks to settle
   await new Promise((resolve) => setTimeout(resolve, 20));
 
   const appHtml = getEl('app').innerHTML;

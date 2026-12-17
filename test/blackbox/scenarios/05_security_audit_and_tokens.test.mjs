@@ -33,7 +33,6 @@ describe("05: Audit hash chain integrity, short-lived identity tokens, dual-prin
         assert.equal(delRes.status, 403, `expected 403 audit_log_immutable, got ${delRes.status}: ${delRes.text}`);
         assert.equal(delRes.json?.error, "audit_log_immutable");
 
-        // Re-verify chain after refusal entry was appended.
         const verifyAfter = await httpRequest(`${target.urls.broker}/v1/audit/verify`, {
           headers: dispHeaders,
         });
@@ -56,7 +55,6 @@ describe("05: Audit hash chain integrity, short-lived identity tokens, dual-prin
         const dispHeaders = { Authorization: `Bearer ${target.tokens.dispatcher}` };
         const sessionId = crypto.randomBytes(16).toString("hex");
 
-        // 1. Issue short-lived session identity token.
         const issueRes = await httpRequest(`${target.urls.broker}/v1/tokens`, {
           method: "POST",
           headers: dispHeaders,
@@ -72,7 +70,6 @@ describe("05: Audit hash chain integrity, short-lived identity tokens, dual-prin
         const rawToken = issueRes.json.token;
         assert.ok(rawToken);
 
-        // 2. Verify token.
         const verifyRes = await httpRequest(`${target.urls.broker}/v1/tokens/verify`, {
           method: "POST",
           headers: dispHeaders,
@@ -81,7 +78,6 @@ describe("05: Audit hash chain integrity, short-lived identity tokens, dual-prin
         assert.equal(verifyRes.status, 200, `POST /v1/tokens/verify failed: ${verifyRes.text}`);
         assert.equal(verifyRes.json.valid, true);
 
-        // 3. Renew token.
         const renewRes = await httpRequest(`${target.urls.broker}/v1/tokens/renew`, {
           method: "POST",
           headers: { Authorization: `Bearer ${rawToken}` },
@@ -91,7 +87,6 @@ describe("05: Audit hash chain integrity, short-lived identity tokens, dual-prin
         const renewedToken = renewRes.json.token;
         assert.ok(renewedToken && renewedToken !== rawToken);
 
-        // 4. Close identity -> renewed token is rejected immediately.
         const closeRes = await httpRequest(`${target.urls.broker}/v1/identities/session/${sessionId}/close`, {
           method: "POST",
           headers: dispHeaders,
@@ -122,7 +117,6 @@ describe("05: Audit hash chain integrity, short-lived identity tokens, dual-prin
         const sessionId = crypto.randomBytes(16).toString("hex");
         const serviceId = `mcp-gw-${crypto.randomBytes(4).toString("hex")}`;
 
-        // 1. Register a gateway service identity.
         const svcRes = await httpRequest(`${target.urls.broker}/v1/services`, {
           method: "POST",
           headers: dispHeaders,
@@ -135,7 +129,6 @@ describe("05: Audit hash chain integrity, short-lived identity tokens, dual-prin
         assert.equal(svcRes.status, 201, `register service failed: ${svcRes.text}`);
         const svcToken = svcRes.json.token;
 
-        // 2. Issue a session token with audience mcp-gateway, then exchange for dual-principal broker token.
         const sessTokRes = await httpRequest(`${target.urls.broker}/v1/tokens`, {
           method: "POST",
           headers: dispHeaders,
@@ -162,7 +155,6 @@ describe("05: Audit hash chain integrity, short-lived identity tokens, dual-prin
         const dualToken = exchangeRes.json.token;
         assert.ok(dualToken);
 
-        // 3. Compromised gateway uses dual-principal token to request an UNGRANTED destructive MCP tool -> 403 refused!
         const authzRes = await httpRequest(`${target.urls.broker}/v1/mcp/authorize`, {
           method: "POST",
           headers: { Authorization: `Bearer ${dualToken}` },

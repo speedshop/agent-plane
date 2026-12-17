@@ -2,10 +2,6 @@
 
 require_relative "spec_rules"
 
-# Traceability and implementation status for spec/1_client.md.
-# spec/1_client.md itself stays untouched; status lives here.
-# Note: "Each client signs in as one operator." is already registered in
-# security.steps.rb (SEC-P28-OPERATOR-SIGN-IN) and matched there.
 module ClientSteps
   Rule = SpecRules::Rule
 

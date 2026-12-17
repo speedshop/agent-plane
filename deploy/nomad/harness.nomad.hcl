@@ -1,14 +1,3 @@
-# Agent Plane Hosted Harness (`ap-runtime` / `smolvm`) — Nomad parameterized batch job
-#
-# Placement:
-#   - namespace = "sandboxes"
-#   - compute host (`meta.smolvm == "true"`)
-#   - Dispatched by Broker via `/v1/job/harness/dispatch?namespace=sandboxes`
-#
-# Security Invariant:
-#   Harnesses receive zero raw upstream credentials; all model, MCP, and git
-#   traffic routes through the gateways discovered via `nomadService`.
-
 variable "runtime_bin" {
   type        = string
   default     = "/usr/local/bin/ap-runtime"

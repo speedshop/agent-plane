@@ -138,7 +138,6 @@ pub fn run_add(home: &Path, uid: u32, opts: AddSurfaceOptions) -> Result<ExitCod
     let config = client_home.config()?;
     let api = Dispatcher::open_broker(&client_home, &config)?;
 
-    // Install and verify external plugin binary when --plugin-source is provided.
     let plugin_descriptor = if let Some(source_path) = opts.plugin_source.as_deref() {
         let expected_sha = opts
             .plugin_sha256
@@ -160,7 +159,6 @@ pub fn run_add(home: &Path, uid: u32, opts: AddSurfaceOptions) -> Result<ExitCod
 
     let workloads = vec!["sandbox".to_owned(), "harness".to_owned()];
 
-    // 1. Send credentials STRICTLY to the Access Broker's private store.
     let mut broker_payload = json!({
         "name": opts.name,
         "compartment": config.compartment,
@@ -187,8 +185,6 @@ pub fn run_add(home: &Path, uid: u32, opts: AddSurfaceOptions) -> Result<ExitCod
     let created: BrokerSurfaceRecord =
         read_response(response).map_err(|err| err.for_operation("surface add"))?;
 
-    // 2. Persist ONLY non-secret capabilities and plugin metadata to the local
-    //    provisioner surface registry (never credentials, never template catalog).
     let descriptor = LocalSurfaceDescriptor {
         id: created.name.clone(),
         kind: created.kind.clone(),

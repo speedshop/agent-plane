@@ -75,7 +75,6 @@ class OnboardingAndCoverageTest < PlacementsTest
         "Content-Type" => "application/json"
       }
 
-      # initialize advertises onboarding tools
       post "/mcp/catalog",
         params: JSON.generate(jsonrpc: "2.0", id: 1, method: "initialize", params: {}),
         headers: mcp_headers
@@ -84,7 +83,6 @@ class OnboardingAndCoverageTest < PlacementsTest
       assert_includes instr, "check_connection_coverage"
       assert_includes instr, "propose_new_project"
 
-      # tools/list exposes all 4 tools
       post "/mcp/catalog",
         params: JSON.generate(jsonrpc: "2.0", id: 2, method: "tools/list", params: {}),
         headers: mcp_headers
@@ -92,7 +90,6 @@ class OnboardingAndCoverageTest < PlacementsTest
       tool_names = response.parsed_body.dig("result", "tools").map { |t| t.fetch("name") }
       assert_equal %w[get_catalog_config propose_catalog_change propose_new_project check_connection_coverage], tool_names
 
-      # get_catalog_config includes catalog overview metadata for onboarding
       post "/mcp/catalog",
         params: JSON.generate(jsonrpc: "2.0", id: 3, method: "tools/call", params: {name: "get_catalog_config", arguments: {}}),
         headers: mcp_headers
@@ -102,7 +99,6 @@ class OnboardingAndCoverageTest < PlacementsTest
       assert_includes cfg.fetch("available_templates"), "github"
       assert_includes cfg.fetch("compartments"), "personal"
 
-      # 1) Repo not installed on GitHub App -> 404 -> uncovered with Broker connect_url
       routes["/repos/puma/puma/installation"] = [404, {message: "Not Found"}]
       post "/mcp/catalog",
         params: JSON.generate(
@@ -125,7 +121,6 @@ class OnboardingAndCoverageTest < PlacementsTest
       assert_equal "repository_not_installed", res["reason"]
       assert_equal "https://broker.example.test/connections/github/add?compartment=personal&repo=puma%2Fpuma", res["connect_url"]
 
-      # 2) Installed with insufficient permissions (read instead of write)
       routes["/repos/puma/puma/installation"] = [200, {id: 999, permissions: {contents: "read", pull_requests: "write"}}]
       post "/mcp/catalog",
         params: JSON.generate(
@@ -148,7 +143,6 @@ class OnboardingAndCoverageTest < PlacementsTest
       assert_equal "insufficient_permissions", res["reason"]
       assert_includes res["detail"], "contents:write"
 
-      # 3) Installed with matching installation_id and sufficient permissions -> covered!
       routes["/repos/puma/puma/installation"] = [200, {id: 999, permissions: {contents: "write", pull_requests: "write", issues: "write"}}]
       post "/mcp/catalog",
         params: JSON.generate(
@@ -220,20 +214,17 @@ class OnboardingAndCoverageTest < PlacementsTest
     assert_equal "https://broker.example.test/proposals/#{proposal_id}", proposal["approval_url"]
     assert_includes proposal["diff_preview"], "puma/puma"
 
-    # Operator HTML UI renders proposal diff and approve command
     get "/proposals/#{proposal_id}"
     assert_response :ok
     assert_includes response.body, proposal_id
     assert_includes response.body, "puma/puma"
     assert_includes response.body, "ap proposals approve #{proposal_id}"
 
-    # Operator HTML UI renders GitHub connect page with App install link
     get "/connections/github/add?compartment=personal&repo=puma%2Fpuma"
     assert_response :ok
     assert_includes response.body, "puma/puma"
     assert_includes response.body, "https://github.com/apps/agent-plane-test/installations/new"
 
-    # Approve proposal -> writes projects.yml, reloads catalog, queues snapshot rebuild
     post "/v1/catalog/proposals/#{proposal_id}/approve", headers: headers
     assert_response :ok
     approved = response.parsed_body
@@ -242,7 +233,6 @@ class OnboardingAndCoverageTest < PlacementsTest
     assert BrokerSettings.current.catalog.projects.key?("puma/puma")
     assert_equal "Nate Berkopec <nate@example.com>", BrokerSettings.current.catalog.projects.fetch("puma/puma").git_author
 
-    # Duplicate project proposal is rejected
     post "/mcp/catalog",
       params: JSON.generate(
         jsonrpc: "2.0",

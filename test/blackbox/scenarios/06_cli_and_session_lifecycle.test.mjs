@@ -51,7 +51,6 @@ describe("06: Real ap CLI operations, encrypted transcripts, archive & re-invoca
       ],
       SCENARIO,
       async () => {
-        // 1. Create a session via Dispatcher API.
         const { res: createRes, sessionId } = await createHostedSession(target, {
           template: "scratch",
           harness: "pi",
@@ -60,7 +59,6 @@ describe("06: Real ap CLI operations, encrypted transcripts, archive & re-invoca
         assert.equal(createRes.status, 200, `POST /v1/sessions failed: ${createRes.text}`);
         assert.ok(sessionId);
 
-        // 2. Append an encrypted transcript entry and read it back via API + real `ap transcript`.
         const appendRes = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/transcript`, {
           method: "POST",
           headers: opHeaders,
@@ -84,7 +82,6 @@ describe("06: Real ap CLI operations, encrypted transcripts, archive & re-invoca
         assert.equal(transcriptCli.status, 0, `ap transcript failed: ${transcriptCli.stderr}`);
         assert.match(transcriptCli.stdout, /Hello encrypted black-box transcript!/);
 
-        // 3. Archive session -> transcript remains readable, but re-invocation is refused!
         const archiveRes = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/archive`, {
           method: "POST",
           headers: opHeaders,
@@ -108,7 +105,6 @@ describe("06: Real ap CLI operations, encrypted transcripts, archive & re-invoca
         assert.equal(archivedTranscript.status, 200, "archived transcript must remain readable");
         assert.match(archivedTranscript.text, /Hello encrypted black-box transcript!/);
 
-        // 4. Create a second session and end it cleanly via real `ap end`.
         const { res: create2, sessionId: sessionId2 } = await createHostedSession(target, {
           template: "scratch",
           harness: "pi",
