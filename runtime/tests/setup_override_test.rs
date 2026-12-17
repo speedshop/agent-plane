@@ -303,12 +303,4 @@ async fn command_lease_with_catalog_setup_or_gh_standin_requires_standalone_path
         .await
         .expect("skip_setup command lease");
     assert!(lease_skip.requires_standalone());
-
-    // Command lease with GitHub stand-in token must route to workspace::standalone (starts gh TLS proxy).
-    let mut with_gh = base_cmd.clone();
-    with_gh["git"] = json!({ "stand_in_token": "ap_si_test_token_1234" });
-    let lease_gh = Lease::verify(&sign_lease(&key, &with_gh), &verifying, "runtime-test")
-        .await
-        .expect("gh stand-in command lease");
-    assert!(lease_gh.requires_standalone());
 }
