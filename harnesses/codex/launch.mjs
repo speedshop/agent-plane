@@ -193,7 +193,12 @@ const codexFlags = [
   '-m', session.modelId,
 ];
 if (session.thinkingLevel && ['low', 'medium', 'high', 'xhigh'].includes(session.thinkingLevel)) {
-  codexFlags.push('-c', `model_reasoning_effort=${JSON.stringify(session.thinkingLevel)}`);
+  codexFlags.push(
+    '-c', `model_reasoning_effort=${JSON.stringify(session.thinkingLevel)}`,
+    '-c', 'model_reasoning_summary="detailed"',
+  );
+} else {
+  codexFlags.push('-c', 'model_reasoning_summary="auto"');
 }
 
 const codexEnv = {
@@ -342,12 +347,16 @@ if (mode === 'tui') {
         '-c', 'features.skip_host_skill_discovery=true',
         '-m', activeModel,
       ];
-      if (session.thinkingLevel && ['low', 'medium', 'high', 'xhigh'].includes(session.thinkingLevel)) {
-        baseFlags.push('-c', `model_reasoning_effort=${JSON.stringify(session.thinkingLevel)}`);
+      const effectiveThinkingLevel = thinkingLevel || session.thinkingLevel;
+      if (effectiveThinkingLevel && ['low', 'medium', 'high', 'xhigh'].includes(effectiveThinkingLevel)) {
+        baseFlags.push(
+          '-c', `model_reasoning_effort=${JSON.stringify(effectiveThinkingLevel)}`,
+          '-c', 'model_reasoning_summary="detailed"',
+        );
+      } else {
+        baseFlags.push('-c', 'model_reasoning_summary="auto"');
       }
-      const turnFlags = thinkingLevel
-        ? [...baseFlags, '-c', `model_reasoning_effort=${JSON.stringify(thinkingLevel)}`]
-        : baseFlags;
+      const turnFlags = baseFlags;
       const imagePaths = writeImagesToRuntime(images);
       const imageFlags = imagePaths.flatMap(p => ['--image', p]);
       const isFirstTurn = turnIndex === 0;

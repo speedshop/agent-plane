@@ -701,6 +701,7 @@
             : `<span class="pill">${escapeHtml(s.repository)}</span>`);
         }
         if (s.project) pills.push(`<span class="pill">project: ${escapeHtml(s.project)}</span>`);
+        if (s.template) pills.push(`<span class="pill">template: ${escapeHtml(s.template)}</span>`);
         if (s.harness) pills.push(`<span class="pill">harness: ${escapeHtml(s.harness)}</span>`);
         if (s.model) pills.push(`<span class="pill">${escapeHtml(s.model)}</span>`);
         if (s.thinking_level) pills.push(`<span class="pill">thinking: ${escapeHtml(s.thinking_level)}</span>`);
@@ -719,6 +720,43 @@
         const promptOptions = [];
         const turnsHtml = (doc.entries || []).map((entry, idx) => {
           const anchor = `turn-${idx}`;
+          if (entry.kind === 'system_context') {
+            const ctx = entry.context || entry.payload || {};
+            const tpl = ctx.template || {};
+            const sections = [];
+            if (tpl.name || tpl.description) {
+              const tplMeta = [tpl.name, tpl.compartment ? `compartment: ${tpl.compartment}` : null, tpl.inference_policy ? `policy: ${tpl.inference_policy}` : null].filter(Boolean).join(' · ');
+              sections.push(`<div><div class="tool-section-label">Template</div><div class="prose"><p><strong>${escapeHtml(tplMeta)}</strong>${tpl.description ? `<br>${escapeHtml(tpl.description)}` : ''}</p></div></div>`);
+            }
+            if (ctx.harness_instructions) {
+              sections.push(`<div><div class="tool-section-label">Harness Instructions</div><pre class="tool-pre">${escapeHtml(ctx.harness_instructions)}</pre></div>`);
+            }
+            if (ctx.agents_md) {
+              sections.push(`<div><div class="tool-section-label">AGENTS.md</div><div class="prose">${renderMarkdown(ctx.agents_md)}</div></div>`);
+            }
+            if (Array.isArray(ctx.skills) && ctx.skills.length) {
+              sections.push(`<div><div class="tool-section-label">Skills (${ctx.skills.length})</div><div class="meta-row">${ctx.skills.map(sk => `<span class="pill">${escapeHtml(sk)}</span>`).join('')}</div></div>`);
+            }
+            if (ctx.grants && Object.keys(ctx.grants).length) {
+              sections.push(`<div><div class="tool-section-label">Grants (non-secret)</div><pre class="tool-pre">${escapeHtml(JSON.stringify(ctx.grants, null, 2))}</pre></div>`);
+            }
+            const summaryBits = [];
+            if (tpl.name) summaryBits.push(`template: ${tpl.name}`);
+            if (Array.isArray(ctx.skills) && ctx.skills.length) summaryBits.push(`${ctx.skills.length} skills`);
+            if (ctx.agents_md) summaryBits.push('AGENTS.md');
+            if (ctx.grants) summaryBits.push('grants');
+            return `
+              <article class="turn" id="${anchor}" data-searchable="${escapeHtml(JSON.stringify(ctx).toLowerCase())}">
+                <details class="tool-card">
+                  <summary>
+                    <span class="tool-chev">&#9654;</span>
+                    <span class="tool-name">system_context</span>
+                    <span class="tool-summary">${escapeHtml(summaryBits.join(' · ') || 'Pre-user session context')}</span>
+                  </summary>
+                  <div class="tool-detail">${sections.join('\n') || '<div class="prose"><em>No system context details</em></div>'}</div>
+                </details>
+              </article>`;
+          }
           if (entry.kind === 'user_prompt') {
             const preview = String(entry.prompt || '').replace(/\s+/g, ' ').trim().slice(0, 60);
             promptOptions.push(`<option value="${anchor}">#${promptOptions.length + 1} ${escapeHtml(preview || '(prompt)')}</option>`);

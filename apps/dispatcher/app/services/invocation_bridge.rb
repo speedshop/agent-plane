@@ -60,6 +60,19 @@ class InvocationBridge
         invocation_id: invocation.invocation_id
       )
 
+      unless TranscriptEntry.exists?(owner: placement.owner, broker_id: placement.broker_id, session_id: placement.session_id, kind: "system_context")
+        ctx = SystemContextSnapshot.build(placement: placement, configuration: configuration, require_catalog: true)
+        if ctx.present?
+          TranscriptEntry.append!(
+            owner: placement.owner,
+            broker_id: placement.broker_id,
+            session_id: placement.session_id,
+            kind: "system_context",
+            payload: ctx
+          )
+        end
+      end
+
       TranscriptEntry.append!(
         owner: placement.owner,
         broker_id: placement.broker_id,

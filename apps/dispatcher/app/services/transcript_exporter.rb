@@ -3,14 +3,15 @@ require "json"
 class TranscriptExporter
   SCHEMA = "agent-plane.transcript.v1".freeze
 
-  def self.export(owner:, broker_id:, session_id:)
-    new(owner: owner, broker_id: broker_id, session_id: session_id).export
+  def self.export(owner:, broker_id:, session_id:, configuration: nil)
+    new(owner: owner, broker_id: broker_id, session_id: session_id, configuration: configuration).export
   end
 
-  def initialize(owner:, broker_id:, session_id:)
+  def initialize(owner:, broker_id:, session_id:, configuration: nil)
     @owner = owner
     @broker_id = broker_id
     @session_id = session_id
+    @configuration = configuration
   end
 
   def export
@@ -22,11 +23,24 @@ class TranscriptExporter
     raw_entries = load_raw_entries
     title = extract_title(events)
     exported_entries = build_entries(raw_entries, events_by_invocation)
+    unless exported_entries.any? { |e| e["kind"] == "system_context" }
+      reconstructed_ctx = SystemContextSnapshot.build(placement: placement, configuration: @configuration, require_catalog: false)
+      if reconstructed_ctx.present?
+        exported_entries.unshift(
+          {
+            "seq" => -1,
+            "kind" => "system_context",
+            "created_at" => placement&.created_at&.utc&.iso8601(6),
+            "context" => reconstructed_ctx.merge("reconstructed" => true)
+          }.compact
+        )
+      end
+    end
 
     {
       "schema" => SCHEMA,
       "exported_at" => Time.current.utc.iso8601(6),
-      "session" => build_session_metadata(placement, usage_record, raw_entries, title),
+      "session" => build_session_metadata(placement, usage_record, raw_entries, exported_entries, title),
       "entries" => exported_entries
     }
   end
@@ -49,9 +63,10 @@ class TranscriptExporter
     title.is_a?(String) && !title.strip.empty? ? title.strip : nil
   end
 
-  def build_session_metadata(placement, usage_record, raw_entries, title)
+  def build_session_metadata(placement, usage_record, raw_entries, exported_entries, title)
     first_prompt = raw_entries.find { |e| e["kind"] == "user_prompt" }
     first_assistant = raw_entries.find { |e| e["kind"] == "assistant_message" }
+    sys_ctx = exported_entries.find { |e| e["kind"] == "system_context" }
     usage_json = usage_record ? usage_record.as_api_json.except("session_id") : nil
 
     {
@@ -60,6 +75,7 @@ class TranscriptExporter
       "project" => placement&.project,
       "repository" => placement&.repository,
       "repositories" => placement&.repositories&.presence,
+      "template" => sys_ctx&.dig("context", "template", "name"),
       "harness" => placement&.harness || first_assistant&.dig("payload", "harness"),
       "model" => placement&.model_id || first_prompt&.dig("payload", "model") || first_assistant&.dig("payload", "model"),
       "thinking_level" => first_prompt&.dig("payload", "thinking_level"),
@@ -76,6 +92,13 @@ class TranscriptExporter
       created_at = entry["created_at"]
 
       case kind
+      when "system_context"
+        {
+          "seq" => seq,
+          "kind" => "system_context",
+          "created_at" => created_at,
+          "context" => payload
+        }.compact
       when "user_prompt"
         {
           "seq" => seq,

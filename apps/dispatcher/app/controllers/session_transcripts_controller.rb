@@ -65,7 +65,8 @@ class SessionTranscriptsController < OperatorController
     render json: TranscriptExporter.export(
       owner: @owner,
       broker_id: configuration.broker_id,
-      session_id: session_id
+      session_id: session_id,
+      configuration: configuration
     )
   end
 

@@ -238,21 +238,23 @@ class SessionTranscriptsApiTest < ActionDispatch::IntegrationTest
       assert_equal 45, body.dig("session", "usage", "output_tokens")
 
       entries = body["entries"]
-      assert_equal 4, entries.size
-      assert_equal %w[user_prompt assistant_turn user_prompt assistant_turn], entries.map { |e| e["kind"] }
+      assert_equal 5, entries.size
+      assert_equal %w[system_context user_prompt assistant_turn user_prompt assistant_turn], entries.map { |e| e["kind"] }
+      assert_includes entries[0].dig("context", "harness_instructions").to_s, "Project: test-project"
+      assert_includes entries[0].dig("context", "harness_instructions").to_s, "Repository: owner/repo"
 
       # Turn 1 reconstructed interleaved blocks from SessionEvent
-      turn1_blocks = entries[1]["blocks"]
+      turn1_blocks = entries[2]["blocks"]
       assert_equal %w[thinking text tool_call tool_result text], turn1_blocks.map { |b| b["type"] }
       assert_equal "Let me inspect the repo.", turn1_blocks[0]["text"]
       assert_equal "Running git status.", turn1_blocks[1]["text"]
       assert_equal "bash", turn1_blocks[2]["tool"]
       assert_equal "On branch main", turn1_blocks[3]["output"]
       assert_equal "All clean.", turn1_blocks[4]["text"]
-      assert_equal 50, entries[1].dig("usage", "input_tokens")
+      assert_equal 50, entries[2].dig("usage", "input_tokens")
 
       # Turn 2 uses persisted blocks directly
-      turn2_blocks = entries[3]["blocks"]
+      turn2_blocks = entries[4]["blocks"]
       assert_equal %w[tool_call tool_result text], turn2_blocks.map { |b| b["type"] }
       assert_equal "updated app.rb", turn2_blocks[1]["output"]
       assert_equal "Done!", turn2_blocks[2]["text"]
