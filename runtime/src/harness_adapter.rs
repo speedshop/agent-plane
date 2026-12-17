@@ -1,7 +1,6 @@
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
-#[allow(dead_code)]
 pub const SUPPORTED_HARNESSES: &[&str] = &["pi", "claude", "codex", "agy"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -21,7 +20,6 @@ pub struct HarnessAdapterSpec {
     pub runs_outside_sandbox: bool,
 }
 
-#[allow(dead_code)]
 pub fn is_supported_harness(harness: &str) -> bool {
     SUPPORTED_HARNESSES.contains(&harness)
 }

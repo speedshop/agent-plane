@@ -19,6 +19,10 @@ use tokio::{
     time::timeout,
 };
 
+const POOL_SHUTDOWN_SIGNAL: u8 = 0;
+const POOL_READY_SIGNAL: u8 = 2;
+const POOL_BIND_SIGNAL: u8 = 3;
+
 fn check(rc: libc::c_int) -> io::Result<()> {
     if rc == -1 {
         Err(io::Error::last_os_error())
@@ -155,13 +159,15 @@ async fn serve(mut command: Command, wait_for_editor: bool) -> Result<ExitCode> 
 async fn serve_pool(mut command: Command) -> Result<ExitCode> {
     let mut pool_control = UnixStream::connect("/run/agent-plane/control.sock").await?;
     let mut terminate = signal(SignalKind::terminate())?;
-    pool_control.write_u8(2).await?;
+    pool_control.write_u8(POOL_READY_SIGNAL).await?;
     let wake = tokio::select! {
         msg = pool_control.read_u8() => msg,
         _ = terminate.recv() => return Ok(ExitCode::SUCCESS),
     };
-    if !matches!(wake, Ok(3)) {
-        return Ok(ExitCode::SUCCESS);
+    match wake {
+        Ok(POOL_BIND_SIGNAL) => {}
+        Ok(POOL_SHUTDOWN_SIGNAL) | Err(_) => return Ok(ExitCode::SUCCESS),
+        Ok(other) => bail!("unexpected pool control message: {other}"),
     }
 
     let listener = TcpListener::bind("127.0.0.1:18267").await?;

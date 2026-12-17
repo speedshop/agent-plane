@@ -51,10 +51,18 @@ pub struct Lease {
     pub egress_attestation: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NetworkMode {
+    None,
+    Public,
+    Allowlist,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SandboxNetworkPolicy {
-    pub mode: String,
+    pub mode: NetworkMode,
     #[serde(default)]
     pub allow_hosts: Vec<String>,
     #[serde(default)]
@@ -147,15 +155,14 @@ fn valid_allow_private_cidr(cidr: &str) -> bool {
 
 impl SandboxNetworkPolicy {
     pub fn validate(&self) -> bool {
-        let mode_ok = match self.mode.as_str() {
-            "none" => {
+        let mode_ok = match self.mode {
+            NetworkMode::None => {
                 self.allow_hosts.is_empty()
                     && self.allow_patterns.is_empty()
                     && self.allow_private.is_empty()
             }
-            "public" => self.allow_hosts.is_empty() && self.allow_patterns.is_empty(),
-            "allowlist" => true,
-            _ => false,
+            NetworkMode::Public => self.allow_hosts.is_empty() && self.allow_patterns.is_empty(),
+            NetworkMode::Allowlist => true,
         };
         mode_ok
             && self.allow_hosts.iter().all(|h| valid_hostname(h))
@@ -203,8 +210,8 @@ pub fn network_args(
     const TAILSCALE_DENY_CIDRS: [&str; 2] = ["100.64.0.0/10", "fd7a:115c:a1e0::/48"];
     let gw_host = egress_gateway_url.and_then(egress_gateway_host);
     let gw_ip = gw_host.and_then(|h| h.parse::<IpAddr>().ok());
-    match policy.map(|p| (p, p.mode.as_str())) {
-        Some((policy, "public")) => {
+    match policy.map(|p| (p, p.mode)) {
+        Some((policy, NetworkMode::Public)) => {
             let mut args = vec!["--block-private".to_owned()];
             for cidr in &policy.allow_private {
                 args.push("--allow-private".to_owned());
@@ -232,7 +239,7 @@ pub fn network_args(
             }
             args
         }
-        Some((policy, "allowlist")) => {
+        Some((policy, NetworkMode::Allowlist)) => {
             let mut args = vec!["--block-private".to_owned()];
             for host in &policy.allow_hosts {
                 args.push("--allow-host".to_owned());
@@ -286,7 +293,7 @@ pub fn network_args(
             }
             args
         }
-        _ => {
+        Some((_, NetworkMode::None)) | None => {
             let Some(host) = gw_host else {
                 return Vec::new();
             };

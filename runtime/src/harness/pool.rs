@@ -24,6 +24,9 @@ const SLOTS: &[(&str, &str)] = &[
 
 const IDLE_TTL: Duration = Duration::from_secs(3600);
 const BOOT_TIMEOUT: Duration = Duration::from_secs(45);
+const POOL_SHUTDOWN_SIGNAL: u8 = 0;
+const POOL_READY_SIGNAL: u8 = 2;
+const POOL_BIND_SIGNAL: u8 = 3;
 
 #[derive(Serialize, Deserialize)]
 pub struct ClaimedSlot {
@@ -221,7 +224,10 @@ async fn run_one_slot(
     let ready_res = timeout(BOOT_TIMEOUT, async {
         let (mut guest, _) = control_listener.accept().await?;
         let byte = guest.read_u8().await?;
-        ensure!(byte == 2, "unexpected pool ready byte: {byte}");
+        ensure!(
+            byte == POOL_READY_SIGNAL,
+            "unexpected pool ready byte: {byte}"
+        );
         Ok::<_, anyhow::Error>(guest)
     })
     .await;
@@ -278,7 +284,7 @@ async fn run_one_slot(
     };
 
     let _ = fs::remove_file(&ready_file);
-    if claimed && guest_ctrl.write_u8(3).await.is_ok() {
+    if claimed && guest_ctrl.write_u8(POOL_BIND_SIGNAL).await.is_ok() {
         tokio::spawn(async move {
             let _hold_ctrl = guest_ctrl;
             let _ = child.wait().await;
@@ -288,7 +294,7 @@ async fn run_one_slot(
         return Ok(());
     }
 
-    let _ = guest_ctrl.write_u8(0).await;
+    let _ = guest_ctrl.write_u8(POOL_SHUTDOWN_SIGNAL).await;
     let _ = timeout(Duration::from_secs(3), child.wait()).await;
     let _ = child.kill().await;
     let _ = child.wait().await;

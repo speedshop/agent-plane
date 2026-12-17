@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::dbg_macro)]
 
-use ap_runtime::lease::{Lease, SandboxNetworkPolicy, network_args};
+use ap_runtime::lease::{Lease, NetworkMode, SandboxNetworkPolicy, network_args};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{Value, json};
@@ -37,14 +37,14 @@ fn base_command_lease() -> Value {
 }
 
 fn policy(
-    mode: &str,
+    mode: NetworkMode,
     allow_hosts: &[&str],
     allow_patterns: &[&str],
     allow_private: &[&str],
     deny_cidrs: &[&str],
 ) -> SandboxNetworkPolicy {
     SandboxNetworkPolicy {
-        mode: mode.to_owned(),
+        mode,
         allow_hosts: allow_hosts.iter().map(|s| (*s).to_owned()).collect(),
         allow_patterns: allow_patterns.iter().map(|s| (*s).to_owned()).collect(),
         allow_private: allow_private.iter().map(|s| (*s).to_owned()).collect(),
@@ -73,7 +73,7 @@ async fn lease_verification_accepts_valid_network_policies() {
         .expect("mode=none should verify");
     assert_eq!(
         none_lease.network,
-        Some(policy("none", &[], &[], &[], &[]))
+        Some(policy(NetworkMode::None, &[], &[], &[], &[]))
     );
 
     let mut public_payload = base_command_lease();
@@ -92,7 +92,7 @@ async fn lease_verification_accepts_valid_network_policies() {
     assert_eq!(
         public_lease.network,
         Some(policy(
-            "public",
+            NetworkMode::Public,
             &[],
             &[],
             &["10.0.0.0/8", "100.64.0.1/32", "fd7a:115c:a1e0::1/128"],
@@ -118,7 +118,7 @@ async fn lease_verification_accepts_valid_network_policies() {
     assert_eq!(
         allowlist_lease.network,
         Some(policy(
-            "allowlist",
+            NetworkMode::Allowlist,
             &["github.com", "api.github.com", "registry.npmjs.org"],
             &["*.github.com", "*.s3.amazonaws.com"],
             &["192.168.10.0/24", "172.16.0.0/12"],
@@ -186,13 +186,13 @@ async fn lease_verification_rejects_invalid_network_policies() {
 fn network_args_airgapped_for_none_without_egress_gateway() {
     assert_eq!(network_args(None, None), Vec::<String>::new());
 
-    let p = policy("none", &[], &[], &[], &[]);
+    let p = policy(NetworkMode::None, &[], &[], &[], &[]);
     assert_eq!(network_args(Some(&p), None), Vec::<String>::new());
 }
 
 #[test]
 fn network_args_none_with_egress_gateway_only_allows_gateway() {
-    let p = policy("none", &[], &[], &[], &[]);
+    let p = policy(NetworkMode::None, &[], &[], &[], &[]);
 
     assert_eq!(
         network_args(Some(&p), Some("http://100.64.0.1:8080")),
@@ -225,7 +225,7 @@ fn network_args_none_with_egress_gateway_only_allows_gateway() {
 #[test]
 fn network_args_public_never_adds_allow_host_or_allow_cidr() {
     let p = policy(
-        "public",
+        NetworkMode::Public,
         &[],
         &[],
         &["10.0.0.0/8"],
@@ -261,7 +261,7 @@ fn network_args_public_never_adds_allow_host_or_allow_cidr() {
 #[test]
 fn network_args_allowlist_emits_hosts_patterns_private_deny_and_gateway() {
     let p = policy(
-        "allowlist",
+        NetworkMode::Allowlist,
         &["github.com", "crates.io"],
         &["*.github.com"],
         &["10.20.0.0/16"],

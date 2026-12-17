@@ -36,7 +36,6 @@ const HOP_BY_HOP_HEADERS: &[&str] = &[
 
 pub struct SandboxEgress {
     local_url: String,
-    #[allow(dead_code)]
     ip: IpAddr,
     _lock: Option<File>,
     task: JoinHandle<()>,
@@ -111,7 +110,6 @@ impl SandboxEgress {
         &self.local_url
     }
 
-    #[allow(dead_code)]
     pub fn ip(&self) -> IpAddr {
         self.ip
     }
