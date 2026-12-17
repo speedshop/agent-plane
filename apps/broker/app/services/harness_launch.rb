@@ -65,7 +65,7 @@ class HarnessLaunch
         revision_ok && claims["iat"] <= now && now < claims["exp"]
       raise LaunchAuthorization::Invalid
     end
-    return lease if lease.status == "suspended"
+    return lease if HarnessLease::TERMINAL.include?(lease.status)
 
     count = HarnessLease.where(id: lease.id, status: %w[starting running stopping])
       .update_all(status: "stopping", updated_at: Time.now)

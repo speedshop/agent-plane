@@ -136,16 +136,25 @@ class SurfaceOperationCredentialService
   end
 
   def self.derive_operation_key(surface:, operation:, operation_id:, jti:)
-    master = Connection.encryption_key_bytes
-    if master.nil?
-      raw = ENV["BROKER_SURFACE_SEAL_KEY"]
-      if raw && !raw.empty?
-        master = Digest::SHA256.digest(raw)
-      else
-        @ephemeral_process_key ||= SecureRandom.random_bytes(32)
-        master = @ephemeral_process_key
-      end
-    end
+    master = resolve_sealing_master_key
     OpenSSL::HMAC.digest("SHA256", master, "surface-op-key|#{surface}|#{operation}|#{operation_id}|#{jti}")
+  end
+
+  def self.resolve_sealing_master_key
+    master = Connection.encryption_key_bytes
+    return master unless master.nil?
+
+    raw = ENV["BROKER_SURFACE_SEAL_KEY"]
+    return Digest::SHA256.digest(raw) if raw && !raw.empty?
+
+    ephemeral_test_sealing_key
+  end
+
+  def self.ephemeral_test_sealing_key
+    unless defined?(Rails) && Rails.respond_to?(:env) && (Rails.env.test? || Rails.env.development?)
+      raise SealingError, "BROKER_ENCRYPTION_KEY or BROKER_SURFACE_SEAL_KEY is required"
+    end
+
+    @ephemeral_process_key ||= SecureRandom.random_bytes(32)
   end
 end

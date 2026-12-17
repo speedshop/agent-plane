@@ -230,9 +230,7 @@ class NomadDispatch
     meta = job["Meta"].is_a?(Hash) ? job["Meta"].dup : {}
     job["Meta"] = meta.merge("placement" => placement)
 
-    cpu_mhz = SANDBOX_MIN_CPU_MHZ
-    memory_min_mib = [lease.memory_mib, SANDBOX_MIN_MEMORY_MIB].min
-    memory_max_mib = lease.memory_mib + SANDBOX_VMM_OVERHEAD_MIB
+    overcommitted_resources = overcommitted_nomad_resources(lease)
     task_groups = job["TaskGroups"]
     raise ProvisionerClient::Unconfirmed unless task_groups.is_a?(Array) && !task_groups.empty?
     task_groups.each do |group|
@@ -241,14 +239,20 @@ class NomadDispatch
       tasks.each do |task|
         raise ProvisionerClient::Unconfirmed unless task.is_a?(Hash)
         resources = task["Resources"].is_a?(Hash) ? task["Resources"] : {}
-        task["Resources"] = resources.merge(
-          "CPU" => cpu_mhz,
-          "MemoryMB" => memory_min_mib,
-          "MemoryMaxMB" => memory_max_mib
-        )
+        task["Resources"] = resources.merge(overcommitted_resources)
       end
     end
     job
+  end
+
+  def overcommitted_nomad_resources(lease)
+    scheduling_reservation_mib = [lease.memory_mib, SANDBOX_MIN_MEMORY_MIB].min
+    hard_memory_cap_mib = lease.memory_mib + SANDBOX_VMM_OVERHEAD_MIB
+    {
+      "CPU" => SANDBOX_MIN_CPU_MHZ,
+      "MemoryMB" => scheduling_reservation_mib,
+      "MemoryMaxMB" => hard_memory_cap_mib
+    }
   end
 
   def origin(address)

@@ -509,6 +509,41 @@ class SessionsApiTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "POST /v1/sessions/:id/suspend is idempotent for already stopped or suspended sessions" do
+    with_broker do
+      reply 200, receipt("running")
+      submit(sign_hosted)
+      assert_response :ok
+      @broker_requests.pop(true)
+
+      reply 200, receipt("suspended")
+      suspend(sign_suspend)
+      assert_response :ok
+      assert_equal "suspended", response.parsed_body.fetch("status")
+      @broker_requests.pop(true)
+
+      suspend(sign_suspend)
+      assert_response :ok
+      assert_equal "suspended", response.parsed_body.fetch("status")
+      assert @broker_requests.empty?
+
+      HostedPlacement.confirmed.sole.update!(status: "exited")
+      suspend(sign_suspend)
+      assert_response :ok
+      assert_equal "exited", response.parsed_body.fetch("status")
+      assert @broker_requests.empty?
+
+      HostedPlacement.confirmed.sole.archive!(reason: "operator_archive")
+      suspend(sign_suspend)
+      assert_response :ok
+      assert_equal "archived", response.parsed_body.fetch("status")
+      assert @broker_requests.empty?
+
+      suspend(sign_suspend(suspend_claims.merge("sub" => NEXT_HARNESS_ID)))
+      assert_response :forbidden
+    end
+  end
+
   test "GET /v1/sessions populates sandbox_id from on-demand workspace SandboxOperation (SWARM4-009)" do
     with_broker do
       token = sign_hosted(hosted_claims.merge("workspace_seconds" => 3600))

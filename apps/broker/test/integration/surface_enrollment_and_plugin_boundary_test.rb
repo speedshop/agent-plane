@@ -137,6 +137,51 @@ class SurfaceEnrollmentAndPluginBoundaryTest < PlacementsTest
     assert_equal "unknown_surface", response.parsed_body["error"]
   end
 
+  test "surface credential sealing fails closed outside test and development when sealing env keys are unset" do
+    saved_enc = ENV.delete("BROKER_ENCRYPTION_KEY")
+    saved_seal = ENV.delete("BROKER_SURFACE_SEAL_KEY")
+    saved_env = Rails.env
+    begin
+      post "/v1/surfaces",
+        params: JSON.generate({
+          name: "modal-prod-guard",
+          compartment: "acme",
+          kind: "elastic",
+          provider: "modal",
+          tier: "elastic",
+          os: "linux",
+          arch: "amd64",
+          runtimes: %w[cloud],
+          features: %w[gpu],
+          optional_operations: %w[prepare_image snapshot],
+          plugin: {
+            protocol: "jsonrpc-2.0",
+            path: "/home/op/.agent-plane-appliance/plugins/modal-prod-guard",
+            sha256: "b" * 64
+          },
+          credential: "modal-secret-token"
+        }),
+        headers: dispatcher_json_headers
+      assert_response :created
+
+      Rails.env = ActiveSupport::StringInquirer.new("production")
+      post "/v1/surfaces/modal-prod-guard/seal_operation",
+        params: JSON.generate({
+          compartment: "acme",
+          operation: "create",
+          operation_id: "op-prod-1",
+          sandbox_id: "sb-prod-1"
+        }),
+        headers: dispatcher_json_headers
+      assert_response :unprocessable_entity
+      assert_equal "invalid_operation_seal_request", response.parsed_body["error"]
+    ensure
+      Rails.env = saved_env
+      ENV["BROKER_ENCRYPTION_KEY"] = saved_enc unless saved_enc.nil?
+      ENV["BROKER_SURFACE_SEAL_KEY"] = saved_seal unless saved_seal.nil?
+    end
+  end
+
   private
 
   def dispatcher_auth_header

@@ -1,5 +1,6 @@
 class HarnessLease < ActiveRecord::Base
   ACTIVE = %w[reserved starting running stopping].freeze
+  TERMINAL = %w[suspended exited expired].freeze
   TRANSITIONS = {
     "starting" => %w[reserved],
     "running" => %w[reserved starting],

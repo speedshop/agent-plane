@@ -923,6 +923,23 @@ class HarnessesTest < PlacementsTest
     assert_equal 1, SandboxLease.count
   end
 
+  test "POST /v1/harnesses/:id/suspend is idempotent for already stopped leases" do
+    provider_status("running")
+    place(hosted)
+    assert_response :ok
+    lease = HarnessLease.sole
+    @provider.requests.pop(true)
+
+    %w[suspended exited expired].each do |terminal_status|
+      lease.update_columns(status: terminal_status)
+      stop(lease)
+      assert_response :ok
+      assert_equal terminal_status, response.parsed_body.fetch("status")
+      assert_equal lease.harness_id, response.parsed_body.fetch("harness_id")
+      assert @provider.requests.empty?
+    end
+  end
+
   private
 
   def model_ticket(lease, server, scheme)
