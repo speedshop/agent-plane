@@ -28,7 +28,7 @@ const (
 	downloadWindow   = 64 << 10
 	handshakeTimeout = 5 * time.Second
 	streamTimeout    = 5 * time.Second
-	pulseInterval    = 4 * time.Second
+	pulseInterval    = 1 * time.Second
 	pulseTimeout     = 3 * time.Second
 )
 

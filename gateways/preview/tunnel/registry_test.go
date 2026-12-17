@@ -751,6 +751,27 @@ func TestRegistryRefreshThenRevoke(t *testing.T) {
 	}
 }
 
+func TestRegistryRevokeClosesRouteWithinTwoSeconds(t *testing.T) {
+	t.Parallel()
+	var revoked atomic.Bool
+	f := newFixture(t, time.Minute, func(f *fixture, _ context.Context, lease string) (string, error) {
+		if revoked.Load() {
+			return "", errors.New("revoked")
+		}
+		return f.signedPulse(t, lease, 7*time.Second), nil
+	})
+	f.startRuntime(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/pulse" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		echo(w, r)
+	}))
+	c := dialRoute(t, f.registry)
+	revoked.Store(true)
+	requireRouteClosed(t, f.registry, c, 2*time.Second)
+}
+
 func requireRouteClosed(t *testing.T, r *Registry, c net.Conn, within time.Duration) {
 	t.Helper()
 	if err := c.SetReadDeadline(time.Now().Add(within)); err != nil && !errors.Is(err, io.ErrClosedPipe) {
