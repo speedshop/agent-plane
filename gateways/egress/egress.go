@@ -439,7 +439,7 @@ func extractRepositoryOrIdentity(r *http.Request, reqPath string) (string, bool)
 						return m[1] + "/" + m[2], false
 					}
 				}
-				if isReadOnlyViewerGraphQL(gql.Query) {
+				if isReadOnlyMetadataGraphQL(gql.Query) {
 					return "", true
 				}
 			}
@@ -491,12 +491,14 @@ func extractSearchQueryRepo(query string) string {
 	return resolved
 }
 
-func isReadOnlyViewerGraphQL(query string) bool {
+func isReadOnlyMetadataGraphQL(query string) bool {
 	lower := strings.ToLower(query)
-	if !strings.Contains(lower, "viewer") {
+	isViewer := strings.Contains(lower, "viewer")
+	isIntrospection := strings.Contains(lower, "__type") || strings.Contains(lower, "__schema")
+	if !isViewer && !isIntrospection {
 		return false
 	}
-	for _, forbidden := range []string{"mutation", "repository", "organization"} {
+	for _, forbidden := range []string{"mutation", "repository", "organization", "search("} {
 		if strings.Contains(lower, forbidden) {
 			return false
 		}

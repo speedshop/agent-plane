@@ -435,12 +435,12 @@ impl Guest {
             cmd.args(["-e", &format!("{key}={value}")]);
         }
         if gh_tls {
-            cmd.args(["-e", "GH_HOST=127.0.0.1:18443"]);
+            cmd.args(["-e", "GH_HOST=127.0.0.1"]);
             cmd.args(["-e", "SSL_CERT_FILE=/tmp/ap-gh-ca.pem"]);
             if let Some((_, repo)) = self.env.iter().find(|(k, _)| k == "GH_REPO")
-                && !repo.starts_with("127.0.0.1:18443/")
+                && !repo.starts_with("127.0.0.1/")
             {
-                cmd.args(["-e", &format!("GH_REPO=127.0.0.1:18443/{repo}")]);
+                cmd.args(["-e", &format!("GH_REPO=127.0.0.1/{repo}")]);
             }
         }
         let mut child = cmd
@@ -1026,10 +1026,11 @@ printf '%s\n' "$new""#,
         Ok(())
     }
 
-    /// Starts a lightweight loopback HTTPS->HTTP forwarder on 127.0.0.1:18443
+    /// Starts a lightweight loopback HTTPS->HTTP forwarder on 127.0.0.1:443
     /// pointing at `egress_gateway_url` so `gh` CLI (which only speaks HTTPS for
-    /// `GH_HOST`) routes REST (`/api/v3/...`) and GraphQL (`/api/graphql`) calls
-    /// through the egress gateway with stand-in token substitution.
+    /// `GH_HOST` and compares remote `url.Hostname()` without port) routes REST
+    /// (`/api/v3/...`) and GraphQL (`/api/graphql`) calls through the egress
+    /// gateway with stand-in token substitution.
     async fn start_gh_tls_proxy(&self, config: &crate::Config) {
         if !self.env.iter().any(|(k, _)| k == "GH_TOKEN") {
             return;
@@ -1046,9 +1047,14 @@ printf '%s\n' "$new""#,
             _ if !authority.is_empty() => (authority, "80"),
             _ => return,
         };
+        let repo_slug = self
+            .env
+            .iter()
+            .find(|(k, _)| k == "GH_REPO")
+            .map(|(_, v)| v.as_str())
+            .unwrap_or("");
         let script = r#"
 command -v openssl >/dev/null 2>&1 || exit 1
-command -v ruby >/dev/null 2>&1 || exit 1
 openssl ecparam -name prime256v1 -genkey -noout -out /tmp/ap-gh-proxy.key >/dev/null 2>&1
 openssl req -new -x509 -key /tmp/ap-gh-proxy.key -out /tmp/ap-gh-proxy.crt \
   -days 2 -subj /CN=127.0.0.1 \
@@ -1058,13 +1064,19 @@ if [ -f /etc/ssl/certs/ca-certificates.crt ]; then
 else
   cp /tmp/ap-gh-proxy.crt /tmp/ap-gh-ca.pem
 fi
+if [ -n "${3:-}" ] && [ -d /workspace/repo/.git ]; then
+  git -C /workspace/repo remote add gh-standin "https://127.0.0.1/${3}.git" 2>/dev/null || \
+    git -C /workspace/repo remote set-url gh-standin "https://127.0.0.1/${3}.git" 2>/dev/null || true
+  git -C /workspace/repo config --local remote.gh-standin.gh-resolved base 2>/dev/null || true
+fi
+if command -v ruby >/dev/null 2>&1; then
 cat > /tmp/ap-gh-proxy.rb <<'RUBY'
 require "socket"
 require "openssl"
 ctx = OpenSSL::SSL::SSLContext.new
 ctx.cert = OpenSSL::X509::Certificate.new(File.read("/tmp/ap-gh-proxy.crt"))
 ctx.key = OpenSSL::PKey.read(File.read("/tmp/ap-gh-proxy.key"))
-srv = OpenSSL::SSL::SSLServer.new(TCPServer.new("127.0.0.1", 18443), ctx)
+srv = OpenSSL::SSL::SSLServer.new(TCPServer.new("127.0.0.1", 443), ctx)
 Process.daemon(true, false)
 loop do
   c = srv.accept rescue next
@@ -1086,9 +1098,73 @@ loop do
 end
 RUBY
 ruby /tmp/ap-gh-proxy.rb "$1" "$2"
+elif command -v python3 >/dev/null 2>&1; then
+cat > /tmp/ap-gh-proxy.py <<'PY'
+import os, socket, ssl, sys, threading
+host, port = sys.argv[1], int(sys.argv[2])
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ctx.load_cert_chain("/tmp/ap-gh-proxy.crt", "/tmp/ap-gh-proxy.key")
+srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+srv.bind(("127.0.0.1", 443))
+srv.listen(32)
+if os.fork() > 0:
+    os._exit(0)
+os.setsid()
+if os.fork() > 0:
+    os._exit(0)
+devnull = os.open(os.devnull, os.O_RDWR)
+for fd in (0, 1, 2):
+    os.dup2(devnull, fd)
+def pipe(src, dst):
+    try:
+        while True:
+            buf = src.recv(16384)
+            if not buf:
+                break
+            dst.sendall(buf)
+    except Exception:
+        pass
+    finally:
+        try:
+            dst.shutdown(socket.SHUT_WR)
+        except Exception:
+            pass
+def handle(raw):
+    cli = up = None
+    try:
+        cli = ctx.wrap_socket(raw, server_side=True)
+        up = socket.create_connection((host, port), timeout=15)
+        t1 = threading.Thread(target=pipe, args=(cli, up), daemon=True)
+        t2 = threading.Thread(target=pipe, args=(up, cli), daemon=True)
+        t1.start(); t2.start(); t1.join(); t2.join()
+    except Exception:
+        pass
+    finally:
+        for s in (up, cli, raw):
+            try:
+                if s: s.close()
+            except Exception:
+                pass
+while True:
+    try:
+        raw, _ = srv.accept()
+        threading.Thread(target=handle, args=(raw,), daemon=True).start()
+    except Exception:
+        pass
+PY
+python3 /tmp/ap-gh-proxy.py "$1" "$2"
+else
+  exit 1
+fi
 "#;
         if let Ok(out) = self
-            .exec_with_timeout("/", &["/bin/sh", "-ec", script, "sh", host, port], vec![], 15)
+            .exec_with_timeout(
+                "/",
+                &["/bin/sh", "-ec", script, "sh", host, port, repo_slug],
+                vec![],
+                15,
+            )
             .await
             && out.exit_code == 0
         {

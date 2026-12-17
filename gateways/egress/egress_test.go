@@ -689,4 +689,21 @@ func TestGhCLIRepositoryNetworkAndIdentityCheck(t *testing.T) {
 	if got, _ := lastPayload["repository"].(string); got != "puma/puma" {
 		t.Fatalf("expected search query repo:puma/puma to resolve puma/puma, got %#v", lastPayload)
 	}
+
+	// 5. gh 2.23+ runs read-only GraphQL schema introspection (__type / __schema) before `gh issue list`
+	lastPayload = nil
+	req5, _ := http.NewRequest(http.MethodPost, proxy.URL+"/api/graphql", strings.NewReader(`{"query":"query Issue_fields{Issue: __type(name: \"Issue\"){fields(includeDeprecated: true){name}}}"}`))
+	req5.Header.Set("Authorization", "token "+standInToken)
+	req5.Header.Set("X-Agent-Plane-Sandbox-Attestation", "test-attestation-gh")
+	resp5, err := http.DefaultClient.Do(req5)
+	if err != nil {
+		t.Fatalf("Do req5: %v", err)
+	}
+	_ = resp5.Body.Close()
+	if resp5.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK for GraphQL __type introspection, got %d", resp5.StatusCode)
+	}
+	if idCheck, _ := lastPayload["identity_check"].(bool); !idCheck {
+		t.Fatalf("expected identity_check=true for GraphQL __type introspection, got %#v", lastPayload)
+	}
 }
