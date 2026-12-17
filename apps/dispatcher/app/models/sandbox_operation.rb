@@ -97,7 +97,7 @@ class SandboxOperation < ActiveRecord::Base
       .order(:id).last
     return true if latest.nil?
 
-    latest.archived? || latest.ended? || %w[expired exited].include?(latest.status)
+    latest.archived? || latest.ended? || HostedPlacement::TERMINAL_STATUSES.include?(latest.status)
   end
 
   def repositories

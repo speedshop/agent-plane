@@ -265,6 +265,46 @@ class HandoffForkAndTranscriptsTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "forks a session with a signed launch token by launching a real Broker harness (SWARM5-007)" do
+    with_broker do
+      source = create_running_session(
+        session_id: SOURCE_SESSION_ID,
+        harness_id: SOURCE_HARNESS_ID,
+        operation_id: "4" * 32,
+        harness: "pi",
+        model_id: "anthropic/claude-haiku-5-5"
+      )
+      SessionTranscript.append!(placement: source, role: "user", content: "Parent question")
+
+      forked_session_id = "f" * 32
+      forked_harness_id = "e" * 32
+      now = Time.now.to_i
+      claims = launch_claims(now).except("command", "cpus", "memory_mib").merge(
+        "session_id" => forked_session_id,
+        "harness" => "pi",
+        "interface" => "rpc",
+        "model_id" => "anthropic/claude-haiku-5-5",
+        "resume_from" => nil,
+        "sandbox_id" => nil
+      )
+      launch_token = sign(claims, header: {alg: "EdDSA", typ: "ap-host+jwt"})
+      reply 200, {"harness_id" => forked_harness_id, "status" => "running"}
+
+      post "/v1/sessions/#{SOURCE_SESSION_ID}/fork",
+        params: {harness: "pi", model: "anthropic/claude-haiku-5-5", launch: launch_token},
+        headers: AUTH,
+        as: :json
+      assert_response :created
+
+      body = response.parsed_body
+      assert_equal forked_session_id, body["session_id"]
+      assert_equal forked_harness_id, body["harness_id"]
+      assert_equal "anthropic/claude-haiku-5-5", body["model_id"]
+      assert_equal SOURCE_SESSION_ID, body["forked_from_session_id"]
+      assert_equal 1, body["seeded_entries"]
+    end
+  end
+
   private
 
   def cleanup_records!

@@ -9,7 +9,7 @@ class SessionsController < OperatorController
   ATTACH_BODY_KEYS = %w[reason confirm_broker_closure resume_launch].freeze
   END_BODY_KEYS = %w[ended_by reason transcript_entries confirm_broker_closure].freeze
   SWEEP_BODY_KEYS = %w[now confirm_broker_closure].freeze
-  FORK_BODY_KEYS = %w[harness model thinking_level].freeze
+  FORK_BODY_KEYS = %w[harness model thinking_level launch].freeze
   ARCHIVE_BODY_KEYS = %w[reason transcript_entries].freeze
   MAX_CONTROL_BODY_BYTES = 16_384
   MAX_SCRATCH_BUNDLE_BYTES = 32 * 1024 * 1024
@@ -490,7 +490,30 @@ class SessionsController < OperatorController
       thinking_level: body["thinking_level"]
     )
 
-    forked = @placement.fork_session!(harness: target_harness, model_id: resolved_model_id)
+    forked = if body["launch"].is_a?(String) && !body["launch"].strip.empty?
+      launch = HostedLaunch.new(body["launch"], configuration)
+      scope_bindings = launch.scope_bindings
+      registry = {
+        "repositories_json" => resolved_repositories_json(project: scope_bindings["project"], repository: scope_bindings["repository"]),
+        "harness_host" => configuration.harness_host,
+        "sandbox_runtime" => configuration.sandbox_runtime,
+        "compute_surface" => configuration.compute_surface,
+        "started_by_type" => "session",
+        "started_by_id" => @placement.session_id,
+        "started_by_client" => request_client_name,
+        "forked_from_session_id" => @placement.session_id
+      }
+      HostedLaunch.start_with_rollback!(
+        launch: launch,
+        launch_token: body["launch"],
+        bindings: bindings.merge(scope_bindings),
+        registry: registry,
+        broker: broker
+      )
+      HostedPlacement.confirmed.where(owner: @owner, broker_id: configuration.broker_id, session_id: launch.placement.fetch("session_id")).order(:id).last!
+    else
+      @placement.fork_session!(harness: target_harness, model_id: resolved_model_id)
+    end
     seeded = SessionTranscript.copy_to_fork!(source_session_id: @placement.session_id, target_placement: forked)
 
     SessionEvent.append!(
@@ -509,6 +532,7 @@ class SessionsController < OperatorController
       forked_from_session_id: @placement.session_id,
       harness: forked.harness,
       harness_id: forked.harness_id,
+      model_id: forked.model_id,
       sandbox_endpoint_id: forked.sandbox_endpoint_id,
       seeded_entries: seeded
     }, status: :created
