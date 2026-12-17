@@ -1,12 +1,42 @@
 #!/bin/sh
 set -eu
 
-missing=""
-for tool in mise cargo bundle go node; do
-  if ! command -v "$tool" >/dev/null 2>&1; then
-    missing="$missing $tool"
+missing_tools() {
+  _missing=""
+  for tool in mise cargo bundle go node; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+      _missing="$_missing $tool"
+    fi
+  done
+  printf '%s' "$_missing"
+}
+
+missing="$(missing_tools)"
+
+# In root Debian/Ubuntu sandboxes (e.g. buildpack-deps), bootstrap missing toolchains automatically.
+if [ -n "$missing" ] && [ "$(id -u)" -eq 0 ] && command -v apt-get >/dev/null 2>&1; then
+  export DEBIAN_FRONTEND=noninteractive
+  apt_pkgs=""
+  for tool in $missing; do
+    case "$tool" in
+      cargo)  apt_pkgs="$apt_pkgs cargo" ;;
+      bundle) apt_pkgs="$apt_pkgs ruby-full ruby-bundler" ;;
+      go)     apt_pkgs="$apt_pkgs golang-go" ;;
+      node)   apt_pkgs="$apt_pkgs nodejs npm" ;;
+    esac
+  done
+  if [ -n "$apt_pkgs" ]; then
+    apt-get update -qq
+    # shellcheck disable=SC2086
+    apt-get install -y -qq --no-install-recommends $apt_pkgs >/dev/null
+    apt-get clean
+    rm -rf /var/lib/apt/lists/*
   fi
-done
+  if ! command -v mise >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
+    MISE_INSTALL_PATH=/usr/local/bin/mise curl -fsSL https://mise.run | sh >/dev/null
+  fi
+  missing="$(missing_tools)"
+fi
 
 if [ -n "$missing" ]; then
   echo "missing required toolchain binaries:$missing" >&2
