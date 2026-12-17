@@ -534,6 +534,23 @@ class SessionsApiTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "reconciles stale running sessions against Broker on GET /v1/sessions" do
+    with_broker do
+      reply 200, receipt("running")
+      submit(sign_hosted)
+      assert_response :ok
+      @broker_requests.pop(true)
+      HostedPlacement.sole.update_columns(updated_at: 2.minutes.ago)
+
+      reply 200, receipt("expired")
+      get PATH, headers: AUTH
+      assert_response :ok
+      assert_equal "expired", response.parsed_body.fetch("sessions").sole.fetch("status")
+      assert_equal "expired", HostedPlacement.sole.status
+      assert_forwarded("GET", "#{BROKER_PATH}/#{HARNESS_ID}")
+    end
+  end
+
   private
 
   def hosted_claims(now = Time.now.to_i)

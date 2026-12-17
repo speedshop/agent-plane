@@ -1,5 +1,7 @@
 class SandboxOperation < ActiveRecord::Base
   PLACEMENT_BINDINGS = %w[compartment policy_revision project repository].freeze
+  RECONCILABLE_STATUSES = %w[starting running].freeze
+  STALE_RUNNING_RECONCILE_AFTER = 30.seconds
   WORKSPACE_STATUS_ADVANCES = {
     "starting" => %w[running expired suspended archived exited],
     "running" => %w[expired suspended archived exited],
@@ -53,6 +55,32 @@ class SandboxOperation < ActiveRecord::Base
 
   def workspace?
     !session_id.nil?
+  end
+
+  def reconcilable?(now: Time.current, force_running: false)
+    return false if sandbox_id.blank?
+    return false unless RECONCILABLE_STATUSES.include?(status)
+
+    force_running || updated_at.nil? || updated_at <= now - STALE_RUNNING_RECONCILE_AFTER
+  end
+
+  def self.reconcile_active!(records, broker:, force_running: false)
+    return records unless broker
+
+    now = Time.current
+    Array(records).each do |record|
+      next unless record.reconcilable?(now: now, force_running: force_running)
+
+      begin
+        record.record_result!(broker.show(record.sandbox_id, workspace: record.workspace?))
+      rescue BrokerClient::Unconfirmed => error
+        Rails.logger.warn("Skipped sandbox status reconciliation for sandbox=#{record.sandbox_id}: #{error.message}")
+        break if error.retryable
+      rescue BrokerClient::RequestRejected => error
+        Rails.logger.warn("Skipped sandbox status reconciliation for sandbox=#{record.sandbox_id}: #{error.message}")
+      end
+    end
+    records
   end
 
   def repositories

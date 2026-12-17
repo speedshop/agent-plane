@@ -95,7 +95,17 @@ class SessionsController < OperatorController
   def show
     return render json: @placement.metadata if @placement.archived? || @placement.ended?
 
-    render json: @placement.record_result!(broker.show_harness(@placement.harness_id))
+    result = @placement.record_result!(broker.show_harness(@placement.harness_id))
+    if HostedPlacement::TERMINAL_STATUSES.include?(@placement.status)
+      active_workspaces = SandboxOperation.confirmed.workspaces.where(
+        owner: @owner,
+        broker_id: configuration.broker_id,
+        session_id: @placement.session_id,
+        status: SandboxOperation::RECONCILABLE_STATUSES
+      ).to_a
+      SandboxOperation.reconcile_active!(active_workspaces, broker: broker, force_running: true) unless active_workspaces.empty?
+    end
+    render json: result
   end
 
   def suspend
