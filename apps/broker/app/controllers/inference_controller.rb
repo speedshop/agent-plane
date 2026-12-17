@@ -150,6 +150,7 @@ class InferenceController < ActionController::API
       data["messages"].is_a?(Array)
     end
     raise JSON::ParserError unless data["model"].is_a?(String) && data["stream"] == true && valid_body
+    normalize_thinking!(route, data)
     upstream = InferenceStream.reserve(@settings, route, request.headers["X-Agent-Plane-Ticket"], data.fetch("model"))
     return refuse("inference_busy", 503) unless upstream
     @harness = upstream.harness_id
@@ -167,6 +168,21 @@ class InferenceController < ActionController::API
     handed_off = true
   ensure
     upstream&.close unless handed_off
+  end
+
+  def normalize_thinking!(route, data)
+    case route
+    when "messages"
+      thinking = data["thinking"]
+      if thinking.is_a?(Hash) && %w[adaptive enabled].include?(thinking["type"]) && thinking["display"].to_s.strip.empty?
+        thinking["display"] = "summarized"
+      end
+    when "responses"
+      reasoning = data["reasoning"]
+      if reasoning.is_a?(Hash) && reasoning["summary"].to_s.strip.empty?
+        reasoning["summary"] = "detailed"
+      end
+    end
   end
 
   def refuse(error, status)

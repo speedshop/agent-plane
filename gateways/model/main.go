@@ -392,6 +392,7 @@ func (g *gateway) egress(p protocol) http.HandlerFunc {
 			refuse(w, 403)
 			return
 		}
+		routing.NormalizeThinkingRequest(p.route, request)
 		data, ok := encodeRequest(w, request, call.model)
 		if !ok {
 			return
