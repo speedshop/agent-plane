@@ -49,11 +49,21 @@ class LaunchAuthorization
       PinnedSessionPolicy.find_by(session_id: session_id)
     end
     if pinned
-      unless [project, compartment, repository, policy_revision] == [pinned.project, pinned.compartment, pinned.repository, pinned.policy_revision] &&
-          (template.nil? || template == pinned.template_name)
+      bindings_ok = if settings.catalog
+        (policy_revision == pinned.policy_revision || settings.catalog.current_revision?(policy_revision)) &&
+          %w[project compartment repository].all? { |k| @claims[k].is_a?(String) && !@claims[k].strip.empty? }
+      else
+        [project, compartment, repository, policy_revision] == [pinned.project, pinned.compartment, pinned.repository, pinned.policy_revision]
+      end
+      unless bindings_ok && (template.nil? || template == pinned.template_name)
         raise Invalid
       end
       @pinned_policy = pinned
+    elsif settings.catalog && session_id.present? && resume_from.present?
+      unless settings.catalog.current_revision?(policy_revision) &&
+          %w[project compartment repository].all? { |k| @claims[k].is_a?(String) && !@claims[k].strip.empty? }
+        raise Invalid
+      end
     else
       @resolved = settings.authorize_catalog_binding!(
         project: project,

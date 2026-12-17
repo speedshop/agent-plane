@@ -20,10 +20,13 @@ class SandboxLaunch
       end
     end
 
+    is_workspace_wake = claims["workspace"].is_a?(Hash) && claims.dig("workspace", "resume_from").present?
     bindings_valid = if configuration.catalog
       claims["aud"] == configuration.launch_bindings.fetch("aud") &&
         configuration.catalog.current_revision?(claims["policy_revision"]) &&
-        catalog_binding_valid?(claims, configuration.catalog)
+        (is_workspace_wake ?
+          %w[project compartment repository].all? { |k| claims[k].is_a?(String) && !claims[k].strip.empty? } :
+          catalog_binding_valid?(claims, configuration.catalog))
     else
       claims.slice(*configuration.launch_bindings.keys) == configuration.launch_bindings
     end
