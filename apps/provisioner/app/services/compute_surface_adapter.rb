@@ -176,7 +176,7 @@ class ComputeSurfaceAdapter
     stderr_buf = +""
     exit_code = nil
 
-    Open3.popen3({"PATH" => JsonRpcSurfacePluginDriver::SAFE_PATH, "HOME" => workdir}, *command, unsetenv_others: true, chdir: workdir) do |stdin, stdout, stderr, wait_thr|
+    Open3.popen3({"PATH" => JsonRpcSurfacePluginDriver::SAFE_PATH, "HOME" => workdir}, *command, unsetenv_others: true, chdir: workdir) do |stdin, stdout, stderr, wait_thread|
       stdin.close
       deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + (timeout_ms / 1000.0)
       readers = [stdout, stderr]
@@ -186,7 +186,7 @@ class ComputeSurfaceAdapter
         if remaining <= 0
           timed_out = true
           begin
-            Process.kill("KILL", wait_thr.pid)
+            Process.kill("KILL", wait_thread.pid)
           rescue Errno::ESRCH, Errno::EPERM
             nil
           end
@@ -215,7 +215,7 @@ class ComputeSurfaceAdapter
         end
       end
 
-      status = wait_thr.value
+      status = wait_thread.value
       exit_code = timed_out ? nil : status.exitstatus
     end
 

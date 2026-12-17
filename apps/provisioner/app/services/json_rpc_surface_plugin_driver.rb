@@ -144,7 +144,7 @@ class JsonRpcSurfacePluginDriver
       }
 
       cmd = @plugin["command"]
-      Open3.popen3(clean_env, *cmd, unsetenv_others: true, chdir: plugin_tmp) do |stdin, stdout, stderr, wait_thr|
+      Open3.popen3(clean_env, *cmd, unsetenv_others: true, chdir: plugin_tmp) do |stdin, stdout, stderr, wait_thread|
         begin
           Timeout.timeout(@timeout_seconds) do
             stdin.write("#{request_payload}\n")
@@ -152,10 +152,10 @@ class JsonRpcSurfacePluginDriver
 
             stdout_raw = read_bounded(stdout, MAX_RESPONSE_BYTES)
             stderr_raw = read_bounded(stderr, 16 * 1024)
-            status = wait_thr.value
+            status = wait_thread.value
           end
         rescue Timeout::Error
-          kill_child(wait_thr.pid)
+          kill_child(wait_thread.pid)
           raise ComputeSurfaceContract::StructuredError.new(
             reason_code: "plugin_timeout",
             message: "Compute surface plugin '#{@surface.id}' timed out during #{method_name}.",
