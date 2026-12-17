@@ -356,3 +356,57 @@ test('codex harness supports mid-session model switching via set_model (BUG-022)
     }
   });
 });
+
+test('codex harness passes non-standard thinking_level values (persistent, max) through to /v1/responses', async () => {
+  await withMockNetwork(async ({ networkContainer, modelUrl, readRequests }) => {
+    const dirs = prepareConfigAndData({
+      session: {
+        session_id: crypto.randomUUID(),
+        sandbox: false,
+        model_id: 'gpt-6.3-astra',
+        model_url: modelUrl,
+        thinking_level: 'persistent',
+      },
+    });
+
+    const proc = startHarnessSession({
+      image,
+      networkContainer,
+      mode: 'rpc',
+      configDir: dirs.configDir,
+      dataDir: dirs.dataDir,
+    });
+
+    try {
+      // Turn 1: inherits session thinking_level="persistent"
+      proc.sendLine({ type: 'prompt', message: 'Run with persistent mode' });
+      await proc.waitFor(
+        events => events.some(e => e.type === 'turn.completed' || e.type === 'turn.failed'),
+        { timeoutMs: 30_000, label: 'codex persistent turn completion' },
+      );
+
+      // Turn 2: per-turn override thinking_level="max" (must not be rewritten to xhigh)
+      proc.sendLine({ type: 'prompt', message: 'Run with max mode', thinking_level: 'max' });
+      await proc.waitFor(
+        events => events.filter(e => e.type === 'turn.completed').length >= 2 || events.some(e => e.type === 'turn.failed'),
+        { timeoutMs: 30_000, label: 'codex max turn completion' },
+      );
+
+      const modelReqs = readRequests().filter(r => r.server === 'model' && r.url.endsWith('/responses'));
+      assert.ok(modelReqs.length >= 2, `expected at least 2 /v1/responses calls, got ${modelReqs.length}`);
+      const body1 = JSON.parse(modelReqs[0].body);
+      const body2 = JSON.parse(modelReqs[1].body);
+      // Codex translates model_reasoning_effort="persistent" on the wire into
+      // reasoning.effort="disabled" plus <persistent_mode> developer instructions.
+      assert.equal(body1.reasoning?.effort, 'disabled', `expected persistent mode reasoning.effort=disabled, got: ${JSON.stringify(body1.reasoning)}`);
+      assert.ok(
+        JSON.stringify(body1.input || []).includes('<persistent_mode>'),
+        `expected <persistent_mode> instructions in persistent turn request`,
+      );
+      assert.equal(body2.reasoning?.effort, 'max', `expected reasoning.effort=max, got: ${JSON.stringify(body2.reasoning)}`);
+    } finally {
+      await proc.close();
+      dirs.cleanup();
+    }
+  });
+});

@@ -215,6 +215,135 @@ class ModelsDevAndStarlarkPreviewTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "parses structured models.dev reasoning_options and validates/launches discovered thinking_levels like persistent and max" do
+    models_dev_payload = {
+      "anthropic" => {
+        "models" => {
+          "claude-sonnet-4-5" => {
+            "id" => "claude-sonnet-4-5",
+            "family" => "claude-sonnet",
+            "release_date" => "2026-09-29",
+            "reasoning" => true,
+            "reasoning_options" => [
+              {"type" => "toggle"},
+              {"type" => "effort", "values" => %w[low medium high xhigh max]}
+            ]
+          }
+        }
+      },
+      "openai" => {
+        "models" => {
+          "gpt-6.3-astra" => {
+            "id" => "gpt-6.3-astra",
+            "family" => "gpt-astra",
+            "release_date" => "2026-12-11",
+            "reasoning" => true,
+            "reasoning_options" => [
+              {"type" => "effort", "values" => %w[low medium high xhigh max]}
+            ]
+          }
+        }
+      }
+    }
+
+    discovery_payload = {
+      "routes" => {
+        "claude-code" => {
+          "name" => "claude-code",
+          "provider" => "claude-code",
+          "billing" => "subscription",
+          "priority" => 10,
+          "inference_policies" => %w[unrestricted],
+          "allowed_harnesses" => %w[claude pi],
+          "status" => "active"
+        },
+        "baseten" => {
+          "name" => "baseten",
+          "provider" => "openai",
+          "billing" => "subscription",
+          "priority" => 10,
+          "inference_policies" => %w[unrestricted],
+          "allowed_harnesses" => %w[pi],
+          "status" => "active"
+        }
+      },
+      "models" => [
+        {"id" => "claude-sonnet-4-5", "route" => "claude-code", "source" => "live"},
+        {
+          "id" => "gpt-6.3-astra",
+          "route" => "baseten",
+          "source" => "live",
+          "thinking_levels" => %w[low medium high xhigh max ultra persistent]
+        }
+      ]
+    }
+
+    with_models_dev_server(models_dev_payload) do |models_dev_url|
+      with_env("MODELS_DEV_API_URL" => models_dev_url, "MODELS_DEV_CACHE_PATH" => nil) do
+        ModelsDevCatalog.reset!
+
+        with_broker(unix: true) do
+          socket = Rails.application.config.x.dispatcher.broker_socket
+          configure("unix://#{socket}",
+            "DISPATCHER_CATALOG_PATH" => @catalog_dir,
+            "DISPATCHER_POLICY_REVISION" => @rev)
+
+          # 1. GET /v1/models exposes both models.dev structured effort values and broker-discovered thinking_levels
+          reply 200, discovery_payload
+          get "/v1/models?project=scratch&harness=pi", headers: AUTH
+          assert_response :ok
+          models = response.parsed_body["models"].index_by { |m| m["id"] }
+          assert_equal %w[low medium high xhigh max], models.dig("claude-sonnet-4-5", "thinking_levels")
+          assert_equal %w[low medium high xhigh max ultra persistent], models.dig("gpt-6.3-astra", "thinking_levels")
+          @broker_requests.pop
+
+          # 2. POST /v1/models/validate accepts persistent for gpt-6.3-astra and max for claude-sonnet-4-5
+          reply 200, discovery_payload
+          post "/v1/models/validate",
+            params: JSON.generate(project: "scratch", harness: "pi", model: "gpt-6.3-astra", thinking_level: "persistent"),
+            headers: AUTH
+          assert_response :ok
+          assert_equal "persistent", response.parsed_body["thinking_level"]
+          @broker_requests.pop
+
+          reply 200, discovery_payload
+          post "/v1/models/validate",
+            params: JSON.generate(project: "scratch", harness: "pi", model: "claude-sonnet-4-5", thinking_level: "max"),
+            headers: AUTH
+          assert_response :ok
+          assert_equal "max", response.parsed_body["thinking_level"]
+          @broker_requests.pop
+
+          # 3. HostedLaunch rescues invalid_thinking_level and validates against live broker discovery
+          reply 200, discovery_payload
+          now = Time.now.to_i
+          claims = {
+            "aud" => "test-broker",
+            "jti" => SecureRandom.hex(16),
+            "iat" => now,
+            "exp" => now + 60,
+            "session_id" => SecureRandom.hex(16),
+            "project" => "scratch",
+            "compartment" => "personal",
+            "repository" => nil,
+            "policy_revision" => @rev,
+            "harness" => "pi",
+            "interface" => "rpc",
+            "model_id" => "gpt-6.3-astra",
+            "thinking_level" => "persistent",
+            "lease_seconds" => 60,
+            "sandbox_id" => nil,
+            "resume_from" => nil
+          }
+          token = sign(claims, header: {alg: "EdDSA", typ: "ap-host+jwt"}, key: SIGNING_KEY)
+          launch = HostedLaunch.new(token, Rails.application.config.x.dispatcher)
+          assert_equal "persistent", launch.model_resolution["thinking_level"]
+          @broker_requests.pop
+        end
+      end
+    end
+  end
+
   private
 
   def init_preview_catalog(dir)

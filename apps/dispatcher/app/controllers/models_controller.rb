@@ -109,7 +109,8 @@ class ModelsController < OperatorController
       model_id: body["model"] || body["model_id"],
       thinking_level: body["thinking_level"],
       active_routes: discovery&.fetch("routes", nil),
-      discovered_models: discovery&.fetch("models", nil)
+      discovered_models: discovery&.fetch("models", nil),
+      models_dev: ModelsDevCatalog.default
     )
     render json: result
   rescue TemplateCatalog::InvalidRepository

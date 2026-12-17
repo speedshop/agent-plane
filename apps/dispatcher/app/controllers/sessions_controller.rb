@@ -576,7 +576,7 @@ class SessionsController < OperatorController
       candidate_model = requested_model
       if candidate_model.nil?
         begin
-          result = configuration.catalog.validate_model_selection(
+          result = validate_model_with_live_fallback(
             resolved: resolved,
             harness: target_harness,
             model_id: @placement.model_id,
@@ -594,7 +594,7 @@ class SessionsController < OperatorController
         end
       end
 
-      result = configuration.catalog.validate_model_selection(
+      result = validate_model_with_live_fallback(
         resolved: resolved,
         harness: target_harness,
         model_id: candidate_model,
@@ -615,6 +615,33 @@ class SessionsController < OperatorController
   def load_placement
     @placement = placements.where(session_id: request.path_parameters.fetch(:id)).order(:id).last
     render_error("unknown_session", 404) unless @placement
+  end
+
+  def validate_model_with_live_fallback(resolved:, harness:, model_id:, thinking_level:)
+    configuration.catalog.validate_model_selection(
+      resolved: resolved,
+      harness: harness,
+      model_id: model_id,
+      thinking_level: thinking_level,
+      models_dev: ModelsDevCatalog.default
+    )
+  rescue TemplateCatalog::InvalidModelSelection => error
+    retryable = error.code == "unknown_model" ||
+      (error.code == "invalid_thinking_level" && configuration.catalog.models.empty?)
+    raise unless retryable
+
+    discovery = broker.discover_models(compartment: resolved.compartment)
+    raise unless discovery
+
+    configuration.catalog.validate_model_selection(
+      resolved: resolved,
+      harness: harness,
+      model_id: model_id,
+      thinking_level: thinking_level,
+      active_routes: discovery["routes"],
+      discovered_models: discovery["models"],
+      models_dev: ModelsDevCatalog.default
+    )
   end
 
   def placements

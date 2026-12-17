@@ -371,6 +371,37 @@ fn route_priority(route: Option<&JsonValue>) -> usize {
         .unwrap_or(100)
 }
 
+fn extract_reasoning_options(val: &JsonValue) -> Vec<String> {
+    let Some(arr) = val.as_array() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in arr {
+        if let Some(s) = item.as_str() {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
+                out.push(trimmed.to_owned());
+            }
+        } else if let Some(obj) = item.as_object() {
+            let kind = obj.get("type").and_then(JsonValue::as_str);
+            if kind.is_some() && kind != Some("effort") {
+                continue;
+            }
+            if let Some(vals) = obj.get("values").and_then(JsonValue::as_array) {
+                for v in vals {
+                    if let Some(s) = v.as_str() {
+                        let trimmed = s.trim();
+                        if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
+                            out.push(trimmed.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 fn model_thinking_levels(entry: &JsonValue) -> Vec<String> {
     if let Some(JsonValue::Array(arr)) = entry.get("thinking_levels") {
         let levels: Vec<String> = arr
@@ -578,17 +609,16 @@ pub fn discover_models(
                 .is_some_and(|a| !a.is_empty());
             let thinking_levels: Vec<String> = if explicit_thinking {
                 model_thinking_levels(entry)
-            } else if let Some(opts) = enriched_meta
-                .and_then(|m| m.get("reasoning_options"))
-                .and_then(JsonValue::as_array)
-                .filter(|a| !a.is_empty())
-            {
-                opts.iter()
-                    .filter_map(JsonValue::as_str)
-                    .map(str::to_owned)
-                    .collect()
             } else {
-                model_thinking_levels(entry)
+                let from_dev = enriched_meta
+                    .and_then(|m| m.get("reasoning_options"))
+                    .map(extract_reasoning_options)
+                    .unwrap_or_default();
+                if !from_dev.is_empty() {
+                    from_dev
+                } else {
+                    model_thinking_levels(entry)
+                }
             };
 
             let eff_h = effective_harnesses(entry, route);
@@ -788,6 +818,7 @@ pub fn validate_model_selection(
     thinking_level: Option<&str>,
     active_routes: Option<&JsonValue>,
     discovered_models: Option<&[JsonValue]>,
+    models_dev_entries: Option<&JsonMap<String, JsonValue>>,
 ) -> Result<JsonValue, CatalogError> {
     let Some(harness) = harness.filter(|h| SUPPORTED_HARNESSES.contains(h)) else {
         return Err(CatalogError::invalid_model_selection(
@@ -882,8 +913,35 @@ pub fn validate_model_selection(
         }
 
         let best = accepted.into_iter().min_by_key(|(_, _, p)| *p).unwrap();
-        matched_route_name = best.1;
-        supported_levels = model_thinking_levels(best.0);
+        matched_route_name = best.1.clone();
+        let explicit_thinking = best
+            .0
+            .get("thinking_levels")
+            .and_then(JsonValue::as_array)
+            .is_some_and(|a| !a.is_empty());
+        if explicit_thinking {
+            supported_levels = model_thinking_levels(best.0);
+        } else {
+            let best_route = best.1.as_deref().and_then(|rn| routes_map.get(rn));
+            let provider = best_route
+                .and_then(|r| r.get("provider").or_else(|| r.get("inference_provider")))
+                .and_then(JsonValue::as_str);
+            let from_dev = models_dev_entries
+                .and_then(|m| {
+                    let key = format!("{}:{selected_model}", provider.unwrap_or(""));
+                    m.get(&key)
+                        .or_else(|| m.get(selected_model))
+                        .and_then(JsonValue::as_object)
+                })
+                .and_then(|m| m.get("reasoning_options"))
+                .map(extract_reasoning_options)
+                .unwrap_or_default();
+            supported_levels = if !from_dev.is_empty() {
+                from_dev
+            } else {
+                model_thinking_levels(best.0)
+            };
+        }
     } else if (!tpl.allowed_routes.is_empty() || tpl.model_route.is_some())
         && (!routes_map.is_empty() || active_routes.is_some())
     {

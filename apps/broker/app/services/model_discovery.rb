@@ -289,7 +289,7 @@ class ModelDiscovery
     return nil unless body.force_encoding(Encoding::UTF_8).valid_encoding?
 
     parsed = JSON.parse(body, allow_comments: false, max_nesting: 16)
-    extract_model_ids(parsed, target[:provider], codex: target[:codex])
+    extract_upstream_models(parsed, target[:provider], codex: target[:codex])
   rescue StandardError => error
     Rails.logger.warn("model discovery failed route=#{target[:name]} provider=#{target[:provider]} error=#{error.class}")
     nil
@@ -321,10 +321,10 @@ class ModelDiscovery
     end
   end
 
-  def extract_model_ids(parsed, provider, codex: false)
+  def extract_upstream_models(parsed, provider, codex: false)
     return nil unless parsed.is_a?(Hash)
 
-    raw_ids = if GOOGLE_PROVIDERS.include?(provider)
+    raw_items = if GOOGLE_PROVIDERS.include?(provider)
       list = parsed["models"]
       return nil unless list.is_a?(Array)
 
@@ -337,7 +337,9 @@ class ModelDiscovery
         raw_name = item["name"] || item["id"]
         next unless raw_name.is_a?(String)
 
-        raw_name.delete_prefix("models/")
+        id = raw_name.delete_prefix("models/")
+        levels = extract_upstream_thinking_levels(item)
+        levels ? {"id" => id, "thinking_levels" => levels} : {"id" => id}
       end
     elsif codex
       list = parsed["models"] || parsed["data"]
@@ -348,9 +350,13 @@ class ModelDiscovery
           next if item["supported_in_api"] == false
           next if item["visibility"] == "hide"
 
-          item["slug"] || item["id"] || item["name"]
+          id = item["slug"] || item["id"] || item["name"]
+          next unless id.is_a?(String)
+
+          levels = extract_upstream_thinking_levels(item)
+          levels ? {"id" => id, "thinking_levels" => levels} : {"id" => id}
         elsif item.is_a?(String)
-          item
+          {"id" => item}
         end
       end
     else
@@ -359,25 +365,85 @@ class ModelDiscovery
 
       list.filter_map do |item|
         if item.is_a?(Hash)
-          item["id"] || item["name"]
+          id = item["id"] || item["name"]
+          next unless id.is_a?(String)
+
+          levels = extract_upstream_thinking_levels(item)
+          levels ? {"id" => id, "thinking_levels" => levels} : {"id" => id}
         elsif item.is_a?(String)
-          item
+          {"id" => item}
         end
       end
     end
 
-    raw_ids
-      .select { |id| id.is_a?(String) && ModelRouteResolver::MODEL_ID_PATTERN.match?(id) }
-      .reject { |id| self.class.non_chat_model?(id) }
-      .uniq
+    seen = {}
+    raw_items.each_with_object([]) do |entry, out|
+      id = entry["id"]
+      next unless id.is_a?(String) && ModelRouteResolver::MODEL_ID_PATTERN.match?(id)
+      next if self.class.non_chat_model?(id)
+      next if seen[id]
+
+      seen[id] = true
+      out << entry
+    end
+  end
+
+  def extract_upstream_thinking_levels(item)
+    return nil unless item.is_a?(Hash)
+
+    levels = []
+    if item["supported_reasoning_levels"].is_a?(Array)
+      item["supported_reasoning_levels"].each do |entry|
+        val = entry.is_a?(Hash) ? entry["effort"] : entry
+        next unless val.is_a?(String)
+
+        cleaned = val.strip
+        levels << cleaned unless cleaned.empty?
+      end
+    end
+    if levels.empty? && item["thinking_levels"].is_a?(Array)
+      item["thinking_levels"].each do |val|
+        next unless val.is_a?(String)
+
+        cleaned = val.strip
+        levels << cleaned unless cleaned.empty?
+      end
+    end
+    if levels.empty? && item["reasoning_options"].is_a?(Array)
+      item["reasoning_options"].each do |entry|
+        if entry.is_a?(String)
+          cleaned = entry.strip
+          levels << cleaned unless cleaned.empty?
+        elsif entry.is_a?(Hash) && (entry["type"].nil? || entry["type"].to_s == "effort") && entry["values"].is_a?(Array)
+          entry["values"].each do |val|
+            next unless val.is_a?(String)
+
+            cleaned = val.strip
+            levels << cleaned unless cleaned.empty?
+          end
+        end
+      end
+    end
+
+    levels.uniq!
+    levels.empty? ? nil : levels
+  end
+
+  def normalize_discovered_entry(raw)
+    if raw.is_a?(Hash)
+      [raw["id"], raw["thinking_levels"]]
+    else
+      [raw, nil]
+    end
   end
 
   def discover_non_api_key_routes(active_routes, live_by_route)
     live_by_provider = Hash.new { |h, k| h[k] = [] }
-    live_by_route.each do |route_name, ids|
+    live_by_route.each do |route_name, entries|
       route = active_routes[route_name]
       next unless route.is_a?(Hash)
 
+      ids = entries.filter_map { |e| e.is_a?(Hash) ? e["id"] : e }
       [route["inference_provider"], route["provider"]].compact.uniq.each do |prov|
         live_by_provider[prov.to_s.downcase].concat(ids)
       end
@@ -441,13 +507,14 @@ class ModelDiscovery
 
     # Emit live-discovered and provider-discovered models enriched with any optional models.yml metadata
     active_routes.each do |route_name, route|
-      discovered_ids = live_by_route[route_name] || derived_by_route[route_name]
-      next unless discovered_ids
+      discovered_entries = live_by_route[route_name] || derived_by_route[route_name]
+      next unless discovered_entries
 
       source_label = live_by_route.key?(route_name) ? "live" : "discovered"
       route_harnesses = route["allowed_harnesses"].is_a?(Array) && !route["allowed_harnesses"].empty? ? route["allowed_harnesses"] : nil
 
-      discovered_ids.each do |model_id|
+      discovered_entries.each do |raw_entry|
+        model_id, upstream_thinking_levels = normalize_discovered_entry(raw_entry)
         next unless route_allows_model?(route, model_id)
 
         key = [model_id, route_name]
@@ -470,9 +537,14 @@ class ModelDiscovery
         end
         entry["harnesses"] = harnesses if harnesses
 
-        if meta && meta["thinking_levels"].is_a?(Array) && !meta["thinking_levels"].empty?
-          entry["thinking_levels"] = meta["thinking_levels"]
+        thinking_levels = if meta && meta["thinking_levels"].is_a?(Array) && !meta["thinking_levels"].empty?
+          meta["thinking_levels"]
+        elsif upstream_thinking_levels.is_a?(Array) && !upstream_thinking_levels.empty?
+          upstream_thinking_levels
+        else
+          models_dev_thinking_levels(route, model_id)
         end
+        entry["thinking_levels"] = thinking_levels if thinking_levels && !thinking_levels.empty?
 
         if meta && meta["tags"].is_a?(Array) && !meta["tags"].empty?
           entry["tags"] = meta["tags"]
@@ -496,6 +568,18 @@ class ModelDiscovery
     end
 
     merged
+  end
+
+  def models_dev_thinking_levels(route, model_id)
+    return nil unless @models_dev && route.is_a?(Hash)
+
+    providers = route_discovery_providers(route)
+    providers.each do |prov|
+      meta = @models_dev.lookup(provider: prov, model_id: model_id)
+      opts = meta && meta["reasoning_options"]
+      return opts if opts.is_a?(Array) && !opts.empty?
+    end
+    nil
   end
 
   def route_allows_model?(route, model_id)
