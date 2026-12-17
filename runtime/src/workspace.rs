@@ -525,21 +525,34 @@ impl Guest {
         }
         let clone_urls = lease.git_clone_urls(config.egress_gateway_url.as_deref())?;
         let redact_token = lease.git_stand_in_token();
-        let checkout = self
-            .exec(
-                "/",
-                &[
-                    "git",
-                    "clone",
-                    "--quiet",
-                    "--depth",
-                    "1",
-                    &clone_urls.clone_url,
-                    REPO,
-                ],
-                vec![],
-            )
-            .await?;
+        const RETRY_DELAYS_MS: [u64; 3] = [500, 1500, 3000];
+        let mut attempt = 0usize;
+        let checkout = loop {
+            let out = self
+                .exec(
+                    "/",
+                    &[
+                        "git",
+                        "clone",
+                        "--quiet",
+                        "--depth",
+                        "1",
+                        &clone_urls.clone_url,
+                        REPO,
+                    ],
+                    vec![],
+                )
+                .await?;
+            if out.exit_code == 0
+                || attempt >= RETRY_DELAYS_MS.len()
+                || !is_transient_git_error(&out.stderr)
+            {
+                break out;
+            }
+            let _ = self.exec("/", &["rm", "-rf", REPO], vec![]).await;
+            sleep(Duration::from_millis(RETRY_DELAYS_MS[attempt])).await;
+            attempt += 1;
+        };
         if checkout.exit_code != 0 {
             return Err(PrepareFailure::from_output("checkout", &checkout, redact_token).into());
         }
@@ -823,13 +836,16 @@ fi"#;
                 );
             }
         }
-        let result = self
-            .exec(
-                REPO,
-                &[
-                    "/bin/sh",
-                    "-ec",
-                    r#"pre_branch="$1"
+        const REFRESH_RETRY_DELAYS_MS: [u64; 3] = [500, 1500, 3000];
+        let mut refresh_attempt = 0usize;
+        let result = loop {
+            let out = self
+                .exec(
+                    REPO,
+                    &[
+                        "/bin/sh",
+                        "-ec",
+                        r#"pre_branch="$1"
 pre_sha="$2"
 repo_url="$3"
 if test -n "$pre_branch" && test -n "$pre_sha" && test "$(git branch --show-current 2>/dev/null || true)" = "$pre_branch" && test "$(git rev-parse HEAD 2>/dev/null || true)" = "$pre_sha"; then
@@ -860,14 +876,23 @@ if test "$(git branch --show-current)" != "$branch" || test "$(git rev-parse HEA
 fi
 git branch --set-upstream-to="$tracking" "$branch" >/dev/null
 printf '%s\n' "$new""#,
-                    "sh",
-                    &pre_branch,
-                    &pre_sha,
-                    &clone_urls.clone_url,
-                ],
-                vec![],
-            )
-            .await?;
+                        "sh",
+                        &pre_branch,
+                        &pre_sha,
+                        &clone_urls.clone_url,
+                    ],
+                    vec![],
+                )
+                .await?;
+            if out.exit_code == 0
+                || refresh_attempt >= REFRESH_RETRY_DELAYS_MS.len()
+                || !is_transient_git_error(&out.stderr)
+            {
+                break out;
+            }
+            sleep(Duration::from_millis(REFRESH_RETRY_DELAYS_MS[refresh_attempt])).await;
+            refresh_attempt += 1;
+        };
         checked_commit(result)
     }
 
@@ -1921,4 +1946,22 @@ async fn fetch_scratch_bundle(url: &str) -> Result<Vec<u8>> {
         "scratch git endpoint did not return a valid git bundle"
     );
     Ok(body.to_vec())
+}
+
+fn is_transient_git_error(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    [
+        "returned error: 502",
+        "returned error: 503",
+        "returned error: 504",
+        "502 bad gateway",
+        "503 service unavailable",
+        "504 gateway timeout",
+        "connection reset by peer",
+        "failed to connect",
+        "empty reply from server",
+        "remote end hung up unexpectedly",
+    ]
+    .iter()
+    .any(|pattern| lower.contains(pattern))
 }

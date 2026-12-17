@@ -19,7 +19,24 @@ pub const START: &str = r#"cat >/tmp/ap-command
 test "$(wc -c </tmp/ap-command)" = "$2"
 if test -n "$1"; then
     printf 'ap:guest-ready\n' >&2
-    git clone --quiet --depth 1 "$1" /workspace/repo </dev/null
+    ap_clone_attempt=0
+    while :; do
+        ap_clone_err=$(mktemp)
+        if git clone --quiet --depth 1 "$1" /workspace/repo </dev/null 2>"$ap_clone_err"; then
+            rm -f "$ap_clone_err"
+            break
+        fi
+        ap_clone_rc=$?
+        if test "$ap_clone_attempt" -ge 3 || ! grep -qiE 'returned error: 50[234]|502 bad gateway|503 service unavailable|504 gateway timeout|connection reset by peer|failed to connect|empty reply from server|remote end hung up unexpectedly' "$ap_clone_err"; then
+            cat "$ap_clone_err" >&2
+            rm -f "$ap_clone_err"
+            exit "$ap_clone_rc"
+        fi
+        rm -f "$ap_clone_err"
+        rm -rf /workspace/repo
+        ap_clone_attempt=$((ap_clone_attempt + 1))
+        sleep "$ap_clone_attempt"
+    done
     cd /workspace/repo
     if test -n "$4"; then
         git config "url.$4/.insteadOf" "https://github.com/"

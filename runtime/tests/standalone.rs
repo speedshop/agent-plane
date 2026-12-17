@@ -1439,6 +1439,11 @@ case "$1:$2" in
     fi
     cat >/dev/null
     if test -f "$events/fail-checkout"; then exit 1; fi
+    if test -f "$events/fail-checkout-once-502"; then
+      rm -f "$events/fail-checkout-once-502"
+      printf "fatal: unable to access 'http://10.200.140.90:33037/speedshop/infra.git/': The requested URL returned error: 502\n" >&2
+      exit 128
+    fi
     if test -f "$events/barrier-exec"; then
       printf '%s\n' "$$" >"$events/exec-$$"
       for i in $(seq 1 250); do
@@ -1677,6 +1682,16 @@ fn failed_fresh_checkout_reclaims_workspace_disk_but_failed_resume_keeps_it() {
         "unpushed edits\n"
     );
     assert_eq!(lifecycle(&server, ID, "archive", 200)["status"], "archived");
+}
+
+#[test]
+fn transient_502_checkout_retries_and_succeeds() {
+    let (_dir, vm) = fake_workspace();
+    let server = one_slot(vm);
+    fs::File::create(server.events.join("fail-checkout-once-502")).unwrap();
+    start_workspace(&server, ID, None);
+    assert!(!server.events.join("fail-checkout-once-502").exists());
+    suspend(&server, ID);
 }
 
 #[test]
