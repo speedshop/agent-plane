@@ -59,7 +59,8 @@ Dir.glob("apps/{broker,dispatcher,provisioner}/app/**/*.rb").sort.each do |file|
     lineno = idx + 1
     next if line.lstrip.start_with?("#")
 
-    if line.match?(%r{["'](?:/bin/)?(?:sh|bash)["'](?:\s*,\s*["']-[ce]["']|\s*,)})
+    if line.match?(%r{["'](?:/bin/)?(?:sh|bash)["']\s*,\s*["']-}) ||
+        line.match?(%r{(?:spawn|system|exec|popen2e?|popen3|capture[23]|capture2e)\s*\([^#\n]*["'](?:/bin/)?(?:sh|bash)["']})
       errors << "#{file}:#{lineno}: direct shell execution via sh/bash is forbidden in control-plane services (route untrusted sandbox commands through SandboxIsolationRunner)"
     end
   end
