@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { MODEL_ID_RE, isCancelCommand, parseLaunchMode, readSession, signalExitCode } from '../shared/launch.mjs';
+import { MODEL_ID_RE, extractTranscriptThinking, isCancelCommand, parseLaunchMode, readSession, signalExitCode } from '../shared/launch.mjs';
 
 const mode = parseLaunchMode('agy');
 
@@ -168,9 +168,22 @@ if (mode === 'tui') {
   let activeChild = null;
   let activeCancelled = false;
   let conversationId = null;
+  const emittedThinkingKeys = new Set();
   let activeModel = session.modelId;
   let activeThinking = session.thinkingLevel;
   let terminating = false;
+
+  function flushTranscriptThinking(writeEvent) {
+    if (!conversationId) return;
+    const transcriptPath = join(agyCliDir, 'brain', conversationId, '.system_generated', 'logs', 'transcript.jsonl');
+    if (!existsSync(transcriptPath)) return;
+    try {
+      const raw = readFileSync(transcriptPath, 'utf8');
+      for (const text of extractTranscriptThinking(raw, conversationId, emittedThinkingKeys)) {
+        writeEvent({ type: 'thinking_delta', text });
+      }
+    } catch {}
+  }
 
   function isUnsupportedEffortError(text) {
     return typeof text === 'string' && UNSUPPORTED_EFFORT_RE.test(text);
@@ -526,6 +539,7 @@ if (mode === 'tui') {
         let sawTerminalEvent = false;
         let sawErrorEvent = false;
         let sawTextDelta = false;
+        let sawNativeThinkingDelta = false;
         let unsupportedEffortDetected = false;
 
         const writeEvent = obj => {
@@ -562,8 +576,19 @@ if (mode === 'tui') {
               if (typeof convId === 'string' && convId.length > 0) {
                 conversationId = convId;
               }
-              if (event?.event === 'step_update' && typeof event?.step_update?.text_delta === 'string' && event.step_update.text_delta.length > 0) {
-                sawTextDelta = true;
+              if (event?.event === 'step_update') {
+                const su = event?.step_update;
+                if (
+                  (typeof su?.thinking_delta === 'string' && su.thinking_delta.length > 0) ||
+                  (typeof su?.thought_delta === 'string' && su.thought_delta.length > 0)
+                ) {
+                  sawNativeThinkingDelta = true;
+                } else if (!sawNativeThinkingDelta) {
+                  flushTranscriptThinking(writeEvent);
+                }
+                if (typeof su?.text_delta === 'string' && su.text_delta.length > 0) {
+                  sawTextDelta = true;
+                }
               }
               if (event?.event === 'error') {
                 const errMsg = String(event.message ?? event.error?.message ?? event.error ?? '');
@@ -588,6 +613,9 @@ if (mode === 'tui') {
                     emitFailure(errMsg);
                   }
                 } else {
+                  if (!sawNativeThinkingDelta) {
+                    flushTranscriptThinking(writeEvent);
+                  }
                   if (!sawTextDelta && typeof res.response === 'string' && res.response.length > 0) {
                     writeEvent({ type: 'text_delta', text: res.response });
                   }

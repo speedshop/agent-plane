@@ -89,3 +89,26 @@ export function isCancelCommand(parsed) {
 export function signalExitCode(signal) {
   return signal === 'SIGINT' ? 130 : signal === 'SIGTERM' ? 143 : 1;
 }
+
+export function extractTranscriptThinking(rawJsonl, conversationId, emittedKeys) {
+  if (typeof rawJsonl !== 'string' || !rawJsonl) return [];
+  const results = [];
+  const lines = rawJsonl.split('\n');
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) continue;
+    let entry;
+    try {
+      entry = JSON.parse(trimmed);
+    } catch {
+      continue;
+    }
+    const thinking = entry?.thinking;
+    if (typeof thinking !== 'string' || thinking.trim().length === 0) continue;
+    const stepKey = `${conversationId || 'default'}:${entry.step_index ?? i}`;
+    if (emittedKeys.has(stepKey)) continue;
+    emittedKeys.add(stepKey);
+    results.push(thinking);
+  }
+  return results;
+}

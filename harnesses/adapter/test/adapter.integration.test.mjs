@@ -995,3 +995,26 @@ test('HL-BUG-002: pi adapter unwraps double-underscore MCP tool names like t3__h
   assert.equal(res.tool, 'html_render');
   assert.equal(res.toolkit, 't3');
 });
+
+test('SWARM4-002: extractTranscriptThinking extracts new agy PLANNER_RESPONSE thinking blocks without duplicates', async () => {
+  const { extractTranscriptThinking } = await import('../../shared/launch.mjs');
+  const emitted = new Set();
+  const sample = [
+    JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: 'hi' }),
+    JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', thinking: 'Checking primes between 40 and 70.' }),
+    'not-json',
+    JSON.stringify({ step_index: 2, type: 'GENERIC', content: 'REASON_OK' }),
+  ].join('\n');
+
+  assert.deepEqual(
+    extractTranscriptThinking(sample, 'conv-1', emitted),
+    ['Checking primes between 40 and 70.'],
+  );
+  assert.deepEqual(extractTranscriptThinking(sample, 'conv-1', emitted), []);
+
+  const updated = `${sample}\n${JSON.stringify({ step_index: 3, type: 'PLANNER_RESPONSE', thinking: 'Verifying count.' })}`;
+  assert.deepEqual(
+    extractTranscriptThinking(updated, 'conv-1', emitted),
+    ['Verifying count.'],
+  );
+});
