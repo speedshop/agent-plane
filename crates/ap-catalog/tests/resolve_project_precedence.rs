@@ -111,3 +111,85 @@ projects:
     assert_eq!(resp["result"]["compartment"], json!("speedshop"));
     assert_eq!(resp["result"]["template"]["name"], json!("speedshop"));
 }
+
+#[test]
+fn grants_share_transcript_requires_boolean_and_preserves_true() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("templates")).unwrap();
+    std::fs::write(
+        root.join("routes.yml"),
+        r#"
+anthropic:
+  provider: anthropic
+  billing: api_key
+  priority: 10
+  inference_policies: [unrestricted]
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("projects.yml"),
+        "projects: []\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("templates/bad.yml"),
+        r#"
+name: bad
+scope: reusable
+harnesses: [pi]
+grants:
+  share_transcript: "yes"
+  inference:
+    policy: unrestricted
+    default: claude-opus-5-5
+    models: [claude-opus-5-5]
+"#,
+    )
+    .unwrap();
+
+    let bad_resp = &call_stdio(&[json!({
+        "op": "load",
+        "params": { "path": root.to_str().unwrap(), "revision": "HEAD" }
+    })])[0];
+    assert_eq!(bad_resp["ok"], json!(false));
+    assert!(
+        bad_resp["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("grants.share_transcript must be a boolean"),
+        "unexpected error: {bad_resp}"
+    );
+
+    std::fs::write(
+        root.join("projects.yml"),
+        "projects: []\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("templates/bad.yml"),
+        r#"
+name: bad
+scope: reusable
+harnesses: [pi]
+grants:
+  share_transcript: true
+  inference:
+    policy: unrestricted
+    default: claude-opus-5-5
+    models: [claude-opus-5-5]
+"#,
+    )
+    .unwrap();
+
+    let ok_resp = &call_stdio(&[json!({
+        "op": "load",
+        "params": { "path": root.to_str().unwrap(), "revision": "HEAD" }
+    })])[0];
+    assert_eq!(ok_resp["ok"], json!(true), "load failed: {ok_resp}");
+    assert_eq!(
+        ok_resp["result"]["templates"]["bad"]["grants"]["share_transcript"],
+        json!(true)
+    );
+}

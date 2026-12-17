@@ -1586,6 +1586,14 @@ fn validate_template_grants(
                 )));
             }
 
+            if let Some(share) = grants.get("share_transcript")
+                && !share.is_boolean()
+            {
+                return Err(CatalogError::invalid_catalog(format!(
+                    "Template {template_name} grants.share_transcript must be a boolean"
+                )));
+            }
+
             for section in ["catalog", "dispatcher"] {
                 if let Some(sec_val) = grants.get(section)
                     && !sec_val.is_null()
