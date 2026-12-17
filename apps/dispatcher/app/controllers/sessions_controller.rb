@@ -207,12 +207,22 @@ class SessionsController < OperatorController
     else
       {}
     end
+    active_sandboxes = if ActiveRecord::Base.connection.data_source_exists?("sandbox_operations")
+      SandboxOperation.confirmed
+        .where(owner: @owner, broker_id: configuration.broker_id, session_id: session_ids)
+        .where.not(status: "archived")
+        .order(:id)
+        .each_with_object({}) { |op, acc| acc[op.session_id] = op.sandbox_id }
+    else
+      {}
+    end
     render json: {
       sessions: records.map do |rec|
         rec.metadata(
           usage_record: usages[rec.session_id],
           state_record: states[rec.session_id],
-          pending_access_requests: pending_access_requests[rec.session_id] || []
+          pending_access_requests: pending_access_requests[rec.session_id] || [],
+          active_sandbox_id: active_sandboxes[rec.session_id]
         )
       end,
       next_after: next_after

@@ -523,7 +523,7 @@ class SessionsApiTest < ActionDispatch::IntegrationTest
 
       placement = HostedPlacement.confirmed.sole
       placement.record_workspace_demand!(
-        {"sandbox_id" => SANDBOX_ID, "status" => "running"},
+        {"operation_id" => NEXT_OPERATION_ID, "sandbox_id" => SANDBOX_ID, "status" => "running"},
         placement.slice(*HostedPlacement::SCOPE_FIELDS)
       )
 
