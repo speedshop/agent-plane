@@ -8,6 +8,7 @@ class SandboxCapabilityToken
   VERSION = "v1".freeze
   DEFAULT_TTL_SECONDS = 60
   MAX_TTL_SECONDS = 60
+  raise "SandboxCapabilityToken TTL exceeds 60s revocation SLA" if DEFAULT_TTL_SECONDS > 60 || MAX_TTL_SECONDS > 60
   HEX_SHA256 = /\A[0-9a-f]{64}\z/
 
   def self.default_secret

@@ -22,6 +22,7 @@ jobs:
       go: ${{ steps.filter.outputs.go }}
       pi: ${{ steps.filter.outputs.pi }}
       adapter: ${{ steps.filter.outputs.adapter }}
+      transcript_viewer: ${{ steps.filter.outputs.transcript_viewer }}
       harness_integration: ${{ steps.filter.outputs.harness_integration }}
       harnesses: ${{ steps.filter.outputs.harnesses }}
       e2e: ${{ steps.filter.outputs.e2e }}
@@ -48,6 +49,7 @@ jobs:
           go=true
           pi=true
           adapter=true
+          transcript_viewer=true
           harness_integration=true
           harnesses=["codex","claude","pi","agy"]
           e2e=true
@@ -71,6 +73,7 @@ jobs:
           go=false
           pi=false
           adapter=false
+          transcript_viewer=false
           h_codex=false
           h_claude=false
           h_pi=false
@@ -140,11 +143,14 @@ jobs:
                 blackbox_e2e=true
                 blackbox_kvm=true
                 ;;
-              gateways/*)
+              gateways/*|script/lint_go_gateways.go)
                 go=true
                 e2e=true
                 blackbox_e2e=true
                 blackbox_kvm=true
+                ;;
+              apps/transcript-viewer/*)
+                transcript_viewer=true
                 ;;
               harnesses/pi/*)
                 pi=true
@@ -198,6 +204,7 @@ jobs:
             go=true
             pi=true
             adapter=true
+            transcript_viewer=true
             h_codex=true
             h_claude=true
             h_pi=true
@@ -228,6 +235,7 @@ jobs:
             echo "go=${go}"
             echo "pi=${pi}"
             echo "adapter=${adapter}"
+            echo "transcript_viewer=${transcript_viewer}"
             echo "harness_integration=${harness_integration}"
             echo "harnesses=${harnesses}"
             echo "e2e=${e2e}"
@@ -390,6 +398,7 @@ jobs:
           cache-dependency-path: |
             gateways/model/go.sum
             gateways/preview/go.sum
+      - run: go run script/lint_go_gateways.go
       - run: (cd gateways/model && go test ./...)
       - run: (cd gateways/preview && go test ./...)
       - run: (cd gateways/egress && go test ./...)
@@ -418,6 +427,18 @@ jobs:
         with:
           node-version: "22"
       - run: node --test harnesses/adapter/test/*.test.mjs
+
+  transcript-viewer:
+    name: Transcript Viewer Integration Tests
+    needs: changes
+    if: needs.changes.outputs.transcript_viewer == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: node --test apps/transcript-viewer/test/integration/viewer.test.mjs
 
   harness-integration:
     name: Harness Integration Tests (${{ matrix.harness }})

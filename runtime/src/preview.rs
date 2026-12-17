@@ -412,26 +412,32 @@ fn tunnel_endpoint(config: &crate::Config) -> Result<TunnelEndpoint> {
 
 type Connection = h2::server::Connection<TlsStream<TunnelStream>, Bytes>;
 
+impl TunnelEndpoint {
+    async fn connect(&self) -> Result<TunnelStream> {
+        match self {
+            Self::Unix(path) => {
+                ensure!(
+                    fs::symlink_metadata(path)?.file_type().is_socket(),
+                    "invalid preview socket"
+                );
+                Ok(TunnelStream::Unix(UnixStream::connect(path).await?))
+            }
+            Self::Tcp(addr) => {
+                let tcp = TcpStream::connect(addr).await?;
+                let _ = tcp.set_nodelay(true);
+                Ok(TunnelStream::Tcp(tcp))
+            }
+        }
+    }
+}
+
 async fn connect(
     runtime: &Runtime,
     grant: &Grant,
     token: &str,
     digest: &str,
 ) -> Result<(Connection, Deadline)> {
-    let stream = match tunnel_endpoint(&runtime.config)? {
-        TunnelEndpoint::Unix(path) => {
-            ensure!(
-                fs::symlink_metadata(&path)?.file_type().is_socket(),
-                "invalid preview socket"
-            );
-            TunnelStream::Unix(UnixStream::connect(&path).await?)
-        }
-        TunnelEndpoint::Tcp(addr) => {
-            let tcp = TcpStream::connect(&addr).await?;
-            let _ = tcp.set_nodelay(true);
-            TunnelStream::Tcp(tcp)
-        }
-    };
+    let stream = tunnel_endpoint(&runtime.config)?.connect().await?;
     let connector = TlsConnector::from(Arc::new(tls_config()?));
     // preview-gateway requires SNI == "preview.internal" for both Unix and TCP mTLS tunnels.
     let mut io = connector

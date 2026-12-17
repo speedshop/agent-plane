@@ -38,9 +38,14 @@ sources = ["script/lint_test_hygiene.rb", "apps/*/test/**/*.rb", "ap/tests/**/*.
 run = "ruby script/lint_test_hygiene.rb"
 
 [tasks."lint:poka-yoke"]
-description = "Enforce architectural poka-yoke invariants across control-plane services"
-sources = ["script/lint_poka_yoke.rb", "apps/*/app/**/*.rb", "runtime/src/**/*.rs"]
+description = "Enforce structural poka-yoke invariants across control-plane services"
+sources = ["script/lint_poka_yoke.rb", "apps/*/app/**/*.rb", "apps/*/db/migrate/*.rb", "harnesses/adapter/**/*", "apps/dispatcher/lib/adapter/**/*"]
 run = "ruby script/lint_poka_yoke.rb"
+
+[tasks."lint:go"]
+description = "Check Go gateways for forbidden default HTTP clients and raw net.Dial via go/ast"
+sources = ["script/lint_go_gateways.go", "gateways/model/**/*.go", "gateways/mcp/**/*.go", "gateways/egress/**/*.go"]
+run = "go run script/lint_go_gateways.go"
 
 [tasks."spec:test"]
 description = "Verify Varar spec traceability steps against README.md, SECURITY.md, PERF.md, and spec/*.md"
@@ -102,6 +107,10 @@ run = "(cd harnesses/pi && node --test sandbox.test.mjs)"
 description = "Run harness adapter integration tests"
 run = "node --test harnesses/adapter/test/*.test.mjs"
 
+[tasks."test:transcript-viewer"]
+description = "Run transcript viewer integration tests"
+run = "node --test apps/transcript-viewer/test/integration/viewer.test.mjs"
+
 [tasks."test:harnesses"]
 description = "Run containerized harness integration tests for codex, claude, pi, and agy"
 run = "node --test harnesses/tests/*.integration.test.mjs"
@@ -132,5 +141,5 @@ description = "Run Varar spec checks and every lint"
 depends = ["spec:test", "lint"]
 
 [tasks."test:all"]
-description = "Run spec checks, linters, Rust, Rails, Go, Pi, adapter, and E2E tests"
-depends = ["test", "lint:rust", "test:rust", "test:rails", "test:go", "test:pi", "test:adapter", "test:e2e"]
+description = "Run spec checks, linters, Rust, Rails, Go, Pi, adapter, transcript-viewer, and E2E tests"
+depends = ["test", "lint:rust", "lint:go", "test:rust", "test:rails", "test:go", "test:pi", "test:adapter", "test:transcript-viewer", "test:e2e"]

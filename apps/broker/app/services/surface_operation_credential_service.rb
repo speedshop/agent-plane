@@ -18,6 +18,7 @@ class SurfaceOperationCredentialService
 
   DEFAULT_TTL_SECONDS = 30
   MAX_TTL_SECONDS = 60
+  raise "SurfaceOperationCredentialService TTL exceeds 60s revocation SLA" if DEFAULT_TTL_SECONDS > 60 || MAX_TTL_SECONDS > 60
   CIPHER_NAME = "aes-256-gcm"
   IV_BYTES = 12
   TAG_BYTES = 16

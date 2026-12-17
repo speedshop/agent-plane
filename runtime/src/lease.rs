@@ -717,6 +717,7 @@ impl Lease {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct GitCloneUrls {
     pub clone_url: String,
     pub github_url: String,

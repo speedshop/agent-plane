@@ -1,5 +1,11 @@
 [extend]
 useDefault = true
 
+[[rules]]
+id = "ap-dev-secret-fallback"
+description = "Hardcoded dev secret fallback string in production Rails app code"
+regex = '''(?i)["']dev-[a-z0-9_-]*secret[a-z0-9_-]*["']'''
+path = '''^apps/[^/]+/app/.*\.rb$'''
+
 [[allowlists]]
 paths = ['''(^|/)vendor/''', '''(^|/)target/''', '''^tmp/''', '''^dist/''', '''node_modules/''']

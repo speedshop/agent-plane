@@ -10,6 +10,7 @@ class IdentityToken < ActiveRecord::Base
   MIN_TTL_SECONDS = 1
   MAX_TTL_SECONDS = 60
   DEFAULT_TTL_SECONDS = 60
+  raise "IdentityToken TTL exceeds 60s revocation SLA" if DEFAULT_TTL_SECONDS > 60 || MAX_TTL_SECONDS > 60
 
   scope :active, ->(at: Time.current) { where(revoked_at: nil).where("expires_at > ?", at) }
   scope :for_session, ->(session_id) { where(session_id: session_id) }

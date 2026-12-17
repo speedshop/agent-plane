@@ -193,6 +193,10 @@ class BrokerSpecContradictionsTest < PlacementsTest
   test "sandbox capability token TTL and revocation enforce identity closure within one minute" do
     assert_operator SandboxCapabilityToken::DEFAULT_TTL_SECONDS, :<=, 60,
       "stateless capability tokens without revocation checks must not outlive the 1-minute revocation SLA"
+    assert_operator SandboxCapabilityToken::MAX_TTL_SECONDS, :<=, 60
+    assert_operator IdentityToken::DEFAULT_TTL_SECONDS, :<=, 60
+    assert_operator IdentityToken::MAX_TTL_SECONDS, :<=, 60
+    assert_operator SurfaceOperationCredentialService::MAX_TTL_SECONDS, :<=, 60
   end
 
   # CAP-MINTED-DOWNSCOPED-CREDENTIALS
