@@ -535,5 +535,27 @@ class StandInsTest < PlacementsTest
       headers: headers
     assert_response :ok
     assert_equal "Bearer github_pat_bound_secret_value", response.parsed_body["authorization"]
+
+    # 4. Read-only identity_check with blank repository succeeds for repo-scoped stand-in (used by gh auth status)
+    post "/v1/stand_ins/egress",
+      params: JSON.generate(
+        stand_in_token: alpha_token,
+        identity_check: true,
+        sandbox_attestation: alpha_attestation
+      ),
+      headers: headers
+    assert_response :ok
+    assert_equal "acme/web-app", response.parsed_body["repository"]
+
+    # 5. identity_check cannot bypass repository scoping when a different repository is requested
+    post "/v1/stand_ins/egress",
+      params: JSON.generate(
+        stand_in_token: alpha_token,
+        repository: "acme/other-repo",
+        identity_check: true,
+        sandbox_attestation: alpha_attestation
+      ),
+      headers: headers
+    assert_error 403, "repository_not_authorized"
   end
 end

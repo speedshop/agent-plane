@@ -602,3 +602,78 @@ func TestTokenSchemeStandInForGhCLI(t *testing.T) {
 		t.Fatalf("expected /api/graphql path, got %q", upstreamPath)
 	}
 }
+
+func TestGhCLIRepositoryNetworkAndIdentityCheck(t *testing.T) {
+	const standInToken = "ap_si_gh_cli_repo_network_0123456789abcdef"
+	const realToken = "ghs_real_gh_cli_token_xyz"
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":{}}`))
+	}))
+	defer upstream.Close()
+
+	var lastPayload map[string]any
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lastPayload = nil
+		_ = json.NewDecoder(r.Body).Decode(&lastPayload)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"authorized":    true,
+			"authorization": "Bearer " + realToken,
+			"expires_at":    "2026-12-16T12:00:00Z",
+		})
+	}))
+	defer broker.Close()
+
+	h, err := egress.NewHandler(egress.Config{
+		BrokerURL:   broker.URL,
+		BrokerToken: "broker-egress-service-token-0123456789abcdef",
+		UpstreamURL: upstream.URL,
+		Logger:      log.New(io.Discard, "", 0),
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	proxy := httptest.NewServer(h)
+	defer proxy.Close()
+
+	// 1. gh 2.23+ RepositoryNetwork query uses repo_0_owner / repo_0_name variables
+	req1, _ := http.NewRequest(http.MethodPost, proxy.URL+"/api/graphql", strings.NewReader(`{"query":"query RepositoryNetwork($repo_0_owner:String!,$repo_0_name:String!){repo_0:repository(owner:$repo_0_owner,name:$repo_0_name){id}}","variables":{"repo_0_owner":"puma","repo_0_name":"puma"}}`))
+	req1.Header.Set("Authorization", "token "+standInToken)
+	req1.Header.Set("X-Agent-Plane-Sandbox-Attestation", "test-attestation-gh")
+	resp1, err := http.DefaultClient.Do(req1)
+	if err != nil {
+		t.Fatalf("Do req1: %v", err)
+	}
+	_ = resp1.Body.Close()
+	if got, _ := lastPayload["repository"].(string); got != "puma/puma" {
+		t.Fatalf("expected repo_0_owner/repo_0_name to resolve puma/puma, got %#v", lastPayload)
+	}
+
+	// 2. gh auth status calls GET /api/v3/ (rewritten to / or /api/v3/) -> identity_check: true
+	req2, _ := http.NewRequest(http.MethodGet, proxy.URL+"/api/v3/", nil)
+	req2.Header.Set("Authorization", "token "+standInToken)
+	req2.Header.Set("X-Agent-Plane-Sandbox-Attestation", "test-attestation-gh")
+	resp2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatalf("Do req2: %v", err)
+	}
+	_ = resp2.Body.Close()
+	if idCheck, _ := lastPayload["identity_check"].(bool); !idCheck {
+		t.Fatalf("expected identity_check=true for GET /api/v3/, got %#v", lastPayload)
+	}
+
+	// 3. gh auth status GraphQL viewer query -> identity_check: true
+	req3, _ := http.NewRequest(http.MethodPost, proxy.URL+"/api/graphql", strings.NewReader(`{"query":"query UserCurrent{viewer{login}}"}`))
+	req3.Header.Set("Authorization", "token "+standInToken)
+	req3.Header.Set("X-Agent-Plane-Sandbox-Attestation", "test-attestation-gh")
+	resp3, err := http.DefaultClient.Do(req3)
+	if err != nil {
+		t.Fatalf("Do req3: %v", err)
+	}
+	_ = resp3.Body.Close()
+	if idCheck, _ := lastPayload["identity_check"].(bool); !idCheck {
+		t.Fatalf("expected identity_check=true for viewer GraphQL query, got %#v", lastPayload)
+	}
+}

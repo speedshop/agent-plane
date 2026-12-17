@@ -320,6 +320,13 @@ if File.file?(ap_workspace_file)
   end
 end
 
+# 23. Both workspace and standalone command sandboxes must inject GitHub stand-in env vars via Lease::git_stand_in_env.
+%w[runtime/src/workspace.rs runtime/src/machine.rs].each do |file|
+  if File.file?(file) && !File.read(file).include?("git_stand_in_env(")
+    errors << "#{file}: must call lease.git_stand_in_env(...) so GH_TOKEN/GITHUB_API_URL/GH_REPO stay consistent between workspaces and ap run"
+  end
+end
+
 unless errors.empty?
   errors.each { |e| warn "poka-yoke error: #{e}" }
   exit 1

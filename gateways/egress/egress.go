@@ -64,6 +64,7 @@ type brokerEgressRequest struct {
 	Repository         string `json:"repository,omitempty"`
 	Host               string `json:"host,omitempty"`
 	SandboxAttestation string `json:"sandbox_attestation,omitempty"`
+	IdentityCheck      bool   `json:"identity_check,omitempty"`
 }
 
 type brokerEgressResponse struct {
@@ -233,8 +234,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	repo := extractRepository(r, targetURL.Path)
-	cred, statusCode, err := h.authorizeWithBroker(r.Context(), auth.token, repo, targetHost, attestation)
+	repo, identityCheck := extractRepositoryOrIdentity(r, targetURL.Path)
+	cred, statusCode, err := h.authorizeWithBroker(r.Context(), auth.token, repo, targetHost, attestation, identityCheck)
 	if err != nil {
 		h.logger.Printf("egress denied method=%s host=%s status=%d reason=%s", r.Method, targetHost, statusCode, err.Error())
 		http.Error(w, strings.ToLower(http.StatusText(statusCode)), statusCode)
@@ -360,17 +361,20 @@ func (h *handler) resolveTarget(r *http.Request) (*url.URL, string, error) {
 	return nil, r.Host, errors.New("missing upstream target")
 }
 
-func extractRepository(r *http.Request, reqPath string) string {
+func extractRepositoryOrIdentity(r *http.Request, reqPath string) (string, bool) {
 	if explicit := strings.TrimSpace(r.Header.Get("X-Agent-Plane-Repository")); explicit != "" {
-		return explicit
+		return explicit, false
 	}
 
 	trimmed := strings.TrimPrefix(reqPath, "/")
 	segments := strings.Split(trimmed, "/")
 
-	// GitHub REST API: /repos/{owner}/{repo}...
+	// GitHub REST API: /repos/{owner}/{repo}... or /api/v3/repos/{owner}/{repo}...
 	if len(segments) >= 3 && segments[0] == "repos" && segments[1] != "" && segments[2] != "" {
-		return segments[1] + "/" + segments[2]
+		return segments[1] + "/" + segments[2], false
+	}
+	if len(segments) >= 5 && segments[0] == "api" && segments[1] == "v3" && segments[2] == "repos" && segments[3] != "" && segments[4] != "" {
+		return segments[3] + "/" + segments[4], false
 	}
 
 	// Git HTTP smart protocol: /{owner}/{repo}.git/... or /{owner}/{repo}/info/refs or /git-receive-pack or /git-upload-pack
@@ -380,15 +384,25 @@ func extractRepository(r *http.Request, reqPath string) string {
 		if strings.HasSuffix(repo, ".git") {
 			repo = strings.TrimSuffix(repo, ".git")
 			if repo != "" {
-				return owner + "/" + repo
+				return owner + "/" + repo, false
 			}
 		}
 		if len(segments) >= 3 && (segments[2] == "info" || segments[2] == "git-receive-pack" || segments[2] == "git-upload-pack") {
-			return owner + "/" + repo
+			return owner + "/" + repo, false
 		}
 	}
 
-	// GitHub GraphQL API (used by `gh issue list`, `gh pr list`, etc.):
+	// Safe read-only GitHub REST identity/discovery endpoints used by `gh auth status`
+	if r.Method == http.MethodGet {
+		apiPath := strings.TrimPrefix(trimmed, "api/v3")
+		apiPath = strings.Trim(apiPath, "/")
+		switch apiPath {
+		case "", "user", "meta", "rate_limit":
+			return "", true
+		}
+	}
+
+	// GitHub GraphQL API (used by `gh issue list`, `gh pr list`, `gh repo view`, `gh auth status`, etc.):
 	// extract owner/repo from JSON variables while restoring r.Body for forwarding.
 	if (trimmed == "graphql" || trimmed == "api/graphql") && r.Method == http.MethodPost && r.Body != nil {
 		const maxGraphQLPeek = 256 * 1024
@@ -407,19 +421,60 @@ func extractRepository(r *http.Request, reqPath string) string {
 						repoName, _ = gql.Variables["name"].(string)
 					}
 					if validRepoPart(owner) && validRepoPart(repoName) {
-						return owner + "/" + repoName
+						return owner + "/" + repoName, false
+					}
+					// gh CLI RepositoryNetwork queries use repo_0_owner / repo_0_name (etc.)
+					if indexedRepo := extractIndexedGraphQLRepo(gql.Variables); indexedRepo != "" {
+						return indexedRepo, false
 					}
 				}
 				if m := graphqlInlineRepoRe.FindStringSubmatch(gql.Query); len(m) == 3 {
 					if validRepoPart(m[1]) && validRepoPart(m[2]) {
-						return m[1] + "/" + m[2]
+						return m[1] + "/" + m[2], false
 					}
+				}
+				if isReadOnlyViewerGraphQL(gql.Query) {
+					return "", true
 				}
 			}
 		}
 	}
 
-	return ""
+	return "", false
+}
+
+func extractIndexedGraphQLRepo(vars map[string]any) string {
+	resolved := ""
+	for k, v := range vars {
+		if !strings.HasPrefix(k, "repo_") || !strings.HasSuffix(k, "_owner") {
+			continue
+		}
+		owner, _ := v.(string)
+		nameKey := strings.TrimSuffix(k, "_owner") + "_name"
+		repoName, _ := vars[nameKey].(string)
+		if !validRepoPart(owner) || !validRepoPart(repoName) {
+			continue
+		}
+		candidate := owner + "/" + repoName
+		if resolved != "" && resolved != candidate {
+			return ""
+		}
+		resolved = candidate
+	}
+	return resolved
+}
+
+func isReadOnlyViewerGraphQL(query string) bool {
+	lower := strings.ToLower(query)
+	if !strings.Contains(lower, "viewer") {
+		return false
+	}
+	for _, forbidden := range []string{"mutation", "repository", "organization"} {
+		if strings.Contains(lower, forbidden) {
+			return false
+		}
+	}
+	return true
 }
 
 var graphqlInlineRepoRe = regexp.MustCompile(`repository\s*\(\s*owner\s*:\s*"([^"]+)"\s*,\s*name\s*:\s*"([^"]+)"`)
@@ -428,12 +483,13 @@ func validRepoPart(s string) bool {
 	return s != "" && s != "." && s != ".." && !strings.ContainsAny(s, "/\\ \t\r\n")
 }
 
-func (h *handler) authorizeWithBroker(ctx context.Context, standInToken, repo, host, attestation string) (brokerEgressResponse, int, error) {
+func (h *handler) authorizeWithBroker(ctx context.Context, standInToken, repo, host, attestation string, identityCheck bool) (brokerEgressResponse, int, error) {
 	payload, err := json.Marshal(brokerEgressRequest{
 		StandInToken:       standInToken,
 		Repository:         repo,
 		Host:               host,
 		SandboxAttestation: attestation,
+		IdentityCheck:      identityCheck,
 	})
 	if err != nil {
 		return brokerEgressResponse{}, http.StatusBadGateway, errors.New("marshal_error")

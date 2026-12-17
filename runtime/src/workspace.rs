@@ -415,6 +415,11 @@ impl Guest {
         if self.gh_tls_proxy.load(Ordering::Acquire) {
             cmd.args(["-e", "GH_HOST=127.0.0.1:18443"]);
             cmd.args(["-e", "SSL_CERT_FILE=/tmp/ap-gh-ca.pem"]);
+            if let Some((_, repo)) = self.env.iter().find(|(k, _)| k == "GH_REPO")
+                && !repo.starts_with("127.0.0.1:18443/")
+            {
+                cmd.args(["-e", &format!("GH_REPO=127.0.0.1:18443/{repo}")]);
+            }
         }
         let mut child = cmd
             .arg("--")
@@ -1536,23 +1541,7 @@ pub async fn run(
 ) -> Result<()> {
     let state = acquire(job, lease, space, config.sandbox_base)?;
     let deadline = UNIX_EPOCH + Duration::from_secs(lease.exp);
-    let mut guest_env = Vec::new();
-    if let (Some(gateway_url), Some(token)) = (
-        config.egress_gateway_url.as_deref(),
-        space
-            .git
-            .as_ref()
-            .and_then(|g| g.stand_in_token.as_deref()),
-    ) {
-        let api_base = format!("{}/api/v3", gateway_url.trim_end_matches('/'));
-        guest_env.push(("GH_TOKEN".to_owned(), token.to_owned()));
-        guest_env.push(("GITHUB_TOKEN".to_owned(), token.to_owned()));
-        guest_env.push(("GH_ENTERPRISE_TOKEN".to_owned(), token.to_owned()));
-        guest_env.push(("GITHUB_API_URL".to_owned(), api_base));
-        if lease.repository.contains('/') {
-            guest_env.push(("GH_REPO".to_owned(), lease.repository.clone()));
-        }
-    }
+    let guest_env = lease.git_stand_in_env(config.egress_gateway_url.as_deref());
     let guest = Arc::new(Guest {
         smolvm: config.smolvm.clone(),
         state,

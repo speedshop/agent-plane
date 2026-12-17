@@ -656,6 +656,24 @@ impl Lease {
             })
     }
 
+    pub fn git_stand_in_env(&self, egress_gateway_url: Option<&str>) -> Vec<(String, String)> {
+        let (Some(gateway_url), Some(token)) = (egress_gateway_url, self.git_stand_in_token())
+        else {
+            return Vec::new();
+        };
+        let api_base = format!("{}/api/v3", gateway_url.trim_end_matches('/'));
+        let mut env = vec![
+            ("GH_TOKEN".to_owned(), token.to_owned()),
+            ("GITHUB_TOKEN".to_owned(), token.to_owned()),
+            ("GH_ENTERPRISE_TOKEN".to_owned(), token.to_owned()),
+            ("GITHUB_API_URL".to_owned(), api_base),
+        ];
+        if self.repository.contains('/') {
+            env.push(("GH_REPO".to_owned(), self.repository.clone()));
+        }
+        env
+    }
+
     pub fn git_clone_urls(&self, egress_gateway_url: Option<&str>) -> Result<GitCloneUrls> {
         let github_url = format!("https://github.com/{}.git", self.repository);
         let auth_base = match (egress_gateway_url, self.git_stand_in_token()) {

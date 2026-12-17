@@ -1,7 +1,7 @@
 class StandInsController < ActionController::API
   MAX_BODY_BYTES = 32_768
   CREATE_KEYS = %w[sandbox_id session_id compartment env_var connection_name repository ttl_seconds].freeze
-  EGRESS_KEYS = %w[repository stand_in_token host sandbox_attestation].freeze
+  EGRESS_KEYS = %w[repository stand_in_token host sandbox_attestation identity_check].freeze
 
   before_action :set_no_store
   before_action :authenticate_dispatcher, only: %i[create revoke]
@@ -78,6 +78,10 @@ class StandInsController < ActionController::API
       end
     end
 
+    if payload.key?("identity_check") && ![true, false, nil].include?(payload["identity_check"])
+      return refuse("invalid_request", 400)
+    end
+
     stand_in_candidate = egress_proxy ? (payload["stand_in_token"] || request.headers["X-Stand-In-Token"]) : candidate
     return unless authenticate_stand_in_token(stand_in_candidate)
 
@@ -86,7 +90,8 @@ class StandInsController < ActionController::API
       return unless verify_sandbox_attestation(attestation)
     end
 
-    unless @stand_in.repository_allowed?(payload["repository"])
+    identity_check = payload["identity_check"] == true && payload["repository"].blank?
+    unless identity_check || @stand_in.repository_allowed?(payload["repository"])
       return refuse("repository_not_authorized", 403)
     end
 

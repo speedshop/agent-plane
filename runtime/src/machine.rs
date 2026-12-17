@@ -115,6 +115,10 @@ pub async fn run(job: &Path, config: &crate::Config, lease: Lease) -> Result<Out
     ));
     let clone_urls = lease.git_clone_urls(config.egress_gateway_url.as_deref())?;
     let redact_token = lease.git_stand_in_token().map(str::to_owned);
+    for (key, value) in lease.git_stand_in_env(config.egress_gateway_url.as_deref()) {
+        args.push("-e".to_owned());
+        args.push(format!("{key}={value}"));
+    }
     args.extend([
         "--storage".to_owned(),
         "2".to_owned(),
