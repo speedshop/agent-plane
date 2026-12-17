@@ -328,7 +328,7 @@ func NormalizeThinkingRequest(route string, request map[string]any) bool {
 		if kind != "adaptive" && kind != "enabled" {
 			return false
 		}
-		if disp, _ := thinking["display"].(string); strings.TrimSpace(disp) != "" {
+		if disp, _ := thinking["display"].(string); strings.TrimSpace(disp) != "" && disp != "omitted" {
 			return false
 		}
 		thinking["display"] = "summarized"
@@ -338,7 +338,7 @@ func NormalizeThinkingRequest(route string, request map[string]any) bool {
 		if !ok {
 			return false
 		}
-		if sum, _ := reasoning["summary"].(string); strings.TrimSpace(sum) != "" {
+		if sum, _ := reasoning["summary"].(string); strings.TrimSpace(sum) != "" && sum != "auto" {
 			return false
 		}
 		reasoning["summary"] = "detailed"
