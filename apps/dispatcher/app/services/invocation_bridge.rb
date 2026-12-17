@@ -46,7 +46,7 @@ class InvocationBridge
       candidate && !candidate.strip.empty? ? candidate : DEFAULT_ADAPTER_BIN
     end
 
-    def dispatch!(placement:, invocation:, configuration: nil)
+    def dispatch!(placement:, invocation:, configuration: nil, previous_model_id: nil)
       cmd = bridge_command(configuration)
       return nil unless cmd
 
@@ -107,7 +107,8 @@ class InvocationBridge
             bridge_cmd: cmd,
             adapter_bin: adapter,
             configuration: configuration,
-            entry: entry
+            entry: entry,
+            previous_model_id: previous_model_id
           )
         rescue => error
           Rails.logger&.error("[InvocationBridge] unhandled error for invocation=#{invocation.invocation_id}: #{error.class}: #{error.message}")
@@ -160,7 +161,7 @@ class InvocationBridge
 
     private
 
-    def run_invocation(placement:, invocation:, bridge_cmd:, adapter_bin:, configuration:, entry:)
+    def run_invocation(placement:, invocation:, bridge_cmd:, adapter_bin:, configuration:, entry:, previous_model_id: nil)
       return if cancelled?(entry)
 
       last_recorded_state = "running"
@@ -182,7 +183,7 @@ class InvocationBridge
         "AP_SESSION_ID" => placement.session_id.to_s,
         "AP_INVOCATION_ID" => invocation.invocation_id.to_s,
         "AP_MODEL" => invocation.model.to_s,
-        "AP_SESSION_MODEL" => placement.model_id.to_s,
+        "AP_SESSION_MODEL" => (previous_model_id.presence || placement.model_id).to_s,
         "AP_THINKING_LEVEL" => invocation.thinking_level.to_s,
         "AP_REPOSITORY" => placement.repository.to_s
       }

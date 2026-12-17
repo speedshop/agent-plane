@@ -448,6 +448,81 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "forwards model switch to harness on Turn 1 when invocation model differs from boot model (SWARM5-007, SWARM6-001)" do
+    with_broker do
+      with_pane_server(unix: false) do |pane_url, pane_requests, pane_replies|
+        broker_url = Rails.application.config.x.dispatcher.broker_uri.to_s.sub(%r{/v1/sandboxes\z}, "")
+        configure(
+          broker_url,
+          "DISPATCHER_PANE_URL" => pane_url,
+          "DISPATCHER_HARNESS_BRIDGE_CMD" => PANE_BRIDGE_BIN
+        )
+
+        cases = [
+          {
+            harness: "pi",
+            session_id: "a" * 31 + "1",
+            harness_id: "b" * 31 + "1",
+            operation_id: "c" * 31 + "1",
+            boot_model: "gemini-4-neon",
+            target_model: "claude-sonnet-5-5",
+            reply_chunk: "#{JSON.generate(type: "agent_start")}\n#{JSON.generate(type: "message_update", assistantMessageEvent: {type: "text_delta", delta: "72"})}\n#{JSON.generate(type: "agent_end", usage: {input_tokens: 10, output_tokens: 2})}\n"
+          },
+          {
+            harness: "codex",
+            session_id: "a" * 31 + "2",
+            harness_id: "b" * 31 + "2",
+            operation_id: "c" * 31 + "2",
+            boot_model: "gpt-6.3-astra",
+            target_model: "gpt-6.1-terra",
+            reply_chunk: "#{JSON.generate(type: "thread.started", thread_id: "thr_1")}\n#{JSON.generate(type: "item.completed", item: {type: "agent_message", text: "54"})}\n#{JSON.generate(type: "turn.completed", usage: {input_tokens: 10, output_tokens: 2})}\n"
+          }
+        ]
+
+        cases.each do |tc|
+          create_running_session(
+            session_id: tc[:session_id],
+            harness_id: tc[:harness_id],
+            operation_id: tc[:operation_id],
+            harness: tc[:harness],
+            interface: "rpc",
+            model_id: tc[:boot_model]
+          )
+
+          reply 200, {"harness_id" => tc[:harness_id], "model_id" => tc[:target_model]}
+          reply 200, {"harness_id" => tc[:harness_id], "status" => "running", "pane_token" => PANE_TOKEN}
+          pane_replies << [200, {"offset" => tc[:reply_chunk].bytesize, "data" => Base64.urlsafe_encode64(tc[:reply_chunk], padding: false), "closed" => false}]
+
+          post "/v1/sessions/#{tc[:session_id]}/invocations",
+            params: {prompt: "What is 6 * 9?", model: tc[:target_model], thinking_level: "low"},
+            headers: AUTH,
+            as: :json
+          assert_response :created
+
+          wait_until(timeout: 10.0) do
+            get "/v1/sessions/#{tc[:session_id]}/state", headers: AUTH
+            response.parsed_body.dig("current", "state") == "finished"
+          end
+          InvocationBridge.wait_all(timeout: 5.0)
+
+          req = pane_requests.pop(true)
+          decoded_input = Base64.urlsafe_decode64(JSON.parse(req[:body]).fetch("input"))
+          lines = decoded_input.lines.map { |l| JSON.parse(l) }
+
+          if tc[:harness] == "pi"
+            set_model = lines.find { |l| l["type"] == "set_model" }
+            assert_not_nil set_model, "expected pi Turn 1 input to include set_model, got: #{lines.inspect}"
+            assert_equal tc[:target_model], set_model["modelId"]
+          else
+            prompt_cmd = lines.find { |l| l["type"] == "prompt" }
+            assert_not_nil prompt_cmd
+            assert_equal tc[:target_model], prompt_cmd["model"], "expected codex Turn 1 prompt to include model=#{tc[:target_model]}, got: #{prompt_cmd.inspect}"
+          end
+        end
+      end
+    end
+  end
+
   test "streams thinking_delta events and forwards thinking_level to pi, codex, and agy over ap-pane-bridge" do
     with_broker do
       with_pane_server(unix: false) do |pane_url, pane_requests, pane_replies|

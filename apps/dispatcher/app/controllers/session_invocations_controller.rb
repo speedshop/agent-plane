@@ -81,6 +81,7 @@ class SessionInvocationsController < OperatorController
 
     @placement.touch_activity!(harness: true, sandbox: @placement.sandbox_id.present?)
 
+    previous_model_id = @placement.model_id
     if body["model"].present? && @placement.harness_id.present? && body["model"] != @placement.model_id
       begin
         broker.switch_harness_model(@placement.harness_id, model_id: body["model"])
@@ -135,7 +136,8 @@ class SessionInvocationsController < OperatorController
       InvocationBridge.dispatch!(
         placement: @placement,
         invocation: invocation,
-        configuration: configuration
+        configuration: configuration,
+        previous_model_id: previous_model_id
       )
     end
 
