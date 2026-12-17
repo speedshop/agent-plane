@@ -72,18 +72,13 @@ class SandboxServiceManager
         FileUtils.touch(log_path)
 
         env = safe_env(spec["env"])
-        pid = Process.spawn(
-          env,
-          "/bin/sh",
-          "-c",
-          spec["command"],
-          chdir: spec["working_dir"],
-          pgroup: true,
-          in: File::NULL,
-          out: [log_path, "a"],
-          err: [log_path, "a"]
+        pid = SandboxIsolationRunner.spawn_background(
+          workspace_dir: workspace_dir,
+          working_dir: spec["working_dir"],
+          command: spec["command"],
+          extra_env: env,
+          log_path: log_path
         )
-        Process.detach(pid)
 
         entry = {
           name: spec["name"],
@@ -94,7 +89,7 @@ class SandboxServiceManager
         }
         started << entry
 
-        wait_until_ready!(spec: spec, pid: pid, log_path: log_path, workspace_dir: spec["working_dir"])
+        wait_until_ready!(spec: spec, pid: pid, log_path: log_path, workspace_dir: workspace_dir, working_dir: spec["working_dir"])
       end
     rescue => e
       started.each { |entry| terminate_pid(entry[:pid]) }
@@ -181,7 +176,7 @@ class SandboxServiceManager
   end
   private_class_method :safe_env
 
-  def self.wait_until_ready!(spec:, pid:, log_path:, workspace_dir:)
+  def self.wait_until_ready!(spec:, pid:, log_path:, workspace_dir:, working_dir: nil)
     ready_cmd = spec["ready_cmd"]
     until_pattern = spec["until"]
     return if ready_cmd.nil? && until_pattern.nil?
@@ -202,8 +197,18 @@ class SandboxServiceManager
       end
 
       if ready && ready_cmd
-        _out, status = Open3.capture2e("/bin/sh", "-c", ready_cmd, chdir: workspace_dir)
-        ready &&= status.success?
+        remaining = [deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC), 0.2].max
+        result = begin
+          SandboxIsolationRunner.exec(
+            workspace_dir: workspace_dir,
+            working_dir: working_dir || workspace_dir,
+            command: ready_cmd,
+            timeout: remaining
+          )
+        rescue SandboxIsolationRunner::TimeoutError
+          {exit_code: 124}
+        end
+        ready &&= result[:exit_code] == 0
       end
 
       return true if ready

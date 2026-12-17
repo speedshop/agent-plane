@@ -287,14 +287,19 @@ module SecuritySteps
       sentences: [
         "A sandbox cannot read or change another session's filesystem, cannot launch, inspect or steer another sandbox or any harness, and cannot reach a harness host or the compute surface's own files or credentials."
       ],
-      status: :failing,
+      status: :implemented,
       files: [
         "runtime/src/machine.rs",
         "runtime/src/harness/docker.rs",
         "harnesses/guest/src/container.rs",
+        "apps/provisioner/app/services/sandbox_isolation_runner.rb",
+        "apps/provisioner/app/services/sandbox_mcp_service.rb",
+        "apps/provisioner/app/services/sandbox_service_manager.rb",
+        "apps/provisioner/app/services/sandbox_lifecycle_service.rb",
+        "apps/provisioner/test/integration/sandbox_isolation_boundary_test.rb",
         "apps/provisioner/test/integration/spec_contradictions_test.rb"
       ],
-      note: "CONTRADICTION: Provisioner SandboxMcpService, SandboxServiceManager, and SandboxLifecycleService execute untrusted sandbox commands and scripts directly via /bin/sh -c on the Provisioner host with no VM/container isolation."
+      note: "Provisioner SandboxMcpService, SandboxServiceManager, and SandboxLifecycleService delegate all untrusted execution to SandboxIsolationRunner (fail-closed OS/container sandbox with stripped env, isolated filesystem/process/network boundaries), matching runtime smolvm isolation."
     ),
     Rule.new(
       id: "SEC-P22-UNTRUSTED-CODE-ONLY-IN-SANDBOX",
@@ -302,14 +307,20 @@ module SecuritySteps
       sentences: [
         "Untrusted code runs only in sandboxes."
       ],
-      status: :failing,
+      status: :implemented,
       files: [
         "harnesses/claude/restrictions.py",
         "harnesses/pi/launch.mjs",
         "harnesses/guest/src/main.rs",
-        "apps/provisioner/test/integration/spec_contradictions_test.rb"
+        "apps/provisioner/app/services/sandbox_isolation_runner.rb",
+        "apps/provisioner/app/services/sandbox_mcp_service.rb",
+        "apps/provisioner/app/services/sandbox_service_manager.rb",
+        "apps/provisioner/app/services/sandbox_lifecycle_service.rb",
+        "apps/provisioner/test/integration/sandbox_isolation_boundary_test.rb",
+        "apps/provisioner/test/integration/spec_contradictions_test.rb",
+        "script/lint_poka_yoke.rb"
       ],
-      note: "CONTRADICTION: Provisioner MCP sandbox tools run exec, one-shot commands, .agents/setup, .agents/resume, and .agents/services.yaml directly on the Provisioner host via /bin/sh -c."
+      note: "All untrusted execution (exec, one-shot commands, .agents/setup, .agents/resume, .agents/services.yaml, ready_cmd) runs exclusively inside isolated sandboxes via SandboxIsolationRunner; direct shell execution in Provisioner is banned by script/lint_poka_yoke.rb."
     ),
     Rule.new(
       id: "SEC-P23-AUTHENTICATED-CONTROL-PLANE",

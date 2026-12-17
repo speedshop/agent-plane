@@ -73,8 +73,6 @@ class ProvisionerSpecContradictionsTest < ActionDispatch::IntegrationTest
 
   # SEC-P21-SANDBOX-ISOLATION, SEC-P22-UNTRUSTED-CODE-ONLY-IN-SANDBOX, SANDBOX-ISOLATION-BOUNDARY
   test "sandbox MCP exec does not execute untrusted code directly on the provisioner host" do
-    skip "TRACKED IN VARAR (SEC-P21-SANDBOX-ISOLATION, SEC-P22-UNTRUSTED-CODE-ONLY-IN-SANDBOX, SANDBOX-ISOLATION-BOUNDARY): SandboxMcpService runs exec directly via /bin/sh -c on the Provisioner host, exposing Provisioner env and filesystem" unless ENV["RUN_VARAR_FAILING"] == "1"
-
     token = issue_token("allowed_features" => [])
     created = call_mcp_tool("create_sandbox", {"repository" => "speedshop/demo"}, token: token)
     sandbox_id = JSON.parse(created.dig("content", 0, "text")).fetch("sandbox_id")

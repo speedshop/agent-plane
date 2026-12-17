@@ -356,8 +356,9 @@ jobs:
       - uses: lockyer-labs/github-actions-hacks@v0.5.0
         with:
           docker: false
-          apt: false
       - uses: actions/checkout@v4
+      - name: Install bubblewrap for sandbox isolation
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends bubblewrap
       - uses: lockyer-labs/setup-eatmydata@v0.1.0
       - uses: jdx/mise-action@v2
       - name: Cache Bundler gems
@@ -481,8 +482,9 @@ jobs:
       - uses: lockyer-labs/github-actions-hacks@v0.5.0
         with:
           docker: false
-          apt: false
       - uses: actions/checkout@v4
+      - name: Install bubblewrap for sandbox isolation
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends bubblewrap
       - uses: lockyer-labs/setup-eatmydata@v0.1.0
       - uses: jdx/mise-action@v2
       - uses: actions/setup-go@v5

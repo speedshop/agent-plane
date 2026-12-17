@@ -9,7 +9,7 @@ RUN bundle install && rm -rf /usr/local/bundle/cache
 FROM ${RUBY_IMAGE}
 WORKDIR /app
 ENV RAILS_ENV=production BUNDLE_FROZEN=true BUNDLE_WITHOUT=test BIND_ADDRESS=0.0.0.0 PROVISIONER_DATA_DIR=/app/storage
-RUN apt-get update && apt-get install --no-install-recommends -y libjemalloc2 git \
+RUN apt-get update && apt-get install --no-install-recommends -y libjemalloc2 git bubblewrap \
     && rm -rf /var/lib/apt/lists/* \
     && ln -sf "$(dpkg -L libjemalloc2 | grep '/libjemalloc\.so\.2$' | head -n1)" /usr/local/lib/libjemalloc.so.2 \
     && test -e /usr/local/lib/libjemalloc.so.2

@@ -50,15 +50,39 @@ Dir.glob("apps/*/app/**/*{capability_token,identity_token}*.rb").sort.each do |f
   end
 end
 
-# 4. Ban arbitrary shell execution (`/bin/sh -c`, `sh -c`, `bash -c`) in Broker and Dispatcher.
-Dir.glob("apps/{broker,dispatcher}/app/**/*.rb").sort.each do |file|
+# 4. Ban arbitrary shell execution (`/bin/sh -c`, `sh -c`, `bash -c`) in Broker, Dispatcher, and Provisioner
+# (Provisioner must route all untrusted sandbox execution through SandboxIsolationRunner).
+Dir.glob("apps/{broker,dispatcher,provisioner}/app/**/*.rb").sort.each do |file|
+  next if file == "apps/provisioner/app/services/sandbox_isolation_runner.rb"
+
   File.readlines(file, chomp: true).each_with_index do |line, idx|
     lineno = idx + 1
     next if line.lstrip.start_with?("#")
 
-    if line.match?(%r{["'](?:/bin/)?(?:sh|bash)["']\s*,\s*["']-c["']})
-      errors << "#{file}:#{lineno}: arbitrary shell execution via sh/bash -c is forbidden in control-plane services"
+    if line.match?(%r{["'](?:/bin/)?(?:sh|bash)["'](?:\s*,\s*["']-[ce]["']|\s*,)})
+      errors << "#{file}:#{lineno}: direct shell execution via sh/bash is forbidden in control-plane services (route untrusted sandbox commands through SandboxIsolationRunner)"
     end
+  end
+end
+
+# 4b. Verify Provisioner sandbox isolation runner enforces clean env and fail-closed isolation.
+isolation_runner_file = "apps/provisioner/app/services/sandbox_isolation_runner.rb"
+if File.file?(isolation_runner_file)
+  iso_src = File.read(isolation_runner_file)
+  unless iso_src.include?("--clearenv") && iso_src.include?("unsetenv_others: true")
+    errors << "#{isolation_runner_file}: must strip host environment via --clearenv and unsetenv_others: true"
+  end
+  unless iso_src.include?("raise IsolationUnavailableError")
+    errors << "#{isolation_runner_file}: must fail closed with IsolationUnavailableError when no isolation backend is available"
+  end
+end
+%w[
+  apps/provisioner/app/services/sandbox_mcp_service.rb
+  apps/provisioner/app/services/sandbox_service_manager.rb
+  apps/provisioner/app/services/sandbox_lifecycle_service.rb
+].each do |file|
+  if File.file?(file) && !File.read(file).include?("SandboxIsolationRunner.")
+    errors << "#{file}: must delegate untrusted sandbox execution to SandboxIsolationRunner"
   end
 end
 

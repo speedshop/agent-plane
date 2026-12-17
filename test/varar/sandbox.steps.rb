@@ -95,14 +95,19 @@ module SandboxSteps
       sentences: [
         "Every runtime keeps a sandbox out of other sandboxes' filesystems and processes (including other sandboxes belonging to the same session), out of every harness host, and out of the compute surface's own files and credentials."
       ],
-      status: :failing,
+      status: :implemented,
       files: [
         "runtime/src/machine.rs",
         "runtime/src/harness/docker.rs",
         "harnesses/guest/src/container.rs",
+        "apps/provisioner/app/services/sandbox_isolation_runner.rb",
+        "apps/provisioner/app/services/sandbox_mcp_service.rb",
+        "apps/provisioner/app/services/sandbox_service_manager.rb",
+        "apps/provisioner/app/services/sandbox_lifecycle_service.rb",
+        "apps/provisioner/test/integration/sandbox_isolation_boundary_test.rb",
         "apps/provisioner/test/integration/spec_contradictions_test.rb"
       ],
-      note: "CONTRADICTION: Provisioner MCP sandbox tools execute commands and workspace scripts directly via /bin/sh -c on the Provisioner host with no VM/container isolation."
+      note: "All untrusted sandbox commands, hooks, and services run strictly inside isolated runtime/OS/container sandboxes (smolvm/bwrap/seatbelt/docker) with stripped env, network isolation, and fail-closed enforcement."
     ),
     Rule.new(
       id: "SANDBOX-DISABLE-OUTBOUND-NETWORK",

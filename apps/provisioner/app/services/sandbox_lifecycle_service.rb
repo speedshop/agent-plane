@@ -264,16 +264,12 @@ class SandboxLifecycleService
     resume_path = File.join(workspace_dir, ".agents", "resume")
     return unless File.file?(resume_path)
 
-    Open3.popen2e("/bin/sh", resume_path, chdir: workspace_dir, pgroup: true) do |stdin, output_io, wait_thread|
-      stdin.close
-      reader = Thread.new { output_io.read }
-      unless wait_thread.join(RESUME_HOOK_TIMEOUT_SECONDS)
-        SandboxMcpService.kill_process_group(wait_thread.pid)
-        wait_thread.join(1)
-      end
-      reader.join(0.5)
-    end
-  rescue SystemCallError
+    SandboxIsolationRunner.run_script(
+      workspace_dir: workspace_dir,
+      relative_script_path: File.join(".agents", "resume"),
+      timeout: RESUME_HOOK_TIMEOUT_SECONDS
+    )
+  rescue SandboxIsolationRunner::Error, SystemCallError
     nil
   end
   private_class_method :run_resume_hook_if_present

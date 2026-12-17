@@ -33,6 +33,9 @@ services:
     build:
       context: ../../apps/provisioner
       dockerfile: Dockerfile
+    security_opt:
+      - seccomp=unconfined
+      - apparmor=unconfined
     network_mode: "service:vcr"
     depends_on:
       vcr:
@@ -60,6 +63,9 @@ services:
 
   provisioner-nomad:
     image: ap-blackbox-provisioner:ci
+    security_opt:
+      - seccomp=unconfined
+      - apparmor=unconfined
     network_mode: "service:vcr"
     depends_on:
       vcr:

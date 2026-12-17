@@ -536,39 +536,22 @@ class SandboxMcpService
     sandbox = resolve_interactive_sandbox!(args["sandbox_id"])
     timeout = clamp_timeout(args["timeout_seconds"], DEFAULT_EXEC_TIMEOUT)
 
-    stdout_str = +""
-    stderr_str = +""
-    exit_code = nil
-
-    Open3.popen3("/bin/sh", "-c", command, chdir: sandbox.workspace_dir, pgroup: true) do |stdin, stdout, stderr, wait_thread|
-      stdin.close
-      out_reader = Thread.new { stdout.read }
-      err_reader = Thread.new { stderr.read }
-
-      unless wait_thread.join(timeout)
-        self.class.kill_process_group(wait_thread.pid)
-        wait_thread.join(1)
-        begin
-          Process.kill("KILL", -wait_thread.pid)
-        rescue Errno::ESRCH, Errno::EPERM
-          nil
-        end
-        out_reader.join(0.5)
-        err_reader.join(0.5)
-        raise ToolError.new("timeout", "Command timed out after #{timeout}s")
-      end
-
-      stdout_str = out_reader.value.to_s
-      stderr_str = err_reader.value.to_s
-      exit_code = wait_thread.value.exitstatus
-    end
+    result = SandboxIsolationRunner.exec(
+      workspace_dir: sandbox.workspace_dir,
+      command: command,
+      timeout: timeout
+    )
 
     {
       "sandbox_id" => sandbox.sandbox_id,
-      "exit_code" => exit_code,
-      "stdout" => stdout_str,
-      "stderr" => stderr_str
+      "exit_code" => result[:exit_code],
+      "stdout" => result[:stdout],
+      "stderr" => result[:stderr]
     }
+  rescue SandboxIsolationRunner::TimeoutError => e
+    raise ToolError.new("timeout", e.message)
+  rescue SandboxIsolationRunner::IsolationUnavailableError => e
+    raise ToolError.new("isolation_unavailable", e.message)
   end
 
   def read_file(args)
@@ -797,18 +780,32 @@ class SandboxMcpService
   def run_workspace_hook!(workspace_dir:, relative_path:, fallback_script:, phase:)
     repo_script = File.join(workspace_dir, relative_path)
     if File.file?(repo_script)
-      output, status = Open3.capture2e("/bin/sh", repo_script, chdir: workspace_dir)
-      raise ToolError.new("#{phase}_failed", "#{phase} script failed (exit #{status.exitstatus}): #{output.strip}") unless status.success?
+      result = SandboxIsolationRunner.run_script(
+        workspace_dir: workspace_dir,
+        relative_script_path: relative_path
+      )
+      unless result[:exit_code] == 0
+        output = [result[:stdout], result[:stderr]].reject(&:empty?).join("\n").strip
+        raise ToolError.new("#{phase}_failed", "#{phase} script failed (exit #{result[:exit_code]}): #{output}")
+      end
       return true
     end
 
     if fallback_script.is_a?(String) && !fallback_script.strip.empty?
-      output, status = Open3.capture2e("/bin/sh", "-e", chdir: workspace_dir, stdin_data: fallback_script)
-      raise ToolError.new("#{phase}_failed", "#{phase} fallback script failed (exit #{status.exitstatus}): #{output.strip}") unless status.success?
+      result = SandboxIsolationRunner.run_inline_script(
+        workspace_dir: workspace_dir,
+        script: fallback_script
+      )
+      unless result[:exit_code] == 0
+        output = [result[:stdout], result[:stderr]].reject(&:empty?).join("\n").strip
+        raise ToolError.new("#{phase}_failed", "#{phase} fallback script failed (exit #{result[:exit_code]}): #{output}")
+      end
       return true
     end
 
     false
+  rescue SandboxIsolationRunner::Error => e
+    raise ToolError.new("#{phase}_failed", "#{phase} script failed: #{e.message}")
   end
 
   def resolve_head_commit(workspace_dir)
@@ -861,19 +858,16 @@ class SandboxMcpService
             .update_all(status: "running", updated_at: Time.current)
         end
 
-        exit_code = nil
-        Open3.popen2e("/bin/sh", "-c", command, chdir: workspace_dir, pgroup: true) do |stdin, output_io, wait_thread|
-          stdin.close
-          self.class.register_process(sandbox_id, pid: wait_thread.pid, thread: Thread.current)
-
-          if self.class.process_cancelled?(sandbox_id)
-            self.class.kill_process_group(wait_thread.pid)
-          end
-
-          loop do
-            chunk = output_io.readpartial(4096)
-            next if chunk.empty?
-
+        exit_code = SandboxIsolationRunner.stream_exec(
+          workspace_dir: workspace_dir,
+          command: command,
+          on_start: ->(pid) do
+            self.class.register_process(sandbox_id, pid: pid, thread: Thread.current)
+            if self.class.process_cancelled?(sandbox_id)
+              self.class.kill_process_group(pid)
+            end
+          end,
+          on_chunk: ->(chunk) do
             utf8_chunk = chunk.encode(Encoding::UTF_8, invalid: :replace, undef: :replace)
             with_db_retry do
               ManagedSandbox.where(sandbox_id: sandbox_id).update_all([
@@ -882,12 +876,8 @@ class SandboxMcpService
                 Time.current
               ])
             end
-          rescue EOFError, IOError
-            break
           end
-
-          exit_code = wait_thread.value.exitstatus
-        end
+        )
 
         unless self.class.process_cancelled?(sandbox_id)
           manifest = []
