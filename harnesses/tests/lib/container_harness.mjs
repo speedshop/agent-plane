@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const repoRoot = path.resolve(__dirname, '../../..');
 const mockServerScript = path.join(__dirname, 'mock_server.mjs');
-const MOCK_BASE_IMAGE = process.env.AP_HARNESS_MOCK_IMAGE || 'node:24-bookworm-slim';
+const MOCK_BASE_IMAGE = process.env.AP_HARNESS_MOCK_IMAGE || 'mirror.gcr.io/library/node:24-bookworm-slim';
 
 const builtImages = new Map();
 
