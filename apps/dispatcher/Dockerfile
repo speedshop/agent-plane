@@ -15,7 +15,7 @@ RUN bundle install && rm -rf /usr/local/bundle/cache
 FROM ${RUBY_IMAGE}
 WORKDIR /app
 ENV RAILS_ENV=production BUNDLE_FROZEN=true BUNDLE_WITHOUT=test DISPATCHER_DATA_DIR=/app/storage DISPATCHER_ADAPTER_BIN=/app/lib/adapter/bin/ap-adapter.mjs
-RUN apt-get update && apt-get install --no-install-recommends -y nodejs libjemalloc2 \
+RUN apt-get update && apt-get install --no-install-recommends -y nodejs libjemalloc2 git ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && ln -sf "$(dpkg -L libjemalloc2 | grep '/libjemalloc\.so\.2$' | head -n1)" /usr/local/lib/libjemalloc.so.2 \
     && test -e /usr/local/lib/libjemalloc.so.2

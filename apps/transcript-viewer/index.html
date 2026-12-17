@@ -15,6 +15,7 @@
       --text: #1f2328;
       --text-muted: #59636e;
       --accent: #0969da;
+      --accent-subtle: #ddf4ff;
       --code-bg: #f6f8fa;
       --code-text: #1f2328;
       --err: #cf222e;
@@ -23,6 +24,7 @@
       --diff-add-text: #116329;
       --diff-del-bg: #ffebe9;
       --diff-del-text: #82071e;
+      --sidebar-w: 270px;
       --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
       --font-mono: ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, "Liberation Mono", monospace;
     }
@@ -36,6 +38,7 @@
         --text: #e6edf3;
         --text-muted: #8b949e;
         --accent: #58a6ff;
+        --accent-subtle: #13233a;
         --code-bg: #161b22;
         --code-text: #e6edf3;
         --err: #f85149;
@@ -55,6 +58,7 @@
       --text: #e6edf3;
       --text-muted: #8b949e;
       --accent: #58a6ff;
+      --accent-subtle: #13233a;
       --code-bg: #161b22;
       --code-text: #e6edf3;
       --err: #f85149;
@@ -67,7 +71,7 @@
 
     * { box-sizing: border-box; }
     html, body {
-      margin: 0; padding: 0;
+      margin: 0; padding: 0; height: 100%;
       background: var(--bg); color: var(--text);
       font-family: var(--font-sans); font-size: 15px; line-height: 1.6;
       -webkit-font-smoothing: antialiased;
@@ -76,30 +80,82 @@
     a:hover { text-decoration: underline; }
     code, pre { font-family: var(--font-mono); }
 
-    .topbar {
-      position: sticky; top: 0; z-index: 20;
-      background: var(--bg);
-      border-bottom: 1px solid var(--border);
-    }
-    .topbar-inner {
-      max-width: 860px; margin: 0 auto; padding: 10px 20px;
-      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
-    }
-    .brand { font-weight: 600; font-size: 14px; color: var(--text); }
-    .brand:hover { text-decoration: none; color: var(--accent); }
-    .topbar-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-
     button {
-      font-family: var(--font-sans); font-size: 13px; font-weight: 500;
-      padding: 5px 10px; border-radius: 6px; border: 1px solid var(--border);
+      font-family: var(--font-sans); font-size: 12.5px; font-weight: 500;
+      padding: 4px 9px; border-radius: 6px; border: 1px solid var(--border);
       background: var(--bg); color: var(--text); cursor: pointer;
     }
     button:hover { border-color: var(--border-strong); background: var(--bg-subtle); }
     button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
     button.primary:hover { filter: brightness(1.06); background: var(--accent); }
-    button.active { border-color: var(--accent); color: var(--accent); }
+    button.active { border-color: var(--accent); color: var(--accent); background: var(--accent-subtle); }
+    button.ghost { border-color: transparent; color: var(--text-muted); padding: 2px 6px; }
+    button.ghost:hover { color: var(--text); background: var(--bg-subtle); border-color: transparent; }
 
-    .container { max-width: 860px; margin: 0 auto; padding: 28px 20px 80px; }
+    /* Top bar */
+    .topbar {
+      position: sticky; top: 0; z-index: 30;
+      background: var(--bg); border-bottom: 1px solid var(--border);
+      height: 46px; display: flex; align-items: center; justify-content: space-between;
+      padding: 0 16px; gap: 12px;
+    }
+    .topbar-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .brand { font-weight: 600; font-size: 14px; color: var(--text); white-space: nowrap; }
+    .brand:hover { text-decoration: none; color: var(--accent); }
+    .topbar-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .kbd-hint { font-size: 12px; color: var(--text-muted); font-family: var(--font-mono); margin-right: 6px; }
+    @media (max-width: 760px) { .kbd-hint { display: none; } }
+
+    /* App shell with sidebar */
+    .shell { display: flex; min-height: calc(100vh - 46px); }
+    .shell.no-sidebar .sidebar,
+    .shell.no-sidebar .sidebar-resizer { display: none; }
+
+    .sidebar {
+      width: var(--sidebar-w); flex-shrink: 0;
+      border-right: 1px solid var(--border);
+      background: var(--bg-subtle);
+      position: sticky; top: 46px; height: calc(100vh - 46px);
+      display: flex; flex-direction: column; overflow: hidden;
+    }
+    .sidebar.collapsed { display: none; }
+    .sidebar-resizer {
+      width: 4px; cursor: col-resize; flex-shrink: 0; background: transparent;
+      margin-left: -2px; z-index: 5;
+    }
+    .sidebar-resizer:hover { background: var(--accent); }
+    .sidebar-head { padding: 10px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
+    .sidebar-search {
+      width: 100%; padding: 5px 8px; font-size: 13px; border-radius: 6px;
+      border: 1px solid var(--border); background: var(--bg); color: var(--text);
+    }
+    .sidebar-filters { display: flex; gap: 4px; flex-wrap: wrap; }
+    .sidebar-filters button { font-size: 11.5px; padding: 2px 7px; }
+    .tree-list { flex: 1; overflow-y: auto; padding: 6px 0; }
+    .tree-item {
+      display: flex; align-items: baseline; gap: 6px;
+      padding: 5px 12px; font-size: 12.5px; color: var(--text-muted);
+      cursor: pointer; border-left: 2px solid transparent;
+    }
+    .tree-item:hover { background: var(--bg); color: var(--text); }
+    .tree-item.active { border-left-color: var(--accent); background: var(--bg); color: var(--text); font-weight: 500; }
+    .tree-item .tree-role { font-family: var(--font-mono); font-size: 11px; flex-shrink: 0; color: var(--text-muted); }
+    .tree-item.user .tree-role { color: var(--accent); }
+    .tree-item .tree-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+    .tree-status { padding: 6px 12px; font-size: 11.5px; color: var(--text-muted); border-top: 1px solid var(--border); font-family: var(--font-mono); }
+
+    @media (max-width: 900px) {
+      .sidebar {
+        position: fixed; top: 46px; left: 0; bottom: 0; z-index: 40;
+        width: min(300px, 85vw); display: none;
+      }
+      .sidebar.open-mobile { display: flex; }
+      .sidebar-resizer { display: none; }
+    }
+
+    /* Main reading column */
+    .main { flex: 1; min-width: 0; padding: 24px 28px 80px; }
+    .main-inner { max-width: 860px; margin: 0 auto; }
 
     /* Landing */
     .landing { max-width: 560px; margin: 56px auto 0; }
@@ -118,7 +174,6 @@
     }
     .dropzone:hover, .dropzone.dragover { border-color: var(--accent); color: var(--text); background: var(--bg-subtle); }
 
-    /* Status / Error */
     .status-box { max-width: 560px; margin: 48px auto; font-size: 14px; color: var(--text-muted); }
     .status-box.error {
       padding: 12px 14px; border-radius: 6px;
@@ -126,35 +181,43 @@
     }
 
     /* Session header */
-    .session-header { padding-bottom: 16px; border-bottom: 1px solid var(--border); }
-    .session-title { margin: 0 0 8px; font-size: 22px; font-weight: 600; line-height: 1.3; letter-spacing: -0.015em; }
+    .session-header { padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+    .session-title { margin: 0 0 8px; font-size: 21px; font-weight: 600; line-height: 1.3; letter-spacing: -0.015em; }
     .meta-line {
-      display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline;
-      font-size: 13px; color: var(--text-muted);
+      display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline;
+      font-size: 12.5px; color: var(--text-muted);
     }
-    .meta-line .mono { font-family: var(--font-mono); font-size: 12.5px; }
+    .meta-line + .meta-line { margin-top: 4px; }
+    .mono { font-family: var(--font-mono); }
 
-    /* Controls */
-    .controls {
-      display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
-      padding: 12px 0; border-bottom: 1px solid var(--border);
+    /* Tabbed Context Inspector */
+    .context-inspector { padding: 14px 0; border-bottom: 1px solid var(--border); }
+    .context-tabs {
+      display: flex; align-items: center; gap: 2px; border-bottom: 1px solid var(--border);
+      margin-bottom: 12px; flex-wrap: wrap;
     }
-    .controls input[type="search"] {
-      flex: 1; min-width: 180px; padding: 5px 10px; font-size: 13px;
-      border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--text);
+    .context-tab {
+      border: none; border-bottom: 2px solid transparent; border-radius: 0;
+      padding: 6px 12px; font-size: 13px; color: var(--text-muted); background: transparent;
     }
-    .controls select {
-      padding: 5px 8px; font-size: 13px; border-radius: 6px;
-      border: 1px solid var(--border); background: var(--bg); color: var(--text); max-width: 240px;
+    .context-tab:hover { color: var(--text); background: transparent; border-color: transparent; border-bottom-color: var(--border-strong); }
+    .context-tab.active { color: var(--text); font-weight: 600; background: transparent; border-bottom-color: var(--accent); }
+    .context-tab-count { font-family: var(--font-mono); font-size: 11.5px; color: var(--text-muted); margin-left: 4px; }
+    .context-panel { display: none; }
+    .context-panel.active { display: block; }
+    .context-panel-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      margin-bottom: 8px; font-size: 12px; color: var(--text-muted); font-family: var(--font-mono);
     }
 
     /* Timeline */
     .timeline { display: flex; flex-direction: column; }
 
-    .turn { padding: 20px 0; border-bottom: 1px solid var(--border); }
+    .turn { padding: 20px 0; border-bottom: 1px solid var(--border); scroll-margin-top: 62px; }
     .turn:last-child { border-bottom: none; }
+    .turn.highlight { background: var(--accent-subtle); margin: 0 -12px; padding: 20px 12px; border-radius: 6px; }
     .turn.user {
-      padding: 16px 0 16px 16px;
+      padding: 14px 0 14px 16px;
       border-left: 3px solid var(--accent);
       margin: 16px 0 4px;
       border-bottom: none;
@@ -163,13 +226,13 @@
       display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
       margin-bottom: 8px; font-size: 12.5px; color: var(--text-muted);
     }
+    .turn-head-right { display: flex; align-items: center; gap: 8px; }
     .role-label { font-weight: 600; font-size: 13px; color: var(--text); }
     .turn.user .role-label { color: var(--accent); }
 
     .turn-body { display: flex; flex-direction: column; gap: 10px; }
     .turn-foot {
-      margin-top: 10px;
-      display: flex; gap: 12px; flex-wrap: wrap;
+      margin-top: 10px; display: flex; gap: 12px; flex-wrap: wrap;
       font-size: 12px; color: var(--text-muted); font-family: var(--font-mono);
     }
 
@@ -184,13 +247,8 @@
     .prose h3 { font-size: 15px; }
     .prose ul, .prose ol { margin: 0 0 10px; padding-left: 22px; }
     .prose li { margin: 3px 0; }
-    .prose blockquote {
-      margin: 10px 0; padding: 2px 12px; border-left: 3px solid var(--border); color: var(--text-muted);
-    }
-    .prose code {
-      font-size: 0.875em; padding: 1.5px 5px; border-radius: 4px;
-      background: var(--bg-subtle);
-    }
+    .prose blockquote { margin: 10px 0; padding: 2px 12px; border-left: 3px solid var(--border); color: var(--text-muted); }
+    .prose code { font-size: 0.875em; padding: 1.5px 5px; border-radius: 4px; background: var(--bg-subtle); }
     .prose pre {
       margin: 10px 0; padding: 12px 14px; border-radius: 6px;
       background: var(--code-bg); color: var(--code-text);
@@ -199,7 +257,7 @@
     }
     .prose pre code { background: none; padding: 0; color: inherit; font-size: inherit; }
 
-    /* Disclosure rows (thinking, tool calls, session context) */
+    /* Disclosure rows (thinking, tools, skills) */
     details.disclosure { margin: 2px 0; }
     details.disclosure > summary {
       cursor: pointer; list-style: none; padding: 4px 0;
@@ -230,48 +288,104 @@
       margin: 0; padding: 10px 12px; border-radius: 6px;
       background: var(--code-bg); color: var(--code-text);
       border: 1px solid var(--border);
-      font-size: 12px; line-height: 1.45; overflow-x: auto; max-height: 420px; overflow-y: auto;
+      font-size: 12px; line-height: 1.45; overflow-x: auto; max-height: 460px; overflow-y: auto;
       white-space: pre-wrap; word-break: break-word;
     }
     .diff-block { font-family: var(--font-mono); font-size: 12px; border-radius: 6px; overflow: hidden; border: 1px solid var(--border); }
     .diff-del { background: var(--diff-del-bg); color: var(--diff-del-text); padding: 8px 10px; white-space: pre-wrap; word-break: break-word; }
     .diff-add { background: var(--diff-add-bg); color: var(--diff-add-text); padding: 8px 10px; white-space: pre-wrap; word-break: break-word; border-top: 1px solid var(--border); }
-    .skills-list { font-family: var(--font-mono); font-size: 12.5px; color: var(--text-muted); }
+
+    .tool-def { padding: 4px 0; font-size: 13px; border-bottom: 1px solid var(--border); }
+    .tool-def:last-child { border-bottom: none; }
+    .tool-def-name { font-family: var(--font-mono); font-weight: 600; font-size: 12.5px; }
+    .tool-def-desc { color: var(--text-muted); margin-left: 6px; }
 
     .error-banner {
       padding: 10px 12px; border-radius: 6px;
       border: 1px solid var(--err); background: var(--err-bg); color: var(--err);
       font-family: var(--font-mono); font-size: 12.5px; white-space: pre-wrap;
     }
+
+    /* Image modal */
+    .image-modal {
+      display: none; position: fixed; inset: 0; z-index: 100;
+      background: rgba(0, 0, 0, 0.82); align-items: center; justify-content: center; padding: 24px;
+    }
+    .image-modal.open { display: flex; }
+    .image-modal img { max-width: 95vw; max-height: 92vh; border-radius: 6px; }
+
     .hidden { display: none !important; }
   </style>
 </head>
 <body>
   <header class="topbar">
-    <div class="topbar-inner">
+    <div class="topbar-left">
+      <button id="sidebarToggleBtn" class="hidden" type="button" title="Toggle sidebar">Sidebar</button>
       <a class="brand" href="#" id="homeLink">Agent Plane</a>
-      <div class="topbar-actions">
-        <button id="copyLinkBtn" class="hidden" type="button">Copy link</button>
-        <button id="downloadBtn" class="hidden" type="button">Download JSON</button>
-        <button id="loadAnotherBtn" class="hidden" type="button">Open another</button>
-        <button id="themeBtn" type="button">Theme</button>
-      </div>
+    </div>
+    <div class="topbar-actions">
+      <span id="kbdHint" class="kbd-hint hidden">T thinking · O tools · / search</span>
+      <button id="toggleThinkingBtn" class="hidden" type="button" title="Toggle thinking (T)">Thinking</button>
+      <button id="toggleToolsBtn" class="hidden" type="button" title="Toggle tools (O)">Tools</button>
+      <button id="copyLinkBtn" class="hidden" type="button">Copy link</button>
+      <button id="downloadBtn" class="hidden" type="button">Download JSON</button>
+      <button id="loadAnotherBtn" class="hidden" type="button">Open another</button>
+      <button id="themeBtn" type="button">Theme</button>
     </div>
   </header>
 
-  <main class="container" id="app"></main>
+  <div class="shell no-sidebar" id="shell">
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-head">
+        <input type="search" class="sidebar-search" id="treeSearch" placeholder="Search (/ to focus)">
+        <div class="sidebar-filters" id="treeFilters">
+          <button type="button" class="active" data-filter="all">All</button>
+          <button type="button" data-filter="prompts">Prompts</button>
+          <button type="button" data-filter="tools">Tools</button>
+          <button type="button" data-filter="errors">Errors</button>
+        </div>
+      </div>
+      <div class="tree-list" id="treeList"></div>
+      <div class="tree-status" id="treeStatus"></div>
+    </aside>
+    <div class="sidebar-resizer" id="sidebarResizer" role="separator" aria-orientation="vertical"></div>
+    <main class="main">
+      <div class="main-inner" id="app"></div>
+    </main>
+  </div>
+
+  <div class="image-modal" id="imageModal">
+    <img id="modalImage" src="" alt="">
+  </div>
 
   <script>
     (() => {
+      const shell = document.getElementById('shell');
+      const sidebar = document.getElementById('sidebar');
+      const sidebarResizer = document.getElementById('sidebarResizer');
+      const sidebarToggleBtn = document.getElementById('sidebarToggleBtn');
+      const treeSearch = document.getElementById('treeSearch');
+      const treeFilters = document.getElementById('treeFilters');
+      const treeList = document.getElementById('treeList');
+      const treeStatus = document.getElementById('treeStatus');
       const app = document.getElementById('app');
+      const kbdHint = document.getElementById('kbdHint');
+      const toggleThinkingBtn = document.getElementById('toggleThinkingBtn');
+      const toggleToolsBtn = document.getElementById('toggleToolsBtn');
       const copyLinkBtn = document.getElementById('copyLinkBtn');
       const downloadBtn = document.getElementById('downloadBtn');
       const loadAnotherBtn = document.getElementById('loadAnotherBtn');
       const themeBtn = document.getElementById('themeBtn');
       const homeLink = document.getElementById('homeLink');
+      const imageModal = document.getElementById('imageModal');
+      const modalImage = document.getElementById('modalImage');
 
       let currentDoc = null;
-      let showThinking = true;
+      let currentSourceHash = '';
+      let thinkingExpanded = false;
+      let toolsExpanded = false;
+      let activeFilter = 'all';
+      let searchQuery = '';
 
       const savedTheme = localStorage.getItem('ap_transcript_theme');
       if (savedTheme === 'light' || savedTheme === 'dark') {
@@ -284,6 +398,29 @@
         document.documentElement.setAttribute('data-theme', next);
         localStorage.setItem('ap_transcript_theme', next);
       });
+
+      imageModal.addEventListener('click', () => imageModal.classList.remove('open'));
+
+      sidebarToggleBtn.addEventListener('click', () => {
+        if (window.innerWidth <= 900) {
+          sidebar.classList.toggle('open-mobile');
+        } else {
+          sidebar.classList.toggle('collapsed');
+        }
+      });
+
+      // Sidebar resize
+      let resizing = false;
+      sidebarResizer.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        resizing = true;
+      });
+      window.addEventListener('mousemove', (e) => {
+        if (!resizing) return;
+        const w = Math.max(180, Math.min(480, e.clientX));
+        document.documentElement.style.setProperty('--sidebar-w', `${w}px`);
+      });
+      window.addEventListener('mouseup', () => { resizing = false; });
 
       homeLink.addEventListener('click', (e) => {
         e.preventDefault();
@@ -318,6 +455,48 @@
         a.click();
         URL.revokeObjectURL(url);
       });
+
+      function setThinkingExpanded(expanded) {
+        thinkingExpanded = expanded;
+        document.querySelectorAll('details.thinking-row').forEach(d => { d.open = expanded; });
+        toggleThinkingBtn.classList.toggle('active', expanded);
+      }
+
+      function setToolsExpanded(expanded) {
+        toolsExpanded = expanded;
+        document.querySelectorAll('details.tool-row').forEach(d => { d.open = expanded; });
+        toggleToolsBtn.classList.toggle('active', expanded);
+      }
+
+      toggleThinkingBtn.addEventListener('click', () => setThinkingExpanded(!thinkingExpanded));
+      toggleToolsBtn.addEventListener('click', () => setToolsExpanded(!toolsExpanded));
+
+      // Pi-style keyboard shortcuts: T (thinking), O (tools), / (search), Escape (close modal/blur)
+      if (typeof document.addEventListener === 'function') {
+        document.addEventListener('keydown', (e) => {
+          if (!currentDoc) return;
+          if (e.key === 'Escape') {
+            imageModal.classList.remove('open');
+            if (document.activeElement === treeSearch) treeSearch.blur();
+            return;
+          }
+          const tag = (document.activeElement?.tagName || '').toLowerCase();
+          if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.metaKey || e.ctrlKey || e.altKey) return;
+          if (e.key === 't' || e.key === 'T') {
+            e.preventDefault();
+            setThinkingExpanded(!thinkingExpanded);
+          } else if (e.key === 'o' || e.key === 'O') {
+            e.preventDefault();
+            setToolsExpanded(!toolsExpanded);
+          } else if (e.key === '/') {
+            e.preventDefault();
+            if (window.innerWidth <= 900) sidebar.classList.add('open-mobile');
+            else sidebar.classList.remove('collapsed');
+            treeSearch.focus();
+            treeSearch.select();
+          }
+        });
+      }
 
       function escapeHtml(str) {
         return String(str ?? '')
@@ -364,7 +543,6 @@
 
         while (i < lines.length) {
           const line = lines[i];
-
           const fence = line.match(/^```([a-zA-Z0-9_+-]*)\s*$/);
           if (fence) {
             const lang = fence[1] || '';
@@ -378,7 +556,6 @@
             out.push(`<pre><code${lang ? ` data-lang="${escapeHtml(lang)}"` : ''}>${escapeHtml(codeLines.join('\n'))}</code></pre>`);
             continue;
           }
-
           if (!line.trim()) { i++; continue; }
 
           const heading = line.match(/^(#{1,4})\s+(.+)$/);
@@ -388,7 +565,6 @@
             i++;
             continue;
           }
-
           if (line.startsWith('>')) {
             const qLines = [];
             while (i < lines.length && lines[i].startsWith('>')) {
@@ -398,7 +574,6 @@
             out.push(`<blockquote>${renderInlineMarkdown(escapeHtml(qLines.join('\n')).replace(/\n/g, '<br>'))}</blockquote>`);
             continue;
           }
-
           if (/^\s*[-*+]\s+/.test(line)) {
             const items = [];
             while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
@@ -408,7 +583,6 @@
             out.push(`<ul>${items.join('')}</ul>`);
             continue;
           }
-
           if (/^\s*\d+\.\s+/.test(line)) {
             const items = [];
             while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
@@ -418,7 +592,6 @@
             out.push(`<ol>${items.join('')}</ol>`);
             continue;
           }
-
           const pLines = [];
           while (
             i < lines.length &&
@@ -434,17 +607,12 @@
           }
           out.push(`<p>${renderInlineMarkdown(escapeHtml(pLines.join('\n')).replace(/\n/g, '<br>'))}</p>`);
         }
-
         return out.join('\n');
       }
 
       function normalizeTranscript(raw) {
-        if (!raw || typeof raw !== 'object') {
-          throw new Error('Transcript must be a JSON object.');
-        }
-        if (raw.schema === 'agent-plane.transcript.v1' && Array.isArray(raw.entries)) {
-          return raw;
-        }
+        if (!raw || typeof raw !== 'object') throw new Error('Transcript must be a JSON object.');
+        if (raw.schema === 'agent-plane.transcript.v1' && Array.isArray(raw.entries)) return raw;
         if (Array.isArray(raw.entries)) {
           return {
             schema: 'agent-plane.transcript.v1',
@@ -452,36 +620,17 @@
             session: { id: raw.session_id || 'unknown' },
             entries: raw.entries.map((e, idx) => {
               const payload = e.payload || {};
-              if (e.kind === 'system_context') {
-                return { seq: e.sequence ?? idx, kind: 'system_context', created_at: e.created_at, context: payload };
-              }
+              if (e.kind === 'system_context') return { seq: e.sequence ?? idx, kind: 'system_context', created_at: e.created_at, context: payload };
               if (e.kind === 'user_prompt') {
-                return {
-                  seq: e.sequence ?? idx,
-                  kind: 'user_prompt',
-                  created_at: e.created_at,
-                  prompt: payload.prompt || payload.text || '',
-                  model: payload.model,
-                  thinking_level: payload.thinking_level
-                };
+                return { seq: e.sequence ?? idx, kind: 'user_prompt', created_at: e.created_at, prompt: payload.prompt || payload.text || '', model: payload.model, thinking_level: payload.thinking_level };
               }
               if (e.kind === 'assistant_message') {
                 const blocks = Array.isArray(payload.blocks) ? payload.blocks : [];
                 if (!blocks.length) {
                   if (payload.text) blocks.push({ type: 'text', text: payload.text });
-                  for (const tc of (payload.tool_calls || [])) {
-                    blocks.push({ type: 'tool_call', ...tc });
-                  }
+                  for (const tc of (payload.tool_calls || [])) blocks.push({ type: 'tool_call', ...tc });
                 }
-                return {
-                  seq: e.sequence ?? idx,
-                  kind: 'assistant_turn',
-                  created_at: e.created_at,
-                  blocks,
-                  usage: payload.usage,
-                  model: payload.model,
-                  harness: payload.harness
-                };
+                return { seq: e.sequence ?? idx, kind: 'assistant_turn', created_at: e.created_at, blocks, usage: payload.usage, model: payload.model, harness: payload.harness };
               }
               return { seq: e.sequence ?? idx, kind: e.kind || 'entry', created_at: e.created_at, payload };
             })
@@ -500,6 +649,18 @@
       function formatInt(n) {
         if (typeof n !== 'number' || Number.isNaN(n)) return '0';
         return n.toLocaleString();
+      }
+
+      function formatTokensShort(n) {
+        if (typeof n !== 'number' || Number.isNaN(n)) return '0';
+        if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+        if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+        return String(n);
+      }
+
+      function approxTokens(text) {
+        const len = String(text || '').length;
+        return Math.max(1, Math.round(len / 4));
       }
 
       function repoUrl(repo) {
@@ -605,7 +766,7 @@
           : '';
 
         return `
-          <details class="disclosure tool-row">
+          <details class="disclosure tool-row"${toolsExpanded ? ' open' : ''}>
             <summary>
               <span class="disc-chev">&#9654;</span>
               <span class="disc-name">${escapeHtml(label)}</span>
@@ -623,17 +784,13 @@
         if (typeof rawPrompt !== 'string') return '';
         let text = rawPrompt.replace(/\r\n/g, '\n');
 
-        // Unwrap T3 Code XML instruction / runtime wrappers
         text = text.replace(/<t3_code_instructions>[\s\S]*?<\/t3_code_instructions>\s*/gi, '');
         text = text.replace(/<runtime_info>[\s\S]*?<\/runtime_info>\s*/gi, '');
         text = text.replace(/<pull_request_linking>[\s\S]*?<\/pull_request_linking>\s*/gi, '');
 
         const userReqMatch = text.match(/<user_request>\s*([\s\S]*?)\s*<\/user_request>/i);
-        if (userReqMatch) {
-          text = userReqMatch[1];
-        }
+        if (userReqMatch) text = userReqMatch[1];
 
-        // Strip T3 Code interaction mode boilerplate header (Default / Plan / future variants)
         text = text.replace(
           /^#{1,6}\s*T3 Code interaction mode:\s*(?:Default|Plan)\b[\s\S]*?Treat this mode as active until T3 Code supplies a different interaction-mode instruction\.\s*/i,
           ''
@@ -642,7 +799,6 @@
           text = text.trimStart().replace(/^#{1,6}\s*T3 Code interaction mode:[^\n]*(?:\n\n[\s\S]*?(?:\n\n|$)|[\s\S]*$)/i, '');
         }
 
-        // Handle T3 /btw side-chat and cross-harness context-handoff wrappers
         const trimmedStart = text.trimStart();
         const isSideChat = /^You are in a side chat beside the main thread\./i.test(trimmedStart) ||
           /(?:^|\n)You are in a side chat beside the main thread\./i.test(text);
@@ -683,14 +839,149 @@
         return clean.slice(0, maxLen).trimEnd();
       }
 
-      function renderTranscript(doc) {
+      function renderContextInspector(sysEntry) {
+        if (!sysEntry) return '';
+        const ctx = sysEntry.context || sysEntry.payload || {};
+        const tpl = ctx.template || {};
+        const skillsContent = ctx.skills_content && typeof ctx.skills_content === 'object' ? ctx.skills_content : null;
+        const skillNames = skillsContent ? Object.keys(skillsContent).sort() : (Array.isArray(ctx.skills) ? ctx.skills : []);
+        const tools = Array.isArray(ctx.tools) ? ctx.tools : [];
+        const hasGrants = ctx.grants && Object.keys(ctx.grants).length > 0;
+
+        const tabs = [];
+        const panels = [];
+
+        // Tab 1: System Prompt & Template
+        if (ctx.harness_instructions || tpl.name || tpl.description) {
+          const instrText = ctx.harness_instructions || '';
+          const tplSummary = [tpl.name, tpl.compartment, tpl.inference_policy].filter(Boolean).join(' · ');
+          tabs.push({ id: 'ctx-prompt', label: 'System prompt', count: instrText ? `~${formatTokensShort(approxTokens(instrText))} tok` : '' });
+          panels.push(`
+            <div class="context-panel" data-panel="ctx-prompt">
+              ${tplSummary ? `<div class="context-panel-head"><span>${escapeHtml(tplSummary)}</span>${tpl.description ? `<span>${escapeHtml(tpl.description)}</span>` : ''}</div>` : ''}
+              ${instrText ? `<pre class="tool-pre">${escapeHtml(instrText)}</pre>` : '<div class="prose"><em>No harness instructions recorded.</em></div>'}
+            </div>`);
+        }
+
+        // Tab 2: AGENTS.md
+        if (ctx.agents_md) {
+          tabs.push({ id: 'ctx-agents', label: 'AGENTS.md', count: `~${formatTokensShort(approxTokens(ctx.agents_md))} tok` });
+          panels.push(`
+            <div class="context-panel" data-panel="ctx-agents">
+              <div class="context-panel-head"><span>${formatInt(ctx.agents_md.length)} chars (~${formatInt(approxTokens(ctx.agents_md))} tokens)</span></div>
+              <div class="prose">${renderMarkdown(ctx.agents_md)}</div>
+            </div>`);
+        }
+
+        // Tab 3: Skills (individually collapsible with full SKILL.md text)
+        if (skillNames.length > 0) {
+          let totalSkillChars = 0;
+          const skillRows = skillNames.map(name => {
+            const body = skillsContent ? skillsContent[name] : null;
+            if (body) totalSkillChars += body.length;
+            if (body) {
+              return `
+                <details class="disclosure skill-row">
+                  <summary>
+                    <span class="disc-chev">&#9654;</span>
+                    <span class="disc-name">${escapeHtml(name)}</span>
+                    <span class="disc-summary">${formatInt(body.length)} chars (~${formatTokensShort(approxTokens(body))} tok)</span>
+                  </summary>
+                  <div class="disc-body">
+                    <pre class="tool-pre">${escapeHtml(body)}</pre>
+                  </div>
+                </details>`;
+            }
+            return `<div class="tool-def"><span class="tool-def-name">${escapeHtml(name)}</span><span class="tool-def-desc">(skill text not captured in this session)</span></div>`;
+          }).join('\n');
+
+          const countStr = totalSkillChars > 0
+            ? `${skillNames.length} · ~${formatTokensShort(approxTokens('x'.repeat(totalSkillChars)))} tok`
+            : `${skillNames.length}`;
+          tabs.push({ id: 'ctx-skills', label: 'Skills', count: countStr });
+          panels.push(`
+            <div class="context-panel" data-panel="ctx-skills">
+              ${skillsContent ? `<div class="context-panel-head"><span>${skillNames.length} skills loaded (${formatInt(totalSkillChars)} chars)</span><button type="button" id="expandSkillsBtn">Expand all skills</button></div>` : ''}
+              ${skillRows}
+            </div>`);
+        }
+
+        // Tab 4: Tools & Grants
+        if (tools.length > 0 || hasGrants) {
+          const toolsHtml = tools.map(t => `
+            <div class="tool-def">
+              <span class="tool-def-name">${escapeHtml(t.name)}</span>
+              ${t.description ? `<span class="tool-def-desc">${escapeHtml(t.description)}</span>` : ''}
+            </div>`).join('');
+          tabs.push({ id: 'ctx-tools', label: 'Tools & grants', count: tools.length ? String(tools.length) : '' });
+          panels.push(`
+            <div class="context-panel" data-panel="ctx-tools">
+              ${toolsHtml ? `<div style="margin-bottom:12px">${toolsHtml}</div>` : ''}
+              ${hasGrants ? `<div class="field-label">Grants</div><pre class="tool-pre">${escapeHtml(JSON.stringify(ctx.grants, null, 2))}</pre>` : ''}
+            </div>`);
+        }
+
+        if (!tabs.length) return '';
+
+        const totalSummary = tabs.map(t => t.count ? `${t.label} (${t.count})` : t.label).join(' · ');
+        return `
+          <section class="context-inspector" id="turn-context" data-searchable="${escapeHtml(JSON.stringify(ctx).toLowerCase())}">
+            <details class="disclosure" id="contextDetails">
+              <summary>
+                <span class="disc-chev">&#9654;</span>
+                <span class="disc-name plain">Session context</span>
+                <span class="disc-summary">${escapeHtml(totalSummary)}</span>
+              </summary>
+              <div style="margin-top:10px">
+                <div class="context-tabs" role="tablist">
+                  ${tabs.map((t, i) => `<button type="button" role="tab" class="context-tab${i === 0 ? ' active' : ''}" data-tab="${t.id}">${escapeHtml(t.label)}${t.count ? `<span class="context-tab-count">${escapeHtml(t.count)}</span>` : ''}</button>`).join('')}
+                </div>
+                ${panels.join('\n')}
+              </div>
+            </details>
+          </section>`;
+      }
+
+      function applyFilters() {
+        const q = searchQuery.trim().toLowerCase();
+        let shown = 0;
+        let total = 0;
+        document.querySelectorAll('#timeline > .turn').forEach(el => {
+          total++;
+          const kind = el.getAttribute('data-kind') || '';
+          const hasTools = el.getAttribute('data-has-tools') === '1';
+          const hasErrors = el.getAttribute('data-has-errors') === '1';
+          const hay = el.getAttribute('data-searchable') || '';
+
+          let matchFilter = true;
+          if (activeFilter === 'prompts') matchFilter = kind === 'user_prompt';
+          else if (activeFilter === 'tools') matchFilter = hasTools;
+          else if (activeFilter === 'errors') matchFilter = hasErrors;
+
+          const matchSearch = !q || hay.includes(q);
+          const visible = matchFilter && matchSearch;
+          el.classList.toggle('hidden', !visible);
+          const treeEl = treeList.querySelector(`[data-target="${el.id}"]`);
+          if (treeEl) treeEl.classList.toggle('hidden', !visible);
+          if (visible) shown++;
+        });
+        treeStatus.textContent = shown === total ? `${total} entries` : `${shown} / ${total} entries`;
+      }
+
+      function renderTranscript(doc, initialEntryId) {
         currentDoc = doc;
+        shell.classList.remove('no-sidebar');
+        sidebarToggleBtn.classList.remove('hidden');
+        kbdHint.classList.remove('hidden');
         copyLinkBtn.classList.remove('hidden');
         downloadBtn.classList.remove('hidden');
         loadAnotherBtn.classList.remove('hidden');
 
         const s = doc.session || {};
-        const entries = doc.entries || [];
+        const allEntries = doc.entries || [];
+        const sysEntry = allEntries.find(e => e.kind === 'system_context');
+        const entries = allEntries.filter(e => e.kind !== 'system_context');
+
         const firstPromptSummary = entries
           .filter(e => e.kind === 'user_prompt')
           .map(e => summarizePrompt(e.prompt, 90))
@@ -698,6 +989,25 @@
         const fallbackTitle = firstPromptSummary || `Session ${(s.id || '').slice(0, 12)}`;
         const title = summarizePrompt(s.title, 90) || fallbackTitle;
         document.title = `${title} — Agent Plane`;
+
+        // Stats computation (Pi-parity)
+        let userCount = 0;
+        let assistantCount = 0;
+        let toolCallCount = 0;
+        let thinkingCount = 0;
+        for (const e of entries) {
+          if (e.kind === 'user_prompt') userCount++;
+          else if (e.kind === 'assistant_turn') {
+            assistantCount++;
+            for (const b of (e.blocks || [])) {
+              if (b?.type === 'tool_call') toolCallCount++;
+              if (b?.type === 'thinking') thinkingCount++;
+            }
+          }
+        }
+
+        toggleThinkingBtn.classList.toggle('hidden', thinkingCount === 0);
+        toggleToolsBtn.classList.toggle('hidden', toolCallCount === 0);
 
         const metaParts = [];
         if (s.repository) {
@@ -712,72 +1022,44 @@
         if (s.harness) metaParts.push(`<span class="mono">${escapeHtml(s.harness)}</span>`);
         if (s.model) metaParts.push(`<span class="mono">${escapeHtml(s.model)}</span>`);
         if (s.thinking_level) metaParts.push(`<span class="mono">thinking: ${escapeHtml(s.thinking_level)}</span>`);
-        if (s.usage) {
-          const u = s.usage;
-          const parts = [];
-          if (u.input_tokens) parts.push(`${formatInt(u.input_tokens)} in`);
-          if (u.output_tokens) parts.push(`${formatInt(u.output_tokens)} out`);
-          if (u.cache_read_tokens) parts.push(`${formatInt(u.cache_read_tokens)} cached`);
-          if (typeof u.cost_usd === 'number' && u.cost_usd > 0) parts.push(`$${u.cost_usd.toFixed(4)}`);
-          if (parts.length) metaParts.push(`<span class="mono">${escapeHtml(parts.join(' / '))}</span>`);
-        }
         if (s.created_at) metaParts.push(`<span>${escapeHtml(formatTime(s.created_at))}</span>`);
 
-        const hasThinking = entries.some(
-          e => e.kind === 'assistant_turn' && (e.blocks || []).some(b => b && b.type === 'thinking')
-        );
-        const hasTools = entries.some(
-          e => e.kind === 'assistant_turn' && (e.blocks || []).some(b => b && (b.type === 'tool_call' || b.type === 'tool_result'))
-        );
+        const statsParts = [];
+        const msgBits = [];
+        if (userCount) msgBits.push(`${userCount} user`);
+        if (assistantCount) msgBits.push(`${assistantCount} assistant`);
+        if (toolCallCount) msgBits.push(`${toolCallCount} tool calls`);
+        if (thinkingCount) msgBits.push(`${thinkingCount} thinking`);
+        if (msgBits.length) statsParts.push(`<span>${escapeHtml(msgBits.join(' · '))}</span>`);
+        if (s.usage) {
+          const u = s.usage;
+          const tokBits = [];
+          if (u.input_tokens) tokBits.push(`↑${formatTokensShort(u.input_tokens)}`);
+          if (u.output_tokens) tokBits.push(`↓${formatTokensShort(u.output_tokens)}`);
+          if (u.cache_read_tokens) tokBits.push(`R${formatTokensShort(u.cache_read_tokens)}`);
+          if (tokBits.length) statsParts.push(`<span class="mono">${escapeHtml(tokBits.join(' '))}</span>`);
+          if (typeof u.cost_usd === 'number' && u.cost_usd > 0) statsParts.push(`<span class="mono">$${u.cost_usd.toFixed(3)}</span>`);
+        }
 
+        const treeItems = [];
         const promptOptions = [];
+        if (sysEntry) {
+          treeItems.push(`<div class="tree-item" data-target="turn-context"><span class="tree-role">ctx</span><span class="tree-text">Session context</span></div>`);
+        }
+
         const turnsHtml = entries.map((entry, idx) => {
           const anchor = `turn-${idx}`;
-          if (entry.kind === 'system_context') {
-            const ctx = entry.context || entry.payload || {};
-            const tpl = ctx.template || {};
-            const sections = [];
-            if (tpl.name || tpl.description) {
-              const tplMeta = [tpl.name, tpl.compartment, tpl.inference_policy].filter(Boolean).join(' · ');
-              sections.push(`<div><div class="field-label">Template</div><div class="prose"><p><strong>${escapeHtml(tplMeta)}</strong>${tpl.description ? `<br>${escapeHtml(tpl.description)}` : ''}</p></div></div>`);
-            }
-            if (ctx.harness_instructions) {
-              sections.push(`<div><div class="field-label">Instructions</div><pre class="tool-pre">${escapeHtml(ctx.harness_instructions)}</pre></div>`);
-            }
-            if (ctx.agents_md) {
-              sections.push(`<div><div class="field-label">AGENTS.md</div><div class="prose">${renderMarkdown(ctx.agents_md)}</div></div>`);
-            }
-            if (Array.isArray(ctx.skills) && ctx.skills.length) {
-              sections.push(`<div><div class="field-label">Skills</div><div class="skills-list">${escapeHtml(ctx.skills.join(', '))}</div></div>`);
-            }
-            if (ctx.grants && Object.keys(ctx.grants).length) {
-              sections.push(`<div><div class="field-label">Grants</div><pre class="tool-pre">${escapeHtml(JSON.stringify(ctx.grants, null, 2))}</pre></div>`);
-            }
-            const summaryBits = [];
-            if (tpl.name) summaryBits.push(tpl.name);
-            if (Array.isArray(ctx.skills) && ctx.skills.length) summaryBits.push(`${ctx.skills.length} skills`);
-            if (ctx.agents_md) summaryBits.push('AGENTS.md');
-            return `
-              <div class="turn" id="${anchor}" data-searchable="${escapeHtml(JSON.stringify(ctx).toLowerCase())}">
-                <details class="disclosure">
-                  <summary>
-                    <span class="disc-chev">&#9654;</span>
-                    <span class="disc-name plain">Session context</span>
-                    <span class="disc-summary">${escapeHtml(summaryBits.join(' · '))}</span>
-                  </summary>
-                  <div class="disc-body">${sections.join('\n') || '<div class="prose"><em>Empty</em></div>'}</div>
-                </details>
-              </div>`;
-          }
+          const linkBtn = `<button type="button" class="ghost copy-entry-link" data-entry="${anchor}" title="Copy link to entry">#</button>`;
 
           if (entry.kind === 'user_prompt') {
-            const preview = summarizePrompt(entry.prompt, 60);
+            const preview = summarizePrompt(entry.prompt, 64);
             promptOptions.push(`<option value="${anchor}">#${promptOptions.length + 1} ${escapeHtml(preview || '(prompt)')}</option>`);
+            treeItems.push(`<div class="tree-item user" data-target="${anchor}"><span class="tree-role">usr</span><span class="tree-text">${escapeHtml(preview || '(prompt)')}</span></div>`);
             return `
-              <article class="turn user" id="${anchor}" data-searchable="${escapeHtml((entry.prompt || '').toLowerCase())}">
+              <article class="turn user" id="${anchor}" data-kind="user_prompt" data-has-tools="0" data-has-errors="0" data-searchable="${escapeHtml((entry.prompt || '').toLowerCase())}">
                 <div class="turn-head">
                   <span class="role-label">User</span>
-                  <span>${escapeHtml(formatTime(entry.created_at))}</span>
+                  <span class="turn-head-right"><span>${escapeHtml(formatTime(entry.created_at))}</span>${linkBtn}</span>
                 </div>
                 <div class="turn-body">
                   <div class="prose">${renderMarkdown(entry.prompt || '')}</div>
@@ -786,88 +1068,84 @@
           }
 
           if (entry.kind === 'assistant_turn') {
-            const paired = pairBlocks(entry.blocks || []);
+            const blocks = entry.blocks || [];
+            const paired = pairBlocks(blocks);
+            let turnTools = 0;
+            let turnErrors = false;
+            let turnThinking = 0;
+            let firstText = '';
+            for (const b of blocks) {
+              if (b?.type === 'tool_call') turnTools++;
+              if (b?.type === 'thinking') turnThinking++;
+              if (b?.type === 'error' || (b?.type === 'tool_result' && b.is_error)) turnErrors = true;
+              if (!firstText && b?.type === 'text' && b.text) firstText = b.text.replace(/\s+/g, ' ').trim().slice(0, 60);
+            }
+            const treeSummary = firstText || (turnTools ? `${turnTools} tool call${turnTools === 1 ? '' : 's'}` : '(response)');
+            treeItems.push(`<div class="tree-item" data-target="${anchor}"><span class="tree-role">ast</span><span class="tree-text">${escapeHtml(treeSummary)}</span></div>`);
+
             const bodyParts = paired.map(item => {
               if (item.type === 'thinking') {
                 const chars = (item.text || '').length;
                 return `
-                  <details class="disclosure thinking-row${showThinking ? '' : ' hidden'}">
+                  <details class="disclosure thinking-row"${thinkingExpanded ? ' open' : ''}>
                     <summary>
                       <span class="disc-chev">&#9654;</span>
                       <span class="disc-name plain">Thinking</span>
-                      <span class="disc-summary">${formatInt(chars)} chars</span>
+                      <span class="disc-summary">${formatInt(chars)} chars (~${formatTokensShort(approxTokens(item.text))} tok)</span>
                     </summary>
                     <div class="disc-body"><div class="thinking-body">${escapeHtml(item.text || '')}</div></div>
                   </details>`;
               }
-              if (item.type === 'text') {
-                return `<div class="prose">${renderMarkdown(item.text || '')}</div>`;
-              }
-              if (item.type === 'tool_pair') {
-                return renderToolRow(item.call, item.result);
-              }
-              if (item.type === 'tool_result') {
-                return renderToolRow({ tool: item.tool || 'tool', toolkit: item.toolkit }, item);
-              }
-              if (item.type === 'error') {
-                return `<div class="error-banner">${escapeHtml(item.message || 'Error')}</div>`;
-              }
+              if (item.type === 'text') return `<div class="prose">${renderMarkdown(item.text || '')}</div>`;
+              if (item.type === 'tool_pair') return renderToolRow(item.call, item.result);
+              if (item.type === 'tool_result') return renderToolRow({ tool: item.tool || 'tool', toolkit: item.toolkit }, item);
+              if (item.type === 'error') return `<div class="error-banner">${escapeHtml(item.message || 'Error')}</div>`;
               return '';
             }).join('\n');
 
             const u = entry.usage;
             const footParts = [];
             if (u) {
-              if (u.input_tokens) footParts.push(`${formatInt(u.input_tokens)} in`);
-              if (u.output_tokens) footParts.push(`${formatInt(u.output_tokens)} out`);
-              if (u.cache_read_tokens) footParts.push(`${formatInt(u.cache_read_tokens)} cached`);
+              if (u.input_tokens) footParts.push(`↑${formatTokensShort(u.input_tokens)}`);
+              if (u.output_tokens) footParts.push(`↓${formatTokensShort(u.output_tokens)}`);
+              if (u.cache_read_tokens) footParts.push(`R${formatTokensShort(u.cache_read_tokens)}`);
             }
-            const footHtml = footParts.length ? `<div class="turn-foot"><span>${escapeHtml(footParts.join(' · '))}</span></div>` : '';
-            const searchBlob = JSON.stringify(entry.blocks || []).toLowerCase();
+            const footHtml = footParts.length ? `<div class="turn-foot"><span>${escapeHtml(footParts.join(' '))}</span></div>` : '';
+            const searchBlob = JSON.stringify(blocks).toLowerCase();
 
             return `
-              <article class="turn assistant" id="${anchor}" data-searchable="${escapeHtml(searchBlob)}">
+              <article class="turn assistant" id="${anchor}" data-kind="assistant_turn" data-has-tools="${turnTools > 0 ? '1' : '0'}" data-has-errors="${turnErrors ? '1' : '0'}" data-searchable="${escapeHtml(searchBlob)}">
                 <div class="turn-head">
                   <span class="role-label">Assistant</span>
-                  <span>${escapeHtml(formatTime(entry.created_at))}</span>
+                  <span class="turn-head-right"><span>${escapeHtml(formatTime(entry.created_at))}</span>${linkBtn}</span>
                 </div>
                 <div class="turn-body">${bodyParts || '<div class="prose"><em>(empty turn)</em></div>'}</div>
                 ${footHtml}
               </article>`;
           }
 
+          treeItems.push(`<div class="tree-item" data-target="${anchor}"><span class="tree-role">log</span><span class="tree-text">${escapeHtml(entry.kind || 'entry')}</span></div>`);
           return `
-            <article class="turn" id="${anchor}" data-searchable="${escapeHtml(JSON.stringify(entry).toLowerCase())}">
+            <article class="turn" id="${anchor}" data-kind="${escapeHtml(entry.kind || 'entry')}" data-has-tools="0" data-has-errors="0" data-searchable="${escapeHtml(JSON.stringify(entry).toLowerCase())}">
               <div class="turn-head">
                 <span class="role-label">${escapeHtml(entry.kind || 'Entry')}</span>
-                <span>${escapeHtml(formatTime(entry.created_at))}</span>
+                <span class="turn-head-right"><span>${escapeHtml(formatTime(entry.created_at))}</span>${linkBtn}</span>
               </div>
               <pre class="tool-pre">${escapeHtml(JSON.stringify(entry.payload || entry, null, 2))}</pre>
             </article>`;
         }).join('\n');
 
+        treeList.innerHTML = treeItems.join('\n');
         app.innerHTML = `
           <section class="session-header">
             <h1 class="session-title">${escapeHtml(title)}</h1>
             <div class="meta-line">${metaParts.join('')}</div>
+            ${statsParts.length ? `<div class="meta-line">${statsParts.join('')}</div>` : ''}
+            ${promptOptions.length > 1 ? `<div class="meta-line" style="margin-top:8px"><select id="jumpSelect" style="padding:4px 8px;font-size:12.5px;border-radius:6px;border:1px solid var(--border);background:var(--bg);color:var(--text);max-width:340px"><option value="">Jump to prompt (${promptOptions.length})</option>${promptOptions.join('')}</select></div>` : ''}
           </section>
-          <section class="controls">
-            <input type="search" id="searchInput" placeholder="Filter turns...">
-            ${promptOptions.length > 1 ? `<select id="jumpSelect"><option value="">Jump to prompt (${promptOptions.length})</option>${promptOptions.join('')}</select>` : ''}
-            ${hasTools ? '<button type="button" id="expandToolsBtn">Expand tools</button>' : ''}
-            ${hasThinking ? `<button type="button" id="toggleThinkingBtn" class="${showThinking ? 'active' : ''}">Thinking</button>` : ''}
-          </section>
+          ${renderContextInspector(sysEntry)}
           <section class="timeline" id="timeline">${turnsHtml || '<div class="status-box">No entries in this transcript.</div>'}</section>
         `;
-
-        const searchInput = document.getElementById('searchInput');
-        searchInput.addEventListener('input', () => {
-          const q = searchInput.value.trim().toLowerCase();
-          document.querySelectorAll('#timeline > .turn').forEach(el => {
-            const hay = el.getAttribute('data-searchable') || '';
-            el.classList.toggle('hidden', Boolean(q) && !hay.includes(q));
-          });
-        });
 
         const jumpSelect = document.getElementById('jumpSelect');
         if (jumpSelect) {
@@ -879,25 +1157,95 @@
           });
         }
 
-        const expandToolsBtn = document.getElementById('expandToolsBtn');
-        if (expandToolsBtn) {
-          let toolsExpanded = false;
-          expandToolsBtn.addEventListener('click', () => {
-            toolsExpanded = !toolsExpanded;
-            document.querySelectorAll('details.tool-row').forEach(d => { d.open = toolsExpanded; });
-            expandToolsBtn.textContent = toolsExpanded ? 'Collapse tools' : 'Expand tools';
-            expandToolsBtn.classList.toggle('active', toolsExpanded);
+        // Wire context inspector tabs
+        const qAll = (root, sel) => (typeof root?.querySelectorAll === 'function' ? root.querySelectorAll(sel) : []);
+        const firstPanel = typeof app.querySelector === 'function' ? app.querySelector('.context-panel') : null;
+        if (firstPanel) firstPanel.classList.add('active');
+        qAll(app, '.context-tab').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const tabId = btn.getAttribute('data-tab');
+            qAll(app, '.context-tab').forEach(b => b.classList.toggle('active', b === btn));
+            qAll(app, '.context-panel').forEach(p => p.classList.toggle('active', p.getAttribute('data-panel') === tabId));
+          });
+        });
+
+        const expandSkillsBtn = document.getElementById('expandSkillsBtn');
+        if (expandSkillsBtn) {
+          let skillsOpen = false;
+          expandSkillsBtn.addEventListener('click', () => {
+            skillsOpen = !skillsOpen;
+            qAll(app, 'details.skill-row').forEach(d => { d.open = skillsOpen; });
+            expandSkillsBtn.textContent = skillsOpen ? 'Collapse all skills' : 'Expand all skills';
           });
         }
 
-        const toggleThinkingBtn = document.getElementById('toggleThinkingBtn');
-        if (toggleThinkingBtn) {
-          toggleThinkingBtn.addEventListener('click', () => {
-            showThinking = !showThinking;
-            document.querySelectorAll('details.thinking-row').forEach(d => d.classList.toggle('hidden', !showThinking));
-            toggleThinkingBtn.classList.toggle('active', showThinking);
+        // Wire sidebar navigation
+        qAll(treeList, '.tree-item').forEach(item => {
+          item.addEventListener('click', () => {
+            const targetId = item.getAttribute('data-target');
+            const target = document.getElementById(targetId);
+            if (!target) return;
+            if (targetId === 'turn-context') {
+              const det = document.getElementById('contextDetails');
+              if (det) det.open = true;
+            }
+            qAll(treeList, '.tree-item').forEach(i => i.classList.toggle('active', i === item));
+            target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            sidebar.classList.remove('open-mobile');
           });
+        });
+
+        // Wire per-entry copy link
+        qAll(app, '.copy-entry-link').forEach(btn => {
+          btn.addEventListener('click', async () => {
+            const entryId = btn.getAttribute('data-entry');
+            const baseHash = currentSourceHash ? currentSourceHash.split('&entry=')[0] : '';
+            const fullUrl = baseHash
+              ? `${window.location.origin}${window.location.pathname}#${baseHash}&entry=${encodeURIComponent(entryId)}`
+              : `${window.location.origin}${window.location.pathname}#${entryId}`;
+            try {
+              await navigator.clipboard.writeText(fullUrl);
+              btn.textContent = '✓';
+              setTimeout(() => { btn.textContent = '#'; }, 1200);
+            } catch {
+              prompt('Copy entry link:', fullUrl);
+            }
+          });
+        });
+
+        // Click images to zoom
+        qAll(app, 'img').forEach(img => {
+          img.style.cursor = 'zoom-in';
+          img.addEventListener('click', () => {
+            modalImage.src = img.src;
+            imageModal.classList.add('open');
+          });
+        });
+
+        applyFilters();
+
+        if (initialEntryId) {
+          const target = document.getElementById(initialEntryId);
+          if (target) {
+            target.classList.add('highlight');
+            target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }
         }
+      }
+
+      treeSearch.addEventListener('input', () => {
+        searchQuery = treeSearch.value;
+        applyFilters();
+      });
+
+      if (typeof treeFilters.querySelectorAll === 'function') {
+        treeFilters.querySelectorAll('button').forEach(btn => {
+          btn.addEventListener('click', () => {
+            activeFilter = btn.getAttribute('data-filter') || 'all';
+            treeFilters.querySelectorAll('button').forEach(b => b.classList.toggle('active', b === btn));
+            applyFilters();
+          });
+        });
       }
 
       function renderStatus(message, isError = false) {
@@ -906,10 +1254,16 @@
 
       function renderLanding() {
         currentDoc = null;
-        document.title = 'Agent Plane Transcript';
+        currentSourceHash = '';
+        shell.classList.add('no-sidebar');
+        sidebarToggleBtn.classList.add('hidden');
+        kbdHint.classList.add('hidden');
+        toggleThinkingBtn.classList.add('hidden');
+        toggleToolsBtn.classList.add('hidden');
         copyLinkBtn.classList.add('hidden');
         downloadBtn.classList.add('hidden');
         loadAnotherBtn.classList.add('hidden');
+        document.title = 'Agent Plane Transcript';
 
         app.innerHTML = `
           <section class="landing">
@@ -936,11 +1290,8 @@
             window.location.hash = `gist=${val}`;
           } else {
             const gistMatch = val.match(/gist\.github\.com\/(?:[^/]+\/)?([0-9a-f]{20,64})/i);
-            if (gistMatch) {
-              window.location.hash = `gist=${gistMatch[1]}`;
-            } else {
-              window.location.hash = `url=${encodeURIComponent(val)}`;
-            }
+            if (gistMatch) window.location.hash = `gist=${gistMatch[1]}`;
+            else window.location.hash = `url=${encodeURIComponent(val)}`;
           }
         });
 
@@ -966,40 +1317,34 @@
         });
       }
 
-      async function loadFromGist(gistId) {
+      async function loadFromGist(gistId, entryId) {
         renderStatus('Loading transcript...');
         const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, {
           headers: { Accept: 'application/vnd.github+json' }
         });
-        if (!res.ok) {
-          throw new Error(`GitHub Gist API returned HTTP ${res.status}`);
-        }
+        if (!res.ok) throw new Error(`GitHub Gist API returned HTTP ${res.status}`);
         const gist = await res.json();
         const files = Object.values(gist.files || {});
         const target = files.find(f => f.filename && f.filename.endsWith('.json')) || files[0];
-        if (!target) {
-          throw new Error('Gist contains no files.');
-        }
+        if (!target) throw new Error('Gist contains no files.');
         let content = target.content;
         if (target.truncated && target.raw_url) {
           const rawRes = await fetch(target.raw_url);
           if (!rawRes.ok) throw new Error(`Failed to fetch gist file (HTTP ${rawRes.status})`);
           content = await rawRes.text();
         }
-        renderTranscript(normalizeTranscript(JSON.parse(content)));
+        renderTranscript(normalizeTranscript(JSON.parse(content)), entryId);
       }
 
-      async function loadFromUrl(rawUrl) {
+      async function loadFromUrl(rawUrl, entryId) {
         const parsed = new URL(rawUrl);
         if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
           throw new Error('Only http:// and https:// URLs are supported.');
         }
         renderStatus('Loading transcript...');
         const res = await fetch(parsed.href);
-        if (!res.ok) {
-          throw new Error(`Transcript URL returned HTTP ${res.status}`);
-        }
-        renderTranscript(normalizeTranscript(await res.json()));
+        if (!res.ok) throw new Error(`Transcript URL returned HTTP ${res.status}`);
+        renderTranscript(normalizeTranscript(await res.json()), entryId);
       }
 
       async function route() {
@@ -1008,15 +1353,18 @@
           renderLanding();
           return;
         }
+        currentSourceHash = hash;
+        const [sourcePart, ...rest] = hash.split('&entry=');
+        const entryId = rest.length ? decodeURIComponent(rest[0]) : null;
         try {
-          if (hash.startsWith('gist=')) {
-            await loadFromGist(decodeURIComponent(hash.slice(5)));
-          } else if (hash.startsWith('url=')) {
-            await loadFromUrl(decodeURIComponent(hash.slice(4)));
-          } else if (/^[0-9a-f]{20,64}$/i.test(hash)) {
-            await loadFromGist(hash);
-          } else if (/^https?:\/\//i.test(hash)) {
-            await loadFromUrl(hash);
+          if (sourcePart.startsWith('gist=')) {
+            await loadFromGist(decodeURIComponent(sourcePart.slice(5)), entryId);
+          } else if (sourcePart.startsWith('url=')) {
+            await loadFromUrl(decodeURIComponent(sourcePart.slice(4)), entryId);
+          } else if (/^[0-9a-f]{20,64}$/i.test(sourcePart)) {
+            await loadFromGist(sourcePart, entryId);
+          } else if (/^https?:\/\//i.test(sourcePart)) {
+            await loadFromUrl(sourcePart, entryId);
           } else {
             renderStatus('Invalid transcript link.', true);
           }

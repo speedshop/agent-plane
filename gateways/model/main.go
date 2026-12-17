@@ -53,11 +53,13 @@ type protocol struct {
 }
 
 type inferenceCall struct {
-	protocol  protocol
-	model     string
-	wireModel string
-	forwarded atomic.Bool
-	completed atomic.Bool
+	protocol     protocol
+	model        string
+	wireModel    string
+	thinking     any
+	outputConfig any
+	forwarded    atomic.Bool
+	completed    atomic.Bool
 }
 
 type exchange struct {
@@ -332,7 +334,13 @@ func (g *gateway) ingress(p protocol) http.HandlerFunc {
 			refuse(w, status)
 			return
 		}
-		call := &inferenceCall{protocol: p, model: model, wireModel: wireModel}
+		call := &inferenceCall{
+			protocol:     p,
+			model:        model,
+			wireModel:    wireModel,
+			thinking:     request["thinking"],
+			outputConfig: request["output_config"],
+		}
 		if _, exists := g.calls.LoadOrStore(grant.Ticket, call); exists {
 			refuse(w, 502)
 			return
@@ -391,6 +399,16 @@ func (g *gateway) egress(p protocol) http.HandlerFunc {
 		if call.protocol != p || call.wireModel != model || !call.forwarded.CompareAndSwap(false, true) {
 			refuse(w, 403)
 			return
+		}
+		if call.thinking != nil {
+			if _, has := request["thinking"]; !has {
+				request["thinking"] = call.thinking
+			}
+		}
+		if call.outputConfig != nil {
+			if _, has := request["output_config"]; !has {
+				request["output_config"] = call.outputConfig
+			}
 		}
 		routing.NormalizeThinkingRequest(p.route, request)
 		data, ok := encodeRequest(w, request, call.model)
