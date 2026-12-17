@@ -993,7 +993,10 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
           path.join(validCat, "templates", "web-dev.yml"),
           [
             "name: web-dev",
+            "harnesses: [pi]",
             "grants:",
+            "  inference:",
+            "    policy: unrestricted",
             "  env:",
             "    GH_TOKEN:",
             "      connection: acme-github",
