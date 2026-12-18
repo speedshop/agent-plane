@@ -18,7 +18,7 @@ class SystemContextSnapshot
 
   GUI_TOOLS = [
     {"name" => "html_render", "description" => "Render inline HTML in the client UI."},
-    {"name" => "html_preview", "description" => "Open a live sandbox HTTP preview in the client UI."},
+    {"name" => "html_preview", "description" => "Preview inline HTML before html_render and inspect its rendered PNG and height."},
     {"name" => "send_to_user", "description" => "Send a message or file to the user."}
   ].freeze
 
