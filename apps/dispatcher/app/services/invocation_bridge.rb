@@ -485,12 +485,17 @@ class InvocationBridge
 
           unless emitted_starting
             emitted_starting = true
+            resuming = invocation.resumed_from.present?
             with_db_connection do
               SessionEvent.append!(
                 placement: placement,
                 event_type: "state_change",
                 invocation_id: invocation.invocation_id,
-                payload: {"state" => "starting"}
+                payload: {
+                  "state" => "starting",
+                  "phase" => resuming ? "waking_harness" : "starting_harness",
+                  "message" => resuming ? "Waking harness…" : "Starting harness…"
+                }
               )
             end
           end

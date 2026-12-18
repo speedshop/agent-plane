@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/speedshop/agent-plane/gateways/mcp"
 )
@@ -694,5 +695,100 @@ func TestUnifiedSandboxCapabilityRoutingAndToolFiltering(t *testing.T) {
 		if strings.Contains(logged, secret) {
 			t.Fatalf("logs leaked secret %q", secret)
 		}
+	}
+}
+
+func TestHandlerHoldsAndRetriesRequestableToolApproval(t *testing.T) {
+	const (
+		serviceToken   = "ap_svc_gateway_hold_test"
+		sessionToken   = "ap_id_session_hold_test"
+		exchangedToken = "ap_id_exchanged_hold_test"
+		requestID      = "req_hold_retry_001"
+	)
+
+	var proxyCalls int
+	var pollCalls int
+
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/v1/tokens/exchange":
+			_ = json.NewEncoder(w).Encode(map[string]any{"token": exchangedToken})
+		case r.URL.Path == "/v1/mcp/proxy":
+			proxyCalls++
+			if proxyCalls == 1 {
+				if got := r.Header.Get("X-Agent-Plane-Hold-Approval"); got != "1" {
+					t.Errorf("first proxy call missing X-Agent-Plane-Hold-Approval: 1, got %q", got)
+				}
+				w.WriteHeader(http.StatusAccepted)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"error":        "approval_required",
+					"request_id":   requestID,
+					"approval_url": "https://broker.tail6cc978.ts.net/approvals/" + requestID,
+				})
+				return
+			}
+			if got := r.Header.Get("X-Agent-Plane-Hold-Approval"); got != "" {
+				t.Errorf("retry proxy call should not send hold header, got %q", got)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      42,
+				"result":  map[string]any{"content": []map[string]any{{"type": "text", "text": "merged"}}},
+			})
+		case r.URL.Path == "/v1/access_requests/"+requestID:
+			if got := r.Header.Get("Authorization"); got != "Bearer "+exchangedToken {
+				t.Errorf("access request poll got wrong auth: %q", got)
+			}
+			pollCalls++
+			status := "pending"
+			if pollCalls >= 2 {
+				status = "approved"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"request_id": requestID,
+				"status":     status,
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer broker.Close()
+
+	h, err := mcp.NewHandler(mcp.Config{
+		BrokerURL:            broker.URL,
+		BrokerToken:          serviceToken,
+		ApprovalPollInterval: 10 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	gw := httptest.NewServer(h)
+	defer gw.Close()
+
+	req, err := http.NewRequest(http.MethodPost, gw.URL+"/mcp/github", strings.NewReader(`{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"merge_pull_request","arguments":{"pull_number":7}}}`))
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+sessionToken)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 after approval retry, got %d: %s", resp.StatusCode, string(body))
+	}
+	if proxyCalls != 2 {
+		t.Fatalf("expected 2 proxy calls (initial + retry), got %d", proxyCalls)
+	}
+	if pollCalls < 2 {
+		t.Fatalf("expected >= 2 access request polls, got %d", pollCalls)
+	}
+	if !strings.Contains(string(body), "merged") {
+		t.Fatalf("unexpected response body: %s", string(body))
 	}
 }

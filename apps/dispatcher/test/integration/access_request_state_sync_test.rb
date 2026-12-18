@@ -141,6 +141,69 @@ class AccessRequestStateSyncTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "SessionInvocationsController rejects live tui placement with 409 interface_mismatch and emits waking_sandbox phase on wake" do
+    with_broker do
+      tui_session = "22222222222222222222222222222222"
+      HostedPlacement.create!(
+        owner: DispatcherConfiguration::OPERATOR_OWNER,
+        broker_id: "test-broker",
+        project: "test-project",
+        compartment: "test-compartment",
+        policy_revision: "test-revision",
+        repository: "owner/repo",
+        session_id: tui_session,
+        operation_id: "33333333333333333333333333333333",
+        launch_digest: "4" * 64,
+        harness_id: "55555555555555555555555555555555",
+        harness: "pi",
+        interface: "tui",
+        model_id: "test/pi",
+        status: "running"
+      )
+
+      post "/v1/sessions/#{tui_session}/invocations",
+        params: {prompt: "hello from T3"},
+        headers: AUTH,
+        as: :json
+      assert_response :conflict
+      assert_equal "interface_mismatch", response.parsed_body["error"]
+      assert_equal "tui", response.parsed_body["current_interface"]
+
+      rpc_session = "66666666666666666666666666666666"
+      HostedPlacement.create!(
+        owner: DispatcherConfiguration::OPERATOR_OWNER,
+        broker_id: "test-broker",
+        project: "test-project",
+        compartment: "test-compartment",
+        policy_revision: "test-revision",
+        repository: "owner/repo",
+        session_id: rpc_session,
+        operation_id: "77777777777777777777777777777777",
+        launch_digest: "8" * 64,
+        harness_id: "99999999999999999999999999999999",
+        harness: "pi",
+        interface: "rpc",
+        model_id: "test/pi",
+        status: "running",
+        sandbox_id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1",
+        sandbox_state: "suspended",
+        sandbox_identity_closed_at: Time.current
+      )
+
+      post "/v1/sessions/#{rpc_session}/invocations",
+        params: {prompt: "wake my sandbox"},
+        headers: AUTH,
+        as: :json
+      assert_response :created
+      assert_equal true, response.parsed_body["sandbox_woken"]
+
+      events = SessionEvent.where(session_id: rpc_session, event_type: "state_change").order(:id).to_a
+      phases = events.map { |e| JSON.parse(e.payload_json)["phase"] }
+      assert_includes phases, "waking_sandbox"
+      assert_includes phases, "running"
+    end
+  end
+
   private
 
   def cleanup!

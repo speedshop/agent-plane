@@ -293,7 +293,8 @@ class McpController < ApplicationController
       method: rpc_method,
       mcp_token_raw: mcp_token_raw,
       arguments: arguments,
-      settings: @settings
+      settings: @settings,
+      auto_request: rpc_method == "tools/call" && request.headers["X-Agent-Plane-Hold-Approval"] == "1"
     )
 
     upstream_url = decision["upstream_url"].to_s.strip
@@ -337,6 +338,16 @@ class McpController < ApplicationController
     response.headers["X-Agent-Plane-Forbidden-Tools"] = JSON.generate(Array(decision["forbidden_tools"]))
     content_type = upstream_resp["content-type"].presence || "application/json"
     render body: resp_body, status: upstream_resp.code.to_i, content_type: content_type
+  rescue McpGatewayAuthorizationService::ApprovalRequired => e
+    req = e.access_request
+    render json: {
+      error: "approval_required",
+      request_id: req.request_id,
+      approval_url: req.approval_url,
+      expires_at: req.expires_at.utc.iso8601
+    }, status: :accepted
+  rescue AccessRequestService::Error => e
+    render json: {error: e.code, detail: e.message}, status: e.http_status
   rescue McpGatewayAuthorizationService::Refusal => e
     body = {error: e.code}
     body[:detail] = e.detail if e.detail
@@ -380,6 +391,16 @@ class McpController < ApplicationController
       settings: @settings
     )
     render json: result
+  rescue McpGatewayAuthorizationService::ApprovalRequired => e
+    req = e.access_request
+    render json: {
+      error: "approval_required",
+      request_id: req.request_id,
+      approval_url: req.approval_url,
+      expires_at: req.expires_at.utc.iso8601
+    }, status: :accepted
+  rescue AccessRequestService::Error => e
+    render json: {error: e.code, detail: e.message}, status: e.http_status
   rescue McpGatewayAuthorizationService::Refusal => e
     body = {error: e.code}
     body[:detail] = e.detail if e.detail

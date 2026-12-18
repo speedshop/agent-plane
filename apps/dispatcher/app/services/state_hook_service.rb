@@ -44,7 +44,11 @@ class StateHookService
         harness: effective_harness,
         summary: summary,
         project: placement.project,
-        compartment: placement.compartment
+        compartment: placement.compartment,
+        approval_url: event_payload["approval_url"],
+        capability: event_payload["capability"],
+        tool_name: event_payload["tool_name"],
+        request_id: event_payload["request_id"]
       )
 
       {

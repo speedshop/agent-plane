@@ -644,7 +644,11 @@ fn list(dispatcher: &Dispatcher, as_json: bool) -> Result<()> {
             }));
             Ok(())
         })?;
-        writeln!(stdout, "{}", serde_json::to_string_pretty(&json!({ "sessions": sessions }))?)?;
+        writeln!(
+            stdout,
+            "{}",
+            serde_json::to_string_pretty(&json!({ "sessions": sessions }))?
+        )?;
         return Ok(());
     }
     if ui::stdout_is_pretty() {
@@ -656,10 +660,22 @@ fn list(dispatcher: &Dispatcher, as_json: bool) -> Result<()> {
         })?;
         records.reverse();
         if records.is_empty() {
-            writeln!(stdout, "{}", ui::paint("No active sessions.", ui::style_dim(), color))?;
+            writeln!(
+                stdout,
+                "{}",
+                ui::paint("No active sessions.", ui::style_dim(), color)
+            )?;
             return Ok(());
         }
-        let mut table = ui::Table::new(&["SESSION", "PROJECT", "STATUS", "HARNESS", "INTERFACE", "MODEL", "SANDBOX"]);
+        let mut table = ui::Table::new(&[
+            "SESSION",
+            "PROJECT",
+            "STATUS",
+            "HARNESS",
+            "INTERFACE",
+            "MODEL",
+            "SANDBOX",
+        ]);
         for record in records {
             let choice = record.placement.selection;
             table.push(vec![
@@ -717,11 +733,9 @@ fn prompt_session(
     ensure!(!text.trim().is_empty(), "prompt cannot be empty");
 
     let body = json!({ "prompt": text });
-    let receipt: serde_json::Value = read_response(dispatcher.post(
-        &format!("{SESSIONS}/{id}/invocations"),
-        body.to_string(),
-    ))
-    .map_err(|error| error.for_operation("session prompt"))?;
+    let receipt: serde_json::Value =
+        read_response(dispatcher.post(&format!("{SESSIONS}/{id}/invocations"), body.to_string()))
+            .map_err(|error| error.for_operation("session prompt"))?;
 
     let mut stdout = io::stdout().lock();
     if as_json {
@@ -928,7 +942,14 @@ fn share_transcript(
 
     let gh_bin = std::env::var("AP_GH_BIN").unwrap_or_else(|_| "gh".to_string());
     let mut cmd = std::process::Command::new(&gh_bin);
-    cmd.args(["gist", "create", "--filename", "transcript.json", "--desc", &desc]);
+    cmd.args([
+        "gist",
+        "create",
+        "--filename",
+        "transcript.json",
+        "--desc",
+        &desc,
+    ]);
     if public {
         cmd.arg("--public");
     }
@@ -988,11 +1009,9 @@ fn end_session(
         "ended_by": "client",
         "reason": reason.unwrap_or("session_ended"),
     });
-    let receipt: serde_json::Value = read_response(dispatcher.post(
-        &format!("{SESSIONS}/{id}/end"),
-        body.to_string(),
-    ))
-    .map_err(|error| error.for_operation("session end"))?;
+    let receipt: serde_json::Value =
+        read_response(dispatcher.post(&format!("{SESSIONS}/{id}/end"), body.to_string()))
+            .map_err(|error| error.for_operation("session end"))?;
     let mut stdout = io::stdout().lock();
     if as_json {
         writeln!(stdout, "{}", serde_json::to_string_pretty(&receipt)?)?;
@@ -1005,18 +1024,16 @@ fn end_session(
 fn pick_resume(dispatcher: &Dispatcher) -> Result<Option<HostedSession>> {
     let mut choices = Vec::new();
     visit_sessions(dispatcher, |record| {
-        if record.placement.selection.interface == Interface::Tui {
-            ensure!(
-                choices.len() < MAX_RESUME_CHOICES,
-                "too many TUI sessions to display; run ap sessions and pass a session ID to ap resume"
-            );
-            choices.push(record);
-        }
+        ensure!(
+            choices.len() < MAX_RESUME_CHOICES,
+            "too many sessions to display; run ap sessions and pass a session ID to ap resume"
+        );
+        choices.push(record);
         Ok(())
     })?;
     let mut stdout = io::stdout().lock();
     if choices.is_empty() {
-        writeln!(stdout, "No TUI sessions to resume.")?;
+        writeln!(stdout, "No sessions to resume.")?;
         return Ok(None);
     }
     writeln!(
@@ -1161,6 +1178,9 @@ struct LaunchExtras<'a> {
     template: Option<&'a str>,
     args: &'a [String],
     git_ref: Option<&'a str>,
+    project: Option<&'a str>,
+    compartment: Option<&'a str>,
+    repository: Option<&'a str>,
 }
 
 fn launch(
@@ -1182,6 +1202,15 @@ fn launch_with_extras(
     let id = &placement.session_id;
     placement.validate_launch(id)?;
     let mut claims = config.bindings(120)?;
+    if let Some(project) = extras.project {
+        claims["project"] = json!(project);
+    }
+    if let Some(compartment) = extras.compartment {
+        claims["compartment"] = json!(compartment);
+    }
+    if let Some(repository) = extras.repository {
+        claims["repository"] = json!(repository);
+    }
     claims["session_id"] = json!(placement.session_id);
     claims["sandbox_id"] = json!(placement.sandbox_id);
     if let Some(seconds) = placement.workspace_seconds {
@@ -1401,13 +1430,28 @@ fn resume(
     let mut current = get_session(dispatcher, id, REQUEST_LIMIT)
         .map_err(|error| error.for_operation("session lookup"))?;
     current.validate(id)?;
-    current.placement.selection.require_interface(expected)?;
+    let target_interface = match expected {
+        Some(Interface::Tui) => Some(Interface::Tui),
+        Some(structured) => {
+            current
+                .placement
+                .selection
+                .require_interface(Some(structured))?;
+            Some(structured)
+        }
+        None if io::stdin().is_terminal() && io::stdout().is_terminal() => Some(Interface::Tui),
+        None => None,
+    };
     if let Some(picked) = picked {
         current
             .same_harness(picked)
             .context("session changed since selection")?;
     }
-    current.placement.selection.terminal()?;
+    if target_interface == Some(Interface::Tui) {
+        pane::require_terminal()?;
+    } else {
+        current.placement.selection.terminal()?;
+    }
     if matches!(current.status, Status::Starting | Status::Stopping) {
         current = wait_harness(
             dispatcher,
@@ -1417,10 +1461,19 @@ fn resume(
         )?;
     }
     if current.status == Status::Running {
-        return Ok((current, Attachment::Live));
+        if target_interface.is_none_or(|iface| current.placement.selection.interface == iface) {
+            return Ok((current, Attachment::Live));
+        }
+        suspend(home, config, dispatcher, current)?;
+        current = get_session(dispatcher, id, REQUEST_LIMIT)
+            .map_err(|error| error.for_operation("session lookup"))?;
+        current.validate(id)?;
     }
-    let selection = current.placement.selection;
-    selection.require_configured(config)?;
+    let mut selection = current.placement.selection;
+    if let Some(iface) = target_interface {
+        selection.interface = iface;
+    }
+    selection.validate()?;
     let sandbox_id = if current.placement.workspace_seconds.is_some() {
         None
     } else {
@@ -1429,7 +1482,26 @@ fn resume(
             None => None,
         }
     };
-    let receipt = launch(
+    let extras = LaunchExtras {
+        project: current
+            .project
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty()),
+        compartment: current
+            .compartment
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty()),
+        repository: current
+            .repositories
+            .as_deref()
+            .and_then(|repos| repos.first())
+            .map(|s| s.trim())
+            .filter(|v| !v.is_empty()),
+        ..LaunchExtras::default()
+    };
+    let receipt = launch_with_extras(
         home,
         config,
         dispatcher,
@@ -1440,6 +1512,7 @@ fn resume(
             workspace_seconds: current.placement.workspace_seconds,
             resume_from: Some(current.harness_id),
         },
+        extras,
     )?;
     Ok((receipt, Attachment::Fresh))
 }
@@ -1600,15 +1673,7 @@ pub fn session(home: &Path, uid: u32, command: SessionCommand<'_>) -> Result<Exi
         pane::Mode::Structured
     };
     wait_and_attach(
-        &home,
-        &config,
-        dispatcher,
-        &id,
-        receipt,
-        attachment,
-        expected,
-        mode,
-        lock,
+        &home, &config, dispatcher, &id, receipt, attachment, expected, mode, lock,
     )
 }
 
@@ -1695,8 +1760,7 @@ fn find_last_session(
 ) -> Result<Option<HostedSession>> {
     let mut last = None;
     visit_sessions(dispatcher, |record| {
-        if record.placement.selection.interface == Interface::Tui
-            && record.placement.selection.harness == harness
+        if record.placement.selection.harness == harness
             && record.project.as_deref().is_none_or(|p| p == project)
         {
             last = Some(record);
@@ -1832,6 +1896,7 @@ pub fn launch_ergonomic(
             template: request.template.as_deref(),
             args: &request.extra_args,
             git_ref: scratch_ref.as_deref(),
+            ..LaunchExtras::default()
         },
     )?;
     wait_and_attach(

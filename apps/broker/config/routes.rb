@@ -108,4 +108,6 @@ Rails.application.routes.draw do
     constraints: {request_id: /[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}/}, format: false
   post "/approvals/:request_id/decide", to: "approvals#decide",
     constraints: {request_id: /[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}/}, format: false
+  get "/authenticators/enroll", to: "approvals#enroll_page", format: false
+  post "/authenticators/enroll", to: "approvals#enroll_submit", format: false
 end

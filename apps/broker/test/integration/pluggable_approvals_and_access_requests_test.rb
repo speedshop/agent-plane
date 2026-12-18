@@ -527,4 +527,80 @@ class PluggableApprovalsAndAccessRequestsTest < PlacementsTest
     assert_equal "git", response.parsed_body.dig("grant", "capability")
     assert_equal "session", response.parsed_body.dig("grant", "identity_type")
   end
+
+  test "passkey enrollment page renders and POST /authenticators/enroll requires operator token" do
+    get "/authenticators/enroll"
+    assert_response :ok
+    assert_equal "DENY", response.headers["X-Frame-Options"]
+    assert_includes response.body, "navigator.credentials.create"
+
+    key = generate_p256_key
+    post "/authenticators/enroll", params: JSON.generate(
+      credential_id: "enroll-cred-unauth",
+      operator_id: "operator",
+      label: "iPhone Face ID",
+      public_key_pem: key.public_to_pem
+    ), headers: {"Content-Type" => "application/json"}
+    assert_response :unauthorized
+
+    post "/authenticators/enroll", params: JSON.generate(
+      credential_id: "enroll-cred-001",
+      operator_id: "operator",
+      label: "iPhone Face ID",
+      public_key_pem: key.public_to_pem
+    ), headers: operator_headers
+    assert_response :created
+    assert_equal "enroll-cred-001", response.parsed_body["credential_id"]
+    assert_equal "iPhone Face ID", response.parsed_body["label"]
+  end
+
+  test "POST /v1/mcp/proxy with X-Agent-Plane-Hold-Approval files AccessRequest for requestable tool and dual-principal token can poll status" do
+    ENV["BROKER_PUBLIC_ORIGIN"] = "https://broker.local"
+    session_id = "sess-hold-#{SecureRandom.hex(6)}"
+    pin_policy_for(session_id)
+
+    post "/v1/tokens", params: JSON.generate(
+      identity_type: "session",
+      identity_id: session_id,
+      session_id: session_id,
+      audience: "mcp-gateway"
+    ), headers: headers
+    assert_response :created
+    session_mcp_token = response.parsed_body.fetch("token")
+
+    post "/v1/services", params: JSON.generate(
+      service_id: "mcp-gateway",
+      service_kind: "mcp-gateway"
+    ), headers: headers
+    assert_response :created
+    gateway_service_token = response.parsed_body.fetch("token")
+
+    post "/v1/tokens/exchange", params: JSON.generate(
+      session_token: session_mcp_token,
+      target_audience: "broker"
+    ), headers: bearer_headers(gateway_service_token)
+    assert_response :created
+    exchanged_token = response.parsed_body.fetch("token")
+
+    post "/v1/mcp/proxy", params: JSON.generate(
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: {name: "merge_pull_request", arguments: {pull_number: 99}}
+    ), headers: {
+      "Authorization" => "Bearer #{exchanged_token}",
+      "Content-Type" => "application/json",
+      "X-Agent-Plane-Toolkit" => "github",
+      "X-Agent-Plane-Hold-Approval" => "1"
+    }
+    assert_response :accepted
+    assert_equal "approval_required", response.parsed_body["error"]
+    req_id = response.parsed_body["request_id"]
+    assert req_id.present?
+    assert_includes response.parsed_body["approval_url"], "/approvals/#{req_id}"
+
+    get "/v1/access_requests/#{req_id}", headers: {"Authorization" => "Bearer #{exchanged_token}"}
+    assert_response :ok
+    assert_equal "pending", response.parsed_body["status"]
+  end
 end

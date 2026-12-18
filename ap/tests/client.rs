@@ -1,4 +1,9 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::dbg_macro)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::dbg_macro
+)]
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signature, Signer, SigningKey, pkcs8::EncodePrivateKey};
@@ -1383,7 +1388,10 @@ fn workspace_start_resolves_catalog_repository_via_dispatcher() {
     assert_eq!(claims["compartment"], json!("personal"));
     assert_eq!(claims["policy_revision"], json!("rev-catalog-ws-1"));
     assert_eq!(claims["repository"], json!("other/repository"));
-    let session_id = claims["workspace"]["session_id"].as_str().unwrap().to_owned();
+    let session_id = claims["workspace"]["session_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     respond(
         start_req,
         "200 OK",
@@ -2875,21 +2883,13 @@ fn resume_picker_does_not_resume_the_only_choice_on_blank_eof_or_bad_input() {
 }
 
 #[test]
-fn resume_picker_refuses_no_tui_choices_invalid_records_and_too_many_choices() {
+fn resume_picker_refuses_no_choices_invalid_records_and_too_many_choices() {
     let lab = Lab::new();
     let (mut master, slave) = open_terminal();
     let child = picker(&lab, &slave);
-    session_page(
-        &lab,
-        0,
-        &[
-            hosted(SESSION, "running", "pi", "rpc"),
-            hosted(PRIOR, "running", "claude", "stream-json"),
-        ],
-        None,
-    );
+    session_page(&lab, 0, &[], None);
     assert!(lab.finish_without_another_request(child).status.success());
-    let message = "No TUI sessions to resume.\r\n";
+    let message = "No sessions to resume.\r\n";
     assert_eq!(terminal_output(&mut master, message), message);
 
     let (master, slave) = open_terminal();
@@ -2919,7 +2919,7 @@ fn resume_picker_refuses_no_tui_choices_invalid_records_and_too_many_choices() {
     session_page(&lab, 75, &entries[75..], None);
     failure(
         lab.finish_without_another_request(child),
-        "too many TUI sessions to display",
+        "too many sessions to display",
     );
     #[allow(unsafe_code)]
     // SAFETY: `descriptor` is a valid single-element `pollfd` struct matching `nfds = 1`.
@@ -2933,7 +2933,7 @@ fn resume_picker_revalidates_the_selected_session_before_workspace_wake_or_launc
     lab.signing_key();
     let listed = hosted(SESSION, "suspended", "pi", "tui");
     for (field, replacement, error) in [
-        ("interface", "rpc", "expected tui"),
+        ("interface", "rpc", "session changed since selection"),
         ("model_id", "test/other", "session changed since selection"),
         (
             "harness_id",
@@ -3007,7 +3007,9 @@ fn resume_and_detach_tui(use_picker: bool) {
         assert_eq!(rc, 0);
         #[allow(unsafe_code)]
         // SAFETY: `tcgetattr` returned 0, so `mode` is initialized.
-        unsafe { mode.assume_init() }
+        unsafe {
+            mode.assume_init()
+        }
     };
     let original = termios();
     let child = if use_picker {
@@ -3033,12 +3035,12 @@ fn resume_and_detach_tui(use_picker: bool) {
         assert_eq!(
             terminal_output(&mut master, RESUME_PROMPT),
             format!(
-                "{RESUME_NOTICE}1) {PRIOR} suspended claude test/claude\r\n2) {SESSION} running pi test/pi\r\n{RESUME_PROMPT}"
+                "{RESUME_NOTICE}1) {ID} running pi test/pi\r\n2) {PRIOR} suspended claude test/claude\r\n3) {NEXT_HARNESS} running claude test/claude\r\n4) {SESSION} running pi test/pi\r\n{RESUME_PROMPT}"
             )
         );
         assert_eq!(termios().c_lflag, original.c_lflag);
-        master.write_all(b"2\n").unwrap();
-        assert_eq!(terminal_output(&mut master, "2\r\n"), "2\r\n");
+        master.write_all(b"4\n").unwrap();
+        assert_eq!(terminal_output(&mut master, "4\r\n"), "4\r\n");
         child
     } else {
         lab.ap(&["resume", SESSION])

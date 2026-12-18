@@ -212,6 +212,7 @@ class AccessRequestService
       }.compact
     )
 
+    DispatcherSyncService.sync_access_request!(request)
     request
   rescue ActiveRecord::RecordInvalid => e
     raise InvalidRequest, e.message
@@ -225,6 +226,8 @@ class AccessRequestService
       next unless updated == 1
 
       expired_ids << req.request_id
+      req.status = "expired"
+      req.decided_at = at
       AuditLog.record!(
         event_type: "decision",
         session_id: req.session_id,
@@ -237,6 +240,7 @@ class AccessRequestService
           reason: "request_expired"
         }
       )
+      DispatcherSyncService.sync_access_request!(req)
     end
     expired_ids
   end
@@ -375,6 +379,7 @@ class AccessRequestService
     end
     raise RequestExpired if expired_now
 
+    DispatcherSyncService.sync_access_request!(result[:access_request]) if result.is_a?(Hash) && result[:access_request]
     result
   end
 

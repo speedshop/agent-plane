@@ -75,8 +75,25 @@ class SessionInvocationsController < SessionResourcesController
 
     sandbox_woken = false
     if @placement.sandbox_suspended?
+      SessionEvent.append!(
+        placement: @placement,
+        event_type: "state_change",
+        payload: {
+          "state" => "waking",
+          "phase" => "waking_sandbox",
+          "message" => "Waking sandbox…"
+        }
+      )
       SessionLifecycleService.wake_sandbox!(placement: @placement, reason: "invocation")
       sandbox_woken = true
+    end
+
+    if @placement.interface == "tui"
+      return render json: {
+        error: "interface_mismatch",
+        current_interface: @placement.interface,
+        reason: "Session is running in TUI mode; suspend and resume with a structured interface before submitting invocations."
+      }, status: :conflict
     end
 
     @placement.touch_activity!(harness: true, sandbox: @placement.sandbox_id.present?)
@@ -111,13 +128,15 @@ class SessionInvocationsController < SessionResourcesController
       harness: @placement.harness
     )
 
-    if previous_harness_id
+    if previous_harness_id || sandbox_woken
       event_payload = {
         "state" => "running",
-        "resumed" => true,
-        "resumed_from" => previous_harness_id,
+        "phase" => "running",
+        "resumed" => previous_harness_id.present?,
+        "sandbox_woken" => sandbox_woken,
         "harness_id" => @placement.harness_id
       }
+      event_payload["resumed_from"] = previous_harness_id if previous_harness_id
       if resumed_from_archive
         event_payload["resumed_from_archive"] = true
         event_payload["sandbox_id"] = @placement.sandbox_id
@@ -237,6 +256,15 @@ class SessionInvocationsController < SessionResourcesController
       if resume_launch
         launch = HostedLaunch.new(resume_launch, configuration)
         replacement = HostedPlacement.reserve!(launch, bindings.merge(launch.scope_bindings))
+        SessionEvent.append!(
+          placement: @placement,
+          event_type: "state_change",
+          payload: {
+            "state" => "waking",
+            "phase" => "waking_harness",
+            "message" => "Waking harness…"
+          }
+        )
         begin
           replacement.record_result!(broker.launch_harness(resume_launch))
         rescue BrokerClient::Unconfirmed, BrokerClient::RequestRejected, HostedPlacement::Conflict

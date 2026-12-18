@@ -47,7 +47,7 @@ class NotificationDispatcher
       configured? && notify_states.include?(state.to_s)
     end
 
-    def dispatch!(session_id:, state:, invocation_id: nil, reason: nil, harness: nil, summary: nil, project: nil, compartment: nil)
+    def dispatch!(session_id:, state:, invocation_id: nil, reason: nil, harness: nil, summary: nil, project: nil, compartment: nil, approval_url: nil, capability: nil, tool_name: nil, request_id: nil)
       return {"configured" => false, "dispatched" => false} unless configured?
       return {"configured" => true, "dispatched" => false, "skipped" => true} unless notify_states.include?(state.to_s)
 
@@ -58,7 +58,12 @@ class NotificationDispatcher
       end
 
       label = project.present? ? project : session_id.to_s[0, 8]
-      title = "Agent Plane: #{state} (#{label})"
+      action_label = tool_name.presence || capability.presence
+      title = if state.to_s == "needs_approval" && action_label.present?
+        "Approve #{action_label} (#{label})"
+      else
+        "Agent Plane: #{state} (#{label})"
+      end
       priority = STATE_PRIORITIES.fetch(state.to_s, "default")
       tags = STATE_TAGS.fetch(state.to_s, "agent-plane")
 
@@ -71,6 +76,10 @@ class NotificationDispatcher
         "summary" => summary,
         "project" => project,
         "compartment" => compartment,
+        "approval_url" => approval_url,
+        "capability" => capability,
+        "tool_name" => tool_name,
+        "request_id" => request_id,
         "timestamp" => Time.current.utc.iso8601(6)
       }.compact
 
@@ -81,6 +90,10 @@ class NotificationDispatcher
         "Priority" => priority,
         "Tags" => tags
       }
+      if approval_url.present? && approval_url.match?(%r{\Ahttps?://\S+\z})
+        headers["Click"] = approval_url
+        headers["Actions"] = "view, Review & Approve, #{approval_url}"
+      end
       headers["Authorization"] = "Bearer #{notify_token}" if notify_token.present?
 
       session = HTTPX.with(

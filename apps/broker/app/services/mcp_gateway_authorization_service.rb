@@ -10,7 +10,16 @@ class McpGatewayAuthorizationService
     end
   end
 
-  def self.authorize!(exchanged_token:, server:, tool: nil, method: nil, claimed_session_id: nil, mcp_token_raw: nil, arguments: nil, arguments_sha256: nil, settings: nil, include_sealed_auth: false)
+  class ApprovalRequired < Refusal
+    attr_reader :access_request
+
+    def initialize(access_request)
+      @access_request = access_request
+      super("approval_required", http_status: 202, detail: "approval required for #{access_request.tool_name || access_request.capability}")
+    end
+  end
+
+  def self.authorize!(exchanged_token:, server:, tool: nil, method: nil, claimed_session_id: nil, mcp_token_raw: nil, arguments: nil, arguments_sha256: nil, settings: nil, include_sealed_auth: false, auto_request: false)
     new(settings: settings).authorize!(
       exchanged_token: exchanged_token,
       server: server,
@@ -20,7 +29,8 @@ class McpGatewayAuthorizationService
       mcp_token_raw: mcp_token_raw,
       arguments: arguments,
       arguments_sha256: arguments_sha256,
-      include_sealed_auth: include_sealed_auth
+      include_sealed_auth: include_sealed_auth,
+      auto_request: auto_request
     )
   end
 
@@ -32,7 +42,7 @@ class McpGatewayAuthorizationService
     @settings = settings || BrokerSettings.current
   end
 
-  def authorize!(exchanged_token:, server:, tool: nil, method: nil, claimed_session_id: nil, mcp_token_raw: nil, arguments: nil, arguments_sha256: nil, include_sealed_auth: false)
+  def authorize!(exchanged_token:, server:, tool: nil, method: nil, claimed_session_id: nil, mcp_token_raw: nil, arguments: nil, arguments_sha256: nil, include_sealed_auth: false, auto_request: false)
     unless exchanged_token.is_a?(IdentityToken) && exchanged_token.dual_principal? && exchanged_token.session_id.present?
       refuse!("gateway_exchange_required", http_status: 403, session_id: exchanged_token&.session_id, actor: exchanged_token&.act_as_gateway || "gateway", server: server, tool: tool)
     end
@@ -76,7 +86,8 @@ class McpGatewayAuthorizationService
         compartment: exchanged_token.compartment,
         gateway_id: gateway_id,
         arguments: arguments,
-        arguments_sha256: arguments_sha256
+        arguments_sha256: arguments_sha256,
+        auto_request: auto_request
       )
     elsif mcp_token
       enforce_mcp_token_grants!(
@@ -149,7 +160,7 @@ class McpGatewayAuthorizationService
 
   private
 
-  def enforce_pinned_grants!(pinned:, server:, tool:, method:, session_id:, identity_id:, compartment:, gateway_id:, arguments: nil, arguments_sha256: nil)
+  def enforce_pinned_grants!(pinned:, server:, tool:, method:, session_id:, identity_id:, compartment:, gateway_id:, arguments: nil, arguments_sha256: nil, auto_request: false)
     mcp_grant = pinned.resolved_grants.dig("mcp", server)
     unless mcp_grant.is_a?(Hash)
       refuse!("grant_denied", http_status: 403, session_id: session_id, actor: gateway_id, server: server, tool: tool, detail: "server #{server} is not granted to session")
@@ -157,6 +168,7 @@ class McpGatewayAuthorizationService
 
     allowed_tools = Array(mcp_grant["granted"]).select { |t| t.is_a?(String) }
     forbidden_tools = Array(mcp_grant["forbidden"]).select { |t| t.is_a?(String) }
+    requestable_tools = Array(mcp_grant["requestable"]).select { |t| t.is_a?(String) }
 
     if tool.present? || method == "tools/call"
       unless tool.is_a?(String) && !tool.strip.empty?
@@ -174,7 +186,9 @@ class McpGatewayAuthorizationService
           tool: tool,
           gateway_id: gateway_id,
           arguments: arguments,
-          arguments_sha256: arguments_sha256
+          arguments_sha256: arguments_sha256,
+          requestable: matches_any?(requestable_tools, tool),
+          auto_request: auto_request
         )
       end
     end
@@ -182,7 +196,7 @@ class McpGatewayAuthorizationService
     [allowed_tools, forbidden_tools, mcp_grant]
   end
 
-  def authorize_via_approved_grant!(session_id:, identity_id:, compartment:, server:, tool:, gateway_id:, arguments:, arguments_sha256:)
+  def authorize_via_approved_grant!(session_id:, identity_id:, compartment:, server:, tool:, gateway_id:, arguments:, arguments_sha256:, requestable: false, auto_request: false)
     unless ActiveRecord::Base.connection.data_source_exists?("capability_grants")
       refuse!("grant_denied", http_status: 403, session_id: session_id, actor: gateway_id, server: server, tool: tool, detail: "tool #{tool} is not granted to session")
     end
@@ -214,6 +228,19 @@ class McpGatewayAuthorizationService
       refuse!("grant_already_consumed", http_status: 403, session_id: session_id, actor: gateway_id, server: server, tool: tool, detail: "approved single-use grant for #{tool} has already been consumed")
     elsif matching_any.any? { |g| g.expired?(at: now) }
       refuse!("grant_expired", http_status: 403, session_id: session_id, actor: gateway_id, server: server, tool: tool, detail: "approved grant for #{tool} has expired")
+    elsif auto_request && requestable
+      req = AccessRequestService.file!(
+        identity_type: "session",
+        identity_id: identity_id,
+        session_id: session_id,
+        compartment: compartment,
+        capability: "mcp",
+        tool_name: tool,
+        arguments: arguments.is_a?(Hash) ? arguments : {},
+        requested_scope: {"server" => server, "tool" => tool},
+        grant_mode: "single_use"
+      )
+      raise ApprovalRequired.new(req)
     else
       refuse!("grant_denied", http_status: 403, session_id: session_id, actor: gateway_id, server: server, tool: tool, detail: "tool #{tool} is not granted to session")
     end

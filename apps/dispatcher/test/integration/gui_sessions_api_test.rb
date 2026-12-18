@@ -285,9 +285,10 @@ class GuiSessionsApiTest < ActionDispatch::IntegrationTest
         headers: AUTH.merge("Accept" => "text/event-stream", "Last-Event-ID" => "1")
       assert_response :ok
       frames = parse_sse(response.body)
-      assert_equal 1, frames.size
-      assert_equal %w[2], frames.map { |f| f[:id] }
-      assert_equal [true], frames.map { |f| f[:data].dig("payload", "resumed") }
+      assert_equal 2, frames.size
+      assert_equal %w[2 3], frames.map { |f| f[:id] }
+      assert_equal "waking_harness", frames[0][:data].dig("payload", "phase")
+      assert_equal true, frames[1][:data].dig("payload", "resumed")
     end
   end
 

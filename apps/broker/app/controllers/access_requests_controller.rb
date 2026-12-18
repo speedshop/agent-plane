@@ -169,7 +169,7 @@ class AccessRequestsController < ApplicationController
     if candidate.start_with?(IdentityToken::TOKEN_PREFIX)
       begin
         token = IdentityTokenService.verify!(candidate, expected_audience: "broker")
-        if token.identity_type == "session" && !token.dual_principal?
+        if token.identity_type == "session"
           @session_token = token
           return
         end

@@ -18,30 +18,45 @@ import (
 )
 
 const (
-	mcpTokenPrefix   = "ap_mcp_"
-	idTokenPrefix    = "ap_id_"
-	svcTokenPrefix   = "ap_svc_"
-	maxRequestBytes  = 4 << 20
-	maxBrokerRespLen = 256 << 10
-	maxToolsListLen  = 8 << 20
-	defaultTimeout   = 30 * time.Second
+	mcpTokenPrefix      = "ap_mcp_"
+	idTokenPrefix       = "ap_id_"
+	svcTokenPrefix      = "ap_svc_"
+	maxRequestBytes     = 4 << 20
+	maxBrokerRespLen    = 256 << 10
+	maxToolsListLen     = 8 << 20
+	defaultTimeout      = 30 * time.Second
+	defaultApprovalPoll = 1 * time.Second
+	maxApprovalWait     = 10 * time.Minute
 )
 
 // Config configures the stateless Streamable HTTP MCP gateway handler.
 type Config struct {
-	BrokerURL      string
-	BrokerToken    string
-	BrokerClient   *http.Client
-	UpstreamClient *http.Client
-	Logger         *log.Logger
+	BrokerURL            string
+	BrokerToken          string
+	BrokerClient         *http.Client
+	UpstreamClient       *http.Client
+	Logger               *log.Logger
+	ApprovalPollInterval time.Duration
 }
 
 type handler struct {
-	brokerExchangeEndpoint string
-	brokerProxyEndpoint    string
-	brokerToken            string
-	brokerClient           *http.Client
-	logger                 *log.Logger
+	brokerExchangeEndpoint  string
+	brokerProxyEndpoint     string
+	brokerAccessRequestBase string
+	brokerToken             string
+	brokerClient            *http.Client
+	logger                  *log.Logger
+	approvalPollInterval    time.Duration
+}
+
+type approvalRequiredResponse struct {
+	Error       string `json:"error"`
+	RequestID   string `json:"request_id"`
+	ApprovalURL string `json:"approval_url"`
+}
+
+type accessRequestStatusResponse struct {
+	Status string `json:"status"`
 }
 
 type rpcEnvelope struct {
@@ -76,12 +91,19 @@ func NewHandler(cfg Config) (http.Handler, error) {
 		logger = log.Default()
 	}
 
+	pollInterval := cfg.ApprovalPollInterval
+	if pollInterval <= 0 {
+		pollInterval = defaultApprovalPoll
+	}
+
 	return &handler{
-		brokerExchangeEndpoint: brokerBase + "/v1/tokens/exchange",
-		brokerProxyEndpoint:    brokerBase + "/v1/mcp/proxy",
-		brokerToken:            cfg.BrokerToken,
-		brokerClient:           brokerClient,
-		logger:                 logger,
+		brokerExchangeEndpoint:  brokerBase + "/v1/tokens/exchange",
+		brokerProxyEndpoint:     brokerBase + "/v1/mcp/proxy",
+		brokerAccessRequestBase: brokerBase + "/v1/access_requests/",
+		brokerToken:             cfg.BrokerToken,
+		brokerClient:            brokerClient,
+		logger:                  logger,
+		approvalPollInterval:    pollInterval,
 	}, nil
 }
 
@@ -155,27 +177,11 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	proxyReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, h.brokerProxyEndpoint, bytes.NewReader(rawBody))
+	proxyReq, err := h.buildProxyRequest(r, rawBody, toolkit, callerToken, exchangedToken, env.Method == "tools/call")
 	if err != nil {
 		h.logger.Printf("mcp failed toolkit=%s method=%s status=502 reason=build_request", toolkit, env.Method)
 		http.Error(w, "bad gateway", http.StatusBadGateway)
 		return
-	}
-	proxyReq.ContentLength = int64(len(rawBody))
-
-	gwhttp.CopySafeHeaders(proxyReq.Header, r.Header)
-	proxyReq.Header.Del("Authorization")
-	proxyReq.Header.Del("Proxy-Authorization")
-	proxyReq.Header.Del("X-Agent-Plane-Toolkit")
-	proxyReq.Header.Del("X-Agent-Plane-Mcp-Token")
-	if proxyReq.Header.Get("Content-Type") == "" {
-		proxyReq.Header.Set("Content-Type", "application/json")
-	}
-	proxyReq.Header.Set("Accept", "application/json, text/event-stream")
-	proxyReq.Header.Set("Authorization", "Bearer "+exchangedToken)
-	proxyReq.Header.Set("X-Agent-Plane-Toolkit", toolkit)
-	if strings.HasPrefix(callerToken, mcpTokenPrefix) {
-		proxyReq.Header.Set("X-Agent-Plane-Mcp-Token", callerToken)
 	}
 
 	resp, err := h.brokerClient.Do(proxyReq)
@@ -183,6 +189,38 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.logger.Printf("mcp failed toolkit=%s method=%s status=502 reason=broker_unreachable", toolkit, env.Method)
 		http.Error(w, "bad gateway", http.StatusBadGateway)
 		return
+	}
+
+	if resp.StatusCode == http.StatusAccepted && env.Method == "tools/call" {
+		rawPending, readErr := io.ReadAll(io.LimitReader(resp.Body, maxBrokerRespLen))
+		resp.Body.Close()
+		var pending approvalRequiredResponse
+		if readErr != nil || json.Unmarshal(rawPending, &pending) != nil || pending.Error != "approval_required" || strings.TrimSpace(pending.RequestID) == "" {
+			h.logger.Printf("mcp denied toolkit=%s method=%s status=403 reason=invalid_approval_challenge", toolkit, env.Method)
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+
+		h.logger.Printf("mcp holding toolkit=%s method=%s request_id=%s", toolkit, env.Method, pending.RequestID)
+		approved, waitErr := h.waitForApproval(r.Context(), exchangedToken, pending.RequestID)
+		if waitErr != nil || !approved {
+			h.logger.Printf("mcp denied toolkit=%s method=%s request_id=%s reason=approval_not_granted", toolkit, env.Method, pending.RequestID)
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+
+		retryReq, buildErr := h.buildProxyRequest(r, rawBody, toolkit, callerToken, exchangedToken, false)
+		if buildErr != nil {
+			h.logger.Printf("mcp failed toolkit=%s method=%s status=502 reason=build_retry_request", toolkit, env.Method)
+			http.Error(w, "bad gateway", http.StatusBadGateway)
+			return
+		}
+		resp, err = h.brokerClient.Do(retryReq)
+		if err != nil {
+			h.logger.Printf("mcp failed toolkit=%s method=%s status=502 reason=broker_unreachable_retry", toolkit, env.Method)
+			http.Error(w, "bad gateway", http.StatusBadGateway)
+			return
+		}
 	}
 	defer resp.Body.Close()
 
@@ -444,5 +482,80 @@ func (h *handler) exchangeCallerToken(ctx context.Context, callerToken string) (
 		return "", http.StatusBadGateway, fmt.Errorf("broker_http_%d", xerr.StatusCode)
 	default:
 		return "", http.StatusBadGateway, errors.New("broker_invalid_json")
+	}
+}
+
+func (h *handler) buildProxyRequest(r *http.Request, rawBody []byte, toolkit, callerToken, exchangedToken string, holdApproval bool) (*http.Request, error) {
+	proxyReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, h.brokerProxyEndpoint, bytes.NewReader(rawBody))
+	if err != nil {
+		return nil, err
+	}
+	proxyReq.ContentLength = int64(len(rawBody))
+
+	gwhttp.CopySafeHeaders(proxyReq.Header, r.Header)
+	proxyReq.Header.Del("Authorization")
+	proxyReq.Header.Del("Proxy-Authorization")
+	proxyReq.Header.Del("X-Agent-Plane-Toolkit")
+	proxyReq.Header.Del("X-Agent-Plane-Mcp-Token")
+	proxyReq.Header.Del("X-Agent-Plane-Hold-Approval")
+	if proxyReq.Header.Get("Content-Type") == "" {
+		proxyReq.Header.Set("Content-Type", "application/json")
+	}
+	proxyReq.Header.Set("Accept", "application/json, text/event-stream")
+	proxyReq.Header.Set("Authorization", "Bearer "+exchangedToken)
+	proxyReq.Header.Set("X-Agent-Plane-Toolkit", toolkit)
+	if strings.HasPrefix(callerToken, mcpTokenPrefix) {
+		proxyReq.Header.Set("X-Agent-Plane-Mcp-Token", callerToken)
+	}
+	if holdApproval {
+		proxyReq.Header.Set("X-Agent-Plane-Hold-Approval", "1")
+	}
+	return proxyReq, nil
+}
+
+func (h *handler) waitForApproval(ctx context.Context, exchangedToken, requestID string) (bool, error) {
+	waitCtx, cancel := context.WithTimeout(ctx, maxApprovalWait)
+	defer cancel()
+
+	endpoint := h.brokerAccessRequestBase + requestID
+	ticker := time.NewTicker(h.approvalPollInterval)
+	defer ticker.Stop()
+
+	for {
+		req, err := http.NewRequestWithContext(waitCtx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			return false, err
+		}
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("Authorization", "Bearer "+exchangedToken)
+
+		resp, err := h.brokerClient.Do(req)
+		if err != nil {
+			if waitCtx.Err() != nil {
+				return false, waitCtx.Err()
+			}
+		} else {
+			raw, readErr := io.ReadAll(io.LimitReader(resp.Body, maxBrokerRespLen))
+			resp.Body.Close()
+			if readErr == nil && resp.StatusCode == http.StatusOK {
+				var statusResp accessRequestStatusResponse
+				if json.Unmarshal(raw, &statusResp) == nil {
+					switch statusResp.Status {
+					case "approved":
+						return true, nil
+					case "denied", "expired", "consumed":
+						return false, nil
+					}
+				}
+			} else if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusGone {
+				return false, nil
+			}
+		}
+
+		select {
+		case <-waitCtx.Done():
+			return false, waitCtx.Err()
+		case <-ticker.C:
+		}
 	}
 }
