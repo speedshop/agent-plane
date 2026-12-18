@@ -477,7 +477,7 @@ fn stdio_cancelled_notification_aborts_inflight_tool_call() {
             "sandbox-mcp",
             "--socket",
             sock.to_str().unwrap(),
-            "--token",
+            "--token-path",
             tok.to_str().unwrap(),
         ])
         .stdin(Stdio::piped())
