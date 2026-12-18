@@ -140,7 +140,7 @@ export function resolveScriptedPlan(parsed, model, apiKind) {
       const combined = toolResults.join("\n").trim();
       return { kind: "text", chunks: [`HTML_PREVIEW_RESULT:${combined}`] };
     }
-    const fallback = apiKind === "chat" ? "html_preview" : "mcp__t3__html_preview";
+    const fallback = apiKind === "chat" ? "html_preview" : "mcp__client__html_preview";
     const tool = findMatchingTool(parsed, ["html_preview"], fallback);
     const idPrefix = apiKind === "anthropic" ? "toolu_script" : "call_script";
     return {
