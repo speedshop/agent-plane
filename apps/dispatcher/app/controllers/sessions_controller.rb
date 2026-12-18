@@ -5,6 +5,8 @@ class SessionsController < OperatorController
   RECOVER_BODY_KEYS = %w[target_harness model thinking_level reason confirm_broker_closure].freeze
   SANDBOX_RECOVER_BODY_KEYS = %w[reason interrupted_command needs_workspace preserved_disk_session_id snapshot_id confirm_broker_closure].freeze
   SANDBOX_SUSPEND_BODY_KEYS = %w[reason confirm_broker_closure].freeze
+  SANDBOX_INSPECT_BODY_KEYS = %w[action path].freeze
+  SANDBOX_INSPECT_ACTIONS = %w[tree read git_status git_diff].freeze
   HARNESS_SUSPEND_BODY_KEYS = %w[reason confirm_broker_closure].freeze
   ATTACH_BODY_KEYS = %w[reason confirm_broker_closure resume_launch].freeze
   END_BODY_KEYS = %w[ended_by reason transcript_entries confirm_broker_closure].freeze
@@ -17,7 +19,7 @@ class SessionsController < OperatorController
   before_action :load_launch_token, only: %i[create suspend]
   before_action :load_placement, only: %i[
     show suspend archive pane handoff fork destroy end_session
-    recover sandbox_recover sandbox_suspend sandbox_wake sandbox_activity
+    recover sandbox_recover sandbox_suspend sandbox_wake sandbox_activity sandbox_inspect
     harness_suspend attach_client detach_client
   ]
 
@@ -377,6 +379,22 @@ class SessionsController < OperatorController
       require_broker_confirmation: require_confirmation
     )
     render json: placement.metadata
+  end
+
+  def sandbox_inspect
+    return render_error("invalid_request", 400) unless request.query_string.empty?
+
+    body = parse_control_body(SANDBOX_INSPECT_BODY_KEYS)
+    return render_error("invalid_request", 400) unless body && SANDBOX_INSPECT_ACTIONS.include?(body["action"])
+    return render_error("invalid_request", 400) if body.key?("path") && !body["path"].nil? && !body["path"].is_a?(String)
+    return render_error("no_sandbox", 409) unless @placement.sandbox_id.present?
+
+    result = broker.inspect_sandbox(@placement.sandbox_id, body.compact)
+    render json: result.merge("sandbox_id" => @placement.sandbox_id)
+  rescue BrokerClient::RequestRejected => error
+    render_error(error.message, error.status)
+  rescue BrokerClient::NotFound
+    render_error("unknown_sandbox", 404)
   end
 
   def sandbox_activity

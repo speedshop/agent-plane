@@ -34,6 +34,7 @@ Rails.application.routes.draw do
       post "sandbox/suspend", on: :member, action: :sandbox_suspend
       post "sandbox/wake", on: :member, action: :sandbox_wake
       post "sandbox/activity", on: :member, action: :sandbox_activity
+      post "sandbox/inspect", on: :member, action: :sandbox_inspect
       post "harness/suspend", on: :member, action: :harness_suspend
       post "clients/attach", on: :member, action: :attach_client
       post "clients/detach", on: :member, action: :detach_client

@@ -3,6 +3,7 @@ pub(crate) mod docker;
 pub(crate) mod pane;
 pub mod pool;
 mod relay;
+pub(crate) use relay::send as relay_send;
 
 use crate::{
     Config, Launch, Runtime, engine, internal,

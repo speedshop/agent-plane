@@ -561,6 +561,7 @@ async fn serve(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()>
         .route("/v1/sandboxes/{id}/cancel", post(cancel))
         .route("/v1/sandboxes/{id}/suspend", post(workspace::suspend))
         .route("/v1/sandboxes/{id}/archive", post(workspace::archive))
+        .route("/v1/sandboxes/{id}/inspect", post(workspace::inspect))
         .route("/v1/previews", post(preview::register))
         .layer(middleware::from_fn_with_state(
             runtime.clone(),

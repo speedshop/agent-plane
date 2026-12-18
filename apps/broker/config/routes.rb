@@ -99,6 +99,7 @@ Rails.application.routes.draw do
   post "/v1/sandboxes/:id/:operation", to: "sandboxes#lifecycle",
     constraints: {id: /[a-f0-9]{32}/, operation: /suspend|archive/}, format: false
   post "/v1/sandboxes/:id/cancel", to: "sandboxes#cancel", constraints: {id: /[a-f0-9]{32}/}, format: false
+  post "/v1/sandboxes/:id/inspect", to: "sandboxes#inspect", constraints: {id: /[a-f0-9]{32}/}, format: false
   get "/v1/sandboxes/:id", to: "sandboxes#show", constraints: {id: /[a-f0-9]{32}/}, format: false
   post "/mcp/catalog", to: "catalog_mcp#handle", format: false
   get "/proposals/:proposal_id", to: "operator_ui#show_proposal",
