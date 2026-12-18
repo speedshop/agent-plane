@@ -51,6 +51,7 @@ Rails.application.routes.draw do
     post "stand_ins/proxy", to: "stand_ins#proxy"
     post "stand_ins/:sandbox_id/revoke", to: "stand_ins#revoke", constraints: {sandbox_id: /[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}/}
     post "mcp/tokens", to: "mcp#create_token"
+    post "mcp/operator_tokens", to: "mcp#create_operator_token"
     post "mcp/tokens/:session_id/revoke", to: "mcp#revoke_session", constraints: {session_id: /[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}/}
     post "mcp/authorize", to: "mcp#authorize"
     post "mcp/proxy", to: "mcp#proxy"

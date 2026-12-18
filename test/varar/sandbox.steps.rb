@@ -162,8 +162,15 @@ module SandboxSteps
       sentences: [
         "Authenticated operator clients reach a session's running sandbox directly through the MCP gateway's sandbox compute tools (`read_file`, `write_file`, and `exec`) with a broker-issued operator token, rather than through client-specific workspace or Git routes in the dispatcher."
       ],
-      status: :todo,
-      note: "Expose generic operator read_file, write_file, and exec via Broker-issued operator token -> MCP gateway -> Provisioner /mcp/sandbox (keeping Dispatcher sandbox/inspect temporarily until cutover)."
+      status: :implemented,
+      files: [
+        "apps/broker/app/controllers/mcp_controller.rb",
+        "apps/broker/test/integration/operator_sandbox_mcp_token_test.rb",
+        "apps/provisioner/app/services/sandbox_mcp_service.rb",
+        "apps/provisioner/test/integration/sandbox_mcp_runtime_fallback_test.rb",
+        "runtime/src/workspace.rs"
+      ],
+      note: "Operator clients mint a sandbox-scoped MCP token via Broker POST /v1/mcp/operator_tokens and call read_file/write_file/exec directly through gateways/mcp -> Provisioner /mcp/sandbox -> runtime /v1/sandboxes/:id/tools."
     ),
     Rule.new(
       id: "SANDBOX-ARTIFACT-RETURN",

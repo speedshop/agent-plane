@@ -63,6 +63,46 @@ class RuntimeClient
     session&.close
   end
 
+  def sandbox_tool(sandbox_id, body:, timeout: 30)
+    runtime_url = ENV["PROVISIONER_RUNTIME_URL"].presence
+    auth = if runtime_url
+      token = ENV["PROVISIONER_RUNTIME_TOKEN"].to_s
+      token.empty? ? nil : "Bearer #{token}"
+    else
+      @configuration.runtime_authorization
+    end
+    headers = {
+      "Content-Type" => "application/json",
+      "Accept" => "application/json",
+      "Accept-Encoding" => "identity",
+      "Connection" => "close"
+    }
+    headers["Authorization"] = auth if auth.present?
+    if runtime_url
+      session = HTTPX.with(
+        debug_level: 1, debug_redact: true, timeout: {connect_timeout: 2, total_request_timeout: timeout},
+        headers: headers,
+        **SANDBOX_OUTPUT_TRANSPORT
+      )
+      upstream = session.post("#{runtime_url.chomp("/")}/v1/sandboxes/#{sandbox_id}/tools", body: body)
+    else
+      session = HTTPX.with(
+        transport: "unix", addresses: [@configuration.runtime_socket],
+        debug_level: 1, debug_redact: true, timeout: {connect_timeout: 2, total_request_timeout: timeout},
+        headers: headers,
+        **SANDBOX_OUTPUT_TRANSPORT
+      )
+      upstream = session.post("#{PATH}/#{sandbox_id}/tools", body: body)
+    end
+    return failure(:runtime_unavailable) if upstream.is_a?(HTTPX::ErrorResponse)
+
+    content_type = upstream.headers["content-type"].to_s.split(";", 2).first
+    Response.new(upstream.status, upstream.to_s, (content_type == "application/json") ? content_type : "text/plain")
+  ensure
+    upstream&.close
+    session&.close
+  end
+
   def create_harness(lease, harness_id:)
     path = @configuration.nomad? ? NOMAD_HARNESSES_PATH : HARNESSES_PATH
     request(:post, path, harness_id, kind: :harness, pending: :queued, json: {lease: lease})

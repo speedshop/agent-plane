@@ -533,8 +533,18 @@ class SandboxMcpService
     command = args["command"].presence&.to_s
     raise ToolError.new("invalid_arguments", "command is required") unless command
 
-    sandbox = resolve_interactive_sandbox!(args["sandbox_id"])
     timeout = clamp_timeout(args["timeout_seconds"], DEFAULT_EXEC_TIMEOUT)
+    if (runtime_sandbox_id = resolve_runtime_sandbox_id(args["sandbox_id"]))
+      output = call_runtime_tool!(runtime_sandbox_id, {"tool" => "bash", "arguments" => {"command" => command}}, timeout: timeout + 5)
+      return {
+        "sandbox_id" => runtime_sandbox_id,
+        "exit_code" => output["exit_code"].to_i,
+        "stdout" => output["stdout"].to_s,
+        "stderr" => output["stderr"].to_s
+      }
+    end
+
+    sandbox = resolve_interactive_sandbox!(args["sandbox_id"])
 
     result = SandboxIsolationRunner.exec(
       workspace_dir: sandbox.workspace_dir,
@@ -557,6 +567,31 @@ class SandboxMcpService
   def read_file(args)
     path = args["path"].presence&.to_s
     raise ToolError.new("invalid_arguments", "path is required") unless path
+
+    if (runtime_sandbox_id = resolve_runtime_sandbox_id(args["sandbox_id"]))
+      output = call_runtime_tool!(runtime_sandbox_id, {"tool" => "read", "arguments" => {"path" => path}})
+      if output["exit_code"].to_i != 0
+        raise ToolError.new("read_failed", output["stderr"].presence || "Failed to read #{path}")
+      end
+      content = output["stdout"].to_s
+      size_bytes = content.bytesize
+      if !args["offset"].nil? || !args["limit"].nil?
+        lines = content.lines
+        start_idx = args["offset"] ? [args["offset"].to_i - 1, 0].max : 0
+        slice = if args["limit"] && args["limit"].to_i > 0
+          lines[start_idx, args["limit"].to_i] || []
+        else
+          lines[start_idx..] || []
+        end
+        content = slice.join
+      end
+      return {
+        "sandbox_id" => runtime_sandbox_id,
+        "path" => path,
+        "content" => content,
+        "size_bytes" => size_bytes
+      }
+    end
 
     sandbox = resolve_interactive_sandbox!(args["sandbox_id"])
     full_path = confine_path!(sandbox.workspace_dir, path, allow_missing: false)
@@ -587,6 +622,26 @@ class SandboxMcpService
   def write_file(args)
     path = args["path"].presence&.to_s
     raise ToolError.new("invalid_arguments", "path is required") unless path
+
+    if (runtime_sandbox_id = resolve_runtime_sandbox_id(args["sandbox_id"]))
+      tool_payload = if !args["old_text"].nil? || !args["new_text"].nil?
+        raise ToolError.new("invalid_arguments", "Both old_text and new_text are required for edit") if args["old_text"].nil? || args["new_text"].nil?
+        {"tool" => "edit", "arguments" => {"path" => path, "oldText" => args["old_text"].to_s, "newText" => args["new_text"].to_s}}
+      elsif !args["content"].nil?
+        {"tool" => "write", "arguments" => {"path" => path, "content" => args["content"].to_s}}
+      else
+        raise ToolError.new("invalid_arguments", "Either content or old_text+new_text must be provided")
+      end
+      output = call_runtime_tool!(runtime_sandbox_id, tool_payload)
+      if output["exit_code"].to_i != 0
+        raise ToolError.new("write_failed", output["stderr"].presence || "Failed to write #{path}")
+      end
+      return {
+        "sandbox_id" => runtime_sandbox_id,
+        "path" => path,
+        "status" => "written"
+      }
+    end
 
     sandbox = resolve_interactive_sandbox!(args["sandbox_id"])
     full_path = confine_path!(sandbox.workspace_dir, path, allow_missing: true)
@@ -937,6 +992,26 @@ class SandboxMcpService
     sandbox = ManagedSandbox.find_by(sandbox_id: sandbox_id, session_id: @session_id)
     raise ToolError.new("not_found", "Sandbox not found: #{sandbox_id}") unless sandbox
     sandbox
+  end
+
+  def resolve_runtime_sandbox_id(requested_sandbox_id)
+    candidate = requested_sandbox_id.presence&.to_s || @grant["default_sandbox_id"].presence&.to_s
+    return nil unless candidate && /\A[0-9a-f]{32}\z/.match?(candidate)
+    return nil if ManagedSandbox.where(sandbox_id: candidate, session_id: @session_id).exists?
+    return nil unless SandboxOperation.where(sandbox_id: candidate).exists?
+
+    candidate
+  end
+
+  def call_runtime_tool!(sandbox_id, payload, timeout: 30)
+    config = Rails.application.config.x.provisioner
+    resp = RuntimeClient.new(config).sandbox_tool(sandbox_id, body: JSON.generate(payload), timeout: timeout)
+    unless resp.status == 200
+      raise ToolError.new("runtime_error", "Runtime sandbox tool call returned HTTP #{resp.status}")
+    end
+    JSON.parse(resp.body)
+  rescue JSON::ParserError
+    raise ToolError.new("runtime_error", "Invalid JSON response from runtime sandbox tool endpoint")
   end
 
   def resolve_interactive_sandbox!(sandbox_id)

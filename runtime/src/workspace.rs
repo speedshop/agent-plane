@@ -1227,21 +1227,7 @@ fi
     }
 }
 
-async fn tool(
-    State(guest): State<Arc<Guest>>,
-    headers: HeaderMap,
-    Json(request): Json<Tool>,
-) -> Result<Json<Output>, StatusCode> {
-    let mut values = headers.get_all(AUTHORIZATION).iter();
-    let token = values
-        .next()
-        .and_then(|v| v.as_bytes().strip_prefix(b"Bearer "))
-        .ok_or(StatusCode::UNAUTHORIZED)?;
-    let hash = format!("{:x}", Sha256::digest(token));
-    let expected = guest.token.as_ref().ok_or(StatusCode::UNAUTHORIZED)?;
-    if values.next().is_some() || !bool::from(hash.as_bytes().ct_eq(expected.as_bytes())) {
-        return Err(StatusCode::UNAUTHORIZED);
-    }
+async fn execute_tool(guest: &Arc<Guest>, request: Tool) -> Result<Json<Output>, StatusCode> {
     let _lock = guest.busy.try_read().map_err(|_| StatusCode::CONFLICT)?;
     if SystemTime::now() >= guest.deadline
         || guest.job.join("suspend").try_exists().map_err(internal)?
@@ -1266,6 +1252,31 @@ async fn tool(
         .await
         .map_err(internal)?;
     Ok(Json(output))
+}
+
+async fn tool(
+    State(guest): State<Arc<Guest>>,
+    headers: HeaderMap,
+    Json(request): Json<Tool>,
+) -> Result<Json<Output>, StatusCode> {
+    let mut values = headers.get_all(AUTHORIZATION).iter();
+    let token = values
+        .next()
+        .and_then(|v| v.as_bytes().strip_prefix(b"Bearer "))
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    let hash = format!("{:x}", Sha256::digest(token));
+    let expected = guest.token.as_ref().ok_or(StatusCode::UNAUTHORIZED)?;
+    if values.next().is_some() || !bool::from(hash.as_bytes().ct_eq(expected.as_bytes())) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    execute_tool(&guest, request).await
+}
+
+async fn internal_tool(
+    State(guest): State<Arc<Guest>>,
+    Json(request): Json<Tool>,
+) -> Result<Json<Output>, StatusCode> {
+    execute_tool(&guest, request).await
 }
 
 const INSPECT_TIMEOUT_SECS: u64 = 15;
@@ -1453,10 +1464,25 @@ pub async fn inspect(
     RoutePath(id): RoutePath<String>,
     body: Bytes,
 ) -> Result<Response, StatusCode> {
-    if !valid_id(&id) {
+    relay_workspace_endpoint(&id, "/v1/inspect", body).await
+}
+
+pub async fn tools_relay(
+    RoutePath(id): RoutePath<String>,
+    body: Bytes,
+) -> Result<Response, StatusCode> {
+    relay_workspace_endpoint(&id, "/v1/internal_tools", body).await
+}
+
+async fn relay_workspace_endpoint(
+    id: &str,
+    path: &str,
+    body: Bytes,
+) -> Result<Response, StatusCode> {
+    if !valid_id(id) {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let job = Path::new("jobs").join(&id);
+    let job = Path::new("jobs").join(id);
     if !job.is_dir() {
         return Err(StatusCode::NOT_FOUND);
     }
@@ -1469,7 +1495,7 @@ pub async fn inspect(
         return Err(StatusCode::CONFLICT);
     }
     let socket = tool_socket(&job).map_err(internal)?;
-    crate::harness::relay_send(&socket, "/v1/inspect", "internal", body).await
+    crate::harness::relay_send(&socket, path, "internal", body).await
 }
 
 fn runtime_dir(job: &Path) -> Result<&Path> {
@@ -1991,6 +2017,7 @@ pub async fn run(
         let listener = UnixListener::bind(&endpoint)?;
         let app = Router::new()
             .route("/v1/tools", post(tool))
+            .route("/v1/internal_tools", post(internal_tool))
             .route("/v1/inspect", post(inspect_tool))
             .layer(DefaultBodyLimit::max(512 * 1024))
             .with_state(guest.clone());

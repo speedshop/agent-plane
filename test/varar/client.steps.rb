@@ -291,8 +291,18 @@ module ClientSteps
       sentences: [
         "**Operator sandbox capability API:** An authenticated operator client obtains a broker-issued operator token and invokes a session's running sandbox compute tools (`read_file`, `write_file`, and `exec`) directly through the MCP gateway—using the dispatcher only for session lookup and lifecycle—executing strictly inside the sandbox under its existing brokered grants with bounded output and timeouts while keeping all source code, Git/PR/checkpoint semantics, and credentials off the client host."
       ],
-      status: :todo,
-      note: "Expose generic operator read_file, write_file, and exec directly through Broker-issued operator token -> MCP gateway -> Provisioner /mcp/sandbox; replace bespoke Dispatcher sandbox/inspect after cutover."
+      status: :implemented,
+      files: [
+        "apps/broker/app/controllers/mcp_controller.rb",
+        "apps/broker/config/routes.rb",
+        "apps/broker/test/integration/operator_sandbox_mcp_token_test.rb",
+        "apps/provisioner/app/services/runtime_client.rb",
+        "apps/provisioner/app/services/sandbox_mcp_service.rb",
+        "apps/provisioner/test/integration/sandbox_mcp_runtime_fallback_test.rb",
+        "runtime/src/main.rs",
+        "runtime/src/workspace.rs"
+      ],
+      note: "POST /v1/mcp/operator_tokens mints a sandbox-scoped MCP token (read_file, write_file, exec) with operator bearer auth; gateways/mcp proxies it to Provisioner /mcp/sandbox, which forwards runtime-managed sandboxes to runtime /v1/sandboxes/:id/tools."
     ),
     Rule.new(
       id: "CLI-GUI-CLIENT-AGNOSTIC-MCP-RELAY",

@@ -5,10 +5,13 @@ class McpController < ApplicationController
   MAX_BODY_BYTES = 32_768
   MAX_PROXY_BODY_BYTES = 4 * 1024 * 1024
   CREATE_KEYS = %w[session_id compartment toolkit connection_name upstream_url allowed_tools forbidden_tools ttl_seconds sandbox_grant metadata].freeze
+  OPERATOR_TOKEN_KEYS = %w[session_id sandbox_id compartment ttl_seconds].freeze
+  OPERATOR_SANDBOX_TOOLS = %w[read_file write_file exec].freeze
   AUTHORIZE_KEYS = %w[mcp_token toolkit server method tool_name tool session_id arguments arguments_sha256].freeze
 
   before_action :set_no_store
   before_action :authenticate_dispatcher, only: %i[create_token revoke_session]
+  before_action :authenticate_operator_or_dispatcher, only: %i[create_operator_token]
   before_action :authenticate_gateway_or_dispatcher, only: %i[authorize proxy]
 
   def create_token
@@ -84,6 +87,65 @@ class McpController < ApplicationController
     render json: mcp_token.to_api_hash.merge("token" => raw_token), status: :created
   rescue Connection::NotFound
     refuse("connection_unavailable", 404)
+  rescue ActiveRecord::RecordInvalid
+    refuse("invalid_mcp_token", 422)
+  end
+
+  def create_operator_token
+    payload = read_json
+    return unless payload
+
+    return refuse("invalid_request", 400) unless (payload.keys - OPERATOR_TOKEN_KEYS).empty?
+
+    compartment = payload.key?("compartment") ? payload["compartment"] : @settings.compartment
+    return refuse("invalid_request", 400) unless compartment.is_a?(String)
+    return refuse("compartment_not_authorized", 403) unless @settings.authorized_compartment?(compartment)
+
+    session_id = payload["session_id"]
+    sandbox_id = payload["sandbox_id"]
+    unless session_id.is_a?(String) && !session_id.strip.empty? &&
+        sandbox_id.is_a?(String) && /\A[0-9a-f]{32}\z/.match?(sandbox_id)
+      return refuse("invalid_request", 400)
+    end
+    if payload.key?("ttl_seconds") && !payload["ttl_seconds"].nil? && !payload["ttl_seconds"].is_a?(Integer)
+      return refuse("invalid_request", 400)
+    end
+
+    lease = ActiveRecord::Base.connection.data_source_exists?("sandbox_leases") ?
+      SandboxLease.find_by(sandbox_id: sandbox_id) : nil
+    grant = {
+      "default_sandbox_id" => sandbox_id,
+      "compartment" => compartment,
+      "project" => lease&.project.presence || @settings.project,
+      "repository" => lease&.repository.presence || @settings.repository
+    }
+
+    mcp_token, raw_token = McpToken.issue!(
+      session_id: session_id,
+      compartment: compartment,
+      toolkit: McpToken::SANDBOX_TOOLKIT,
+      allowed_tools: OPERATOR_SANDBOX_TOOLS,
+      sandbox_grant: grant,
+      metadata: {"actor" => "operator", "sandbox_id" => sandbox_id},
+      ttl_seconds: payload["ttl_seconds"] || 900,
+      max_ttl_seconds: @settings.max_lease_seconds,
+      settings: @settings
+    )
+
+    AuditLog.record!(
+      event_type: "request",
+      session_id: mcp_token.session_id,
+      actor: "operator",
+      capability: "mcp",
+      action: "create_operator_token",
+      outcome: "allowed",
+      details: {
+        toolkit: mcp_token.toolkit,
+        sandbox_id: sandbox_id,
+        compartment: mcp_token.compartment
+      }
+    )
+    render json: mcp_token.to_api_hash.merge("token" => raw_token, "sandbox_id" => sandbox_id), status: :created
   rescue ActiveRecord::RecordInvalid
     refuse("invalid_mcp_token", 422)
   end
