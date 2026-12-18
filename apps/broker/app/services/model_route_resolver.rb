@@ -227,21 +227,7 @@ class ModelRouteResolver
   end
 
   def build_routes_map(compartment)
-    merged = {}
-    if @settings.catalog
-      @settings.catalog.routes.each do |name, entry|
-        merged[name] = entry.merge("name" => name)
-      end
-    end
-
-    if ActiveRecord::Base.connection.data_source_exists?("model_routes")
-      ModelRoute.for_compartment(compartment).ordered.each do |record|
-        base = merged[record.name] || {}
-        merged[record.name] = base.merge(record.to_api_hash)
-      end
-    end
-
-    merged
+    ModelDiscovery.build_routes_map(settings: @settings, compartment: compartment)
   end
 
   def gather_candidates(merged_routes, harness:, model_id:, compartment: nil)

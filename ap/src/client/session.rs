@@ -1097,7 +1097,7 @@ fn submit_pending(
     let status = response.status();
     if !status.is_success() {
         let rejection = definitive_rejection(response);
-        let error = DispatcherError::Status(status).for_operation("harness launch");
+        let error = DispatcherError::Status(status, rejection).for_operation("harness launch");
         if replay
             && matches!(
                 rejection,

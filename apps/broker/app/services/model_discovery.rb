@@ -142,6 +142,63 @@ class ModelDiscovery
     result
   end
 
+  def self.build_routes_map(settings:, compartment:)
+    merged = {}
+    if settings.catalog
+      settings.catalog.routes.each do |name, entry|
+        merged[name] = entry.merge("name" => name)
+      end
+    end
+
+    if ActiveRecord::Base.connection.data_source_exists?("model_routes")
+      ModelRoute.for_compartment(compartment).ordered.each do |record|
+        base = merged[record.name] || {}
+        merged[record.name] = base.merge(record.to_api_hash)
+      end
+    end
+
+    merged
+  end
+
+  def list_active_routes(compartment: nil)
+    target_compartment = compartment.nil? || compartment.empty? ? @settings.compartment : compartment
+    db_routes_by_name = if ActiveRecord::Base.connection.data_source_exists?("model_routes")
+      ModelRoute.for_compartment(target_compartment).ordered.index_by(&:name)
+    else
+      {}
+    end
+
+    routes_map = build_routes_map(target_compartment)
+    routes_map.each_with_object([]) do |(name, route), out|
+      next unless route_active?(route)
+
+      if db_routes_by_name.key?(name)
+        out << db_routes_by_name[name].to_api_hash
+        next
+      end
+
+      provider = route["provider"] || route["inference_provider"] || name
+      auth_mode = determine_auth_mode(route, provider)
+      next unless catalog_route_configured?(name, provider, route, auth_mode)
+
+      out << {
+        "name" => name,
+        "compartment" => target_compartment,
+        "provider" => provider,
+        "billing" => billing_for_route(route, auth_mode),
+        "priority" => route["priority"].is_a?(Integer) ? route["priority"] : 100,
+        "inference_policies" => Array(route["inference_policies"]),
+        "allowed_harnesses" => Array(route["allowed_harnesses"]),
+        "secret_configured" => auth_mode == "api_key",
+        "status" => "active",
+        "source" => "catalog",
+        "revoked_at" => nil,
+        "created_at" => nil,
+        "updated_at" => nil
+      }
+    end.sort_by { |entry| [entry["priority"].to_i, entry["name"].to_s] }
+  end
+
   def discovered_route_names_for(model_id, compartment: nil)
     result = discover(compartment: compartment)
     result["models"].filter_map { |entry| entry["route"] if entry["id"] == model_id }.uniq
@@ -157,21 +214,34 @@ class ModelDiscovery
   private
 
   def build_routes_map(compartment)
-    merged = {}
-    if @settings.catalog
-      @settings.catalog.routes.each do |name, entry|
-        merged[name] = entry.merge("name" => name)
-      end
-    end
+    self.class.build_routes_map(settings: @settings, compartment: compartment)
+  end
 
-    if ActiveRecord::Base.connection.data_source_exists?("model_routes")
-      ModelRoute.for_compartment(compartment).ordered.each do |record|
-        base = merged[record.name] || {}
-        merged[record.name] = base.merge(record.to_api_hash)
-      end
+  def catalog_route_configured?(name, provider, route, auth_mode)
+    case auth_mode
+    when "none"
+      !resolve_models_url(name, provider, route).nil?
+    when "api_key"
+      !resolve_api_key(name, provider).nil?
+    when "oauth_egress"
+      !resolve_oauth_token(name, provider).nil?
+    else
+      false
     end
+  end
 
-    merged
+  def billing_for_route(route, auth_mode)
+    explicit = non_empty(route["billing"])
+    return explicit if explicit
+
+    case auth_mode
+    when "none"
+      "none"
+    when "api_key"
+      "api_key"
+    else
+      "subscription"
+    end
   end
 
   def route_active?(route)

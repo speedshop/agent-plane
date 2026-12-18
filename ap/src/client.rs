@@ -566,7 +566,7 @@ fn dispatcher_origin(input: &str) -> Result<String> {
 
 pub(crate) enum DispatcherError {
     Request(reqwest::Error),
-    Status(StatusCode),
+    Status(StatusCode, Option<&'static str>),
     Body,
     OversizedBody,
     InvalidJson,
@@ -602,7 +602,7 @@ impl DispatcherError {
                 }
                 error.is_request() && !error.is_connect()
             }
-            Self::Status(status) => matches!(
+            Self::Status(status, _) => matches!(
                 *status,
                 StatusCode::REQUEST_TIMEOUT
                     | StatusCode::TOO_MANY_REQUESTS
@@ -626,7 +626,13 @@ impl DispatcherError {
                 anyhow::anyhow!("Dispatcher {operation} timed out")
             }
             Self::Request(_) => anyhow::anyhow!("Dispatcher {operation} request failed"),
-            Self::Status(status) => {
+            Self::Status(status, Some(code)) => {
+                anyhow::anyhow!(
+                    "Dispatcher {operation} returned HTTP {} ({code})",
+                    status.as_u16()
+                )
+            }
+            Self::Status(status, None) => {
                 anyhow::anyhow!("Dispatcher {operation} returned HTTP {}", status.as_u16())
             }
             Self::Body => anyhow::anyhow!("Dispatcher {operation} response could not be read"),
@@ -648,12 +654,42 @@ impl DispatcherError {
     }
 }
 
+pub(crate) fn status_error(response: Response) -> DispatcherError {
+    let status = response.status();
+    DispatcherError::Status(status, known_error_code(response))
+}
+
+fn known_error_code(response: Response) -> Option<&'static str> {
+    const MAX_ERROR_BYTES: u64 = 4096;
+
+    let mut bytes = Vec::new();
+    response.take(MAX_ERROR_BYTES).read_to_end(&mut bytes).ok()?;
+    let value: Value = serde_json::from_slice(&bytes).ok()?;
+    let code = value.as_object()?.get("error")?.as_str()?;
+    match code {
+        "template_not_found" => Some("template_not_found"),
+        "template_not_allowed" => Some("template_not_allowed"),
+        "project_not_allowed" => Some("project_not_allowed"),
+        "repository_not_allowed" => Some("repository_not_allowed"),
+        "invalid_repository" => Some("invalid_repository"),
+        "catalog_not_configured" => Some("catalog_not_configured"),
+        "invalid_model_selection" => Some("invalid_model_selection"),
+        "unknown_route" => Some("unknown_route"),
+        "route_exists" => Some("route_exists"),
+        "invalid_route" => Some("invalid_route"),
+        "compartment_not_authorized" => Some("compartment_not_authorized"),
+        "operation_conflict" => Some("operation_conflict"),
+        "launch_not_authorized" => Some("launch_not_authorized"),
+        _ => None,
+    }
+}
+
 pub(crate) fn read_response<T: DeserializeOwned>(
     response: reqwest::Result<Response>,
 ) -> std::result::Result<T, DispatcherError> {
     let response = response.map_err(DispatcherError::Request)?;
     if !response.status().is_success() {
-        return Err(DispatcherError::Status(response.status()));
+        return Err(status_error(response));
     }
     read_json(response, MAX_RESPONSE_BYTES)
 }
@@ -685,7 +721,7 @@ fn read_ok_object<T: DeserializeOwned>(
 ) -> std::result::Result<T, DispatcherError> {
     let response = response.map_err(DispatcherError::Request)?;
     if response.status() != StatusCode::OK {
-        return Err(DispatcherError::Status(response.status()));
+        return Err(status_error(response));
     }
     read_json(response, SMALL_OBJECT_BYTES).map(|Object(value)| value)
 }
@@ -841,12 +877,12 @@ pub(super) fn resolve_repository_claims(
     );
     let resolved: ResolvedProjectPayload = match read_ok_object(response) {
         Ok(payload) => payload,
-        Err(DispatcherError::Status(StatusCode::SERVICE_UNAVAILABLE)) => {
+        Err(DispatcherError::Status(StatusCode::SERVICE_UNAVAILABLE, _)) => {
             bail!(
                 "--github must match the repository in client.json (dispatcher has no project catalog configured)"
             );
         }
-        Err(DispatcherError::Status(StatusCode::FORBIDDEN)) => {
+        Err(DispatcherError::Status(StatusCode::FORBIDDEN, _)) => {
             bail!("repository {repository} is not allowed by the project catalog");
         }
         Err(error) => return Err(error.for_operation("project resolution")),
@@ -885,12 +921,12 @@ fn launch_standalone(
                     dispatcher.post(PROJECTS_RESOLVE, json!({ "project": project }).to_string());
                 let resolved: ResolvedProjectPayload = match read_ok_object(response) {
                     Ok(payload) => payload,
-                    Err(DispatcherError::Status(StatusCode::SERVICE_UNAVAILABLE)) => {
+                    Err(DispatcherError::Status(StatusCode::SERVICE_UNAVAILABLE, _)) => {
                         bail!(
                             "PROJECT must match the project in client.json (dispatcher has no project catalog configured)"
                         );
                     }
-                    Err(DispatcherError::Status(StatusCode::FORBIDDEN)) => {
+                    Err(DispatcherError::Status(StatusCode::FORBIDDEN, _)) => {
                         bail!("project {project} is not allowed by the project catalog");
                     }
                     Err(error) => return Err(error.for_operation("project resolution")),

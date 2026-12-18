@@ -1,8 +1,11 @@
 use anyhow::{Context, Result, bail, ensure};
+use reqwest::StatusCode;
 use serde_json::Value;
 use std::{io, path::Path, process::ExitCode};
 
-use crate::client::{ClientHome, Dispatcher, REQUEST_LIMIT, read_response, write_output};
+use crate::client::{
+    ClientHome, Dispatcher, DispatcherError, REQUEST_LIMIT, read_response, write_output,
+};
 
 const MODELS_PREVIEW_PATH: &str = "/v1/models/preview";
 
@@ -125,8 +128,31 @@ pub fn run(home: &Path, uid: u32, command: ModelsCommand<'_>) -> Result<ExitCode
 
             let path = format!("{MODELS_PREVIEW_PATH}?{}", query_parts.join("&"));
             let response = api.get(&path, REQUEST_LIMIT);
-            let body: Value =
-                read_response(response).map_err(|error| error.for_operation("models preview"))?;
+            let body: Value = match read_response(response) {
+                Ok(body) => body,
+                Err(DispatcherError::Status(StatusCode::NOT_FOUND, Some("template_not_found"))) => {
+                    bail!("template {template:?} not found (HTTP 404)");
+                }
+                Err(DispatcherError::Status(StatusCode::FORBIDDEN, Some("template_not_allowed"))) => {
+                    bail!("template {template:?} is not allowed (HTTP 403)");
+                }
+                Err(DispatcherError::Status(StatusCode::FORBIDDEN, Some("project_not_allowed"))) => {
+                    bail!("project is not allowed by the catalog (HTTP 403)");
+                }
+                Err(DispatcherError::Status(
+                    StatusCode::FORBIDDEN,
+                    Some("repository_not_allowed"),
+                )) => {
+                    bail!("repository is not allowed by the catalog (HTTP 403)");
+                }
+                Err(DispatcherError::Status(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Some("catalog_not_configured"),
+                )) => {
+                    bail!("Dispatcher has no template catalog configured (HTTP 503)");
+                }
+                Err(error) => return Err(error.for_operation("models preview")),
+            };
 
             if json {
                 let formatted = serde_json::to_string_pretty(&body)?;

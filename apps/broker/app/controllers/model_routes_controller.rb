@@ -15,8 +15,8 @@ class ModelRoutesController < ApplicationController
       end
     end
 
-    routes = ModelRoute.active.for_compartment(@settings.compartment).ordered
-    render json: {routes: routes.map(&:to_api_hash)}
+    routes = ModelDiscovery.new(@settings).list_active_routes(compartment: @settings.compartment)
+    render json: {routes: routes}
   end
 
   def create

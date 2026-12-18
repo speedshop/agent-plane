@@ -246,4 +246,87 @@ class ModelRoutesTest < PlacementsTest
     post "/v1/routes/nonexistent/revoke", headers: headers
     assert_error 404, "unknown_route"
   end
+
+  test "lists configured catalog-only routes like auth_mode none alongside DB routes and excludes unconfigured or revoked routes" do
+    Dir.mktmpdir do |catalog_dir|
+      File.write(File.join(catalog_dir, "routes.yml"), <<~YAML)
+        claude-code:
+          provider: claude-code
+          auth_mode: oauth_egress
+          priority: 10
+          allowed_harnesses: [pi, claude]
+          inference_policies: [usa-no-train, unrestricted]
+        server-2:
+          provider: server-2
+          inference_provider: local
+          auth_mode: none
+          priority: 50
+          allowed_harnesses: [pi, claude, codex]
+          inference_policies: [usa-no-train, unrestricted]
+        vercel:
+          provider: vercel-ai-gateway
+          auth_mode: api_key
+          priority: 90
+          allowed_harnesses: [pi]
+          inference_policies: [unrestricted]
+      YAML
+      File.write(File.join(catalog_dir, "projects.yml"), "projects: []\n")
+      FileUtils.mkdir_p(File.join(catalog_dir, "templates"))
+      File.write(File.join(catalog_dir, "templates/default.yml"), <<~YAML)
+        name: default
+        scope: reusable
+        inference_policy: unrestricted
+        harness: pi
+        default_model: claude-sonnet-4-5
+        model_set: ["*"]
+      YAML
+      system("git", "-C", catalog_dir, "init", "-q", exception: true)
+      system("git", "-C", catalog_dir, "config", "user.email", "test@example.com", exception: true)
+      system("git", "-C", catalog_dir, "config", "user.name", "Test", exception: true)
+      system("git", "-C", catalog_dir, "add", ".", exception: true)
+      system("git", "-C", catalog_dir, "commit", "-q", "-m", "init", exception: true)
+      rev = `git -C #{Shellwords.escape(catalog_dir)} rev-parse HEAD`.strip
+
+      ModelRoute.create!(
+        name: "claude-code",
+        compartment: "lab",
+        provider: "claude-code",
+        billing: "subscription",
+        priority: 10,
+        inference_policies: %w[usa-no-train unrestricted],
+        allowed_harnesses: %w[pi claude]
+      )
+      revoked = ModelRoute.create!(
+        name: "openai",
+        compartment: "lab",
+        provider: "openai",
+        billing: "api_key",
+        priority: 20,
+        secret: "sk-revoked"
+      )
+      revoked.revoke!
+
+      @env.merge!(
+        "BROKER_CATALOG_PATH" => catalog_dir,
+        "BROKER_POLICY_REVISION" => rev,
+        "BROKER_ROUTE_SERVER_2_BASE_URL" => "http://127.0.0.1:8080"
+      )
+      configure
+
+      get "/v1/routes", headers: headers
+      assert_response :ok
+
+      listed = response.parsed_body.fetch("routes")
+      assert_equal %w[claude-code server-2], listed.map { |r| r["name"] }
+
+      server2 = listed.find { |r| r["name"] == "server-2" }
+      assert_equal "server-2", server2["provider"]
+      assert_equal "none", server2["billing"]
+      assert_equal 50, server2["priority"]
+      assert_equal %w[usa-no-train unrestricted], server2["inference_policies"]
+      assert_equal %w[pi claude codex], server2["allowed_harnesses"]
+      assert_equal "active", server2["status"]
+      assert_equal false, server2["secret_configured"]
+    end
+  end
 end

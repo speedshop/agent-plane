@@ -208,6 +208,20 @@ class ModelsDevAndStarlarkPreviewTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "returns 404 template_not_found with clear message when previewing an unknown template" do
+    with_broker(unix: true) do
+      socket = Rails.application.config.x.dispatcher.broker_socket
+      configure("unix://#{socket}",
+        "DISPATCHER_CATALOG_PATH" => @catalog_dir,
+        "DISPATCHER_POLICY_REVISION" => @rev)
+
+      get "/v1/models/preview?template=nonexistent-template-xyz&harness=pi", headers: AUTH
+      assert_response :not_found
+      assert_equal "template_not_found", response.parsed_body["error"]
+      assert_includes response.parsed_body["message"].to_s, "nonexistent-template-xyz"
+    end
+  end
+
   test "parses structured models.dev reasoning_options and validates/launches discovered thinking_levels like persistent and max" do
     models_dev_payload = {
       "anthropic" => {

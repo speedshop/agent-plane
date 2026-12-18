@@ -170,7 +170,7 @@ impl Pane {
             .post_with_timeout(&self.path, body.to_string(), REQUEST_LIMIT)
             .map_err(DispatcherError::Request)?;
         if !response.status().is_success() {
-            return Err(DispatcherError::Status(response.status()));
+            return Err(super::status_error(response));
         }
         let wire: WireFrame = read_json(response, FRAME_BYTES)?;
         let data = URL_SAFE_NO_PAD
@@ -344,7 +344,7 @@ pub(super) fn attach(
                 retries += 1;
                 requests.send(output.offset).context("retrying pane poll")?;
             }
-            Ok(Err(error @ DispatcherError::Status(StatusCode::CONFLICT)))
+            Ok(Err(error @ DispatcherError::Status(StatusCode::CONFLICT, _)))
                 if !tui && output.offset.is_some() =>
             {
                 return Err(error.for_operation("pane poll")).context("structured pane output continuity could not be confirmed: history may have been lost or the harness changed");

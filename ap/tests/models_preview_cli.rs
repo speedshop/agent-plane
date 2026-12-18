@@ -249,3 +249,25 @@ fn models_preview_json_outputs_valid_json_and_forwards_harness() {
     let parsed: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(parsed, payload);
 }
+
+#[test]
+fn models_preview_surfaces_server_error_message_on_not_found() {
+    let lab = ModelsPreviewLab::new();
+    let handle = lab.serve_once_in_background(
+        "404 Not Found",
+        json!({
+            "error": "template_not_found",
+            "message": "template \"nonexistent-template-xyz\" not found"
+        }),
+    );
+
+    let output = lab.run_ap(&["models", "preview", "nonexistent-template-xyz", "--harness", "pi"]);
+    assert!(!output.status.success());
+
+    let (_method, _path, _auth) = handle.join().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("404") && stderr.contains("nonexistent-template-xyz"),
+        "expected HTTP 404 and server error message in stderr, got: {stderr}"
+    );
+}

@@ -324,8 +324,9 @@ fn launch_workspace(
         .with_context(|| signed.recovery_hint())?;
     let status = response.status();
     if !status.is_success() {
-        let error = DispatcherError::Status(status).for_operation(operation);
-        if !replay && definitive_rejection(response).is_some() {
+        let rejection = definitive_rejection(response);
+        let error = DispatcherError::Status(status, rejection).for_operation(operation);
+        if !replay && rejection.is_some() {
             clear_pending(home, PENDING)?;
             return Err(error);
         }

@@ -50,6 +50,10 @@ class ModelsController < OperatorController
     template_name = query["template"]
     return render_error("invalid_request", 400) if template_name.nil? || template_name.empty?
 
+    unless catalog.templates.key?(template_name)
+      return render json: {error: "template_not_found", message: "template #{template_name.inspect} not found"}, status: 404
+    end
+
     explain = %w[true 1 yes].include?(query["explain"].to_s.downcase)
 
     resolved = if query["project"] || query["repository"]
