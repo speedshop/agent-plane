@@ -300,8 +300,18 @@ module ClientSteps
       sentences: [
         "**Client-agnostic MCP relay:** When an attached client exposes UI or client-side tools over MCP, the dispatcher relays both `tools/list` and `tools/call` between the hosted harness and that client over the session's event stream without hardcoding any client-specific tool names or schemas; when no client with MCP tools is attached, `tools/list` returns an empty list and `tools/call` fails cleanly."
       ],
-      status: :todo,
-      note: "Replace hardcoded T3McpController schemas with generic client MCP relay tunneling tools/list and tools/call (keeping /mcp/t3 as a temporary alias until cutover)."
+      status: :implemented,
+      files: [
+        "apps/dispatcher/app/controllers/client_mcp_controller.rb",
+        "apps/dispatcher/app/controllers/session_events_controller.rb",
+        "apps/dispatcher/app/services/client_tool_broker.rb",
+        "apps/dispatcher/config/routes.rb",
+        "apps/dispatcher/test/integration/client_mcp_relay_test.rb",
+        "apps/broker/app/models/mcp_token.rb",
+        "apps/broker/app/models/harness_lease.rb",
+        "harnesses/adapter/index.mjs"
+      ],
+      note: "POST /mcp/client relays both tools/list and tools/call to the active MCP-capable event subscriber without hardcoded tool names or schemas, failing fast when no client is attached (keeping /mcp/t3 as a temporary alias until cutover)."
     ),
     Rule.new(
       id: "CLI-AP-DIRTY-TREE-LAUNCH",

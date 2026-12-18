@@ -9,6 +9,7 @@ export { SUPPORTED_HARNESSES, SANDBOX_TOOLS, SANDBOX_CAPABILITY_TOOLS, materiali
 
 export const LOCAL_SANDBOX_TOOLS = new Set(['bash', 'read', 'write', 'edit']);
 export const GUI_TOOLS = new Set(['html_render', 'html_preview', 'send_to_user']);
+export const CLIENT_MCP_SERVERS = new Set(['client', 'ap_client', 'agent_plane_client']);
 export const BARE_TOOLS = new Set([...LOCAL_SANDBOX_TOOLS, ...GUI_TOOLS]);
 
 const INTERNAL_SERVERS = new Set([
@@ -152,6 +153,9 @@ export function unwrapToolCall(rawTool, rawArgs = {}, explicitServer = undefined
 
   if (explicitServer) {
     const serverLower = explicitServer.toLowerCase();
+    if (CLIENT_MCP_SERVERS.has(serverLower)) {
+      return { tool: toolName, args: argsObj };
+    }
     const bare = canonicalBareTool(toolName);
     if (bare && INTERNAL_SERVERS.has(serverLower)) {
       return { tool: bare, args: argsObj };

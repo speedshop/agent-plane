@@ -9,6 +9,7 @@ class McpToken < ActiveRecord::Base
   SANDBOX_TOOLKIT = "sandbox".freeze
   CATALOG_TOOLKIT = "catalog".freeze
   DISPATCHER_TOOLKIT = "dispatcher".freeze
+  CLIENT_TOOLKIT = "client".freeze
   UI_TOOLKIT = "t3".freeze
   UI_MCP_TOOLS = %w[
     html_preview
@@ -21,7 +22,7 @@ class McpToken < ActiveRecord::Base
     t3_thread_update
     t3_queue
   ].freeze
-  PLANE_TOOLKITS = [SANDBOX_TOOLKIT, CATALOG_TOOLKIT, DISPATCHER_TOOLKIT, UI_TOOLKIT].freeze
+  PLANE_TOOLKITS = [SANDBOX_TOOLKIT, CATALOG_TOOLKIT, DISPATCHER_TOOLKIT, CLIENT_TOOLKIT, UI_TOOLKIT].freeze
   TOKEN_DIGEST_FORMAT = /\A[0-9a-f]{64}\z/
   SESSION_ID_FORMAT = /\A[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}\z/
   TOOLKIT_FORMAT = /\A[a-z0-9]+(?:[._-][a-z0-9]+)*\z/
@@ -102,6 +103,13 @@ class McpToken < ActiveRecord::Base
     default_dispatcher_upstream_url(settings).sub(%r{/mcp/dispatcher\z}, "/mcp/t3")
   end
 
+  def self.default_client_upstream_url(settings = nil)
+    env_url = ENV["BROKER_CLIENT_MCP_URL"].presence
+    return env_url if env_url
+
+    default_dispatcher_upstream_url(settings).sub(%r{/mcp/dispatcher\z}, "/mcp/client")
+  end
+
   def self.issue!(session_id:, compartment:, toolkit:, connection_name: nil, upstream_url: nil, allowed_tools: nil, forbidden_tools: nil, sandbox_grant: nil, metadata: nil, ttl_seconds: nil, max_ttl_seconds: MAX_TTL_SECONDS, settings: nil)
     plane_provided = PLANE_TOOLKITS.include?(toolkit)
     unless plane_provided
@@ -121,6 +129,8 @@ class McpToken < ActiveRecord::Base
       upstream_url.presence || default_catalog_upstream_url(settings)
     elsif toolkit == DISPATCHER_TOOLKIT
       upstream_url.presence || default_dispatcher_upstream_url(settings)
+    elsif toolkit == CLIENT_TOOLKIT
+      upstream_url.presence || default_client_upstream_url(settings)
     elsif toolkit == UI_TOOLKIT
       upstream_url.presence || default_ui_upstream_url(settings)
     else
@@ -132,6 +142,8 @@ class McpToken < ActiveRecord::Base
         ["*"]
       elsif toolkit == CATALOG_TOOLKIT
         ["get_catalog_config", "propose_catalog_change"]
+      elsif toolkit == CLIENT_TOOLKIT
+        ["*"]
       elsif toolkit == UI_TOOLKIT
         UI_MCP_TOOLS
       end

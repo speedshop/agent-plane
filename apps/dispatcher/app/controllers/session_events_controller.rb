@@ -19,6 +19,11 @@ class SessionEventsController < SessionResourcesController
     invocation_id = parse_invocation_id
     return render_error("invalid_request", 400) if invocation_id == :invalid
 
+    if request.headers["X-Agent-Plane-Client-Mcp"].to_s == "1" || request.query_parameters["client_mcp"].to_s == "1"
+      client_id = request.headers["X-Agent-Plane-Client-Id"].presence || request.query_parameters["client_id"].presence
+      ClientToolBroker.touch_subscriber(session_id: @placement.session_id, client_id: client_id)
+    end
+
     relation = scoped_events.where("sequence > ?", after)
     if invocation_id
       relation = relation.where("invocation_id = ? OR invocation_id IS NULL", invocation_id)
