@@ -35,8 +35,17 @@ use tokio::{
     time::{Timeout, timeout},
 };
 
-const CONNECTION_TIMEOUT: Duration = Duration::from_secs(300);
+const MODEL_EXCHANGE_TIMEOUT: Duration = Duration::from_secs(130);
+const TOOL_EXCHANGE_TIMEOUT: Duration =
+    Duration::from_secs(crate::engine::TOOL_EXEC_TIMEOUT_SECS + 20);
+const CONNECTION_TIMEOUT: Duration =
+    Duration::from_secs(crate::engine::TOOL_EXEC_TIMEOUT_SECS + 30);
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(15);
+
+const _: () = assert!(
+    TOOL_EXCHANGE_TIMEOUT.as_secs() > crate::engine::TOOL_CLI_GUARD_TIMEOUT.as_secs()
+);
+const _: () = assert!(CONNECTION_TIMEOUT.as_secs() > TOOL_EXCHANGE_TIMEOUT.as_secs());
 
 enum UpstreamStream {
     Unix(UnixStream),
@@ -232,6 +241,16 @@ pub async fn send(
     token: &str,
     body: Bytes,
 ) -> Result<Response, StatusCode> {
+    send_with_timeout(socket, path, token, body, MODEL_EXCHANGE_TIMEOUT).await
+}
+
+async fn send_with_timeout(
+    socket: &Path,
+    path: &str,
+    token: &str,
+    body: Bytes,
+    exchange_timeout: Duration,
+) -> Result<Response, StatusCode> {
     let request = Request::post(path)
         .header("Host", "localhost")
         .header(CONTENT_TYPE, "application/json")
@@ -295,7 +314,7 @@ pub async fn send(
             }))
             .map_err(|_| StatusCode::BAD_GATEWAY)
     };
-    timeout(Duration::from_secs(130), exchange)
+    timeout(exchange_timeout, exchange)
         .await
         .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
 }
@@ -400,7 +419,11 @@ async fn forward<'a>(
     } else {
         &route.path
     };
-    send(&socket, target_path, &token, body).await
+    let exchange_timeout = match &route.target {
+        Target::Tools { .. } => TOOL_EXCHANGE_TIMEOUT,
+        Target::Model { .. } => MODEL_EXCHANGE_TIMEOUT,
+    };
+    send_with_timeout(&socket, target_path, &token, body, exchange_timeout).await
 }
 
 async fn serve(
@@ -948,5 +971,34 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn relay_allows_long_running_tool_exchange_beyond_130s() {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let upstream_path = dir.path().join("upstream");
+        let upstream = UnixListener::bind(&upstream_path).unwrap();
+        let server = tokio::spawn(async move {
+            let (target, _) = upstream.accept().await.unwrap();
+            let mut target = BufReader::new(target);
+            headers(&mut target).await;
+            tokio::time::sleep(Duration::from_secs(590)).await;
+            target
+                .get_mut()
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                .await
+                .unwrap();
+        });
+        let response = send_with_timeout(
+            &upstream_path,
+            "/v1/tools",
+            "tok",
+            Bytes::from_static(b"{}"),
+            TOOL_EXCHANGE_TIMEOUT,
+        )
+        .await
+        .expect("590s tool exchange must succeed within TOOL_EXCHANGE_TIMEOUT");
+        assert_eq!(response.status(), StatusCode::OK);
+        server.await.unwrap();
     }
 }

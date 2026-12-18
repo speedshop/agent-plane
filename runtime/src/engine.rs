@@ -33,6 +33,9 @@ pub const PREVIEW_CANCEL_FD: i32 = 3;
 pub const PREVIEW_SLOTS: usize = 16;
 const PREVIEW_WORKER_PREFIX: &str = "preview-cli-worker-";
 pub const TOOL_SLOTS: usize = 16;
+pub const TOOL_EXEC_TIMEOUT_SECS: u64 = 600;
+pub const TOOL_CLI_GUARD_TIMEOUT: Duration = Duration::from_secs(TOOL_EXEC_TIMEOUT_SECS + 15);
+const _: () = assert!(TOOL_CLI_GUARD_TIMEOUT.as_secs() > TOOL_EXEC_TIMEOUT_SECS);
 const TOOL_WORKER_PREFIX: &str = "tool-cli-worker-";
 const VMM: &str = "vmm";
 
@@ -936,20 +939,30 @@ pub fn enter(entry: &Path, args: impl Iterator<Item = OsString>) -> Result<()> {
             roles = CliRoles::free_preview(job)?;
             deadline
         } else {
-            match op {
-                "exec" if is_workspace => {
-                    roles = CliRoles::free_tool(job)?;
-                    SystemTime::now() + Duration::from_secs(120)
-                }
-                "stop" => SystemTime::now() + Duration::from_secs(15),
-                _ => deadline,
+            if op == "exec" && is_workspace {
+                roles = CliRoles::free_tool(job)?;
             }
+            cli_deadline(op, is_workspace, SystemTime::now(), deadline)
         };
         return run_guarded_cli(job, gate, entry, &roles, &args, deadline.min(limit));
     }
     arm_timer(claim.exp)?;
     ProcessIdentity::publish(job, if boot { VMM } else { &roles.worker })?;
     Err(Command::new(engine).args(args).exec().into())
+}
+
+fn cli_deadline(
+    op: &str,
+    is_workspace: bool,
+    now: SystemTime,
+    lease_deadline: SystemTime,
+) -> SystemTime {
+    let limit = match op {
+        "exec" if is_workspace => now + TOOL_CLI_GUARD_TIMEOUT,
+        "stop" => now + Duration::from_secs(15),
+        _ => lease_deadline,
+    };
+    lease_deadline.min(limit)
 }
 
 fn run_guarded_cli(
@@ -1087,5 +1100,27 @@ mod tests {
         assert!(child.try_wait().unwrap().is_none());
         child.kill().unwrap();
         assert!(child.wait().unwrap().code().is_none());
+    }
+
+    #[test]
+    fn workspace_exec_cli_deadline_exceeds_tool_exec_timeout() {
+        let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let lease_deadline = now + Duration::from_secs(3_600);
+        assert_eq!(
+            cli_deadline("exec", true, now, lease_deadline),
+            now + TOOL_CLI_GUARD_TIMEOUT
+        );
+        assert!(
+            cli_deadline("exec", true, now, lease_deadline)
+                .duration_since(now)
+                .unwrap()
+                > Duration::from_secs(TOOL_EXEC_TIMEOUT_SECS)
+        );
+        let short_lease = now + Duration::from_secs(30);
+        assert_eq!(cli_deadline("exec", true, now, short_lease), short_lease);
+        assert_eq!(
+            cli_deadline("stop", true, now, lease_deadline),
+            now + Duration::from_secs(15)
+        );
     }
 }
