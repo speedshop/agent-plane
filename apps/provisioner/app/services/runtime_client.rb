@@ -41,7 +41,7 @@ class RuntimeClient
 
   def inspect_sandbox(sandbox_id, body:)
     headers = {
-      "Authorization" => "Bearer #{@configuration.runtime_token}",
+      "Authorization" => @configuration.runtime_authorization,
       "Content-Type" => "application/json",
       "Accept" => "application/json",
       "Accept-Encoding" => "identity",
