@@ -622,6 +622,28 @@ class SessionLifecycleService
       ).find_each do |inv|
         inv.cancel!
         InvocationBridge.cancel!(inv.invocation_id)
+        unless SessionEvent.exists?(
+          owner: placement.owner,
+          broker_id: placement.broker_id,
+          session_id: placement.session_id,
+          invocation_id: inv.invocation_id,
+          event_type: "invocation_complete"
+        )
+          SessionEvent.append!(
+            placement: placement,
+            event_type: "invocation_complete",
+            invocation_id: inv.invocation_id,
+            payload: {"status" => "cancelled", "stop_reason" => "cancelled", "reason" => reason.to_s}
+          )
+        end
+        SessionState.record!(
+          owner: placement.owner,
+          broker_id: placement.broker_id,
+          session_id: placement.session_id,
+          state: "finished",
+          invocation_id: inv.invocation_id,
+          reason: reason.to_s
+        )
       rescue SessionInvocation::Conflict
         nil
       end

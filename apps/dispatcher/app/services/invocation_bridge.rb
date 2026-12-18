@@ -148,6 +148,43 @@ class InvocationBridge
       @mutex.synchronize { @active.key?(invocation_id) }
     end
 
+    def reconcile_orphaned_invocations!(broker_id: nil)
+      return 0 unless ActiveRecord::Base.connection.data_source_exists?("session_invocations") &&
+        ActiveRecord::Base.connection.data_source_exists?("hosted_placements")
+
+      scope = SessionInvocation.where(status: SessionInvocation::ACTIVE_STATUSES)
+      scope = scope.where(broker_id: broker_id) if broker_id.present?
+      reconciled = 0
+
+      scope.find_each do |inv|
+        next if active?(inv.invocation_id)
+
+        placement = HostedPlacement.find_by(
+          owner: inv.owner,
+          broker_id: inv.broker_id,
+          session_id: inv.session_id
+        )
+        if placement.nil? || placement.ended? || placement.archived?
+          inv.cancel!
+          reconciled += 1
+          next
+        end
+
+        record_failure!(
+          placement: placement,
+          invocation: inv,
+          reason: "Dispatcher restarted while invocation was in progress",
+          exit_status: nil,
+          last_recorded_state: "running"
+        )
+        reconciled += 1
+      rescue SessionInvocation::Conflict
+        nil
+      end
+
+      reconciled
+    end
+
     def wait_all(timeout: 5.0)
       deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
       loop do

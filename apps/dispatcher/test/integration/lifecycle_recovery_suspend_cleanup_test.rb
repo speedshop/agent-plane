@@ -450,6 +450,65 @@ class LifecycleRecoverySuspendCleanupTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "ending a session with an active invocation emits cancelled invocation_complete and transitions SessionState out of running (R8-002 / R9-003)" do
+    with_broker do
+      placement = create_running_session
+      inv = SessionInvocation.submit!(placement: placement, prompt: "sleep 130")
+      SessionState.record!(
+        owner: placement.owner,
+        broker_id: placement.broker_id,
+        session_id: placement.session_id,
+        state: "running",
+        invocation_id: inv.invocation_id
+      )
+
+      reply 200, {"session_id" => SESSION_ID, "status" => "revoked", "cancelled_sandbox_ids" => [SANDBOX_ID]}
+      delete "/v1/sessions/#{SESSION_ID}", headers: AUTH
+      assert_response :ok
+
+      assert_equal "cancelled", inv.reload.status
+      get "/v1/sessions/#{SESSION_ID}/events", headers: AUTH
+      assert_response :ok
+      events = response.parsed_body.fetch("events")
+      complete = events.find { |e| e["type"] == "invocation_complete" && e["invocation_id"] == inv.invocation_id }
+      assert complete, "expected invocation_complete event when ending session with active invocation"
+      assert_equal "cancelled", complete.dig("payload", "status")
+
+      get "/v1/sessions/#{SESSION_ID}/state", headers: AUTH
+      assert_response :ok
+      refute_equal "running", response.parsed_body.dig("current", "state")
+    end
+  end
+
+  test "reconcile_orphaned_invocations! fails active invocations left behind after dispatcher restart and emits terminal error event (R9-003)" do
+    with_broker do
+      placement = create_running_session
+      inv = SessionInvocation.submit!(placement: placement, prompt: "sleep 90")
+      SessionState.record!(
+        owner: placement.owner,
+        broker_id: placement.broker_id,
+        session_id: placement.session_id,
+        state: "running",
+        invocation_id: inv.invocation_id
+      )
+
+      count = InvocationBridge.reconcile_orphaned_invocations!(broker_id: placement.broker_id)
+      assert_equal 1, count
+      assert_equal "failed", inv.reload.status
+
+      get "/v1/sessions/#{SESSION_ID}/events", headers: AUTH
+      assert_response :ok
+      events = response.parsed_body.fetch("events")
+      err_event = events.find { |e| e["type"] == "error" && e["invocation_id"] == inv.invocation_id }
+      assert err_event, "expected terminal error event for orphaned invocation"
+      assert_includes err_event.dig("payload", "message"), "Dispatcher restarted"
+
+      get "/v1/sessions/#{SESSION_ID}/state", headers: AUTH
+      assert_response :ok
+      assert_equal "failed", response.parsed_body.dig("current", "state")
+    end
+  end
+
   private
 
   def cleanup_records!
