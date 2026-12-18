@@ -128,6 +128,24 @@ class OperatorSandboxMcpTokenTest < PlacementsTest
       expires_at: Time.now.to_i + 600
     )
 
+    sandbox_lease = SandboxLease.create!(
+      sandbox_id: sandbox_id,
+      workspace_id: sandbox_id,
+      session_id: session_id,
+      operation_id: SecureRandom.hex(16),
+      launch_digest: SecureRandom.hex(32),
+      project: @env.fetch("BROKER_PROJECT"),
+      compartment: @env.fetch("BROKER_COMPARTMENT"),
+      repository: @env.fetch("BROKER_REPOSITORY"),
+      policy_revision: @env.fetch("BROKER_POLICY_REVISION"),
+      runtime_id: @env.fetch("BROKER_RUNTIME_ID"),
+      provisioner_url: @provider.origin,
+      cpus: 2,
+      memory_mib: 2048,
+      status: "running",
+      expires_at: Time.now.to_i + 3600
+    )
+
     post "/v1/services",
       params: JSON.generate(
         service_id: "mcp-gw-op-suspended",
@@ -162,5 +180,12 @@ class OperatorSandboxMcpTokenTest < PlacementsTest
       headers: {"Authorization" => "Bearer #{exchanged}", "Content-Type" => "application/json"}
     assert_response :success
     assert_equal true, response.parsed_body["authorized"]
+
+    sandbox_lease.update!(status: "suspended")
+    post "/v1/tokens/exchange",
+      params: JSON.generate(session_token: raw_token, target_audience: "broker"),
+      headers: {"Authorization" => "Bearer #{gw_token}", "Content-Type" => "application/json"}
+    assert_response :unauthorized
+    assert_equal "identity_closed", response.parsed_body["error"]
   end
 end

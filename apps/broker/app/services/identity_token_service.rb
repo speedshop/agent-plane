@@ -369,7 +369,7 @@ class IdentityTokenService
       return true unless ActiveRecord::Base.connection.data_source_exists?("sandbox_leases")
       lease = SandboxLease.find_by(sandbox_id: identity_id)
       return true if lease.nil?
-      lease.status == SandboxLease::ACTIVE
+      lease.active?
     when "session"
       return true unless ActiveRecord::Base.connection.data_source_exists?("harness_leases")
       leases = HarnessLease.where(session_id: identity_id)

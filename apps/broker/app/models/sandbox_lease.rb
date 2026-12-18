@@ -4,6 +4,10 @@ class SandboxLease < ActiveRecord::Base
   MAX_FAILURE_DETAIL_BYTES = 2048
   scope :active_at, ->(now) { where("expires_at > ?", now) }
 
+  def active?
+    ACTIVE.include?(status)
+  end
+
   def self.authorized(settings)
     if settings.catalog
       revisions = settings.catalog.accepted_revisions
