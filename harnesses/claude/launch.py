@@ -400,6 +400,40 @@ def run_stream_json_supervisor(args, env, ports):
     sys.exit(code)
 
 
+MCP_TOOL_TIMEOUT_MS = "600000"
+
+
+def build_claude_env(home, tmp, model_url):
+    return {
+        "ANTHROPIC_API_KEY": LOCAL_API_PLACEHOLDER,
+        "ANTHROPIC_BASE_URL": model_url,
+        "CLAUDE_CODE_DISABLE_ATTACHMENTS": "1",
+        "CLAUDE_CODE_DISABLE_BUNDLED_SKILLS": "1",
+        "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
+        "CLAUDE_CODE_DISABLE_FILE_CHECKPOINTING": "1",
+        "CLAUDE_CODE_DISABLE_FILE_MENTIONS": "1",
+        "CLAUDE_CODE_DISABLE_IN_PROCESS_SHELL_READS": "1",
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        "CLAUDE_CODE_DISABLE_SHELL_HEAD_START": "1",
+        "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT": MCP_TOOL_TIMEOUT_MS,
+        "CLAUDE_CODE_SKIP_PLUGIN_MCP_BUNDLES": "1",
+        "CLAUDE_CODE_SKIP_PLUGIN_MCP_SERVERS": "1",
+        "CLAUDE_CODE_TMPDIR": str(tmp),
+        "CLAUDE_CONFIG_DIR": str(home),
+        "DISABLE_AUTOUPDATER": "1",
+        "DISABLE_ERROR_REPORTING": "1",
+        "DISABLE_TELEMETRY": "1",
+        "ENABLE_TOOL_SEARCH": "false",
+        "HOME": str(home),
+        "LANG": "C.UTF-8",
+        "MCP_TOOL_TIMEOUT": MCP_TOOL_TIMEOUT_MS,
+        "PATH": "/nonexistent",
+        "SHELL": "/nonexistent",
+        "TERM": "xterm-256color",
+        "TMPDIR": str(tmp),
+    }
+
+
 def main():
     if len(sys.argv) != 2 or sys.argv[1] not in ("tui", "stream-json"):
         raise ValueError("usage: launcher [tui|stream-json]; stream-json reads a plain prompt from stdin")
@@ -488,33 +522,7 @@ def main():
         args.extend(["--allowedTools", ",".join(allowed_tools)])
     if sys.argv[1] == "stream-json":
         args.extend(["--print", "--verbose", "--include-partial-messages", "--input-format", "stream-json", "--output-format", "stream-json"])
-    env = {
-        "ANTHROPIC_API_KEY": LOCAL_API_PLACEHOLDER,
-        "ANTHROPIC_BASE_URL": model_url,
-        "CLAUDE_CODE_DISABLE_ATTACHMENTS": "1",
-        "CLAUDE_CODE_DISABLE_BUNDLED_SKILLS": "1",
-        "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
-        "CLAUDE_CODE_DISABLE_FILE_CHECKPOINTING": "1",
-        "CLAUDE_CODE_DISABLE_FILE_MENTIONS": "1",
-        "CLAUDE_CODE_DISABLE_IN_PROCESS_SHELL_READS": "1",
-        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
-        "CLAUDE_CODE_DISABLE_SHELL_HEAD_START": "1",
-        "CLAUDE_CODE_SKIP_PLUGIN_MCP_BUNDLES": "1",
-        "CLAUDE_CODE_SKIP_PLUGIN_MCP_SERVERS": "1",
-        "CLAUDE_CODE_TMPDIR": str(tmp),
-        "CLAUDE_CONFIG_DIR": str(home),
-        "DISABLE_AUTOUPDATER": "1",
-        "DISABLE_ERROR_REPORTING": "1",
-        "DISABLE_TELEMETRY": "1",
-        "ENABLE_TOOL_SEARCH": "false",
-        "HOME": str(home),
-        "LANG": "C.UTF-8",
-        "MCP_TOOL_TIMEOUT": "600000",
-        "PATH": "/nonexistent",
-        "SHELL": "/nonexistent",
-        "TERM": "xterm-256color",
-        "TMPDIR": str(tmp),
-    }
+    env = build_claude_env(home, tmp, model_url)
     os.chdir(WORK)
     if sys.argv[1] == "stream-json":
         run_stream_json_supervisor(args, env, ports)

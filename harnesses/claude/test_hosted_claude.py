@@ -338,7 +338,17 @@ def test_prepare_state_aliases(home, transcript, saved):
     config.symlink_to(transcript)
 
 
+def test_claude_env_timeouts():
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import launch
+
+    env = launch.build_claude_env(Path("/data/claude"), Path("/tmp/claude"), "http://127.0.0.1:9999")
+    assert env["MCP_TOOL_TIMEOUT"] == "600000", env
+    assert env["CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT"] == "600000", env
+
+
 def main():
+    test_claude_env_timeouts()
     test_shell_canaries()
     test_read_session_token()
     server = ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
