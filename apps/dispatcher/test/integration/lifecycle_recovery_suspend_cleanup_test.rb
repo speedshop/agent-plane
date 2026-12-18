@@ -509,6 +509,72 @@ class LifecycleRecoverySuspendCleanupTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "reconcile_orphaned_invocations! does not abort an active invocation owned by a live peer dispatcher during blue/green rollout (R13-003)" do
+    with_broker do
+      placement = create_running_session
+      inv = SessionInvocation.submit!(placement: placement, prompt: "long running turn")
+      SessionState.record!(
+        owner: placement.owner,
+        broker_id: placement.broker_id,
+        session_id: placement.session_id,
+        state: "running",
+        invocation_id: inv.invocation_id
+      )
+
+      lock_dir = File.join(ENV.fetch("DISPATCHER_DATA_DIR", Rails.root.join("storage").to_s), "invocation-locks")
+      FileUtils.mkdir_p(lock_dir)
+      lock_path = File.join(lock_dir, "#{inv.invocation_id}.lock")
+
+      ready_r, ready_w = IO.pipe
+      stop_r, stop_w = IO.pipe
+      peer_pid = Process.spawn(
+        RbConfig.ruby,
+        "-e",
+        <<~RUBY,
+          f = File.open(ARGV[0], File::CREAT | File::RDWR, 0o600)
+          f.flock(File::LOCK_EX | File::LOCK_NB) || abort("lock failed")
+          out = IO.for_fd(ARGV[1].to_i)
+          out.write("locked\\n")
+          out.flush
+          IO.for_fd(ARGV[2].to_i).read(1)
+          f.flock(File::LOCK_UN)
+          f.close
+        RUBY
+        lock_path,
+        ready_w.fileno.to_s,
+        stop_r.fileno.to_s,
+        ready_w => ready_w,
+        stop_r => stop_r
+      )
+      ready_w.close
+      stop_r.close
+
+      begin
+        assert_equal "locked\n", ready_r.gets
+
+        count = InvocationBridge.reconcile_orphaned_invocations!(broker_id: placement.broker_id)
+        assert_equal 0, count, "green canary must not abort an invocation locked by live blue dispatcher"
+        assert_equal "running", inv.reload.status
+
+        Process.kill("KILL", peer_pid)
+        Process.waitpid(peer_pid)
+        peer_pid = nil
+
+        count_after_crash = InvocationBridge.reconcile_orphaned_invocations!(broker_id: placement.broker_id)
+        assert_equal 1, count_after_crash, "follow-up sweep must reconcile once peer releases flock"
+        assert_equal "failed", inv.reload.status
+      ensure
+        ready_r.close unless ready_r.closed?
+        stop_w.close unless stop_w.closed?
+        if peer_pid
+          Process.kill("KILL", peer_pid) rescue nil
+          Process.waitpid(peer_pid) rescue nil
+        end
+        FileUtils.rm_f(lock_path)
+      end
+    end
+  end
+
   private
 
   def cleanup_records!

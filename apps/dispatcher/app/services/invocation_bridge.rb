@@ -1,3 +1,4 @@
+require "fileutils"
 require "json"
 
 class InvocationBridge
@@ -90,10 +91,13 @@ class InvocationBridge
         }.compact
       )
 
+      lock_file = acquire_invocation_lock(invocation.invocation_id)
+
       entry = {
         invocation_id: invocation.invocation_id,
         cancelled: false,
         pids: [],
+        lock_file: lock_file,
         mutex: Mutex.new,
         thread: nil
       }
@@ -117,6 +121,7 @@ class InvocationBridge
         end
       ensure
         @mutex.synchronize { @active.delete(invocation.invocation_id) }
+        release_invocation_lock(lock_file, unlink: true)
         ActiveRecord::Base.connection_handler.clear_active_connections!
       end
 
@@ -148,6 +153,55 @@ class InvocationBridge
       @mutex.synchronize { @active.key?(invocation_id) }
     end
 
+    def active_count
+      @mutex.synchronize { @active.size }
+    end
+
+    def invocation_lock_dir
+      File.join(ENV.fetch("DISPATCHER_DATA_DIR", Rails.root.join("storage").to_s), "invocation-locks")
+    end
+
+    def invocation_lock_path(invocation_id)
+      return nil unless invocation_id.is_a?(String) && /\A[a-zA-Z0-9_-]+\z/.match?(invocation_id)
+
+      File.join(invocation_lock_dir, "#{invocation_id}.lock")
+    end
+
+    def acquire_invocation_lock(invocation_id)
+      path = invocation_lock_path(invocation_id)
+      return nil unless path
+
+      FileUtils.mkdir_p(invocation_lock_dir)
+      file = File.open(path, File::CREAT | File::RDWR, 0o600)
+      if file.flock(File::LOCK_EX | File::LOCK_NB) == 0
+        file
+      else
+        file.close
+        nil
+      end
+    rescue SystemCallError => error
+      Rails.logger&.warn("[InvocationBridge] failed to acquire lock for invocation=#{invocation_id}: #{error.class}: #{error.message}")
+      nil
+    end
+
+    def release_invocation_lock(lock_file, unlink: true)
+      return unless lock_file
+
+      path = lock_file.path
+      begin
+        File.unlink(path) if unlink && path
+      rescue Errno::ENOENT
+        nil
+      ensure
+        begin
+          lock_file.flock(File::LOCK_UN) unless lock_file.closed?
+        rescue IOError, SystemCallError
+          nil
+        end
+        lock_file.close unless lock_file.closed?
+      end
+    end
+
     def reconcile_orphaned_invocations!(broker_id: nil)
       return 0 unless ActiveRecord::Base.connection.data_source_exists?("session_invocations") &&
         ActiveRecord::Base.connection.data_source_exists?("hosted_placements")
@@ -159,30 +213,69 @@ class InvocationBridge
       scope.find_each do |inv|
         next if active?(inv.invocation_id)
 
-        placement = HostedPlacement.find_by(
-          owner: inv.owner,
-          broker_id: inv.broker_id,
-          session_id: inv.session_id
-        )
-        if placement.nil? || placement.ended? || placement.archived?
-          inv.cancel!
-          reconciled += 1
-          next
-        end
+        lock_file = acquire_invocation_lock(inv.invocation_id)
+        next unless lock_file
 
-        record_failure!(
-          placement: placement,
-          invocation: inv,
-          reason: "Dispatcher restarted while invocation was in progress",
-          exit_status: nil,
-          last_recorded_state: "running"
-        )
-        reconciled += 1
-      rescue SessionInvocation::Conflict
-        nil
+        begin
+          inv.reload
+          next unless SessionInvocation::ACTIVE_STATUSES.include?(inv.status)
+
+          placement = HostedPlacement.find_by(
+            owner: inv.owner,
+            broker_id: inv.broker_id,
+            session_id: inv.session_id
+          )
+          if placement.nil? || placement.ended? || placement.archived?
+            inv.cancel!
+            reconciled += 1
+            next
+          end
+
+          record_failure!(
+            placement: placement,
+            invocation: inv,
+            reason: "Dispatcher restarted while invocation was in progress",
+            exit_status: nil,
+            last_recorded_state: "running"
+          )
+          reconciled += 1
+        rescue SessionInvocation::Conflict
+          nil
+        ensure
+          release_invocation_lock(lock_file, unlink: true)
+        end
       end
 
       reconciled
+    end
+
+    def peer_active_invocations?(broker_id: nil)
+      return false unless ActiveRecord::Base.connection.data_source_exists?("session_invocations")
+
+      scope = SessionInvocation.where(status: SessionInvocation::ACTIVE_STATUSES)
+      scope = scope.where(broker_id: broker_id) if broker_id.present?
+      scope.pluck(:invocation_id).any? { |id| !active?(id) }
+    end
+
+    def watch_deferred_invocations!(broker_id: nil, poll_interval: 5.0)
+      return nil unless peer_active_invocations?(broker_id: broker_id)
+
+      Thread.new do
+        Thread.current.report_on_exception = false
+        loop do
+          sleep(poll_interval)
+          reconciled = with_db_connection { reconcile_orphaned_invocations!(broker_id: broker_id) }
+          if reconciled.positive?
+            Rails.logger&.info("[InvocationBridge] deferred reconciliation cleared #{reconciled} orphaned invocation(s)")
+          end
+          remaining = with_db_connection { peer_active_invocations?(broker_id: broker_id) }
+          break unless remaining
+        end
+      rescue => error
+        Rails.logger&.warn("[InvocationBridge] deferred reconciliation watcher stopped: #{error.class}: #{error.message}")
+      ensure
+        ActiveRecord::Base.connection_handler.clear_active_connections!
+      end
     end
 
     def wait_all(timeout: 5.0)
