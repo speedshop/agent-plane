@@ -82,30 +82,6 @@ class ProvisionerClient
     result.slice("sandbox_id", "status", "exit_code", "stdout", "stderr", "workspace_ready")
   end
 
-  def inspect_sandbox_files(lease, payload)
-    url = "#{@endpoint}/#{lease.sandbox_id}/inspect"
-    headers = {"Authorization" => "Bearer #{@token}"}
-    session = HTTPX.with(**@transport, debug_redact: true, http1_class: BoundedHttp1,
-      ssl: {alpn_protocols: ["http/1.1"]}, decompress_response_body: false,
-      timeout: {connect_timeout: 3, total_request_timeout: 20}, max_response_body_size: MAX_OUTPUT_BYTES,
-      headers: {"Accept" => "application/json", "Accept-Encoding" => "identity", "Connection" => "close"})
-    reply = session.request(:post, url, headers: headers, json: payload)
-    raise Unconfirmed if reply.is_a?(HTTPX::ErrorResponse)
-
-    unless reply.status == 200
-      error_code = extract_error_code(reply.to_s)
-      raise Rejected.new(reply.status, error_code) if (400..499).cover?(reply.status)
-      raise Unconfirmed
-    end
-
-    JSON.parse(reply.to_s)
-  rescue JSON::ParserError
-    raise Unconfirmed
-  ensure
-    reply&.close
-    session&.close
-  end
-
   def revoke_session(session_id)
     url = @endpoint.delete_suffix("/sandboxes") + "/sessions/#{session_id}/revoke"
     headers = {"Authorization" => "Bearer #{@token}"}

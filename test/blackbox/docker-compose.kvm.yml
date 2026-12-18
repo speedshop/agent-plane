@@ -12,7 +12,7 @@ services:
 
   broker:
     environment:
-      BROKER_UI_MCP_URL: "http://127.0.0.1:3000/mcp/t3"
+      BROKER_CLIENT_MCP_URL: "http://127.0.0.1:3000/mcp/client"
 
   dispatcher:
     environment:

@@ -39,30 +39,6 @@ class RuntimeClient
     request(:get, "#{PATH}/#{sandbox_id}", sandbox_id, pending: :queued)
   end
 
-  def inspect_sandbox(sandbox_id, body:)
-    headers = {
-      "Authorization" => @configuration.runtime_authorization,
-      "Content-Type" => "application/json",
-      "Accept" => "application/json",
-      "Accept-Encoding" => "identity",
-      "Connection" => "close"
-    }
-    session = HTTPX.with(
-      transport: "unix", addresses: [@configuration.runtime_socket],
-      debug_level: 1, debug_redact: true, timeout: {connect_timeout: 2, total_request_timeout: 20},
-      headers: headers,
-      **SANDBOX_OUTPUT_TRANSPORT
-    )
-    upstream = session.post("#{PATH}/#{sandbox_id}/inspect", body: body)
-    return failure(:runtime_unavailable) if upstream.is_a?(HTTPX::ErrorResponse)
-
-    content_type = upstream.headers["content-type"].to_s.split(";", 2).first
-    Response.new(upstream.status, upstream.to_s, (content_type == "application/json") ? content_type : "text/plain")
-  ensure
-    upstream&.close
-    session&.close
-  end
-
   def sandbox_tool(sandbox_id, body:, timeout: 30)
     runtime_url = ENV["PROVISIONER_RUNTIME_URL"].presence
     auth = if runtime_url

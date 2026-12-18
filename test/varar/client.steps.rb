@@ -321,7 +321,7 @@ module ClientSteps
         "apps/broker/app/models/harness_lease.rb",
         "harnesses/adapter/index.mjs"
       ],
-      note: "POST /mcp/client relays both tools/list and tools/call to the active MCP-capable event subscriber without hardcoded tool names or schemas, failing fast when no client is attached (keeping /mcp/t3 as a temporary alias until cutover)."
+      note: "POST /mcp/client relays both tools/list and tools/call to the active MCP-capable event subscriber without hardcoded tool names or schemas, failing fast when no client is attached."
     ),
     Rule.new(
       id: "CLI-AP-DIRTY-TREE-LAUNCH",

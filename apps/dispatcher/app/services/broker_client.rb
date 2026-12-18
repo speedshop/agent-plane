@@ -77,15 +77,6 @@ class BrokerClient
     body
   end
 
-  def inspect_sandbox(sandbox_id, payload)
-    status, body = exchange(:post, "#{@uri}/#{sandbox_id}/inspect", json: payload)
-    raise NotFound.new(body["error"] || "unknown_sandbox") if status == 404
-    raise RequestRejected.new(body["error"] || "sandbox_inspect_rejected", status) if (400..499).cover?(status)
-    raise Unconfirmed.new(body["error"], retryable: false, http_status: status) unless status == 200 && body.is_a?(Hash)
-
-    body
-  end
-
   def show(sandbox_id, workspace:)
     status, body = exchange(:get, "#{@uri}/#{sandbox_id}")
     raise NotFound.new(body["error"] || "unknown_sandbox") if status == 404

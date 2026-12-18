@@ -2,7 +2,6 @@ Rails.application.routes.draw do
   get "/health", to: "health#show", format: false
   post "/mcp/dispatcher", to: "dispatcher_mcp#handle", format: false
   post "/mcp/client", to: "client_mcp#handle", format: false
-  post "/mcp/t3", to: "t3_mcp#handle", format: false
 
   scope "/v1", format: false do
     post "admin/catalog/reload", to: "admin_catalog#reload"
@@ -35,7 +34,6 @@ Rails.application.routes.draw do
       post "sandbox/suspend", on: :member, action: :sandbox_suspend
       post "sandbox/wake", on: :member, action: :sandbox_wake
       post "sandbox/activity", on: :member, action: :sandbox_activity
-      post "sandbox/inspect", on: :member, action: :sandbox_inspect
       post "harness/suspend", on: :member, action: :harness_suspend
       post "clients/attach", on: :member, action: :attach_client
       post "clients/detach", on: :member, action: :detach_client

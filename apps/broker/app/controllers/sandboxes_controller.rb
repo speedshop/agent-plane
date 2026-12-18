@@ -7,7 +7,7 @@ class SandboxesController < PlacementsController
   DEFAULT_MAX_CONCURRENT = 4
 
   skip_before_action :authenticate_dispatcher, only: :create_child
-  skip_before_action :load_launch, only: %i[create_child inspect]
+  skip_before_action :load_launch, only: :create_child
   before_action :authenticate_provisioner_or_dispatcher, only: :create_child
   before_action :load_sandbox, except: %i[create create_child]
 
@@ -185,27 +185,6 @@ class SandboxesController < PlacementsController
   def cancel
     lease = SandboxCancellation.new(BrokerSettings.current).call(@launch, @lease)
     report(lease, "cancel")
-  end
-
-  def inspect
-    return refuse("invalid_request", 400) unless request.query_string.empty?
-
-    raw = request.body.read(4097)
-    return refuse("invalid_request", 400) if raw.nil? || raw.empty? || raw.bytesize > 4096
-
-    parsed = JSON.parse(raw)
-    unless parsed.is_a?(Hash) && %w[tree read git_status git_diff].include?(parsed["action"]) &&
-        (parsed.keys - %w[action path]).empty? &&
-        (!parsed.key?("path") || parsed["path"].nil? || parsed["path"].is_a?(String))
-      return refuse("invalid_request", 400)
-    end
-
-    result = ProvisionerClient.new(BrokerSettings.current).inspect_sandbox_files(@lease, parsed.compact)
-    render json: result
-  rescue JSON::ParserError
-    refuse("invalid_request", 400)
-  rescue ProvisionerClient::Rejected => error
-    refuse(error.error_code || "sandbox_inspect_rejected", error.status)
   end
 
   def show
