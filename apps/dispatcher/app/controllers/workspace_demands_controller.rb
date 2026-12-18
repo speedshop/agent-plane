@@ -45,11 +45,99 @@ class WorkspaceDemandsController < ActionController::API
     end
     return render_error("launch_not_authorized", 403) unless placement&.workspace_demand_allowed?(bindings)
 
-    result = BrokerClient.new(configuration).demand_workspace(harness_id, proof)
-    render json: placement.record_workspace_demand!(result, bindings)
+    active_invocation = active_invocation_for(placement)
+    emitted_boot = emit_sandbox_boot_started(placement, active_invocation)
+    begin
+      result = BrokerClient.new(configuration).demand_workspace(harness_id, proof)
+      recorded = placement.record_workspace_demand!(result, bindings)
+    rescue BrokerClient::RequestRejected, BrokerClient::Unconfirmed, HostedPlacement::Conflict
+      emit_sandbox_boot_failed(placement, active_invocation) if emitted_boot
+      raise
+    end
+    emit_sandbox_boot_ready(placement, active_invocation, recorded)
+    render json: recorded
   end
 
   private
+
+  SANDBOX_BOOT_PHASES = %w[starting_sandbox waking_sandbox sandbox_ready sandbox_failed].freeze
+
+  def active_invocation_for(placement)
+    SessionInvocation.where(
+      owner: placement.owner,
+      broker_id: placement.broker_id,
+      session_id: placement.session_id,
+      status: SessionInvocation::ACTIVE_STATUSES
+    ).order(:id).last
+  end
+
+  def last_sandbox_phase_for(placement, invocation)
+    return nil unless invocation
+
+    SessionEvent.where(
+      owner: placement.owner,
+      broker_id: placement.broker_id,
+      session_id: placement.session_id,
+      invocation_id: invocation.invocation_id,
+      event_type: "state_change"
+    ).order(sequence: :desc).each do |event|
+      phase = event.payload["phase"]
+      return phase if SANDBOX_BOOT_PHASES.include?(phase)
+    end
+    nil
+  end
+
+  def emit_sandbox_boot_started(placement, invocation)
+    return false unless invocation
+
+    last_phase = last_sandbox_phase_for(placement, invocation)
+    return false if last_phase == "starting_sandbox" || last_phase == "waking_sandbox"
+
+    resuming = placement.sandbox_id.present?
+    SessionEvent.append!(
+      placement: placement,
+      event_type: "state_change",
+      invocation_id: invocation.invocation_id,
+      payload: {
+        "state" => "waking",
+        "phase" => resuming ? "waking_sandbox" : "starting_sandbox",
+        "message" => resuming ? "Waking sandbox…" : "Booting sandbox…"
+      }
+    )
+    true
+  end
+
+  def emit_sandbox_boot_ready(placement, invocation, recorded)
+    return unless invocation && recorded["status"] == "running"
+    return if last_sandbox_phase_for(placement, invocation) == "sandbox_ready"
+
+    SessionEvent.append!(
+      placement: placement,
+      event_type: "state_change",
+      invocation_id: invocation.invocation_id,
+      payload: {
+        "state" => "running",
+        "phase" => "sandbox_ready",
+        "message" => "Sandbox ready",
+        "sandbox_id" => recorded["sandbox_id"]
+      }.compact
+    )
+  end
+
+  def emit_sandbox_boot_failed(placement, invocation)
+    return unless invocation
+
+    SessionEvent.append!(
+      placement: placement,
+      event_type: "state_change",
+      invocation_id: invocation.invocation_id,
+      payload: {
+        "state" => "running",
+        "phase" => "sandbox_failed",
+        "message" => "Sandbox boot failed"
+      }
+    )
+  end
 
   def empty_json_body?
     return false unless request.media_type == "application/json" && request.query_string.empty?

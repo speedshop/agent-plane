@@ -550,6 +550,13 @@ if (mode === 'tui') {
           process.stdout.write(`${JSON.stringify(out)}\n`);
         };
 
+        const thinkingPollTimer = setInterval(() => {
+          if (activeCancelled || sawNativeThinkingDelta) return;
+          flushTranscriptThinking(writeEvent);
+        }, 400);
+        thinkingPollTimer.unref?.();
+        const stopThinkingPoll = () => clearInterval(thinkingPollTimer);
+
         const emitFailure = message => {
           if (activeCancelled) return;
           if (!sawErrorEvent) {
@@ -658,11 +665,13 @@ if (mode === 'tui') {
         });
 
         child.on('error', error => {
+          stopThinkingPoll();
           console.error(`Cannot start hosted agy: ${error.message}`);
           emitFailure(`Cannot start hosted agy: ${error.message}`);
         });
 
         child.on('close', (code, signal) => {
+          stopThinkingPoll();
           activeChild = null;
           if (code === 75) {
             console.error('Hosted agy data directory already has an active writer');

@@ -204,13 +204,36 @@ class InvocationBridge
       return if cancelled?(entry)
 
       last_recorded_state = "running"
+      subsequent_turn = placement.harness_id.present? &&
+        SessionInvocation.where(session_id: placement.session_id, harness_id: placement.harness_id)
+          .where.not(id: invocation.id).exists?
+
+      emitted_starting = false
+      unless subsequent_turn
+        resuming = invocation.resumed_from.present?
+        with_db_connection do
+          SessionEvent.append!(
+            placement: placement,
+            event_type: "state_change",
+            invocation_id: invocation.invocation_id,
+            payload: {
+              "state" => "starting",
+              "phase" => resuming ? "waking_harness" : "starting_harness",
+              "message" => resuming ? "Waking #{placement.harness} harness…" : "Starting #{placement.harness} harness…"
+            }
+          )
+        end
+        emitted_starting = true
+      end
+
       pane_token = nil
       if configuration&.pane_configured? && placement.harness_id.present?
         pane_token = wait_for_pane_token(
           placement: placement,
           invocation: invocation,
           configuration: configuration,
-          entry: entry
+          entry: entry,
+          emitted_starting: emitted_starting
         )
         return if cancelled?(entry)
       end
@@ -229,11 +252,7 @@ class InvocationBridge
       env["AP_PANE_TOKEN"] = pane_token.to_s if pane_token
       env["AP_PANE_URL"] = configuration.pane_url.to_s if configuration&.pane_url
       env["AP_PANE_SOCKET"] = configuration.pane_socket.to_s if configuration&.pane_socket
-      if placement.harness_id.present? &&
-          SessionInvocation.where(session_id: placement.session_id, harness_id: placement.harness_id)
-              .where.not(id: invocation.id).exists?
-        env["AP_PANE_DRAIN"] = "1"
-      end
+      env["AP_PANE_DRAIN"] = "1" if subsequent_turn
 
       effective_prompt = expand_invoked_skills(placement: placement, prompt: invocation.prompt)
       effective_prompt = preserve_superseded_rapid_steer_prompts(placement: placement, invocation: invocation, prompt: effective_prompt)
@@ -284,6 +303,22 @@ class InvocationBridge
         nil
       ensure
         close_quietly(harness_in_w)
+      end
+
+      unless cancelled?(entry)
+        model_label = invocation.model.presence || placement.model_id.presence || placement.harness
+        with_db_connection do
+          SessionEvent.append!(
+            placement: placement,
+            event_type: "state_change",
+            invocation_id: invocation.invocation_id,
+            payload: {
+              "state" => "running",
+              "phase" => "harness_ready",
+              "message" => "Waiting for #{model_label}…"
+            }
+          )
+        end
       end
 
       accumulated_text = +""
@@ -492,10 +527,9 @@ class InvocationBridge
       stderr_thread&.join(0.5)
     end
 
-    def wait_for_pane_token(placement:, invocation:, configuration:, entry:)
+    def wait_for_pane_token(placement:, invocation:, configuration:, entry:, emitted_starting: false)
       broker = BrokerClient.new(configuration)
       deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + pane_ready_timeout_seconds
-      emitted_starting = false
 
       loop do
         return nil if cancelled?(entry)

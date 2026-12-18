@@ -82,6 +82,12 @@ class InvocationBridgeTest < ActionDispatch::IntegrationTest
           assert_includes event_types, "tool_result", "Expected tool_result for #{spec[:harness]}"
           assert_includes event_types, "invocation_complete", "Expected invocation_complete for #{spec[:harness]}"
 
+          state_phases = frames
+            .select { |f| f[:event] == "state_change" }
+            .filter_map { |f| f[:data].dig("payload", "phase") }
+          assert_includes state_phases, "starting_harness", "Expected starting_harness phase for #{spec[:harness]}"
+          assert_includes state_phases, "harness_ready", "Expected harness_ready phase for #{spec[:harness]}"
+
           tool_call_frame = frames.find { |f| f[:event] == "tool_call" }
           assert_equal "edit", tool_call_frame[:data].dig("payload", "tool")
           assert_nil tool_call_frame[:data].dig("payload", "toolkit")

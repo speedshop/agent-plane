@@ -5,8 +5,8 @@ class WorkspaceDemandsApiTest < ActionDispatch::IntegrationTest
   include SandboxFixtures
 
   self.use_transactional_tests = false
-  setup { [HostedPlacement, SandboxOperation].each(&:delete_all) }
-  teardown { [HostedPlacement, SandboxOperation].each(&:delete_all) }
+  setup { [SessionEvent, SessionInvocation, HostedPlacement, SandboxOperation].each(&:delete_all) }
+  teardown { [SessionEvent, SessionInvocation, HostedPlacement, SandboxOperation].each(&:delete_all) }
 
   SESSION_ID = "a" * 32
   HARNESS_ID = "b" * 32
@@ -277,6 +277,50 @@ class WorkspaceDemandsApiTest < ActionDispatch::IntegrationTest
     assert_equal({"sandbox_id" => SANDBOX_ID, "status" => "running"}, response.parsed_body)
   ensure
     server_thread&.join(3)
+  end
+
+  test "emits deduplicated sandbox boot and ready state_change events for active invocation" do
+    with_broker(unix: true) do
+      placement = create_placement
+      invocation = SessionInvocation.submit!(placement: placement, prompt: "What ruby version do you have?")
+
+      reply 200, receipt("starting")
+      demand
+      assert_response :ok
+
+      reply 200, receipt("starting")
+      demand
+      assert_response :ok
+
+      reply 200, receipt("running")
+      demand
+      assert_response :ok
+
+      events = SessionEvent.where(session_id: SESSION_ID, invocation_id: invocation.invocation_id, event_type: "state_change")
+        .order(:sequence)
+        .map(&:payload)
+      assert_equal %w[starting_sandbox sandbox_ready], events.map { |p| p["phase"] }
+      assert_equal "waking", events.first["state"]
+      assert_equal "Booting sandbox…", events.first["message"]
+      assert_equal "running", events.last["state"]
+      assert_equal SANDBOX_ID, events.last["sandbox_id"]
+    end
+  end
+
+  test "emits sandbox_failed state_change event when workspace demand fails" do
+    with_broker(unix: true) do
+      placement = create_placement
+      invocation = SessionInvocation.submit!(placement: placement, prompt: "What ruby version do you have?")
+
+      reply 503, {"error" => "capacity_exhausted"}
+      demand
+      assert_response :service_unavailable
+
+      events = SessionEvent.where(session_id: SESSION_ID, invocation_id: invocation.invocation_id, event_type: "state_change")
+        .order(:sequence)
+        .map(&:payload)
+      assert_equal %w[starting_sandbox sandbox_failed], events.map { |p| p["phase"] }
+    end
   end
 
   private
