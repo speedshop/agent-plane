@@ -387,10 +387,11 @@ class SessionsController < OperatorController
     body = parse_control_body(SANDBOX_INSPECT_BODY_KEYS)
     return render_error("invalid_request", 400) unless body && SANDBOX_INSPECT_ACTIONS.include?(body["action"])
     return render_error("invalid_request", 400) if body.key?("path") && !body["path"].nil? && !body["path"].is_a?(String)
-    return render_error("no_sandbox", 409) unless @placement.sandbox_id.present?
+    sandbox_id = @placement.effective_sandbox_id
+    return render_error("no_sandbox", 409) unless sandbox_id.present?
 
-    result = broker.inspect_sandbox(@placement.sandbox_id, body.compact)
-    render json: result.merge("sandbox_id" => @placement.sandbox_id)
+    result = broker.inspect_sandbox(sandbox_id, body.compact)
+    render json: result.merge("sandbox_id" => sandbox_id)
   rescue BrokerClient::RequestRejected => error
     render_error(error.message, error.status)
   rescue BrokerClient::NotFound

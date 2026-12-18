@@ -252,17 +252,24 @@ class HostedPlacement < ActiveRecord::Base
     if result["sandbox_id"].nil? && !archived?
       resolved_sandbox_id = if active_sandbox_id != :lookup
         active_sandbox_id
-      elsif ActiveRecord::Base.connection.data_source_exists?("sandbox_operations")
-        SandboxOperation.confirmed
-          .where(owner: owner, broker_id: broker_id, session_id: session_id)
-          .where.not(status: "archived")
-          .order(:id)
-          .last
-          &.sandbox_id
+      else
+        effective_sandbox_id
       end
       result["sandbox_id"] = resolved_sandbox_id if resolved_sandbox_id.present?
     end
     result
+  end
+
+  def effective_sandbox_id
+    return sandbox_id if sandbox_id.present?
+    return nil if archived? || !ActiveRecord::Base.connection.data_source_exists?("sandbox_operations")
+
+    SandboxOperation.confirmed
+      .where(owner: owner, broker_id: broker_id, session_id: session_id)
+      .where.not(status: "archived")
+      .order(:id)
+      .last
+      &.sandbox_id
   end
 
   def workspace_demand_allowed?(bindings)

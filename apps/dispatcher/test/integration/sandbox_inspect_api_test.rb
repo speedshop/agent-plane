@@ -50,6 +50,24 @@ class SandboxInspectApiTest < ActionDispatch::IntegrationTest
       assert_equal "POST", method
       assert_equal "/v1/sandboxes/#{SANDBOX_ID}/inspect", path
       assert_equal({"action" => "tree"}, JSON.parse(body))
+
+      placement.update!(sandbox_id: nil)
+      on_demand_sandbox_id = "f" * 32
+      SandboxOperation.create!(bindings.merge(
+        owner: "operator",
+        broker_id: configuration.broker_id,
+        session_id: SESSION_ID,
+        operation_id: "e" * 32,
+        sandbox_id: on_demand_sandbox_id,
+        launch_digest: "demand-digest",
+        status: "running"
+      ))
+
+      reply 200, {"git" => true, "branch" => "main", "entries" => []}
+      post "/v1/sessions/#{SESSION_ID}/sandbox/inspect", params: {action: "git_status"}, headers: AUTH, as: :json
+      assert_response :ok
+      assert_equal on_demand_sandbox_id, response.parsed_body["sandbox_id"]
+      assert_equal "main", response.parsed_body["branch"]
     end
   end
 end
