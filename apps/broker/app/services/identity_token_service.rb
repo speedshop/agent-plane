@@ -145,7 +145,7 @@ class IdentityTokenService
       raise IdentityClosed.new("gateway identity closed", code: "gateway_identity_closed") unless gateway&.active?
       raise GatewayNotAllowed.new("gateway audience not allowed", code: "gateway_audience_not_allowed") unless gateway.allows_audience?(expected_audience)
 
-      if token.session_id.present?
+      if token.session_id.present? && token.identity_type != "sandbox"
         raise IdentityClosed unless identity_active?("session", token.session_id)
       end
     end
@@ -228,11 +228,21 @@ class IdentityTokenService
       raise InvalidToken.new("invalid session token", code: "invalid_session_token") unless mcp_tok
       raise IdentityClosed if mcp_tok.revoked?
       raise TokenExpired if mcp_tok.expired?
-      raise IdentityClosed unless identity_active?("session", mcp_tok.session_id)
 
-      effective_session_id = mcp_tok.session_id
-      source_identity_type = "session"
-      source_identity_id = mcp_tok.session_id
+      if mcp_tok.metadata.is_a?(Hash) && mcp_tok.metadata["actor"] == "operator" && mcp_tok.metadata["sandbox_id"].present?
+        sandbox_id = mcp_tok.metadata["sandbox_id"].to_s
+        raise IdentityClosed unless identity_active?("sandbox", sandbox_id)
+
+        effective_session_id = mcp_tok.session_id
+        source_identity_type = "sandbox"
+        source_identity_id = sandbox_id
+      else
+        raise IdentityClosed unless identity_active?("session", mcp_tok.session_id)
+
+        effective_session_id = mcp_tok.session_id
+        source_identity_type = "session"
+        source_identity_id = mcp_tok.session_id
+      end
       source_compartment = mcp_tok.compartment
       source_expires_at = mcp_tok.expires_at
       source_token_id = "mcp_#{mcp_tok.id}"

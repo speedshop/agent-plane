@@ -151,7 +151,13 @@ class McpToken < ActiveRecord::Base
       allowed_tools
     end
 
-    grant_hash = sandbox_grant.nil? ? metadata : sandbox_grant
+    grant_hash = if sandbox_grant.is_a?(Hash) && metadata.is_a?(Hash)
+      metadata.merge(sandbox_grant)
+    elsif sandbox_grant.nil?
+      metadata
+    else
+      sandbox_grant
+    end
     serialized_metadata = nil
     unless grant_hash.nil?
       unless grant_hash.is_a?(Hash)
