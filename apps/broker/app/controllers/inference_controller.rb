@@ -4,6 +4,7 @@ require "uri"
 class InferenceController < ApplicationController
   RESOLVE_KEYS = %w[harness model_id inference_policy compartment exclude_routes harness_id session_id template allowed_routes].freeze
   MAX_EGRESS_RESPONSE_BYTES = 16 * 1024 * 1024
+  ROUTE_AUTH_EXPIRED_MESSAGE = "Model route authentication expired or was rejected by upstream provider. Rotate the route credential in Broker (run 'ap doctor' for details).".freeze
 
   before_action :authenticate_gateway, except: :resolve
   before_action :authenticate_gateway_or_dispatcher, only: :resolve
@@ -329,6 +330,9 @@ class InferenceController < ApplicationController
         response.headers["Retry-After"] = upstream.retry_after.to_s if upstream.retry_after.present?
         return refuse("upstream_rate_limited", 429)
       end
+      if upstream.auth_rejected?
+        return refuse("route_auth_expired", 401, message: ROUTE_AUTH_EXPIRED_MESSAGE)
+      end
       return refuse("inference_unavailable", 502)
     end
 
@@ -356,7 +360,7 @@ class InferenceController < ApplicationController
     end
   end
 
-  def refuse(error, status)
+  def refuse(error, status, message: nil)
     Rails.logger.warn("inference refused harness_id=#{@harness || "unknown"} error=#{error}")
     AuditLog.record!(
       event_type: "refusal",
@@ -367,7 +371,9 @@ class InferenceController < ApplicationController
       outcome: "refused",
       details: {error: error, harness_id: @harness, status: status}
     )
-    render json: {error: error}, status: status
+    payload = {error: error}
+    payload[:message] = message if message.present?
+    render json: payload, status: status
   end
 
   def resolved_audit_session_id

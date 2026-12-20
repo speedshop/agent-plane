@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/speedshop/agent-plane/gateways/model/routing"
 )
 
 const (
@@ -104,6 +106,11 @@ func stream(w http.ResponseWriter, response *http.Response, err error, p protoco
 	}
 	defer response.Body.Close()
 	if response.StatusCode != 200 || strings.TrimSpace(strings.SplitN(response.Header.Get("Content-Type"), ";", 2)[0]) != "text/event-stream" {
+		if routing.IsRouteAuthExpired(response) {
+			log.Printf("stream route auth expired route=%s status=%d", p.route, response.StatusCode)
+			routing.WriteRouteAuthExpired(w, p.route)
+			return
+		}
 		log.Printf("stream upstream rejected route=%s status=%d content_type=%q", p.route, response.StatusCode, response.Header.Get("Content-Type"))
 		refuse(w, 502)
 		return
@@ -190,6 +197,11 @@ func collectMessagesJSON(w http.ResponseWriter, response *http.Response, err err
 	}
 	defer response.Body.Close()
 	if response.StatusCode != 200 || strings.TrimSpace(strings.SplitN(response.Header.Get("Content-Type"), ";", 2)[0]) != "text/event-stream" {
+		if routing.IsRouteAuthExpired(response) {
+			log.Printf("stream route auth expired route=%s status=%d", p.route, response.StatusCode)
+			routing.WriteRouteAuthExpired(w, p.route)
+			return
+		}
 		log.Printf("stream upstream rejected route=%s status=%d content_type=%q", p.route, response.StatusCode, response.Header.Get("Content-Type"))
 		refuse(w, 502)
 		return

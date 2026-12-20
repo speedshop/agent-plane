@@ -114,6 +114,79 @@ class ModelRouteResolver
     resolve!(**kwargs, include_sealed_auth: true)
   end
 
+  def refresh_oauth_auth_header(route_name:, provider:, auth_mode:)
+    return nil unless self.class.codex_responses_route?(route_name: route_name, provider: provider, auth_mode: auth_mode)
+
+    raw = read_oauth_secret(route_name, provider)
+    return nil unless raw
+
+    token = ChatgptOauthAuth.resolve_bearer_token(raw, route_name: route_name, env: @env, force_refresh: true)
+    return nil unless token
+
+    SealedSecret.new("Authorization: Bearer #{token}")
+  end
+
+  def inspect_oauth_route_credentials(compartment:, names: nil, now: Time.current)
+    merged_routes = build_routes_map(compartment)
+    name_filter = names.is_a?(Array) && !names.empty? ? names.to_set : nil
+    entries = []
+
+    merged_routes.keys.sort.each do |route_name|
+      route = merged_routes[route_name]
+      next unless route.is_a?(Hash)
+      next if route["status"] == "revoked" || route["active"] == false
+
+      auth_mode = determine_auth_mode(route)
+      next unless %w[oauth_egress first_party_passthrough].include?(auth_mode)
+
+      entry_name = "route:#{route_name}"
+      next if name_filter && !name_filter.include?(entry_name) && !name_filter.include?(route_name)
+
+      provider = (route["provider"] || route["inference_provider"] || route_name).to_s
+      raw = read_oauth_secret(route_name, provider)
+      next unless raw
+
+      info = if self.class.codex_responses_route?(route_name: route_name, provider: provider, auth_mode: auth_mode)
+        ChatgptOauthAuth.inspect_credential(raw, route_name: route_name, now: now)
+      else
+        exp = ChatgptOauthAuth.decode_jwt_exp(raw)
+        {
+          expired: exp.present? && exp <= now.to_i,
+          refreshable: false,
+          expires_at: exp ? Time.at(exp).utc : nil,
+          refresh_error: nil
+        }
+      end
+      next unless info
+
+      findings = []
+      if info[:expired]
+        detail = info[:refreshable] ? "refresh failed" : "no refresh token configured"
+        findings << "route '#{route_name}' OAuth token is expired (#{detail})"
+      end
+      if info[:refresh_error].present? && !info[:expired]
+        findings << "route '#{route_name}' OAuth token refresh failed: #{info[:refresh_error]}"
+      end
+
+      entries << {
+        "name" => entry_name,
+        "provider" => provider,
+        "kind" => "route_oauth",
+        "status" => findings.empty? ? "ok" : "issue",
+        "expired" => info[:expired],
+        "missing_scopes" => [],
+        "over_privileged_scopes" => [],
+        "actual_scopes" => [],
+        "required_scopes" => [],
+        "introspection_checked" => true,
+        "introspection_error" => info[:refresh_error],
+        "findings" => findings
+      }
+    end
+
+    entries
+  end
+
   private
 
   def normalize_exclude_routes(raw)
@@ -405,14 +478,25 @@ class ModelRouteResolver
         "Authorization: Bearer #{key}"
       end
     else
-      token = read_secret_value(
-        file_keys: ["BROKER_ROUTE_#{env_slug(name)}_OAUTH_TOKEN_FILE", "BROKER_#{env_slug(provider)}_OAUTH_TOKEN_FILE"],
-        value_keys: ["BROKER_ROUTE_#{env_slug(name)}_OAUTH_TOKEN", "BROKER_#{env_slug(provider)}_OAUTH_TOKEN"]
-      )
+      raw = read_oauth_secret(name, provider)
+      return nil unless raw
+
+      token = if self.class.codex_responses_route?(route_name: name, provider: provider, auth_mode: auth_mode)
+        ChatgptOauthAuth.resolve_bearer_token(raw, route_name: name, env: @env)
+      else
+        raw
+      end
       return nil unless token
 
       "Authorization: Bearer #{token}"
     end
+  end
+
+  def read_oauth_secret(name, provider)
+    read_secret_value(
+      file_keys: ["BROKER_ROUTE_#{env_slug(name)}_OAUTH_TOKEN_FILE", "BROKER_#{env_slug(provider)}_OAUTH_TOKEN_FILE"],
+      value_keys: ["BROKER_ROUTE_#{env_slug(name)}_OAUTH_TOKEN", "BROKER_#{env_slug(provider)}_OAUTH_TOKEN"]
+    )
   end
 
   def google_vertex?(name, provider)

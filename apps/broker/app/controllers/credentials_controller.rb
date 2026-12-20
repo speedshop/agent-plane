@@ -179,6 +179,16 @@ class CredentialsController < ApplicationController
       expected_scopes_by_name: payload["expected_scopes"] || {}
     )
 
+    route_entries = ModelRouteResolver.new(@settings).inspect_oauth_route_credentials(
+      compartment: compartment,
+      names: payload["names"]
+    )
+    unless route_entries.empty?
+      report["credentials"].concat(route_entries)
+      report["checked"] = report["credentials"].size
+      report["healthy"] = report["credentials"].all? { |entry| entry["status"] == "ok" }
+    end
+
     Rails.logger.info(
       "credentials introspected compartment=#{compartment} checked=#{report["checked"]} healthy=#{report["healthy"]}"
     )

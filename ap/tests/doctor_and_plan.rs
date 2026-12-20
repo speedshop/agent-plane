@@ -614,3 +614,110 @@ fn doctor_probes_remote_projects_routes_and_credentials_for_client_home() {
     assert_eq!(report["routes_checked"], 2, "report={report}");
     assert_eq!(report["credentials_checked"], 2, "report={report}");
 }
+
+#[test]
+fn doctor_fails_loudly_when_broker_reports_expired_route_oauth_token() {
+    use std::os::unix::fs::PermissionsExt;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let origin = format!("http://{addr}");
+
+    let empty_dir = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let client_json = json!({
+        "dispatcher_url": origin,
+        "broker_url": origin,
+        "broker_id": "homelab-broker",
+        "project": "scratch",
+        "compartment": "personal",
+        "repository": "scratch",
+        "policy_revision": "HEAD"
+    });
+    fs::write(home.path().join("client.json"), client_json.to_string()).unwrap();
+    fs::set_permissions(home.path().join("client.json"), fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(home.path().join("operator.token"), "o".repeat(64)).unwrap();
+    fs::set_permissions(home.path().join("operator.token"), fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(home.path().join("broker-dispatcher.token"), "b".repeat(64)).unwrap();
+    fs::set_permissions(
+        home.path().join("broker-dispatcher.token"),
+        fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_srv = stop.clone();
+    listener.set_nonblocking(true).unwrap();
+    let handle = thread::spawn(move || {
+        while !stop_srv.load(std::sync::atomic::Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    stream.set_nonblocking(false).unwrap();
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut req_line = String::new();
+                    if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+                        continue;
+                    }
+                    let mut content_len = 0usize;
+                    loop {
+                        let mut line = String::new();
+                        reader.read_line(&mut line).unwrap();
+                        if line.trim().is_empty() {
+                            break;
+                        }
+                        if let Some((k, v)) = line.split_once(':')
+                            && k.eq_ignore_ascii_case("content-length")
+                        {
+                            content_len = v.trim().parse().unwrap_or(0);
+                        }
+                    }
+                    if content_len > 0 {
+                        let mut buf = vec![0u8; content_len];
+                        let _ = std::io::Read::read_exact(&mut reader, &mut buf);
+                    }
+                    let body = if req_line.contains("GET /health") {
+                        r#"{"ok":true}"#
+                    } else if req_line.contains("GET /v1/projects") {
+                        r#"{"projects":[{"name":"scratch","default_template":"personal-default"}]}"#
+                    } else if req_line.contains("GET /v1/routes") {
+                        r#"{"routes":[{"name":"chatgpt","billing":"subscription","provider":"openai"}]}"#
+                    } else if req_line.contains("POST /v1/credentials/introspect") {
+                        r#"{"checked":1,"healthy":false,"credentials":[{"name":"route:chatgpt","provider":"openai","kind":"route_oauth","status":"issue","expired":true,"missing_scopes":[],"over_privileged_scopes":[],"introspection_checked":true,"introspection_error":null,"findings":["route 'chatgpt' OAuth token is expired (no refresh token configured)"]}]}"#
+                    } else {
+                        r#"{"error":"not_found"}"#
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let out = Command::new(env!("CARGO_BIN_EXE_ap"))
+        .current_dir(empty_dir.path())
+        .args(["--home", home.path().to_str().unwrap(), "doctor"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = handle.join();
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !out.status.success(),
+        "doctor must fail when route OAuth token is expired; stdout={stdout}"
+    );
+    assert!(
+        stdout.contains("route 'chatgpt' OAuth token is expired"),
+        "expected clear route finding in doctor output; stdout={stdout}"
+    );
+}

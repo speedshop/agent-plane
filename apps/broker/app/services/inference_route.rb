@@ -5,7 +5,7 @@ class InferenceRoute
     CLAUDE_OAUTH_BETA = "claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,context-management-2025-06-27,per-turn-control-2026-07-01,thinking-token-count-2026-05-13,effort-2025-11-24,thinking-display-updates-2026-08-18"
     CLAUDE_OAUTH_USER_AGENT = "claude-cli/2.1.334 (external, cli)"
 
-    attr_reader :url, :model, :digest, :wire_protocol
+    attr_reader :url, :model, :digest, :wire_protocol, :route_name, :provider_name, :auth_mode
 
     def initialize(route:, resolved:, model_id:)
       raw_url = resolved["upstream_url"]
@@ -18,6 +18,13 @@ class InferenceRoute
       route_name = resolved["route_name"]
       provider = resolved["provider"]
       auth_mode = resolved["auth_mode"]
+      @route = route.to_s.freeze
+      @model_id = model_id.to_s.freeze
+      @route_name = route_name.to_s.freeze
+      @provider_name = provider.to_s.freeze
+      @auth_mode = auth_mode.to_s.freeze
+      @raw_url = raw_url.to_s.freeze
+      @raw_upstream_model = resolved["upstream_model"]&.to_s&.freeze
       unauthenticated = auth_mode == "none"
       raise ArgumentError, "Missing upstream URL or auth header" if raw_url.to_s.strip.empty? || (!unauthenticated && auth_header.to_s.strip.empty?)
       @codex_responses_upstream = ModelRouteResolver.codex_responses_route?(route_name: route_name, provider: provider, auth_mode: auth_mode)
@@ -70,6 +77,21 @@ class InferenceRoute
     def inspect = "#<InferenceRoute::Dynamic url=#{url.inspect} model=#{model.inspect}>"
 
     def codex_responses_upstream? = @codex_responses_upstream
+
+    def with_sealed_auth_header(sealed_auth)
+      self.class.new(
+        route: @route,
+        model_id: @model_id,
+        resolved: {
+          "upstream_url" => @raw_url,
+          "sealed_auth_header" => sealed_auth,
+          "route_name" => @route_name,
+          "provider" => @provider_name,
+          "auth_mode" => @auth_mode,
+          "upstream_model" => @raw_upstream_model
+        }
+      )
+    end
 
     def disclosed_in?(event) = !@secret.empty? && event.include?(@secret)
 

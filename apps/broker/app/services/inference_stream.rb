@@ -77,12 +77,14 @@ class InferenceStream
     @outcome = "interrupted"
     @rate_limited = false
     @retry_after = nil
+    @auth_rejected = false
     @events_emitted = false
   end
 
   def harness_id = @call.harness_id
   def rate_limited? = @rate_limited
   def retry_after = @retry_after
+  def auth_rejected? = @auth_rejected
 
   CODEX_RESPONSES_DISALLOWED_FIELDS = %w[
     max_output_tokens
@@ -419,6 +421,7 @@ class InferenceStream
   def receive(data)
     retry_policy = RateLimitRetry.new(env: @settings.route_env || ENV)
     attempt = 0
+    auth_retried = false
     rejected_status = nil
 
     begin
@@ -475,10 +478,31 @@ class InferenceStream
       if rejected_status
         safe_body = @provider.disclosed_in?(rejected_body) ? "[redacted]" : rejected_body.encode(Encoding::UTF_8, invalid: :replace, undef: :replace).gsub(/\s+/, " ").strip
         Rails.logger.warn("inference upstream_rejected session_id=#{@call.session_id} request=#{@call.id} status=#{rejected_status} content_type=#{rejected_ct.inspect} url=#{@provider.url.inspect} model=#{@provider.model.inspect} body=#{safe_body.inspect}")
+        if rejected_status == 401 && !@events_emitted && !auth_retried && @provider.codex_responses_upstream?
+          refreshed = ModelRouteResolver.new(@settings).refresh_oauth_auth_header(
+            route_name: @provider.route_name,
+            provider: @provider.provider_name,
+            auth_mode: @provider.auth_mode
+          )
+          if refreshed
+            @provider = @provider.with_sealed_auth_header(refreshed)
+            auth_retried = true
+            @last_activity = monotonic_now
+            Rails.logger.info("inference retry_401_refreshed session_id=#{@call.session_id} request=#{@call.id} route=#{@provider.route_name}")
+            raise RateLimited.new(retry_after: :auth_refresh)
+          end
+        end
+        if (rejected_status == 401 || rejected_status == 403) && !@events_emitted
+          @auth_rejected = true
+          @outcome = "auth_rejected" unless @events.closed?
+        end
         raise Interrupted
       end
       raise Interrupted, "incomplete upstream stream" unless @parser.complete?
     rescue RateLimited => err
+      if err.retry_after == :auth_refresh
+        retry
+      end
       if !@events_emitted && retry_policy.retryable?(attempt)
         delay = retry_policy.compute_delay(attempt: attempt, retry_after: err.retry_after)
         Rails.logger.info("inference retry_429 session_id=#{@call.session_id} request=#{@call.id} attempt=#{attempt + 1}/#{retry_policy.max_retries} delay_s=#{delay.round(4)}")
@@ -495,7 +519,7 @@ class InferenceStream
     @outcome = "revoked"
   rescue HTTPX::Error, SocketError, SystemCallError, IOError, OpenSSL::SSL::SSLError, Interrupted, JSON::ParserError => err
     unless @events.closed?
-      @outcome = "upstream_error"
+      @outcome = "upstream_error" unless @auth_rejected
       unless rejected_status
         safe_msg = @provider.disclosed_in?(err.message.to_s) ? "[redacted]" : err.message.to_s.encode(Encoding::UTF_8, invalid: :replace, undef: :replace).gsub(/\s+/, " ").strip.byteslice(0, 256)
         Rails.logger.warn("inference upstream_error_detail session_id=#{@call.session_id} request=#{@call.id} error_class=#{err.class} url=#{@provider.url.inspect} model=#{@provider.model.inspect} message=#{safe_msg.inspect}")

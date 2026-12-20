@@ -433,35 +433,54 @@ pub fn run_doctor(opts: DoctorOptions<'_>) -> Result<ExitCode> {
             Ok(resp) => {
                 report.credentials_checked = Some(resp.checked);
                 for entry in resp.credentials {
-                    if entry.expired {
-                        report.errors.push(format!(
-                            "credential '{}' ({}) is expired",
-                            entry.name, entry.provider
-                        ));
+                    let errors_before = report.errors.len();
+                    if entry.kind == "route_oauth" && !entry.findings.is_empty() {
+                        for finding in &entry.findings {
+                            report.errors.push(finding.clone());
+                        }
+                    } else {
+                        if entry.expired {
+                            report.errors.push(format!(
+                                "credential '{}' ({}) is expired",
+                                entry.name, entry.provider
+                            ));
+                        }
+                        if !entry.missing_scopes.is_empty() {
+                            report.errors.push(format!(
+                                "credential '{}' ({}) is missing scopes: {}",
+                                entry.name,
+                                entry.provider,
+                                entry.missing_scopes.join(", ")
+                            ));
+                        }
+                        if !entry.over_privileged_scopes.is_empty() {
+                            let msg = format!(
+                                "credential '{}' ({}) has over-privileged scopes: {}",
+                                entry.name,
+                                entry.provider,
+                                entry.over_privileged_scopes.join(", ")
+                            );
+                            report.warnings.push(msg.clone());
+                            report.errors.push(msg);
+                        }
+                        if let Some(ref err) = entry.introspection_error {
+                            report.errors.push(format!(
+                                "credential '{}' ({}) introspection failed: {err}",
+                                entry.name, entry.provider
+                            ));
+                        }
                     }
-                    if !entry.missing_scopes.is_empty() {
-                        report.errors.push(format!(
-                            "credential '{}' ({}) is missing scopes: {}",
-                            entry.name,
-                            entry.provider,
-                            entry.missing_scopes.join(", ")
-                        ));
-                    }
-                    if !entry.over_privileged_scopes.is_empty() {
-                        let msg = format!(
-                            "credential '{}' ({}) has over-privileged scopes: {}",
-                            entry.name,
-                            entry.provider,
-                            entry.over_privileged_scopes.join(", ")
-                        );
-                        report.warnings.push(msg.clone());
-                        report.errors.push(msg);
-                    }
-                    if let Some(ref err) = entry.introspection_error {
-                        report.errors.push(format!(
-                            "credential '{}' ({}) introspection failed: {err}",
-                            entry.name, entry.provider
-                        ));
+                    if entry.status != "ok" && report.errors.len() == errors_before {
+                        if entry.findings.is_empty() {
+                            report.errors.push(format!(
+                                "credential '{}' ({}) reported status '{}'",
+                                entry.name, entry.provider, entry.status
+                            ));
+                        } else {
+                            for finding in &entry.findings {
+                                report.errors.push(finding.clone());
+                            }
+                        }
                     }
                     report.credentials.push(entry);
                 }
