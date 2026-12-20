@@ -8,6 +8,8 @@ class ChatgptOauthRouteTest < PlacementsTest
   CODEX_RESPONSES_PATH = "/backend-api/codex/responses"
 
   setup do
+    RegisteredCredential.delete_all
+    Connection.delete_all
     ModelRoute.delete_all
     InferenceCall.delete_all
     HarnessLease.delete_all
@@ -34,6 +36,8 @@ class ChatgptOauthRouteTest < PlacementsTest
   teardown do
     ChatgptOauthAuth.clear_cache! if defined?(ChatgptOauthAuth)
     OauthRouteToken.delete_all if defined?(OauthRouteToken) && ActiveRecord::Base.connection.data_source_exists?("oauth_route_tokens")
+    RegisteredCredential.delete_all
+    Connection.delete_all
     ModelRoute.delete_all
     InferenceCall.delete_all
     HarnessLease.delete_all
