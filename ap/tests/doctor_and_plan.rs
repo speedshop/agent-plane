@@ -721,3 +721,49 @@ fn doctor_fails_loudly_when_broker_reports_expired_route_oauth_token() {
         "expected clear route finding in doctor output; stdout={stdout}"
     );
 }
+
+#[test]
+fn doctor_discovers_catalog_in_initialized_daemon_home() {
+    let empty_dir = tempfile::tempdir().unwrap();
+    let home_parent = tempfile::tempdir().unwrap();
+    let home = home_parent.path().join("local-home");
+
+    let init_out = Command::new(env!("CARGO_BIN_EXE_ap"))
+        .args([
+            "--home",
+            home.to_str().unwrap(),
+            "init",
+            "--skip-download",
+            "--no-register",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert!(
+        init_out.status.success(),
+        "ap init failed: {}",
+        String::from_utf8_lossy(&init_out.stderr)
+    );
+
+    let out = Command::new(env!("CARGO_BIN_EXE_ap"))
+        .current_dir(empty_dir.path())
+        .args(["--home", home.to_str().unwrap(), "doctor"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "ap --home <initialized> doctor should inspect <home>/catalog and pass when daemon is stopped; stdout={stdout}, stderr={stderr}"
+    );
+    assert!(
+        stdout.contains("Checked 1 templates, 1 projects, 0 routes"),
+        "expected starter catalog to be checked; stdout={stdout}"
+    );
+    assert!(stdout.contains("Doctor OK"), "stdout={stdout}");
+}

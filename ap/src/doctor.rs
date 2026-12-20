@@ -159,8 +159,34 @@ struct DeclaredMcpTools {
     tools: Vec<String>,
 }
 
+fn dir_has_catalog_files(dir: &Path) -> bool {
+    dir.join("templates").is_dir()
+        || dir.join("projects").is_dir()
+        || dir.join("routes.yml").is_file()
+        || dir.join("projects.yml").is_file()
+        || dir.join("repo_rules.yml").is_file()
+        || dir.join("repo_rules.yaml").is_file()
+}
+
+fn resolve_catalog_dir(explicit: Option<&Path>, home: Option<&Path>) -> PathBuf {
+    if let Some(path) = explicit {
+        return path.to_path_buf();
+    }
+    let cwd = Path::new(".");
+    if dir_has_catalog_files(cwd) {
+        return cwd.to_path_buf();
+    }
+    if let Some(home_dir) = home {
+        let home_catalog = home_dir.join("catalog");
+        if home_catalog.is_dir() && dir_has_catalog_files(&home_catalog) {
+            return home_catalog;
+        }
+    }
+    cwd.to_path_buf()
+}
+
 pub fn run_doctor(opts: DoctorOptions<'_>) -> Result<ExitCode> {
-    let catalog_dir = opts.catalog.unwrap_or_else(|| Path::new("."));
+    let catalog_dir = resolve_catalog_dir(opts.catalog, opts.home);
     ensure!(
         catalog_dir.is_dir(),
         "catalog directory does not exist: {}",
@@ -170,14 +196,9 @@ pub fn run_doctor(opts: DoctorOptions<'_>) -> Result<ExitCode> {
     let mut report = DoctorReport::default();
     let mut declared_mcp_tools: Vec<DeclaredMcpTools> = Vec::new();
 
-    let has_catalog = catalog_dir.join("templates").is_dir()
-        || catalog_dir.join("projects").is_dir()
-        || catalog_dir.join("routes.yml").is_file()
-        || catalog_dir.join("projects.yml").is_file()
-        || catalog_dir.join("repo_rules.yml").is_file()
-        || catalog_dir.join("repo_rules.yaml").is_file();
+    let has_catalog = dir_has_catalog_files(&catalog_dir);
     if has_catalog {
-        match ap_catalog::inspect::inspect_catalog(catalog_dir) {
+        match ap_catalog::inspect::inspect_catalog(&catalog_dir) {
             Ok(inspect) => {
                 report.templates_checked = inspect.templates_checked;
                 report.projects_checked = inspect.projects_checked;
@@ -260,16 +281,56 @@ pub fn run_doctor(opts: DoctorOptions<'_>) -> Result<ExitCode> {
                 .warnings
                 .push(crate::install::reflink_warning(&dir));
         }
+        if crate::init::is_daemon_home(home_dir).unwrap_or(false)
+            && let Some(warning) = crate::install::kvm_warning()
+        {
+            report.warnings.push(warning);
+        }
     }
 
     if opts.catalog.is_none()
         && let Some(home_dir) = opts.home
         && home_dir.join("client.json").exists()
     {
-        remote_checked = true;
-        match crate::client::ClientHome::open(home_dir, opts.uid)
-            .and_then(|h| h.config().map(|c| (h, c)))
-        {
+        let local_daemon_stopped = crate::init::is_daemon_home(home_dir).unwrap_or(false)
+            && !crate::init::is_daemon_running(home_dir);
+        if local_daemon_stopped {
+            match crate::client::ClientHome::open(home_dir, opts.uid)
+                .and_then(|h| h.config().map(|c| (h, c)))
+            {
+                Ok((client_home, config)) => {
+                    if let Err(err) = crate::client::Dispatcher::open(&client_home, &config) {
+                        report.errors.push(format!(
+                            "invalid dispatcher configuration in {}: {err}",
+                            home_dir.join("client.json").display()
+                        ));
+                    }
+                    if config.broker_url.is_some()
+                        && let Err(err) =
+                            crate::client::Dispatcher::open_broker(&client_home, &config)
+                    {
+                        report.errors.push(format!(
+                            "invalid broker configuration in {}: {err}",
+                            home_dir.join("client.json").display()
+                        ));
+                    }
+                    report.warnings.push(
+                        "local daemon is not running (run `ap start`); skipping live dispatcher/broker checks"
+                            .to_owned(),
+                    );
+                }
+                Err(err) => {
+                    report.errors.push(format!(
+                        "failed to load operator home {}: {err}",
+                        home_dir.display()
+                    ));
+                }
+            }
+        } else {
+            remote_checked = true;
+            match crate::client::ClientHome::open(home_dir, opts.uid)
+                .and_then(|h| h.config().map(|c| (h, c)))
+            {
                 Ok((client_home, config)) => {
                     match crate::client::Dispatcher::open(&client_home, &config) {
                         Ok(dispatcher) => {
@@ -405,6 +466,7 @@ pub fn run_doctor(opts: DoctorOptions<'_>) -> Result<ExitCode> {
                         home_dir.display()
                     ));
                 }
+            }
         }
     }
 

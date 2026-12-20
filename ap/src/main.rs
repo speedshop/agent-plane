@@ -188,9 +188,26 @@ fn run_main(raw_args: Vec<String>) -> Result<ExitCode> {
             client::session(&home, uid, cmd)
         }
         Commands::New(args) => {
+            if let Some(harness) = args.shorthand_harness {
+                if !matches!(harness.as_str(), "claude" | "pi" | "codex" | "agy") {
+                    cli::exit_usage_error(
+                        Some("new"),
+                        &format!(
+                            "unknown harness `{harness}`; expected one of: claude, pi, codex, agy"
+                        ),
+                    );
+                }
+                return run_harness(&harness, args.shorthand_args, &home, uid);
+            }
+            let (Some(github), Some(harness)) = (args.github.as_deref(), args.harness) else {
+                cli::exit_usage_error(
+                    Some("new"),
+                    "pass a harness shorthand (e.g. `ap new claude`) or both --github <OWNER/REPO> and --harness <HARNESS>",
+                );
+            };
             let cmd = client::SessionCommand::New {
-                repository: &args.github,
-                harness: args.harness,
+                repository: github,
+                harness,
                 interface: &args.interface,
                 defer: args.defer,
             };
@@ -422,24 +439,17 @@ fn run_main(raw_args: Vec<String>) -> Result<ExitCode> {
             init::run_init(&home, uid, opts)?;
             Ok(ExitCode::SUCCESS)
         }
-        Commands::Status
-            if !home.join("cluster").try_exists()?
-                && home
-                    .join(daemon::DAEMON_DIR)
-                    .join(daemon::SOCKET_FILE)
-                    .try_exists()? =>
-        {
+        Commands::Start if init::is_daemon_home(&home)? => {
+            let home = private_home(&home, uid, false)?;
+            init::run_daemon_start(&home, uid)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Status if init::is_daemon_home(&home)? => {
             let home = private_home(&home, uid, false)?;
             init::run_daemon_status(&home)?;
             Ok(ExitCode::SUCCESS)
         }
-        Commands::Stop
-            if !home.join("cluster").try_exists()?
-                && home
-                    .join(daemon::DAEMON_DIR)
-                    .join(daemon::SOCKET_FILE)
-                    .try_exists()? =>
-        {
+        Commands::Stop if init::is_daemon_home(&home)? => {
             let home = private_home(&home, uid, false)?;
             init::run_daemon_stop(&home)?;
             Ok(ExitCode::SUCCESS)

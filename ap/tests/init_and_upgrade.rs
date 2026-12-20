@@ -534,3 +534,276 @@ fn ap_daemon_and_upgrade_succeeds_rolls_back_on_broken_healthcheck_and_leaves_de
         "detached process must survive daemon stop"
     );
 }
+
+#[test]
+fn ap_init_without_bundle_or_skip_download_fails_loudly_instead_of_writing_empty_services_json() {
+    let tmp = tempfile::tempdir().expect("create tempdir");
+    let home = tmp.path().join("no-bundle-home");
+
+    let out = Command::new(ap_bin())
+        .args(["--home", home.to_str().unwrap(), "init", "--no-register"])
+        .output()
+        .expect("run ap init without bundle or skip-download");
+    assert!(
+        !out.status.success(),
+        "ap init without --bundle or --skip-download must fail loudly instead of silently writing empty services.json; stdout={}, stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("--bundle") && stderr.contains("--skip-download"),
+        "expected actionable error mentioning --bundle and --skip-download, got: {stderr}"
+    );
+    assert!(
+        !home.join("daemon/services.json").exists(),
+        "failed ap init should not leave an empty services.json"
+    );
+
+    let empty_bundle = tmp.path().join("empty-bundle");
+    fs::create_dir(&empty_bundle).unwrap();
+    let home2 = tmp.path().join("empty-bundle-home");
+    let out2 = Command::new(ap_bin())
+        .args([
+            "--home",
+            home2.to_str().unwrap(),
+            "init",
+            "--bundle",
+            empty_bundle.to_str().unwrap(),
+            "--no-register",
+        ])
+        .output()
+        .expect("run ap init with bundle missing services.json");
+    assert!(
+        !out2.status.success(),
+        "ap init --bundle without services.json must fail loudly; stdout={}, stderr={}",
+        String::from_utf8_lossy(&out2.stdout),
+        String::from_utf8_lossy(&out2.stderr)
+    );
+    let stderr2 = String::from_utf8_lossy(&out2.stderr);
+    assert!(
+        stderr2.contains("services.json"),
+        "expected error mentioning missing services.json, got: {stderr2}"
+    );
+}
+
+#[test]
+fn ap_init_home_supports_start_status_stop_lifecycle_without_appliance_error() {
+    let tmp = tempfile::tempdir().expect("create tempdir");
+    let home = tmp.path().join("h");
+
+    let init_out = Command::new(ap_bin())
+        .args([
+            "--home",
+            home.to_str().unwrap(),
+            "init",
+            "--skip-download",
+            "--no-register",
+        ])
+        .output()
+        .expect("run ap init");
+    assert!(
+        init_out.status.success(),
+        "ap init failed: {}",
+        String::from_utf8_lossy(&init_out.stderr)
+    );
+
+    let status_before = Command::new(ap_bin())
+        .args(["--home", home.to_str().unwrap(), "status"])
+        .output()
+        .expect("run ap status before start");
+    assert!(
+        status_before.status.success(),
+        "ap status on stopped daemon home failed: stdout={}, stderr={}",
+        String::from_utf8_lossy(&status_before.stdout),
+        String::from_utf8_lossy(&status_before.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&status_before.stdout).contains("stopped"),
+        "expected stopped status, got: {}",
+        String::from_utf8_lossy(&status_before.stdout)
+    );
+
+    let stop_before = Command::new(ap_bin())
+        .args(["--home", home.to_str().unwrap(), "stop"])
+        .output()
+        .expect("run ap stop before start");
+    assert!(
+        stop_before.status.success(),
+        "ap stop on stopped daemon home should be idempotent: stderr={}",
+        String::from_utf8_lossy(&stop_before.stderr)
+    );
+
+    let start_out = Command::new(ap_bin())
+        .args(["--home", home.to_str().unwrap(), "start"])
+        .output()
+        .expect("run ap start");
+    assert!(
+        start_out.status.success(),
+        "ap start on daemon home failed: stdout={}, stderr={}",
+        String::from_utf8_lossy(&start_out.stdout),
+        String::from_utf8_lossy(&start_out.stderr)
+    );
+
+    let status_running = Command::new(ap_bin())
+        .args(["--home", home.to_str().unwrap(), "status"])
+        .output()
+        .expect("run ap status while running");
+    assert!(
+        status_running.status.success(),
+        "ap status while running failed: stderr={}",
+        String::from_utf8_lossy(&status_running.stderr)
+    );
+    let running_stdout = String::from_utf8_lossy(&status_running.stdout);
+    assert!(
+        running_stdout.contains("daemon pid=") && running_stdout.contains("state=running"),
+        "expected running daemon status, got: {running_stdout}"
+    );
+
+    let start_again = Command::new(ap_bin())
+        .args(["--home", home.to_str().unwrap(), "start"])
+        .output()
+        .expect("run second ap start");
+    assert!(
+        start_again.status.success(),
+        "second ap start should be idempotent: stderr={}",
+        String::from_utf8_lossy(&start_again.stderr)
+    );
+
+    let stop_out = Command::new(ap_bin())
+        .args(["--home", home.to_str().unwrap(), "stop"])
+        .output()
+        .expect("run ap stop");
+    assert!(
+        stop_out.status.success(),
+        "ap stop failed: stderr={}",
+        String::from_utf8_lossy(&stop_out.stderr)
+    );
+
+    let status_after = Command::new(ap_bin())
+        .args(["--home", home.to_str().unwrap(), "status"])
+        .output()
+        .expect("run ap status after stop");
+    assert!(status_after.status.success());
+    assert!(
+        String::from_utf8_lossy(&status_after.stdout).contains("stopped"),
+        "expected stopped status after stop, got: {}",
+        String::from_utf8_lossy(&status_after.stdout)
+    );
+}
+
+#[test]
+fn ap_init_writes_client_json_and_matching_starter_route_and_new_accepts_shorthand() {
+    let tmp = tempfile::tempdir().expect("create tempdir");
+    let home = tmp.path().join("client-config-home");
+
+    let init_out = Command::new(ap_bin())
+        .args([
+            "--home",
+            home.to_str().unwrap(),
+            "init",
+            "--skip-download",
+            "--no-register",
+        ])
+        .output()
+        .expect("run ap init");
+    assert!(
+        init_out.status.success(),
+        "ap init failed: {}",
+        String::from_utf8_lossy(&init_out.stderr)
+    );
+
+    let client_json_path = home.join("client.json");
+    assert!(
+        client_json_path.is_file(),
+        "ap init must write client.json"
+    );
+    assert_eq!(
+        fs::symlink_metadata(&client_json_path).unwrap().mode() & 0o777,
+        0o600
+    );
+    let client_json: serde_json::Value =
+        serde_json::from_slice(&fs::read(&client_json_path).unwrap()).unwrap();
+    assert_eq!(client_json["dispatcher_url"], "http://127.0.0.1:4040");
+    assert_eq!(client_json["broker_url"], "http://127.0.0.1:4060");
+    assert_eq!(client_json["project"], "scratch");
+    assert_eq!(client_json["compartment"], "personal");
+    assert_eq!(client_json["repository"], "scratch");
+
+    let default_tpl = fs::read_to_string(home.join("catalog/templates/default.yml")).unwrap();
+    assert!(
+        default_tpl.contains("routes: [claude]"),
+        "starter default.yml should reference route `claude` matching README quickstart: {default_tpl}"
+    );
+
+    let sessions_out = Command::new(ap_bin())
+        .args(["--home", home.to_str().unwrap(), "sessions"])
+        .output()
+        .expect("run ap sessions");
+    let sessions_stderr = String::from_utf8_lossy(&sessions_out.stderr);
+    assert!(
+        !sessions_stderr.contains("opening client.json"),
+        "ap sessions should load client.json instead of failing to open it: {sessions_stderr}"
+    );
+
+    let help_out = Command::new(ap_bin())
+        .args(["--home", home.to_str().unwrap(), "--help"])
+        .output()
+        .expect("run ap --help");
+    let help_stdout = String::from_utf8_lossy(&help_out.stdout);
+    assert!(
+        !help_stdout.contains("No local plane configured yet"),
+        "ap --help should recognize initialized home: {help_stdout}"
+    );
+
+    let new_shorthand = Command::new(ap_bin())
+        .current_dir(tmp.path())
+        .args(["--home", home.to_str().unwrap(), "new", "claude"])
+        .output()
+        .expect("run ap new claude");
+    let new_stderr = String::from_utf8_lossy(&new_shorthand.stderr);
+    assert!(
+        !new_stderr.contains("unexpected argument 'claude'"),
+        "ap new claude should accept positional harness shorthand: {new_stderr}"
+    );
+    assert!(
+        !new_stderr.contains("opening client.json"),
+        "ap new claude should load client.json: {new_stderr}"
+    );
+}
+
+#[test]
+fn ap_init_preflights_missing_git_without_creating_partial_home() {
+    let tmp = tempfile::tempdir().expect("create tempdir");
+    let home = tmp.path().join("no-git-home");
+    let empty_bin = tmp.path().join("empty-bin");
+    fs::create_dir(&empty_bin).unwrap();
+
+    let out = Command::new(ap_bin())
+        .env("PATH", &empty_bin)
+        .args([
+            "--home",
+            home.to_str().unwrap(),
+            "init",
+            "--skip-download",
+            "--no-register",
+        ])
+        .output()
+        .expect("run ap init without git on PATH");
+    assert!(
+        !out.status.success(),
+        "ap init must fail when git is missing from PATH; stdout={}, stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("git is required on PATH"),
+        "expected actionable git error, got: {stderr}"
+    );
+    assert!(
+        !home.exists(),
+        "failed preflight must not leave a partial home directory behind at {}",
+        home.display()
+    );
+}

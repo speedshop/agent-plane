@@ -308,13 +308,29 @@ pub enum SessionsSubcommand {
 
 #[derive(Args, Debug)]
 pub struct NewSessionArgs {
+    /// Optional shorthand harness (e.g., `ap new claude [owner/repo]`)
+    #[arg(
+        value_name = "HARNESS",
+        conflicts_with_all = ["github", "harness", "defer"]
+    )]
+    pub shorthand_harness: Option<String>,
+
+    /// Additional shorthand arguments (optional owner/repo, --continue, or -- ARGS...)
+    #[arg(
+        trailing_var_arg = true,
+        allow_hyphen_values = true,
+        requires = "shorthand_harness",
+        value_name = "ARGS"
+    )]
+    pub shorthand_args: Vec<String>,
+
     /// GitHub repository (owner/repo)
     #[arg(long, value_name = "OWNER/REPO")]
-    pub github: String,
+    pub github: Option<String>,
 
     /// Harness to run
     #[arg(long, value_enum, value_name = "HARNESS")]
-    pub harness: crate::hosted::Harness,
+    pub harness: Option<crate::hosted::Harness>,
 
     /// Session interface (tui, rpc, stream-json)
     #[arg(long, default_value = "tui", value_name = "INTERFACE")]

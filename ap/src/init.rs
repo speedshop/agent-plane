@@ -23,9 +23,12 @@ use uuid::Uuid;
 const OPERATOR_PRIVATE_KEY: &str = "operator-private.pem";
 const OPERATOR_PUBLIC_KEY: &str = "operator.pem";
 const OPERATOR_TOKEN: &str = "operator.token";
+const CLIENT_CONFIG_FILE: &str = "client.json";
 const CATALOG_DIR: &str = "catalog";
 pub const NETWORK_FILE: &str = "network.json";
 const DEFAULT_SINGLE_MACHINE_BIND: &str = "127.0.0.1";
+const DEFAULT_LOCAL_DISPATCHER_PORT: u16 = 4040;
+const DEFAULT_LOCAL_BROKER_PORT: u16 = 4060;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SingleMachineNetworkConfig {
@@ -70,7 +73,7 @@ description: Starter template for single-machine agent-plane installations
 
 harnesses: [pi, claude, codex, agy]
 inference:
-  routes: [claude-code]
+  routes: [claude]
   default: {model: claude-opus-5-5, thinking: medium}
   models: ["*"]
   policy: unrestricted
@@ -104,10 +107,21 @@ pub fn run_init(home: &Path, uid: u32, opts: InitOptions) -> Result<()> {
     let (bind_ip, network_scope) = validate_single_machine_bind(bind_raw)?;
     let bind_str = bind_ip.to_string();
 
-    let home = crate::private_home(home, uid, true)?;
-    ensure_operator_keypair(&home)?;
-    ensure_operator_token(&home)?;
-    let catalog_dir = ensure_starter_catalog(&home, uid)?;
+    if opts.bundle.is_none() && !opts.skip_download {
+        let existing_manifest = home.join(DAEMON_DIR).join(MANIFEST_FILE);
+        let has_existing_services = existing_manifest
+            .try_exists()
+            .unwrap_or(false)
+            && Manifest::load(&existing_manifest)
+                .map(|m| !m.services.is_empty())
+                .unwrap_or(false);
+        ensure!(
+            has_existing_services,
+            "no agent-plane control-plane release bundle is configured for automatic download; \
+             pass --bundle <DIR> with a local release bundle (containing services.json), \
+             or pass --skip-download to initialize the home directory, catalog, and client config without control-plane services"
+        );
+    }
 
     let mut bundle_manifest = if let Some(bundle) = &opts.bundle {
         ensure!(
@@ -116,19 +130,38 @@ pub fn run_init(home: &Path, uid: u32, opts: InitOptions) -> Result<()> {
             bundle.display()
         );
         let manifest_path = bundle.join(MANIFEST_FILE);
-        if manifest_path.try_exists()? {
-            let manifest = Manifest::load(&manifest_path)?;
-            validate_manifest_bindings(&manifest)?;
-            Some(manifest)
-        } else {
-            None
-        }
+        ensure!(
+            manifest_path.try_exists()?,
+            "release bundle at {} is missing {}",
+            bundle.display(),
+            MANIFEST_FILE
+        );
+        let manifest = Manifest::load(&manifest_path)?;
+        validate_manifest_bindings(&manifest)?;
+        Some(manifest)
     } else {
-        if !opts.skip_download && !home.join("runtime").try_exists()? {
-            install_pinned_runtime(&home)?;
-        }
         None
     };
+
+    let git_bin = if !home.join(CATALOG_DIR).join(".git").try_exists().unwrap_or(false) {
+        Some(find_git_on_path()?)
+    } else {
+        None
+    };
+
+    let home = crate::private_home(home, uid, true)?;
+    ensure_operator_keypair(&home)?;
+    ensure_operator_token(&home)?;
+    let catalog_dir = ensure_starter_catalog(&home, uid, git_bin.as_deref())?;
+    let client_path = ensure_single_machine_client_config(&home, bind_ip)?;
+
+    if opts.bundle.is_none() && !opts.skip_download && !home.join("runtime").try_exists()? {
+        install_pinned_runtime(&home)?;
+    }
+
+    if let Some(warning) = crate::install::kvm_warning() {
+        eprintln!("{warning}");
+    }
 
     if let Some(manifest) = bundle_manifest.as_mut() {
         apply_network_bindings(manifest, &bind_str);
@@ -171,6 +204,7 @@ pub fn run_init(home: &Path, uid: u32, opts: InitOptions) -> Result<()> {
     }
 
     println!("initialized agent-plane home at {}", home.display());
+    println!("client: {}", client_path.display());
     println!("catalog: {}", catalog_dir.display());
     println!("manifest: {}", manifest_path.display());
     println!("network: {} ({network_scope})", bind_str);
@@ -267,9 +301,97 @@ pub fn run_upgrade(home: &Path, uid: u32, opts: UpgradeOptions) -> Result<()> {
     Ok(())
 }
 
+pub fn is_daemon_home(home: &Path) -> Result<bool> {
+    if home.join("cluster").try_exists()? {
+        return Ok(false);
+    }
+    let daemon_dir = home.join(DAEMON_DIR);
+    Ok(daemon_dir.join(MANIFEST_FILE).try_exists()?
+        || daemon_dir.join(SOCKET_FILE).try_exists()?)
+}
+
+pub fn is_daemon_running(home: &Path) -> bool {
+    let socket = home.join(DAEMON_DIR).join(SOCKET_FILE);
+    socket.exists() && daemon::fetch_status(&socket).is_ok()
+}
+
+pub fn run_daemon_start(home: &Path, uid: u32) -> Result<()> {
+    let daemon_dir = crate::ensure_private_dir(&home.join(DAEMON_DIR), uid)?;
+    let logs_dir = crate::ensure_private_dir(&daemon_dir.join("logs"), uid)?;
+    let socket = daemon_dir.join(SOCKET_FILE);
+    if socket.try_exists()?
+        && let Ok(status) = daemon::fetch_status(&socket)
+    {
+        println!(
+            "daemon already running (pid={} state={})",
+            status.daemon_pid, status.state
+        );
+        return Ok(());
+    }
+
+    let ap_bin = env::current_exe()
+        .context("resolving ap executable path")?
+        .canonicalize()
+        .context("canonicalizing ap executable path")?;
+    let log_path = logs_dir.join("daemon.log");
+    let log_file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+        .with_context(|| format!("opening {}", log_path.display()))?;
+    let stderr_file = log_file.try_clone()?;
+
+    use std::os::unix::process::CommandExt;
+    let mut cmd = Command::new(&ap_bin);
+    cmd.args(["--home"])
+        .arg(home)
+        .arg("daemon")
+        .stdin(std::process::Stdio::null())
+        .stdout(log_file)
+        .stderr(stderr_file)
+        .process_group(0);
+    let mut child = cmd.spawn().context("spawning ap daemon")?;
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        if let Some(exit) = child.try_wait()? {
+            let log_tail = fs::read_to_string(&log_path).unwrap_or_default();
+            bail!(
+                "ap daemon exited early with {exit}: {}",
+                log_tail.trim()
+            );
+        }
+        if socket.try_exists()?
+            && let Ok(status) = daemon::fetch_status(&socket)
+        {
+            println!(
+                "daemon started (pid={} state={})",
+                status.daemon_pid, status.state
+            );
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    bail!(
+        "timed out waiting for ap daemon socket at {} (see {})",
+        socket.display(),
+        log_path.display()
+    );
+}
+
 pub fn run_daemon_status(home: &Path) -> Result<()> {
     let socket = home.join(DAEMON_DIR).join(SOCKET_FILE);
-    let status = daemon::fetch_status(&socket)?;
+    if !socket.try_exists()? {
+        println!("daemon state=stopped (not running; run `ap start` to start it)");
+        return Ok(());
+    }
+    let status = match daemon::fetch_status(&socket) {
+        Ok(status) => status,
+        Err(_) => {
+            println!("daemon state=stopped (not running; run `ap start` to start it)");
+            return Ok(());
+        }
+    };
     println!("daemon pid={} state={}", status.daemon_pid, status.state);
     for svc in &status.services {
         println!(
@@ -289,13 +411,46 @@ pub fn run_daemon_status(home: &Path) -> Result<()> {
 
 pub fn run_daemon_stop(home: &Path) -> Result<()> {
     let socket = home.join(DAEMON_DIR).join(SOCKET_FILE);
-    let resp = daemon::send_stop(&socket)?;
-    println!(
-        "daemon {} (stopped {} service(s))",
-        resp.status,
-        resp.stopped_services.len()
-    );
-    Ok(())
+    if !socket.try_exists()? {
+        println!("daemon already stopped");
+        return Ok(());
+    }
+    match daemon::send_stop(&socket) {
+        Ok(resp) => {
+            println!(
+                "daemon {} (stopped {} service(s))",
+                resp.status,
+                resp.stopped_services.len()
+            );
+            Ok(())
+        }
+        Err(_) => {
+            println!("daemon already stopped");
+            Ok(())
+        }
+    }
+}
+
+fn ensure_single_machine_client_config(home: &Path, bind_ip: IpAddr) -> Result<PathBuf> {
+    let client_path = home.join(CLIENT_CONFIG_FILE);
+    if client_path.try_exists()? {
+        return Ok(client_path);
+    }
+    let loopback_host = match bind_ip {
+        IpAddr::V6(v6) if v6.is_loopback() => "[::1]",
+        _ => DEFAULT_SINGLE_MACHINE_BIND,
+    };
+    let config = serde_json::json!({
+        "dispatcher_url": format!("http://{loopback_host}:{DEFAULT_LOCAL_DISPATCHER_PORT}"),
+        "broker_url": format!("http://{loopback_host}:{DEFAULT_LOCAL_BROKER_PORT}"),
+        "broker_id": "local-broker",
+        "project": "scratch",
+        "compartment": "personal",
+        "policy_revision": "HEAD",
+        "repository": "scratch",
+    });
+    write_atomic_file(&client_path, &serde_json::to_vec_pretty(&config)?, 0o600)?;
+    Ok(client_path)
 }
 
 fn ensure_operator_keypair(home: &Path) -> Result<()> {
@@ -343,7 +498,18 @@ fn ensure_operator_token(home: &Path) -> Result<()> {
     Ok(())
 }
 
-fn ensure_starter_catalog(home: &Path, uid: u32) -> Result<PathBuf> {
+fn find_git_on_path() -> Result<PathBuf> {
+    let path_var = env::var_os("PATH").unwrap_or_default();
+    for dir in env::split_paths(&path_var) {
+        let candidate = dir.join("git");
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+    }
+    bail!("git is required on PATH to initialize the starter template catalog; install git and re-run `ap init`");
+}
+
+fn ensure_starter_catalog(home: &Path, uid: u32, git_bin: Option<&Path>) -> Result<PathBuf> {
     let catalog_dir = crate::ensure_private_dir(&home.join(CATALOG_DIR), uid)?;
     let templates_dir = crate::ensure_private_dir(&catalog_dir.join("templates"), uid)?;
     let projects_path = catalog_dir.join("projects.yml");
@@ -361,19 +527,23 @@ fn ensure_starter_catalog(home: &Path, uid: u32) -> Result<PathBuf> {
     }
 
     if !catalog_dir.join(".git").try_exists()? {
-        let init_status = git_command(&catalog_dir)
+        let git_path = match git_bin {
+            Some(path) => path.to_path_buf(),
+            None => find_git_on_path()?,
+        };
+        let init_status = git_command(&catalog_dir, &git_path)
             .args(["init", "-b", "main"])
             .output()
             .context("running git init for starter catalog")?;
         if !init_status.status.success() {
-            crate::run(git_command(&catalog_dir).arg("init"))?;
+            crate::run(git_command(&catalog_dir, &git_path).arg("init"))?;
         }
-        crate::run(git_command(&catalog_dir).args([
+        crate::run(git_command(&catalog_dir, &git_path).args([
             "add",
             "projects.yml",
             "templates/default.yml",
         ]))?;
-        crate::run(git_command(&catalog_dir).args([
+        crate::run(git_command(&catalog_dir, &git_path).args([
             "commit",
             "-m",
             "Initialize starter template catalog",
@@ -382,8 +552,8 @@ fn ensure_starter_catalog(home: &Path, uid: u32) -> Result<PathBuf> {
     Ok(catalog_dir)
 }
 
-fn git_command(dir: &Path) -> Command {
-    let mut cmd = Command::new("git");
+fn git_command(dir: &Path, git_bin: &Path) -> Command {
+    let mut cmd = Command::new(git_bin);
     cmd.current_dir(dir)
         .env_clear()
         .env(

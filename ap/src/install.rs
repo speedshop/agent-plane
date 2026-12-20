@@ -84,6 +84,38 @@ pub fn reflink_warning(dir: &Path) -> String {
     )
 }
 
+/// Checks whether KVM virtualization (`/dev/kvm`) is present and accessible on Linux.
+/// Returns a user-actionable warning if unavailable, or `None` when usable (or on non-Linux hosts).
+pub fn kvm_warning() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::io::ErrorKind;
+        let path = Path::new("/dev/kvm");
+        if !path.exists() {
+            return Some(
+                "warning: /dev/kvm not found; Linux sandboxes require KVM virtualization (/dev/kvm). Enable KVM or run on a KVM-capable host."
+                    .to_owned(),
+            );
+        }
+        if let Err(err) = fs::OpenOptions::new().read(true).write(true).open(path) {
+            return Some(match err.kind() {
+                ErrorKind::PermissionDenied => {
+                    "warning: /dev/kvm is not readable/writable by the current user; add your user to the `kvm` group (e.g. `sudo usermod -aG kvm $USER`) and re-login."
+                        .to_owned()
+                }
+                _ => format!(
+                    "warning: /dev/kvm could not be opened for read/write ({err}); Linux sandboxes require working KVM virtualization."
+                ),
+            });
+        }
+        None
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
 /// Probes whether `dir` supports instant copy-on-write file cloning
 /// (`FICLONE` on Linux, `fclonefileat` on macOS). Returns `None` if the probe
 /// could not run (e.g. non-writable directory).
