@@ -1,7 +1,11 @@
+ARG AP_CATALOG_IMAGE=catalog-build
+
 FROM mirror.gcr.io/library/rust:1.89-slim-bookworm AS catalog-build
 WORKDIR /src/crates/ap-catalog
 COPY crates/ap-catalog .
-RUN cargo build --release
+RUN cargo build --release && install -Dm755 target/release/ap-catalog /usr/local/bin/ap-catalog
+
+FROM ${AP_CATALOG_IMAGE} AS catalog
 
 FROM mirror.gcr.io/library/ruby:4.0.10-slim-bookworm AS base
 WORKDIR /app
@@ -20,7 +24,7 @@ RUN apt-get update -qq && apt-get install -y --no-install-recommends libjemalloc
     && test -e /usr/local/lib/libjemalloc.so.2
 ENV LD_PRELOAD=/usr/local/lib/libjemalloc.so.2
 RUN groupadd --system --gid 1000 broker && useradd --system --uid 1000 --gid 1000 broker && install -d -o broker -g broker /var/lib/broker /app/tmp
-COPY --from=catalog-build /src/crates/ap-catalog/target/release/ap-catalog /usr/local/bin/ap-catalog
+COPY --from=catalog /usr/local/bin/ap-catalog /usr/local/bin/ap-catalog
 COPY --from=build /usr/local/bundle /usr/local/bundle
 COPY apps/broker/ .
 COPY lib/agent_plane_shared /app/lib/agent_plane_shared

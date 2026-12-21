@@ -1,9 +1,12 @@
 ARG RUBY_IMAGE=mirror.gcr.io/library/ruby:4.0.10-slim-bookworm
+ARG AP_CATALOG_IMAGE=catalog-build
 
 FROM mirror.gcr.io/library/rust:1.89-slim-bookworm AS catalog-build
 WORKDIR /src/crates/ap-catalog
 COPY crates/ap-catalog .
-RUN cargo build --release
+RUN cargo build --release && install -Dm755 target/release/ap-catalog /usr/local/bin/ap-catalog
+
+FROM ${AP_CATALOG_IMAGE} AS catalog
 
 FROM ${RUBY_IMAGE} AS build
 WORKDIR /app
@@ -20,7 +23,7 @@ RUN apt-get update && apt-get install --no-install-recommends -y nodejs libjemal
     && ln -sf "$(dpkg -L libjemalloc2 | grep '/libjemalloc\.so\.2$' | head -n1)" /usr/local/lib/libjemalloc.so.2 \
     && test -e /usr/local/lib/libjemalloc.so.2
 ENV LD_PRELOAD=/usr/local/lib/libjemalloc.so.2
-COPY --from=catalog-build /src/crates/ap-catalog/target/release/ap-catalog /usr/local/bin/ap-catalog
+COPY --from=catalog /usr/local/bin/ap-catalog /usr/local/bin/ap-catalog
 COPY --from=build /usr/local/bundle /usr/local/bundle
 COPY apps/dispatcher/ .
 COPY harnesses/adapter /app/lib/adapter
