@@ -1,7 +1,7 @@
 {
   "version": 3,
   "oathPath": "spec/3_provisioner.md",
-  "sourceHash": "fnv1a:cb07fe5f",
+  "sourceHash": "fnv1a:b46fe22b",
   "examples": [
     {
       "name": "Provisioner",
@@ -67,7 +67,8 @@
       "status": "passed",
       "lines": [
         68,
-        85
+        70,
+        87
       ]
     }
   ]

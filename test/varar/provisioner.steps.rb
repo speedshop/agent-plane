@@ -198,11 +198,11 @@ module ProvisionerSteps
       id: "PROV-COMPUTE-SURFACE-ABSTRACTION",
       spec: "spec/3_provisioner.md#compute-surfaces-and-placement",
       sentences: [
-        "The provisioner manages one or more compute surfaces and implements the lifecycle operations for each supported sandbox runtime.",
-        "A compute surface may be a local single-machine host (such as an Apple Silicon MacBook running `smolvm` with zero cluster, namespace, or node-pool configuration), an existing external cluster scheduler (such as Nomad or Kubernetes) that also runs non-agent workloads, or an elastic cloud provider.",
-        "A compute surface can run both sandboxes and hosted harnesses."
+        "The provisioner manages one or more compute surfaces and dispatches all sandbox and hosted harness operations through a single compute surface contract.",
+        "A compute surface may be a local single-machine host (such as an Apple Silicon MacBook running `smolvm` with zero cluster, namespace, or node-pool configuration, enrolled locally or remotely), an existing external cluster scheduler (such as Nomad or Kubernetes) that also runs non-agent workloads, or an elastic cloud provider.",
+        "A compute surface advertises which contract operations it implements—so a surface may serve sandboxes only, hosted harnesses only, or both—and a session's hosted harness and its sandboxes may be placed on different surfaces."
       ],
-      status: :implemented,
+      status: :todo,
       files: [
         "apps/provisioner/app/services/compute_surface.rb",
         "apps/provisioner/app/services/compute_surface_registry.rb",
@@ -210,7 +210,7 @@ module ProvisionerSteps
         "apps/provisioner/app/controllers/surfaces_controller.rb",
         "apps/provisioner/test/integration/compute_surfaces_and_services_test.rb"
       ],
-      note: "Unified ComputeSurface / ComputeSurfaceRegistry / SurfacePlacementService abstraction supporting local smolvm, external cluster schedulers (Nomad, Kubernetes), and elastic cloud surfaces for both sandboxes and hosted harnesses."
+      note: "ComputeSurface / ComputeSurfaceRegistry / SurfacePlacementService exist, but live sandbox/harness execution still bypasses ComputeSurfaceAdapter to RuntimeClient and assumes a single runtime_id."
     ),
     Rule.new(
       id: "PROV-HARNESS-SANDBOX-VM-SEPARATION",
@@ -260,14 +260,15 @@ module ProvisionerSteps
       id: "PROV-SURFACE-CAPABILITIES-AND-FILTERING",
       spec: "spec/3_provisioner.md#per-request-placement-and-overflow",
       sentences: [
-        "Each compute surface declares its static capabilities—supported sandbox runtimes, OS and architecture, features (such as GPUs, Xcode, or browsers), and tier (`owned` or `elastic`).",
+        "Each compute surface declares its static capabilities—advertised contract operations, supported sandbox runtimes, OS and architecture, features (such as GPUs, Xcode, or browsers), resource limits, and tier (`owned` or `elastic`).",
         "The provisioner does not reimplement cluster scheduling, historical resource learning, or global capacity tracking across heterogeneous surfaces; compute surfaces handle lazy allocation (requests versus limits) and bin-packing natively.",
-        "Filter compute surfaces by the request's hard requirements (sandbox runtime, resources, features, and the compute surfaces the template requires, if it names any) and order them by the template's preference.",
+        "Compute the request's required contract operations dynamically (for example `place_harness` for a hosted harness; `create`, `state`, `exec_bounded`, and `terminate` for a one-shot sandbox; adding `read_file` and `write_file` for an interactive workspace; and `egress_policy`, `snapshot`, `suspend`/`wake`, or `preview_tunnel` when requested) and filter compute surfaces by those operations together with the request's hard requirements (sandbox runtime, resources, features, OS/architecture, tier, and any compute surfaces the template explicitly requires).",
+        "Order qualifying surfaces by policy: by default `owned` before `elastic`, or in catalog-backed deployments by an optional hermetic Starlark rule (`rank_surfaces`) evaluated by the access broker when authorizing the candidate surface list.",
         "Ask each candidate surface in order to place that specific request.",
-        "A template that requires compute surfaces keeps its sandboxes and hosted harnesses on them.",
-        "To keep a compartment on its own hardware, an operator names that hardware's compute surface in every template the compartment allows."
+        "A template that requires specific compute surfaces or `tier: owned` keeps its sandboxes and hosted harnesses on them.",
+        "To keep a compartment on its own hardware, an operator restricts every template the compartment allows to `tier: owned` or names that hardware's compute surfaces explicitly."
       ],
-      status: :implemented,
+      status: :todo,
       files: [
         "apps/provisioner/app/services/compute_surface.rb",
         "apps/provisioner/app/services/surface_placement_service.rb",
@@ -275,26 +276,29 @@ module ProvisionerSteps
         "apps/provisioner/app/controllers/surfaces_controller.rb",
         "apps/provisioner/test/integration/compute_surfaces_and_services_test.rb"
       ],
-      note: "Compute surfaces declare static capabilities (runtimes, os, arch, features, tier); SurfacePlacementService filters by hard requirements, orders by template preference, tries candidates in order, and enforces required_surfaces pinning for both sandboxes and hosted harnesses."
+      note: "Static capability filtering exists in SurfacePlacementService; dynamic per-request operation derivation, tier: owned filtering, and Broker-evaluated Starlark rank_surfaces policy are pending."
     ),
     Rule.new(
       id: "PROV-OVERFLOW-AND-QUEUEING",
       spec: "spec/3_provisioner.md#per-request-placement-and-overflow",
       sentences: [
-        "If a surface has no capacity for that specific request, follow the template's overflow policy: try the next candidate surface (for example, spilling from an `owned` cluster to an `elastic` cloud surface) or queue the request by priority until a qualifying surface can take it (releasing the reservation cleanly if cancelled while queued)."
+        "If a surface has no capacity or is unreachable (for example, an offline laptop), follow the fallback policy: try the next candidate surface (for example, spilling from an `owned` cluster to an `elastic` cloud surface), queue the request by priority until a qualifying surface can take it (releasing the reservation cleanly if cancelled while queued), or fail immediately."
       ],
-      status: :someday,
-      note: "Deferred (Someday/Maybe): multi-surface overflow, spilling, and priority queueing."
+      status: :todo,
+      note: "Multi-surface fallback on capacity/unreachable, priority queueing, and fail-fast policy."
     ),
     Rule.new(
       id: "PROV-SURFACE-CONTRACT",
       spec: "spec/3_provisioner.md#compute-surface-contract",
       sentences: [
-        "Every compute surface—whether built-in (local, Nomad, Kubernetes) or an out-of-process JSON-RPC plugin (such as Modal, Fly, or Daytona)—implements the same compute surface API and statically advertises which optional operations it supports.",
-        "Per-request placement filters surfaces by the operations a launch requires and treats unadvertised operations as unsupported.",
+        "Every compute surface—whether built-in (local `smolvm`, Nomad, Kubernetes) or an out-of-process JSON-RPC plugin (such as `exe.dev`, Modal, Fly, or Daytona)—implements the same compute surface API and statically advertises which operations it supports.",
+        "Both standalone provisioner MCP invocations and broker-authorized workloads dispatch through this contract rather than bypassing it to a single host runtime.",
+        "Per-request placement filters surfaces by the operations a request requires and treats unadvertised operations as unsupported.",
+        "The provisioner owns per-request placement, durable surface-to-sandbox mapping, crash-recovery and lease-expiry reconciliation (probing `state` and retrying idempotent `terminate` before releasing reservations), workspace preparation (repository checkout, `.agents/setup`, `.agents/resume`, and `artifacts` capture) over the sandbox primitives, and atomic snapshot publication and garbage collection.",
+        "Each compute surface owns isolation, resource enforcement, independent lease-deadline enforcement (`expires_at`), provider credentials (never stored in or passed through the provisioner), and its advertised operations.",
         "Every compute surface reports failures as structured errors carrying a reason code, safe message, corrective action, and optional retry delay—never credentials, prompts, or raw upstream bodies."
       ],
-      status: :implemented,
+      status: :todo,
       files: [
         "apps/provisioner/app/services/compute_surface_contract.rb",
         "apps/provisioner/app/services/compute_surface.rb",
@@ -304,7 +308,7 @@ module ProvisionerSteps
         "apps/provisioner/app/controllers/surfaces_controller.rb",
         "apps/provisioner/test/integration/compute_surface_contract_and_plugin_test.rb"
       ],
-      note: "ComputeSurfaceContract, ComputeSurfaceAdapter, and JsonRpcSurfacePluginDriver implement the uniform mandatory+optional contract for built-in and JSON-RPC plugin surfaces, filter placement by required_operations, gate unadvertised optional operations as unsupported_operation, and emit sanitized StructuredErrors."
+      note: "JSON-RPC plugin driver and StructuredErrors exist for SurfacesController#operate; still need live SandboxesController/SandboxMcpService dispatch, RuntimeSurfaceDriver for smolvm/Nomad, per-op timeouts, durable surface mapping, orphan reconciliation, and Provisioner-side workspace prep."
     ),
     Rule.new(
       id: "PROV-SANDBOX-COMPUTE-TOOLS-API",

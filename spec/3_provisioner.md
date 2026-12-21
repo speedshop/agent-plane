@@ -43,7 +43,7 @@ A snapshot belongs to one project and starts sandboxes only in that project. A s
 
 ## Compute surfaces and placement
 
-The provisioner manages one or more compute surfaces and implements the lifecycle operations for each supported sandbox runtime. A compute surface may be a local single-machine host (such as an Apple Silicon MacBook running `smolvm` with zero cluster, namespace, or node-pool configuration), an existing external cluster scheduler (such as Nomad or Kubernetes) that also runs non-agent workloads, or an elastic cloud provider. A compute surface can run both sandboxes and hosted harnesses. A hosted harness never shares a VM with a sandbox: on a compute surface that runs both, every sandbox runs in its own VM or microVM, and the harness runs outside all of them.
+The provisioner manages one or more compute surfaces and dispatches all sandbox and hosted harness operations through a single compute surface contract. A compute surface may be a local single-machine host (such as an Apple Silicon MacBook running `smolvm` with zero cluster, namespace, or node-pool configuration, enrolled locally or remotely), an existing external cluster scheduler (such as Nomad or Kubernetes) that also runs non-agent workloads, or an elastic cloud provider. A compute surface advertises which contract operations it implements—so a surface may serve sandboxes only, hosted harnesses only, or both—and a session's hosted harness and its sandboxes may be placed on different surfaces. A hosted harness never shares a VM with a sandbox: on a compute surface that runs both, every sandbox runs in its own VM or microVM, and the harness runs outside all of them.
 
 ### Nomad compute surface
 
@@ -55,30 +55,32 @@ On an existing Nomad cluster:
 
 ### Per-request placement and overflow
 
-Each compute surface declares its static capabilities—supported sandbox runtimes, OS and architecture, features (such as GPUs, Xcode, or browsers), and tier (`owned` or `elastic`). The provisioner does not reimplement cluster scheduling, historical resource learning, or global capacity tracking across heterogeneous surfaces; compute surfaces handle lazy allocation (requests versus limits) and bin-packing natively. Instead, placement is a per-request check:
+Each compute surface declares its static capabilities—advertised contract operations, supported sandbox runtimes, OS and architecture, features (such as GPUs, Xcode, or browsers), resource limits, and tier (`owned` or `elastic`). The provisioner does not reimplement cluster scheduling, historical resource learning, or global capacity tracking across heterogeneous surfaces; compute surfaces handle lazy allocation (requests versus limits) and bin-packing natively. Instead, placement is a per-request check:
 
-1. Filter compute surfaces by the request's hard requirements (sandbox runtime, resources, features, and the compute surfaces the template requires, if it names any) and order them by the template's preference.
-2. Ask each candidate surface in order to place that specific request.
-3. If a surface has no capacity for that specific request, follow the template's overflow policy: try the next candidate surface (for example, spilling from an `owned` cluster to an `elastic` cloud surface) or queue the request by priority until a qualifying surface can take it (releasing the reservation cleanly if cancelled while queued).
+1. Compute the request's required contract operations dynamically (for example `place_harness` for a hosted harness; `create`, `state`, `exec_bounded`, and `terminate` for a one-shot sandbox; adding `read_file` and `write_file` for an interactive workspace; and `egress_policy`, `snapshot`, `suspend`/`wake`, or `preview_tunnel` when requested) and filter compute surfaces by those operations together with the request's hard requirements (sandbox runtime, resources, features, OS/architecture, tier, and any compute surfaces the template explicitly requires).
+2. Order qualifying surfaces by policy: by default `owned` before `elastic`, or in catalog-backed deployments by an optional hermetic Starlark rule (`rank_surfaces`) evaluated by the access broker when authorizing the candidate surface list. Ask each candidate surface in order to place that specific request.
+3. If a surface has no capacity or is unreachable (for example, an offline laptop), follow the fallback policy: try the next candidate surface (for example, spilling from an `owned` cluster to an `elastic` cloud surface), queue the request by priority until a qualifying surface can take it (releasing the reservation cleanly if cancelled while queued), or fail immediately.
 
-A template that requires compute surfaces keeps its sandboxes and hosted harnesses on them. To keep a compartment on its own hardware, an operator names that hardware's compute surface in every template the compartment allows.
+A template that requires specific compute surfaces or `tier: owned` keeps its sandboxes and hosted harnesses on them. To keep a compartment on its own hardware, an operator restricts every template the compartment allows to `tier: owned` or names that hardware's compute surfaces explicitly.
 
 ### Compute surface contract
 
-Every compute surface—whether built-in (local, Nomad, Kubernetes) or an out-of-process JSON-RPC plugin (such as Modal, Fly, or Daytona)—implements the same compute surface API and statically advertises which optional operations it supports. Per-request placement filters surfaces by the operations a launch requires and treats unadvertised operations as unsupported.
+Every compute surface—whether built-in (local `smolvm`, Nomad, Kubernetes) or an out-of-process JSON-RPC plugin (such as `exe.dev`, Modal, Fly, or Daytona)—implements the same compute surface API and statically advertises which operations it supports. Both standalone provisioner MCP invocations and broker-authorized workloads dispatch through this contract rather than bypassing it to a single host runtime. Per-request placement filters surfaces by the operations a request requires and treats unadvertised operations as unsupported.
 
-| Operation | Required | Purpose |
+The provisioner owns per-request placement, durable surface-to-sandbox mapping, crash-recovery and lease-expiry reconciliation (probing `state` and retrying idempotent `terminate` before releasing reservations), workspace preparation (repository checkout, `.agents/setup`, `.agents/resume`, and `artifacts` capture) over the sandbox primitives, and atomic snapshot publication and garbage collection. Each compute surface owns isolation, resource enforcement, independent lease-deadline enforcement (`expires_at`), provider credentials (never stored in or passed through the provisioner), and its advertised operations.
+
+| Operation | Scope | Purpose |
 |---|---|---|
-| `create` | Mandatory | Start a sandbox with the requested runtime, resources, and sandbox identity. |
-| `state` | Mandatory | Return an authoritative observation (`running`, `stopped`, or `missing`), never inferred from a transport error. |
-| `exec_bounded` | Mandatory | Run a command with `timeout_ms` and `max_output_bytes`, reporting `timed_out` and `truncated` rather than unbounded output. |
-| `read_file` | Mandatory | Read a file from the sandbox workspace. |
-| `write_file` | Mandatory | Write or edit a file in the sandbox workspace. |
-| `terminate` | Mandatory | Idempotently stop and remove a sandbox (succeeds when already absent). |
+| `create` | Sandbox | Start a sandbox with the requested runtime, resources, `expires_at` lease deadline, optional project-scoped `snapshot_id`, and sandbox identity. |
+| `state` | Lifecycle | Return an authoritative observation (`running`, `stopped`, or `missing`), never inferred from a transport error. |
+| `exec_bounded` | Sandbox | Run a command with request-scoped `timeout_ms` (bounded by the lease deadline) and `max_output_bytes`, reporting `timed_out` and `truncated` rather than unbounded output. |
+| `read_file` | Workspace | Read a file from the sandbox workspace. |
+| `write_file` | Workspace | Write or edit a file in the sandbox workspace. |
+| `terminate` | Lifecycle | Idempotently stop and remove a sandbox or retire a superseded snapshot (succeeds when already absent). |
 | `prepare_image` | Optional | Accept a multi-platform OCI image layout as a portable base image before `.agents/setup` builds snapshots. |
 | `suspend` / `wake` | Optional | Stop a sandbox while keeping its disk with no live identity, and restart it later with a fresh identity. |
-| `snapshot` | Optional | Save a project snapshot disk after a build sandbox's identity is closed and start new sandboxes from it. |
-| `place_harness` | Optional | Run a hosted harness on a harness host outside any sandbox VM. |
+| `snapshot` | Optional | Seal an identity-free candidate snapshot disk after a build sandbox's identity is closed so the provisioner can atomically publish it. |
+| `place_harness` | Harness | Run a hosted harness on a harness host outside any sandbox VM. |
 | `egress_policy` | Optional | Enforce template outbound network allowlists and deny rules. |
 | `preview_tunnel` | Optional | Open a reverse mTLS HTTP/2 tunnel from a sandbox port to the preview gateway. |
 
