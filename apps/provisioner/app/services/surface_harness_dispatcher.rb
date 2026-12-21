@@ -14,11 +14,16 @@ class SurfaceHarnessDispatcher
     @control_base_url = control_base_url
   end
 
-  def create(compact_lease, claims:, harness_id:)
+  def create(compact_lease, claims:, harness_id:, sealed_operation_credential: nil)
     candidates = resolve_plugin_surfaces_for_create(claims)
     return @runtime.create_harness(compact_lease, harness_id: harness_id) unless candidates
 
-    create_on_plugin_surfaces(claims, harness_id: harness_id, candidates: candidates)
+    create_on_plugin_surfaces(
+      claims,
+      harness_id: harness_id,
+      candidates: candidates,
+      sealed_operation_credential: sealed_operation_credential
+    )
   end
 
   def show(operation)
@@ -33,7 +38,7 @@ class SurfaceHarnessDispatcher
     )
   end
 
-  def suspend(compact_lease, operation:)
+  def suspend(compact_lease, operation:, sealed_operation_credential: nil)
     session = RemoteHarnessSession.find_by(harness_id: operation.harness_id)
     return @runtime.suspend_harness(compact_lease, harness_id: operation.harness_id) unless session
 
@@ -42,7 +47,8 @@ class SurfaceHarnessDispatcher
       begin
         ComputeSurfaceAdapter.new(surface).invoke!(
           operation: "terminate",
-          params: {"sandbox_id" => operation.harness_id, "harness_id" => operation.harness_id}
+          params: {"sandbox_id" => operation.harness_id, "harness_id" => operation.harness_id},
+          sealed_operation_credential: sealed_operation_credential
         )
       rescue ComputeSurfaceContract::StructuredError => e
         Rails.logger.warn("Remote harness terminate deferred for #{operation.harness_id} on #{surface.id}: #{e.reason_code}")
@@ -70,7 +76,7 @@ class SurfaceHarnessDispatcher
     nil
   end
 
-  def create_on_plugin_surfaces(claims, harness_id:, candidates:)
+  def create_on_plugin_surfaces(claims, harness_id:, candidates:, sealed_operation_credential: nil)
     last_error = nil
     candidates.each do |surface|
       guest_token = SecureRandom.urlsafe_base64(32)
@@ -106,6 +112,7 @@ class SurfaceHarnessDispatcher
             "mcp_upstream" => ENV["PROVISIONER_REMOTE_MCP_UPSTREAM"].presence
           }.compact
         }.compact,
+        sealed_operation_credential: sealed_operation_credential,
         forbidden_values: [guest_token]
       )
       @selected_surface_id = surface.id

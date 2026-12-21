@@ -4,7 +4,12 @@ class SandboxesController < PlacementController
   def create
     create_placement(SandboxLease, SandboxOperation, :sandbox_id) do |sandbox_id, claims, operation|
       dispatcher = SurfaceSandboxDispatcher.new(configuration: configuration)
-      result = dispatcher.create(@compact, claims: claims, sandbox_id: sandbox_id)
+      result = dispatcher.create(
+        @compact,
+        claims: claims,
+        sandbox_id: sandbox_id,
+        sealed_operation_credential: @sealed_operation_credential
+      )
       if dispatcher.selected_surface_id
         operation.update_columns(
           surface_id: dispatcher.selected_surface_id,
@@ -22,7 +27,14 @@ class SandboxesController < PlacementController
   def lifecycle
     action = request.path_parameters.fetch(:operation)
     SandboxLease.verify_lifecycle(@compact, configuration, action, @placement_id)
-    forward_result(SurfaceSandboxDispatcher.new(configuration: configuration).lifecycle(action, @compact, operation: @placement_operation))
+    forward_result(
+      SurfaceSandboxDispatcher.new(configuration: configuration).lifecycle(
+        action,
+        @compact,
+        operation: @placement_operation,
+        sealed_operation_credential: @sealed_operation_credential
+      )
+    )
   end
 
   def cancel
@@ -35,7 +47,13 @@ class SandboxesController < PlacementController
     return if performed?
 
     SignedLease.check_window!(claims)
-    forward_result(SurfaceSandboxDispatcher.new(configuration: configuration).cancel(@compact, operation: @placement_operation))
+    forward_result(
+      SurfaceSandboxDispatcher.new(configuration: configuration).cancel(
+        @compact,
+        operation: @placement_operation,
+        sealed_operation_credential: @sealed_operation_credential
+      )
+    )
   end
 
   private

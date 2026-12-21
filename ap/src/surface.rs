@@ -15,7 +15,7 @@ const SURFACES_PATH: &str = "/v1/surfaces";
 const PLUGINS_DIR: &str = "plugins";
 const SURFACES_REGISTRY_FILE: &str = "surfaces.json";
 const MAX_CREDENTIAL_BYTES: u64 = 64 * 1024;
-const MANDATORY_OPERATIONS: &[&str] = &[
+pub(crate) const MANDATORY_OPERATIONS: &[&str] = &[
     "create",
     "state",
     "exec_bounded",
@@ -23,7 +23,7 @@ const MANDATORY_OPERATIONS: &[&str] = &[
     "write_file",
     "terminate",
 ];
-const OPTIONAL_OPERATIONS: &[&str] = &[
+pub(crate) const OPTIONAL_OPERATIONS: &[&str] = &[
     "prepare_image",
     "suspend",
     "wake",
@@ -32,7 +32,22 @@ const OPTIONAL_OPERATIONS: &[&str] = &[
     "egress_policy",
     "preview_tunnel",
 ];
-const SAFE_PLUGIN_PATH: &str =
+pub(crate) const ALL_OPERATIONS: &[&str] = &[
+    "create",
+    "state",
+    "exec_bounded",
+    "read_file",
+    "write_file",
+    "terminate",
+    "prepare_image",
+    "suspend",
+    "wake",
+    "snapshot",
+    "place_harness",
+    "egress_policy",
+    "preview_tunnel",
+];
+pub(crate) const SAFE_PLUGIN_PATH: &str =
     "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin:/run/current-system/sw/bin";
 
 pub struct AddSurfaceOptions {
@@ -137,16 +152,19 @@ pub fn run_add(home: &Path, uid: u32, opts: AddSurfaceOptions) -> Result<ExitCod
     let config = client_home.config()?;
     let api = Dispatcher::open_broker(&client_home, &config)?;
 
+    let mut workloads = vec!["sandbox".to_owned(), "harness".to_owned()];
+
     let plugin_descriptor = if let Some(source_path) = opts.plugin_source.as_deref() {
         let expected_sha = opts
             .plugin_sha256
             .as_deref()
             .context("--plugin-sha256 is required when installing an external plugin via --plugin-source")?;
         let installed = install_and_verify_plugin(home, uid, &opts.name, source_path, expected_sha)?;
-        let probed_optional = probe_plugin_capabilities(&installed.path, &opts.name)?;
+        let (probed_ops, probed_optional) = probe_plugin_capabilities(&installed.path, &opts.name)?;
         if optional_operations.is_empty() {
             optional_operations = probed_optional;
         }
+        workloads = infer_workloads_from_operations(&probed_ops);
         Some(installed)
     } else {
         ensure!(
@@ -155,8 +173,6 @@ pub fn run_add(home: &Path, uid: u32, opts: AddSurfaceOptions) -> Result<ExitCod
         );
         None
     };
-
-    let workloads = vec!["sandbox".to_owned(), "harness".to_owned()];
 
     let mut broker_payload = json!({
         "name": opts.name,
@@ -312,19 +328,28 @@ fn install_and_verify_plugin(
     })
 }
 
-fn probe_plugin_capabilities(plugin_path: &str, surface_name: &str) -> Result<Vec<String>> {
+fn probe_plugin_capabilities(
+    plugin_path: &str,
+    surface_name: &str,
+) -> Result<(Vec<String>, Vec<String>)> {
     let req = json!({
         "jsonrpc": "2.0",
         "id": "cap-probe-1",
         "method": "surface.capabilities",
         "params": { "surface_id": surface_name }
     });
+    let plugin_tmp =
+        tempfile::tempdir().context("creating temporary directory for plugin capability probe")?;
     let mut child = Command::new(plugin_path)
         .env_clear()
         .env("PATH", SAFE_PLUGIN_PATH)
+        .env("LANG", "C.UTF-8")
         .env("LC_ALL", "C")
+        .env("HOME", plugin_tmp.path())
+        .env("TMPDIR", plugin_tmp.path())
         .env("AP_SURFACE_ID", surface_name)
         .env("AP_PLUGIN_BOUNDARY", "untrusted-provisioner")
+        .current_dir(plugin_tmp.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -337,10 +362,17 @@ fn probe_plugin_capabilities(plugin_path: &str, surface_name: &str) -> Result<Ve
     let output = child
         .wait_with_output()
         .with_context(|| format!("waiting for plugin {plugin_path} capability probe"))?;
+    let stderr_snippet = String::from_utf8_lossy(&output.stderr);
+    let stderr_trimmed = stderr_snippet.trim();
     ensure!(
         output.status.success(),
-        "plugin capability probe failed with exit status {:?}",
-        output.status.code()
+        "plugin capability probe failed with exit status {:?}{}",
+        output.status.code(),
+        if stderr_trimmed.is_empty() {
+            String::new()
+        } else {
+            format!(" (stderr: {stderr_trimmed})")
+        }
     );
 
     let stdout_str = String::from_utf8_lossy(&output.stdout);
@@ -354,17 +386,48 @@ fn probe_plugin_capabilities(plugin_path: &str, surface_name: &str) -> Result<Ve
         resp.get("jsonrpc").and_then(Value::as_str) == Some("2.0"),
         "plugin capability probe must return a JSON-RPC 2.0 envelope"
     );
+    ensure!(
+        resp.get("id").and_then(Value::as_str) == Some("cap-probe-1"),
+        "plugin capability probe response id mismatch"
+    );
     let result = resp
         .get("result")
         .and_then(Value::as_object)
         .context("plugin capability probe missing result object")?;
 
+    if let Some(ops_arr) = result.get("operations").and_then(Value::as_array) {
+        let mut operations: Vec<String> = Vec::new();
+        for item in ops_arr {
+            let op = item
+                .as_str()
+                .context("plugin capabilities.operations entries must be strings")?
+                .trim()
+                .to_ascii_lowercase();
+            if !op.is_empty() && !operations.contains(&op) {
+                operations.push(op);
+            }
+        }
+        ensure!(
+            !operations.is_empty(),
+            "plugin capabilities.operations must advertise at least one operation"
+        );
+        validate_all_operations(&operations)?;
+        let optional = operations
+            .iter()
+            .filter(|op| OPTIONAL_OPERATIONS.contains(&op.as_str()))
+            .cloned()
+            .collect();
+        return Ok((operations, optional));
+    }
+
     let mandatory: Vec<String> = result
         .get("mandatory")
         .and_then(Value::as_array)
-        .context("plugin capabilities missing mandatory array")?
+        .context(
+            "plugin capabilities must include either an 'operations' array or legacy 'mandatory' array",
+        )?
         .iter()
-        .filter_map(|v| v.as_str().map(str::to_owned))
+        .filter_map(|v| v.as_str().map(|s| s.trim().to_ascii_lowercase()))
         .collect();
     for op in MANDATORY_OPERATIONS {
         ensure!(
@@ -384,7 +447,44 @@ fn probe_plugin_capabilities(plugin_path: &str, surface_name: &str) -> Result<Ve
         })
         .unwrap_or_default();
     validate_optional_operations(&optional)?;
-    Ok(optional)
+
+    let mut operations: Vec<String> = MANDATORY_OPERATIONS
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+    for op in &optional {
+        if !operations.contains(op) {
+            operations.push(op.clone());
+        }
+    }
+    Ok((operations, optional))
+}
+
+fn infer_workloads_from_operations(operations: &[String]) -> Vec<String> {
+    let mut workloads = Vec::new();
+    let has_sandbox = operations.iter().any(|op| op == "create");
+    let has_harness = operations.iter().any(|op| op == "place_harness");
+    if has_sandbox {
+        workloads.push("sandbox".to_owned());
+    }
+    if has_harness {
+        workloads.push("harness".to_owned());
+    }
+    if workloads.is_empty() {
+        workloads.push("sandbox".to_owned());
+    }
+    workloads
+}
+
+fn validate_all_operations(ops: &[String]) -> Result<()> {
+    for op in ops {
+        ensure!(
+            ALL_OPERATIONS.contains(&op.as_str()),
+            "unknown compute surface operation {op:?}; allowed: {}",
+            ALL_OPERATIONS.join(", ")
+        );
+    }
+    Ok(())
 }
 
 fn upsert_local_surface_descriptor(home: &Path, descriptor: &LocalSurfaceDescriptor) -> Result<()> {

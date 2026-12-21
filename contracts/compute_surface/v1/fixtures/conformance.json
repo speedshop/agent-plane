@@ -1,0 +1,247 @@
+{
+  "version": "1",
+  "capabilities": {
+    "operation_based_sandbox_and_harness": {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "cap-1",
+        "method": "surface.capabilities",
+        "params": { "surface_id": "exedev-us" }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": "cap-1",
+        "result": {
+          "operations": [
+            "create",
+            "state",
+            "exec_bounded",
+            "read_file",
+            "write_file",
+            "terminate",
+            "suspend",
+            "wake",
+            "snapshot",
+            "place_harness",
+            "egress_policy"
+          ]
+        }
+      }
+    },
+    "harness_only": {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "cap-2",
+        "method": "surface.capabilities",
+        "params": { "surface_id": "exedev-harnesses" }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": "cap-2",
+        "result": {
+          "operations": ["place_harness", "terminate"]
+        }
+      }
+    }
+  },
+  "operations": {
+    "create": {
+      "params": {
+        "surface_id": "exedev-us",
+        "operation": "create",
+        "sandbox_id": "sbx-1234",
+        "identity": "sbx-1234",
+        "runtime": "cloud",
+        "resources": { "cpus": 2, "memory_mib": 2048 },
+        "expires_at": 1900000000
+      },
+      "result": {
+        "sandbox_id": "sbx-1234",
+        "state": "running"
+      }
+    },
+    "state": {
+      "params": {
+        "surface_id": "exedev-us",
+        "operation": "state",
+        "sandbox_id": "sbx-1234"
+      },
+      "result": {
+        "sandbox_id": "sbx-1234",
+        "state": "running"
+      }
+    },
+    "exec_bounded": {
+      "params": {
+        "surface_id": "exedev-us",
+        "operation": "exec_bounded",
+        "sandbox_id": "sbx-1234",
+        "command": ["/bin/sh", "-c", "echo ok"],
+        "timeout_ms": 10000,
+        "max_output_bytes": 65536,
+        "expires_at": 1900000000
+      },
+      "result": {
+        "exit_code": 0,
+        "stdout": "ok\n",
+        "stderr": "",
+        "timed_out": false,
+        "truncated": false
+      }
+    },
+    "read_file": {
+      "params": {
+        "surface_id": "exedev-us",
+        "operation": "read_file",
+        "sandbox_id": "sbx-1234",
+        "path": "README.md"
+      },
+      "result": {
+        "content": "hello\n",
+        "bytes": 6
+      }
+    },
+    "write_file": {
+      "params": {
+        "surface_id": "exedev-us",
+        "operation": "write_file",
+        "sandbox_id": "sbx-1234",
+        "path": "notes.txt",
+        "content": "hello\n"
+      },
+      "result": {
+        "written": true,
+        "bytes": 6
+      }
+    },
+    "terminate": {
+      "params": {
+        "surface_id": "exedev-us",
+        "operation": "terminate",
+        "sandbox_id": "sbx-1234"
+      },
+      "result": {
+        "terminated": true,
+        "state": "missing"
+      }
+    },
+    "prepare_image": {
+      "params": {
+        "surface_id": "exedev-us",
+        "operation": "prepare_image",
+        "image_digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      },
+      "result": {
+        "image_id": "img-1234",
+        "ready": true
+      }
+    },
+    "suspend": {
+      "params": {
+        "surface_id": "exedev-us",
+        "operation": "suspend",
+        "sandbox_id": "sbx-1234"
+      },
+      "result": {
+        "state": "stopped"
+      }
+    },
+    "wake": {
+      "params": {
+        "surface_id": "exedev-us",
+        "operation": "wake",
+        "sandbox_id": "sbx-1234",
+        "identity": "sbx-1234",
+        "expires_at": 1900000000
+      },
+      "result": {
+        "state": "running"
+      }
+    },
+    "snapshot": {
+      "params": {
+        "surface_id": "exedev-us",
+        "operation": "snapshot",
+        "sandbox_id": "sbx-1234",
+        "project": "demo",
+        "runtime": "cloud"
+      },
+      "result": {
+        "snapshot_id": "snap-1234"
+      }
+    },
+    "place_harness": {
+      "params": {
+        "surface_id": "exedev-us",
+        "operation": "place_harness",
+        "harness_id": "hrn-1234",
+        "session_id": "ses-1234",
+        "harness": "pi",
+        "interface": "interactive",
+        "model_id": "anthropic/claude-sonnet-4-5",
+        "resources": { "cpus": 1, "memory_mib": 1024 },
+        "expires_at": 1900000000,
+        "guest_bootstrap": {
+          "command": ["ap-harness-guest", "remote", "pi", "interactive", "1900000000"],
+          "control_url": "https://provisioner.example.internal/v1/harnesses/hrn-1234/guest",
+          "guest_auth": "redacted-token-example"
+        }
+      },
+      "result": {
+        "harness_id": "hrn-1234",
+        "status": "starting"
+      }
+    },
+    "egress_policy": {
+      "params": {
+        "surface_id": "exedev-us",
+        "operation": "egress_policy",
+        "sandbox_id": "sbx-1234",
+        "network": { "mode": "allowlist", "allow": ["api.github.com"] }
+      },
+      "result": {
+        "applied": true
+      }
+    },
+    "preview_tunnel": {
+      "params": {
+        "surface_id": "exedev-us",
+        "operation": "preview_tunnel",
+        "sandbox_id": "sbx-1234",
+        "port": 3000
+      },
+      "result": {
+        "connected": true
+      }
+    }
+  },
+  "errors": {
+    "retryable_capacity_exhausted": {
+      "jsonrpc": "2.0",
+      "id": "err-1",
+      "error": {
+        "code": -32001,
+        "message": "Surface capacity exhausted.",
+        "data": {
+          "reason_code": "capacity_exhausted",
+          "message": "Surface capacity exhausted.",
+          "corrective_action": "Fail over to another surface or retry after backoff.",
+          "retry_after_seconds": 10
+        }
+      }
+    },
+    "unsupported_operation": {
+      "jsonrpc": "2.0",
+      "id": "err-2",
+      "error": {
+        "code": -32601,
+        "message": "Operation not supported.",
+        "data": {
+          "reason_code": "unsupported_operation",
+          "message": "Operation not supported by this compute surface.",
+          "corrective_action": "Select a compute surface advertising the required operation."
+        }
+      }
+    }
+  }
+}

@@ -16,7 +16,12 @@ class HarnessesController < PlacementController
         configuration: configuration,
         control_base_url: request.base_url
       )
-      result = dispatcher.create(@compact, claims: claims, harness_id: harness_id)
+      result = dispatcher.create(
+        @compact,
+        claims: claims,
+        harness_id: harness_id,
+        sealed_operation_credential: @sealed_operation_credential
+      )
       if dispatcher.selected_surface_id
         operation.update_columns(
           surface_id: dispatcher.selected_surface_id,
@@ -33,7 +38,13 @@ class HarnessesController < PlacementController
 
   def suspend
     HarnessLease.verify_suspend(@compact, configuration, @placement_id)
-    forward_result(SurfaceHarnessDispatcher.new(configuration: configuration).suspend(@compact, operation: @placement_operation))
+    forward_result(
+      SurfaceHarnessDispatcher.new(configuration: configuration).suspend(
+        @compact,
+        operation: @placement_operation,
+        sealed_operation_credential: @sealed_operation_credential
+      )
+    )
   end
 
   def pane

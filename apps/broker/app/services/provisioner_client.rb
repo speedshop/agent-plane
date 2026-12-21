@@ -49,7 +49,8 @@ class ProvisionerClient
   end
 
   def suspend_harness(lease, grant)
-    perform(:post, "#{@harnesses}/#{lease.harness_id}/suspend", lease, 4096, json: {lease: grant}).fetch("status")
+    perform(:post, "#{@harnesses}/#{lease.harness_id}/suspend", lease, 4096,
+      json: lease_payload(lease, grant: grant, operation: "terminate")).fetch("status")
   end
 
   def inspect_harness(lease)
@@ -63,7 +64,9 @@ class ProvisionerClient
   end
 
   def lifecycle(lease, action, grant)
-    result = perform(:post, "#{@endpoint}/#{lease.sandbox_id}/#{action}", lease, 4096, json: {lease: grant})
+    op = (action == "archive") ? "terminate" : action
+    result = perform(:post, "#{@endpoint}/#{lease.sandbox_id}/#{action}", lease, 4096,
+      json: lease_payload(lease, grant: grant, operation: op))
     status = result.fetch("status")
     allowed = action == "archive" ? %w[archived] : %w[starting running suspended]
     raise Unconfirmed unless allowed.include?(status)
@@ -71,7 +74,8 @@ class ProvisionerClient
   end
 
   def cancel_sandbox(lease, grant)
-    result = perform(:post, "#{@endpoint}/#{lease.sandbox_id}/cancel", lease, 4096, strict_receipt: true, json: {lease: grant})
+    result = perform(:post, "#{@endpoint}/#{lease.sandbox_id}/cancel", lease, 4096, strict_receipt: true,
+      json: lease_payload(lease, grant: grant, operation: "terminate"))
     raise Unconfirmed unless result.keys.sort == %w[sandbox_id status] && %w[running exited].include?(result["status"])
     result.fetch("status")
   end
@@ -140,7 +144,38 @@ class ProvisionerClient
 
   def start_placement(endpoint, lease)
     url = @nomad ? endpoint.sub(%r{/v1/}, "/v1/nomad/") : endpoint
-    perform(:post, url, lease, 4096, nomad_create: !!@nomad, json: {lease: lease.signed_lease})
+    op = lease.is_a?(HarnessLease) ? "place_harness" : "create"
+    perform(:post, url, lease, 4096, nomad_create: !!@nomad,
+      json: lease_payload(lease, grant: lease.signed_lease, operation: op))
+  end
+
+  def lease_payload(lease, grant:, operation:)
+    payload = {lease: grant}
+    envelope = seal_operation_credential_for(lease, operation: operation)
+    payload[:sealed_operation_credential] = envelope if envelope
+    payload
+  end
+
+  def seal_operation_credential_for(lease, operation:)
+    return nil unless defined?(EnrolledSurface) && lease.respond_to?(:runtime_id) && lease.runtime_id.present?
+    return nil unless SurfaceOperationCredentialService::VALID_OPERATIONS.include?(operation.to_s)
+
+    surface = EnrolledSurface.active.find_by(name: lease.runtime_id)
+    return nil unless surface&.sealed_credential
+
+    sandbox_id = if lease.respond_to?(:sandbox_id)
+      lease.sandbox_id
+    elsif lease.respond_to?(:harness_id)
+      lease.harness_id
+    end
+    SurfaceOperationCredentialService.seal!(
+      surface: surface,
+      operation: operation,
+      operation_id: lease.operation_id,
+      sandbox_id: sandbox_id
+    )
+  rescue SurfaceOperationCredentialService::SealingError
+    nil
   end
 
   def queued_placement(reply, lease, dispatch:)

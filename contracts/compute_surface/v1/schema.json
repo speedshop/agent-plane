@@ -1,0 +1,431 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-plane.speedshop.co/contracts/compute_surface/v1/schema.json",
+  "title": "Agent Plane Compute Surface Plugin Wire Contract (v1)",
+  "description": "Machine-readable JSON-RPC 2.0 stdio wire contract for out-of-process Agent Plane compute surface plugins. Plugins are invoked as stateless one-shot processes (one JSON-RPC request line on stdin, one JSON-RPC response line on stdout up to 4 MiB; logs on stderr only) under a scrubbed environment (PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin:/run/current-system/sw/bin, ephemeral HOME/TMPDIR, AP_SURFACE_ID, AP_PLUGIN_BOUNDARY=untrusted-provisioner).",
+  "type": "object",
+  "x-execution-environment": {
+    "protocol": "jsonrpc-2.0",
+    "transport": "stdio-one-shot-line-delimited",
+    "max_response_bytes": 4194304,
+    "max_stderr_bytes": 16384,
+    "safe_path": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin:/run/current-system/sw/bin",
+    "env_vars": [
+      "PATH",
+      "LANG",
+      "LC_ALL",
+      "TMPDIR",
+      "HOME",
+      "AP_SURFACE_ID",
+      "AP_PLUGIN_BOUNDARY"
+    ],
+    "retryable_reason_codes": [
+      "capacity_exhausted",
+      "surface_unreachable",
+      "plugin_transport_error"
+    ]
+  },
+  "$defs": {
+    "operationName": {
+      "type": "string",
+      "enum": [
+        "create",
+        "state",
+        "exec_bounded",
+        "read_file",
+        "write_file",
+        "terminate",
+        "prepare_image",
+        "suspend",
+        "wake",
+        "snapshot",
+        "place_harness",
+        "egress_policy",
+        "preview_tunnel"
+      ]
+    },
+    "authoritativeState": {
+      "type": "string",
+      "enum": ["running", "stopped", "missing"]
+    },
+    "reasonCode": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{1,63}$"
+    },
+    "resources": {
+      "type": "object",
+      "properties": {
+        "cpus": { "type": "number", "exclusiveMinimum": 0 },
+        "memory_mib": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "sealedOperationCredential": {
+      "type": "object",
+      "description": "Broker-sealed per-operation AES-256-GCM credential envelope. Never log or echo ciphertext.",
+      "required": ["v", "alg", "surface", "operation", "operation_id", "jti", "iat", "exp", "iv", "tag", "ciphertext"],
+      "properties": {
+        "v": { "const": 1 },
+        "alg": { "const": "AES-256-GCM" },
+        "surface": { "type": "string", "minLength": 1 },
+        "provider": { "type": "string" },
+        "operation": { "$ref": "#/$defs/operationName" },
+        "operation_id": { "type": "string", "minLength": 1 },
+        "sandbox_id": { "type": ["string", "null"] },
+        "jti": { "type": "string", "minLength": 1 },
+        "iat": { "type": "integer" },
+        "exp": { "type": "integer" },
+        "iv": { "type": "string", "minLength": 1 },
+        "tag": { "type": "string", "minLength": 1 },
+        "ciphertext": { "type": "string", "minLength": 1 }
+      }
+    },
+    "guestBootstrap": {
+      "type": "object",
+      "description": "Bootstrap instructions for running ap-harness-guest in remote mode inside a harness host.",
+      "required": ["command", "control_url", "guest_auth"],
+      "properties": {
+        "command": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string" }
+        },
+        "control_url": { "type": "string", "minLength": 1 },
+        "guest_auth": { "type": "string", "minLength": 1 },
+        "model_upstream": { "type": "string" },
+        "mcp_upstream": { "type": "string" }
+      }
+    },
+    "jsonRpcRequest": {
+      "type": "object",
+      "required": ["jsonrpc", "id", "method", "params"],
+      "properties": {
+        "jsonrpc": { "const": "2.0" },
+        "id": { "type": ["string", "integer"] },
+        "method": {
+          "type": "string",
+          "pattern": "^surface\\.[a-z][a-z0-9_]*$"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "surface_id": { "type": "string", "minLength": 1 },
+            "operation": { "type": "string" },
+            "sealed_operation_credential": { "$ref": "#/$defs/sealedOperationCredential" }
+          }
+        }
+      }
+    },
+    "structuredErrorData": {
+      "type": "object",
+      "required": ["reason_code", "message"],
+      "properties": {
+        "reason_code": { "$ref": "#/$defs/reasonCode" },
+        "message": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "corrective_action": { "type": "string", "maxLength": 256 },
+        "retry_after_seconds": { "type": "number", "exclusiveMinimum": 0 }
+      }
+    },
+    "jsonRpcResponse": {
+      "type": "object",
+      "required": ["jsonrpc", "id"],
+      "properties": {
+        "jsonrpc": { "const": "2.0" },
+        "id": { "type": ["string", "integer"] },
+        "result": { "type": "object" },
+        "error": {
+          "type": "object",
+          "required": ["code", "message"],
+          "properties": {
+            "code": { "type": "integer" },
+            "message": { "type": "string" },
+            "reason_code": { "$ref": "#/$defs/reasonCode" },
+            "data": { "$ref": "#/$defs/structuredErrorData" }
+          }
+        }
+      },
+      "oneOf": [
+        { "required": ["result"] },
+        { "required": ["error"] }
+      ]
+    },
+    "operations": {
+      "capabilities": {
+        "result": {
+          "type": "object",
+          "description": "Preferred operation-based advertisement uses 'operations'; legacy 'mandatory' + 'optional' remains supported.",
+          "properties": {
+            "operations": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": { "$ref": "#/$defs/operationName" }
+            },
+            "mandatory": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/operationName" }
+            },
+            "optional": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/operationName" }
+            }
+          },
+          "anyOf": [
+            { "required": ["operations"] },
+            { "required": ["mandatory"] }
+          ]
+        }
+      },
+      "create": {
+        "params": {
+          "type": "object",
+          "required": ["sandbox_id", "expires_at"],
+          "properties": {
+            "sandbox_id": { "type": "string", "minLength": 1 },
+            "identity": { "type": "string" },
+            "runtime": { "type": "string" },
+            "resources": { "$ref": "#/$defs/resources" },
+            "expires_at": { "type": "integer" },
+            "repository": { "type": "string" },
+            "snapshot_id": { "type": "string" }
+          }
+        },
+        "result": {
+          "type": "object",
+          "properties": {
+            "sandbox_id": { "type": "string" },
+            "state": { "$ref": "#/$defs/authoritativeState" }
+          }
+        }
+      },
+      "state": {
+        "params": {
+          "type": "object",
+          "required": ["sandbox_id"],
+          "properties": {
+            "sandbox_id": { "type": "string", "minLength": 1 }
+          }
+        },
+        "result": {
+          "type": "object",
+          "required": ["state"],
+          "properties": {
+            "sandbox_id": { "type": "string" },
+            "state": { "$ref": "#/$defs/authoritativeState" }
+          }
+        }
+      },
+      "exec_bounded": {
+        "params": {
+          "type": "object",
+          "required": ["sandbox_id", "command", "timeout_ms", "max_output_bytes"],
+          "properties": {
+            "sandbox_id": { "type": "string", "minLength": 1 },
+            "command": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "string" }
+            },
+            "timeout_ms": { "type": "integer", "minimum": 1 },
+            "max_output_bytes": { "type": "integer", "minimum": 1 },
+            "expires_at": { "type": "integer" }
+          }
+        },
+        "result": {
+          "type": "object",
+          "required": ["exit_code", "stdout", "stderr", "timed_out", "truncated"],
+          "properties": {
+            "exit_code": { "type": "integer" },
+            "stdout": { "type": "string" },
+            "stderr": { "type": "string" },
+            "timed_out": { "type": "boolean" },
+            "truncated": { "type": "boolean" }
+          }
+        }
+      },
+      "read_file": {
+        "params": {
+          "type": "object",
+          "required": ["sandbox_id", "path"],
+          "properties": {
+            "sandbox_id": { "type": "string", "minLength": 1 },
+            "path": { "type": "string", "minLength": 1 }
+          }
+        },
+        "result": {
+          "type": "object",
+          "required": ["content"],
+          "properties": {
+            "content": { "type": "string" },
+            "bytes": { "type": "integer", "minimum": 0 }
+          }
+        }
+      },
+      "write_file": {
+        "params": {
+          "type": "object",
+          "required": ["sandbox_id", "path", "content"],
+          "properties": {
+            "sandbox_id": { "type": "string", "minLength": 1 },
+            "path": { "type": "string", "minLength": 1 },
+            "content": { "type": "string" }
+          }
+        },
+        "result": {
+          "type": "object",
+          "properties": {
+            "written": { "type": "boolean" },
+            "bytes": { "type": "integer", "minimum": 0 }
+          }
+        }
+      },
+      "terminate": {
+        "params": {
+          "type": "object",
+          "properties": {
+            "sandbox_id": { "type": "string", "minLength": 1 },
+            "harness_id": { "type": "string", "minLength": 1 },
+            "snapshot_id": { "type": "string", "minLength": 1 }
+          },
+          "anyOf": [
+            { "required": ["sandbox_id"] },
+            { "required": ["harness_id"] },
+            { "required": ["snapshot_id"] }
+          ]
+        },
+        "result": {
+          "type": "object",
+          "properties": {
+            "terminated": { "type": "boolean" },
+            "state": { "const": "missing" }
+          }
+        }
+      },
+      "prepare_image": {
+        "params": {
+          "type": "object",
+          "required": ["image_digest"],
+          "properties": {
+            "image_digest": { "type": "string", "minLength": 1 },
+            "oci_layout_path": { "type": "string" }
+          }
+        },
+        "result": {
+          "type": "object",
+          "properties": {
+            "image_id": { "type": "string" },
+            "ready": { "type": "boolean" }
+          }
+        }
+      },
+      "suspend": {
+        "params": {
+          "type": "object",
+          "required": ["sandbox_id"],
+          "properties": {
+            "sandbox_id": { "type": "string", "minLength": 1 }
+          }
+        },
+        "result": {
+          "type": "object",
+          "properties": {
+            "state": { "const": "stopped" }
+          }
+        }
+      },
+      "wake": {
+        "params": {
+          "type": "object",
+          "required": ["sandbox_id"],
+          "properties": {
+            "sandbox_id": { "type": "string", "minLength": 1 },
+            "identity": { "type": "string" },
+            "expires_at": { "type": "integer" }
+          }
+        },
+        "result": {
+          "type": "object",
+          "properties": {
+            "state": { "const": "running" }
+          }
+        }
+      },
+      "snapshot": {
+        "params": {
+          "type": "object",
+          "required": ["sandbox_id"],
+          "properties": {
+            "sandbox_id": { "type": "string", "minLength": 1 },
+            "project": { "type": "string" },
+            "runtime": { "type": "string" }
+          }
+        },
+        "result": {
+          "type": "object",
+          "required": ["snapshot_id"],
+          "properties": {
+            "snapshot_id": { "type": "string", "minLength": 1 }
+          }
+        }
+      },
+      "place_harness": {
+        "params": {
+          "type": "object",
+          "required": ["harness_id", "session_id", "harness", "interface", "expires_at", "guest_bootstrap"],
+          "properties": {
+            "harness_id": { "type": "string", "minLength": 1 },
+            "session_id": { "type": "string", "minLength": 1 },
+            "harness": { "type": "string", "enum": ["pi", "claude", "codex", "agy"] },
+            "interface": { "type": "string", "minLength": 1 },
+            "model_id": { "type": "string" },
+            "sandbox_id": { "type": "string" },
+            "project": { "type": "string" },
+            "compartment": { "type": "string" },
+            "resources": { "$ref": "#/$defs/resources" },
+            "expires_at": { "type": "integer" },
+            "guest_bootstrap": { "$ref": "#/$defs/guestBootstrap" }
+          }
+        },
+        "result": {
+          "type": "object",
+          "required": ["status"],
+          "properties": {
+            "harness_id": { "type": "string" },
+            "status": { "type": "string", "enum": ["starting", "running"] }
+          }
+        }
+      },
+      "egress_policy": {
+        "params": {
+          "type": "object",
+          "required": ["sandbox_id", "network"],
+          "properties": {
+            "sandbox_id": { "type": "string", "minLength": 1 },
+            "network": { "type": "object" }
+          }
+        },
+        "result": {
+          "type": "object",
+          "properties": {
+            "applied": { "type": "boolean" }
+          }
+        }
+      },
+      "preview_tunnel": {
+        "params": {
+          "type": "object",
+          "required": ["sandbox_id", "port"],
+          "properties": {
+            "sandbox_id": { "type": "string", "minLength": 1 },
+            "port": { "type": "integer", "minimum": 1, "maximum": 65535 }
+          }
+        },
+        "result": {
+          "type": "object",
+          "properties": {
+            "connected": { "type": "boolean" }
+          }
+        }
+      }
+    }
+  }
+}

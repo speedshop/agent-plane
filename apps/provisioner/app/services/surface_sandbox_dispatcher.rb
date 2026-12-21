@@ -11,11 +11,16 @@ class SurfaceSandboxDispatcher
     @runtime = RuntimeClient.new(configuration)
   end
 
-  def create(compact_lease, claims:, sandbox_id:)
+  def create(compact_lease, claims:, sandbox_id:, sealed_operation_credential: nil)
     plugin_surface = resolve_plugin_surface_for_create(claims)
     return @runtime.create(compact_lease, sandbox_id: sandbox_id) unless plugin_surface
 
-    create_on_plugin_surfaces(claims, sandbox_id: sandbox_id, candidates: plugin_surface)
+    create_on_plugin_surfaces(
+      claims,
+      sandbox_id: sandbox_id,
+      candidates: plugin_surface,
+      sealed_operation_credential: sealed_operation_credential
+    )
   end
 
   def show(operation)
@@ -30,25 +35,33 @@ class SurfaceSandboxDispatcher
     RuntimeClient::Response.new(e.http_status, JSON.generate("error" => e.reason_code, "detail" => e.to_h), "application/json")
   end
 
-  def lifecycle(action, compact_lease, operation:)
+  def lifecycle(action, compact_lease, operation:, sealed_operation_credential: nil)
     surface = plugin_surface_for(operation)
     return @runtime.lifecycle(action, compact_lease, sandbox_id: operation.sandbox_id) unless surface
 
     adapter = ComputeSurfaceAdapter.new(surface)
     op = (action == "archive") ? "terminate" : action
-    adapter.invoke!(operation: op, params: {"sandbox_id" => operation.sandbox_id})
+    adapter.invoke!(
+      operation: op,
+      params: {"sandbox_id" => operation.sandbox_id},
+      sealed_operation_credential: sealed_operation_credential
+    )
     mapped_status = (action == "suspend") ? "suspended" : "archived"
     RuntimeClient::Response.new(200, JSON.generate("sandbox_id" => operation.sandbox_id, "status" => mapped_status), "application/json")
   rescue ComputeSurfaceContract::StructuredError => e
     RuntimeClient::Response.new(e.http_status, JSON.generate("error" => e.reason_code, "detail" => e.to_h), "application/json")
   end
 
-  def cancel(compact_lease, operation:)
+  def cancel(compact_lease, operation:, sealed_operation_credential: nil)
     surface = plugin_surface_for(operation)
     return @runtime.cancel(compact_lease, sandbox_id: operation.sandbox_id) unless surface
 
     adapter = ComputeSurfaceAdapter.new(surface)
-    adapter.invoke!(operation: "terminate", params: {"sandbox_id" => operation.sandbox_id})
+    adapter.invoke!(
+      operation: "terminate",
+      params: {"sandbox_id" => operation.sandbox_id},
+      sealed_operation_credential: sealed_operation_credential
+    )
     RuntimeClient::Response.new(200, JSON.generate("sandbox_id" => operation.sandbox_id, "status" => "exited"), "application/json")
   rescue ComputeSurfaceContract::StructuredError => e
     RuntimeClient::Response.new(e.http_status, JSON.generate("error" => e.reason_code, "detail" => e.to_h), "application/json")
@@ -95,7 +108,7 @@ class SurfaceSandboxDispatcher
     candidates.select(&:plugin?)
   end
 
-  def create_on_plugin_surfaces(claims, sandbox_id:, candidates:)
+  def create_on_plugin_surfaces(claims, sandbox_id:, candidates:, sealed_operation_credential: nil)
     last_error = nil
     candidates.each do |surface|
       adapter = ComputeSurfaceAdapter.new(surface)
@@ -117,15 +130,23 @@ class SurfaceSandboxDispatcher
         "snapshot_id" => current_snap&.snapshot_id
       }.compact
 
-      adapter.invoke!(operation: "create", params: create_params)
+      adapter.invoke!(
+        operation: "create",
+        params: create_params,
+        sealed_operation_credential: sealed_operation_credential
+      )
       @selected_surface_id = surface.id
 
       if claims["network"].is_a?(Hash) && claims["network"]["mode"] != "none" && surface.supports_operation?("egress_policy")
-        adapter.invoke!(operation: "egress_policy", params: {"sandbox_id" => sandbox_id, "network" => claims["network"]})
+        adapter.invoke!(
+          operation: "egress_policy",
+          params: {"sandbox_id" => sandbox_id, "network" => claims["network"]},
+          sealed_operation_credential: sealed_operation_credential
+        )
       end
 
-      run_optional_script!(adapter, sandbox_id, claims["setup_script"], claims["exp"]) unless claims["skip_setup"] == true
-      run_optional_script!(adapter, sandbox_id, claims["resume_script"], claims["exp"])
+      run_optional_script!(adapter, sandbox_id, claims["setup_script"], claims["exp"], sealed_operation_credential: sealed_operation_credential) unless claims["skip_setup"] == true
+      run_optional_script!(adapter, sandbox_id, claims["resume_script"], claims["exp"], sealed_operation_credential: sealed_operation_credential)
 
       if snapshot_info.is_a?(Hash) && snapshot_info["build"] == true
         snap = SurfaceSnapshotService.new.seal_and_publish!(
@@ -136,7 +157,11 @@ class SurfaceSandboxDispatcher
           build_sandbox_id: sandbox_id
         )
         begin
-          adapter.invoke!(operation: "terminate", params: {"sandbox_id" => sandbox_id})
+          adapter.invoke!(
+            operation: "terminate",
+            params: {"sandbox_id" => sandbox_id},
+            sealed_operation_credential: sealed_operation_credential
+          )
         rescue ComputeSurfaceContract::StructuredError
           nil
         end
@@ -157,10 +182,15 @@ class SurfaceSandboxDispatcher
             "command" => ["/bin/sh", "-c", claims["command"]],
             "timeout_ms" => [remaining_ms(claims["exp"]), 8_000].min,
             "max_output_bytes" => 65_536
-          }
+          },
+          sealed_operation_credential: sealed_operation_credential
         )
         begin
-          adapter.invoke!(operation: "terminate", params: {"sandbox_id" => sandbox_id})
+          adapter.invoke!(
+            operation: "terminate",
+            params: {"sandbox_id" => sandbox_id},
+            sealed_operation_credential: sealed_operation_credential
+          )
         rescue ComputeSurfaceContract::StructuredError
           nil
         end
@@ -189,7 +219,7 @@ class SurfaceSandboxDispatcher
     RuntimeClient::Response.new(status, body, "application/json")
   end
 
-  def run_optional_script!(adapter, sandbox_id, script, expires_at)
+  def run_optional_script!(adapter, sandbox_id, script, expires_at, sealed_operation_credential: nil)
     return if script.nil? || script.empty?
 
     res = adapter.invoke!(
@@ -200,7 +230,8 @@ class SurfaceSandboxDispatcher
         "timeout_ms" => remaining_ms(expires_at),
         "max_output_bytes" => 256 * 1024,
         "expires_at" => expires_at
-      }
+      },
+      sealed_operation_credential: sealed_operation_credential
     )
     return if res["exit_code"].to_i == 0
 

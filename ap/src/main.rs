@@ -17,6 +17,7 @@ mod preview_install;
 mod proposals;
 mod services;
 mod surface;
+mod surface_verify;
 use ap_catalog::starlark_policy;
 mod trust;
 mod ui;
@@ -317,6 +318,14 @@ fn run_main(raw_args: Vec<String>) -> Result<ExitCode> {
                 };
                 surface::run_add(&home, uid, opts)
             }
+            SurfaceSubcommand::Verify(args) => surface_verify::run_verify(surface_verify::VerifyOptions {
+                plugin: args.plugin,
+                surface_id: args.surface_id,
+                sha256: args.sha256,
+                live: args.live,
+                json: args.json,
+                timeout_secs: args.timeout_secs,
+            }),
         },
         Commands::Doctor(args) => {
             if let Some(url) = args.mcp_url.as_deref() {

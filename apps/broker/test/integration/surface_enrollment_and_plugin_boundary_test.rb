@@ -183,6 +183,46 @@ class SurfaceEnrollmentAndPluginBoundaryTest < PlacementsTest
     end
   end
 
+  test "ProvisionerClient seals and attaches sealed_operation_credential for enrolled plugin surfaces" do
+    EnrolledSurface.create!(
+      name: "exedev-cred-test",
+      compartment: "acme",
+      kind: "elastic",
+      provider: "exedev",
+      tier: "elastic",
+      os: "linux",
+      arch: "amd64",
+      runtimes: %w[cloud],
+      features: [],
+      workloads: %w[sandbox harness],
+      optional_operations: %w[place_harness],
+      credential: "exedev-api-secret-999"
+    )
+
+    lease = Struct.new(:runtime_id, :operation_id, :sandbox_id).new("exedev-cred-test", "op-broker-1", "sb-broker-1")
+    settings = Struct.new(:nomad_dispatch, :provisioner_uri, :provisioner_token).new(
+      nil,
+      URI.parse("http://127.0.0.1:4050/v1/sandboxes"),
+      "test-token"
+    )
+    client = ProvisionerClient.new(settings)
+    payload = client.send(:lease_payload, lease, grant: "compact.jwt.token", operation: "create")
+
+    assert_equal "compact.jwt.token", payload[:lease]
+    envelope = payload[:sealed_operation_credential]
+    assert_kind_of Hash, envelope
+    assert_equal "exedev-cred-test", envelope["surface"]
+    assert_equal "create", envelope["operation"]
+    unsealed = SurfaceOperationCredentialService.unseal!(
+      envelope,
+      expected_surface: "exedev-cred-test",
+      expected_operation: "create",
+      expected_operation_id: "op-broker-1",
+      expected_sandbox_id: "sb-broker-1"
+    )
+    assert_equal "exedev-api-secret-999", unsealed["credential"]
+  end
+
   private
 
   def dispatcher_auth_header

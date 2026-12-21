@@ -730,6 +730,35 @@ pub enum SurfaceSubcommand {
     Add(Box<SurfaceAddArgs>),
     /// List enrolled compute surfaces without printing credentials
     List,
+    /// Verify an external JSON-RPC compute surface plugin against the v1 contract
+    Verify(SurfaceVerifyArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct SurfaceVerifyArgs {
+    /// Path to the compute surface plugin executable
+    #[arg(value_name = "PLUGIN")]
+    pub plugin: PathBuf,
+
+    /// Synthetic surface identifier passed via AP_SURFACE_ID and params.surface_id
+    #[arg(long, default_value = "verify-surface", value_name = "SURFACE")]
+    pub surface_id: String,
+
+    /// Expected SHA-256 hex digest of the plugin binary
+    #[arg(long, value_name = "HEX")]
+    pub sha256: Option<String>,
+
+    /// Also run live lifecycle checks for operations advertised by surface.capabilities
+    #[arg(long)]
+    pub live: bool,
+
+    /// Output conformance report as JSON
+    #[arg(long)]
+    pub json: bool,
+
+    /// Per-RPC timeout in seconds
+    #[arg(long, default_value_t = 30, value_name = "SECONDS")]
+    pub timeout_secs: u64,
 }
 
 #[derive(Args, Debug)]

@@ -495,3 +495,79 @@ fn ap_surface_add_enrolls_uniformly_verifies_external_plugin_and_stores_secrets_
     stop_server.store(true, Ordering::SeqCst);
     let _ = server_handle.join();
 }
+
+#[test]
+fn ap_surface_add_enrolls_harness_only_operation_based_plugin() {
+    let tmp = tempfile::tempdir().expect("create tempdir");
+    let home = tmp.path().join("home");
+
+    let init_out = run_ap(&home, &["init", "--skip-download", "--no-register"], None);
+    assert!(init_out.status.success());
+
+    let (broker_origin, broker_stored, stop_server, server_handle) = spawn_mock_surface_broker();
+    fs::write(
+        home.join("client.json"),
+        json!({
+            "dispatcher_url": broker_origin,
+            "broker_id": "test-broker",
+            "project": "example",
+            "compartment": "lab",
+            "policy_revision": "rev-1",
+            "repository": "acme/web-app"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::set_permissions(home.join("client.json"), Permissions::from_mode(0o600)).unwrap();
+
+    let plugin_src = tmp.path().join("exedev-harness-only.py");
+    let plugin_code = concat!(
+        "#!/usr/bin/env python3\n",
+        "import json, sys\n",
+        "req = json.loads(sys.stdin.readline())\n",
+        "if req['method'] == 'surface.capabilities':\n",
+        "    print(json.dumps({\n",
+        "        'jsonrpc': '2.0',\n",
+        "        'id': req['id'],\n",
+        "        'result': {'operations': ['place_harness', 'terminate']}\n",
+        "    }))\n",
+    );
+    fs::write(&plugin_src, plugin_code).unwrap();
+    fs::set_permissions(&plugin_src, Permissions::from_mode(0o755)).unwrap();
+    let plugin_sha256 = format!("{:x}", Sha256::digest(plugin_code.as_bytes()));
+
+    let out = run_ap(
+        &home,
+        &[
+            "surface",
+            "add",
+            "exedev-harnesses",
+            "--provider",
+            "exedev",
+            "--plugin-source",
+            plugin_src.to_str().unwrap(),
+            "--plugin-sha256",
+            &plugin_sha256,
+            "--stdin",
+        ],
+        Some("exedev-secret-token"),
+    );
+    assert!(
+        out.status.success(),
+        "harness-only operation-based plugin enroll failed: stdout={}, stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let broker_records = broker_stored.lock().unwrap();
+    assert_eq!(broker_records.len(), 1);
+    assert_eq!(broker_records[0]["name"], "exedev-harnesses");
+    assert_eq!(broker_records[0]["workloads"], json!(["harness"]));
+    assert_eq!(
+        broker_records[0]["optional_operations"],
+        json!(["place_harness"])
+    );
+
+    stop_server.store(true, Ordering::SeqCst);
+    let _ = server_handle.join();
+}

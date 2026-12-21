@@ -171,16 +171,17 @@ class JsonRpcSurfacePluginDriver
       "params" => params
     })
 
-    stdout_raw, exit_code = case @plugin["transport"]
+    stdout_raw, exit_code, stderr_raw = case @plugin["transport"]
     when "unix"
-      [invoke_unix!(request_payload, method_name: method_name, timeout_seconds: timeout_seconds), nil]
+      [invoke_unix!(request_payload, method_name: method_name, timeout_seconds: timeout_seconds), nil, nil]
     when "http"
-      [invoke_http!(request_payload, method_name: method_name, timeout_seconds: timeout_seconds), nil]
+      [invoke_http!(request_payload, method_name: method_name, timeout_seconds: timeout_seconds), nil, nil]
     else
-      invoke_stdio!(request_payload, method_name: method_name, timeout_seconds: timeout_seconds)
+      invoke_stdio!(request_payload, method_name: method_name, timeout_seconds: timeout_seconds, forbidden_values: forbidden_values)
     end
 
     if stdout_raw.nil? || stdout_raw.strip.empty?
+      log_plugin_stderr(method_name, stderr_raw, forbidden_values: forbidden_values, context: "empty_stdout exit=#{exit_code.inspect}")
       raise ComputeSurfaceContract::StructuredError.new(
         reason_code: exit_code && exit_code != 0 ? "plugin_crashed" : "plugin_transport_error",
         message: "Compute surface plugin '#{@surface.id}' returned no response (exit #{exit_code.inspect}).",
@@ -190,8 +191,15 @@ class JsonRpcSurfacePluginDriver
       )
     end
 
-    parse_jsonrpc_response!(stdout_raw, request_id: request_id, forbidden_values: forbidden_values)
+    parse_jsonrpc_response!(
+      stdout_raw,
+      request_id: request_id,
+      method_name: method_name,
+      stderr_raw: stderr_raw,
+      forbidden_values: forbidden_values
+    )
   rescue JSON::ParserError
+    log_plugin_stderr(method_name, stderr_raw, forbidden_values: forbidden_values, context: "malformed_json")
     raise ComputeSurfaceContract::StructuredError.new(
       reason_code: "plugin_protocol_error",
       message: "Compute surface plugin '#{@surface.id}' emitted malformed JSON.",
@@ -266,10 +274,11 @@ class JsonRpcSurfacePluginDriver
     session&.close
   end
 
-  def invoke_stdio!(request_payload, method_name:, timeout_seconds:)
+  def invoke_stdio!(request_payload, method_name:, timeout_seconds:, forbidden_values: [])
     verify_plugin_binary!
 
     stdout_raw = nil
+    stderr_raw = nil
     status = nil
 
     Dir.mktmpdir("ap-surface-plugin-") do |plugin_tmp|
@@ -292,11 +301,12 @@ class JsonRpcSurfacePluginDriver
             stdin.close
 
             stdout_raw = read_bounded(stdout, MAX_RESPONSE_BYTES)
-            read_bounded(stderr, 16 * 1024)
+            stderr_raw = read_bounded(stderr, 16 * 1024)
             status = wait_thread.value
           end
         rescue Timeout::Error
           kill_child(wait_thread.pid)
+          log_plugin_stderr(method_name, stderr_raw, forbidden_values: forbidden_values, context: "timeout")
           raise ComputeSurfaceContract::StructuredError.new(
             reason_code: "plugin_timeout",
             message: "Compute surface plugin '#{@surface.id}' timed out during #{method_name}.",
@@ -307,12 +317,13 @@ class JsonRpcSurfacePluginDriver
       end
     end
 
-    [stdout_raw, status ? status.exitstatus : nil]
+    [stdout_raw, status ? status.exitstatus : nil, stderr_raw]
   end
 
-  def parse_jsonrpc_response!(raw, request_id:, forbidden_values:)
+  def parse_jsonrpc_response!(raw, request_id:, method_name:, stderr_raw: nil, forbidden_values: [])
     response = JSON.parse(raw.lines.first.to_s)
     unless response.is_a?(Hash) && response["jsonrpc"] == "2.0" && response["id"] == request_id
+      log_plugin_stderr(method_name, stderr_raw, forbidden_values: forbidden_values, context: "invalid_envelope")
       raise ComputeSurfaceContract::StructuredError.new(
         reason_code: "plugin_protocol_error",
         message: "Compute surface plugin '#{@surface.id}' returned an invalid JSON-RPC 2.0 envelope.",
@@ -323,8 +334,10 @@ class JsonRpcSurfacePluginDriver
     if response["error"].is_a?(Hash)
       err = response["error"]
       data = err["data"].is_a?(Hash) ? err["data"] : {}
+      reason_code = data["reason_code"] || err["reason_code"] || "upstream_unavailable"
+      log_plugin_stderr(method_name, stderr_raw, forbidden_values: forbidden_values, context: "rpc_error=#{reason_code}")
       raise ComputeSurfaceContract::StructuredError.new(
-        reason_code: data["reason_code"] || err["reason_code"] || "upstream_unavailable",
+        reason_code: reason_code,
         message: data["message"] || err["message"] || "Compute surface plugin reported an error.",
         corrective_action: data["corrective_action"] || "Inspect compute surface status and retry.",
         retry_after_seconds: data["retry_after_seconds"],
@@ -333,6 +346,7 @@ class JsonRpcSurfacePluginDriver
     end
 
     unless response.key?("result") && response["result"].is_a?(Hash)
+      log_plugin_stderr(method_name, stderr_raw, forbidden_values: forbidden_values, context: "non_object_result")
       raise ComputeSurfaceContract::StructuredError.new(
         reason_code: "plugin_protocol_error",
         message: "Compute surface plugin '#{@surface.id}' returned a non-object result.",
@@ -350,19 +364,35 @@ class JsonRpcSurfacePluginDriver
       unless ComputeSurfaceContract::AUTHORITATIVE_STATES.include?(state)
         raise ComputeSurfaceContract::StructuredError.new(
           reason_code: "plugin_protocol_error",
-          message: "Plugin '#{@surface.id}' returned invalid sandbox state '#{state}'.",
+          message: "Plugin '#{@surface.id}' returned invalid sandbox state '#{state}' (expected running, stopped, or missing).",
           corrective_action: "Plugin state must be one of: running, stopped, missing."
         )
       end
     when "exec_bounded"
-      unless result.key?("timed_out") && result.key?("truncated")
+      missing = %w[timed_out truncated].reject { |k| result.key?(k) }
+      if missing.any?
         raise ComputeSurfaceContract::StructuredError.new(
           reason_code: "plugin_protocol_error",
-          message: "Plugin '#{@surface.id}' exec_bounded result must report timed_out and truncated.",
-          corrective_action: "Update the plugin to return bounded exec_bounded fields."
+          message: "Plugin '#{@surface.id}' exec_bounded result missing required fields: #{missing.join(", ")}.",
+          corrective_action: "Update the plugin to return boolean timed_out and truncated fields."
         )
       end
     end
+  end
+
+  def log_plugin_stderr(method_name, stderr_raw, forbidden_values:, context:)
+    return if stderr_raw.nil? || stderr_raw.strip.empty?
+    return unless defined?(Rails) && Rails.logger
+
+    sanitized = ComputeSurfaceContract.sanitize_text(
+      stderr_raw,
+      max_bytes: 512,
+      forbidden_values: forbidden_values,
+      fallback: ""
+    )
+    return if sanitized.empty?
+
+    Rails.logger.warn("surface_plugin_stderr surface=#{@surface.id} method=#{method_name} context=#{context} stderr=#{sanitized.inspect}")
   end
 
   def read_bounded(io, max_bytes)

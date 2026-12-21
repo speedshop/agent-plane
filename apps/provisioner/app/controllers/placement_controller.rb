@@ -60,9 +60,15 @@ class PlacementController < ActionController::API
     return render_error(:invalid_request, 400) unless raw && raw.bytesize <= 524_288
 
     body = JSON.parse(raw, allow_comments: action_name != "cancel", allow_duplicate_key: false)
-    return render_error(:invalid_request, 400) unless body.is_a?(Hash) && body.keys == ["lease"]
+    unless body.is_a?(Hash) && body.key?("lease") && (body.keys - %w[lease sealed_operation_credential]).empty?
+      return render_error(:invalid_request, 400)
+    end
+    if body.key?("sealed_operation_credential") && !body["sealed_operation_credential"].is_a?(Hash)
+      return render_error(:invalid_request, 400)
+    end
 
     @compact = body.fetch("lease")
+    @sealed_operation_credential = body["sealed_operation_credential"]
     @lease_body = raw
   rescue JSON::ParserError
     render_error(:invalid_request, 400)
