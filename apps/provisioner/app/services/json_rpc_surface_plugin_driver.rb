@@ -211,7 +211,7 @@ class JsonRpcSurfacePluginDriver
     Timeout.timeout(timeout_seconds) do
       UNIXSocket.open(socket_path) do |sock|
         sock.write("#{request_payload}\n")
-        sock.close_write
+        sock.flush
         read_bounded(sock, MAX_RESPONSE_BYTES)
       end
     end
