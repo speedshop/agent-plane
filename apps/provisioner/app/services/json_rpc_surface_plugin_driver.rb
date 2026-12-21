@@ -2,9 +2,11 @@
 
 require "digest"
 require "fileutils"
+require "httpx"
 require "json"
 require "open3"
 require "securerandom"
+require "socket"
 require "timeout"
 require "tmpdir"
 
@@ -23,11 +25,16 @@ class JsonRpcSurfacePluginDriver
     @surface = surface
     @timeout_seconds = timeout_seconds&.to_f
     @plugin = surface.plugin
+    valid = @plugin.is_a?(Hash) && (
+      (@plugin["socket"].is_a?(String) && !@plugin["socket"].empty?) ||
+      (@plugin["url"].is_a?(String) && !@plugin["url"].empty?) ||
+      (@plugin["command"].is_a?(Array) && !@plugin["command"].empty?)
+    )
     raise ComputeSurfaceContract::StructuredError.new(
       reason_code: "invalid_surface",
-      message: "Surface '#{surface.id}' has no plugin command configured.",
-      corrective_action: "Enroll the surface with a verified plugin binary before invoking operations."
-    ) unless @plugin.is_a?(Hash) && @plugin["command"].is_a?(Array) && !@plugin["command"].empty?
+      message: "Surface '#{surface.id}' has no plugin transport configured.",
+      corrective_action: "Enroll the surface with a Unix socket, HTTP URL, or verified plugin binary."
+    ) unless valid
   end
 
   def capabilities
@@ -156,8 +163,6 @@ class JsonRpcSurfacePluginDriver
   end
 
   def invoke_rpc!(method_name, params, forbidden_values:, timeout_seconds: DEFAULT_TIMEOUT_SECONDS)
-    verify_plugin_binary!
-
     request_id = SecureRandom.hex(8)
     request_payload = JSON.generate({
       "jsonrpc" => "2.0",
@@ -166,8 +171,105 @@ class JsonRpcSurfacePluginDriver
       "params" => params
     })
 
+    stdout_raw, exit_code = case @plugin["transport"]
+    when "unix"
+      [invoke_unix!(request_payload, method_name: method_name, timeout_seconds: timeout_seconds), nil]
+    when "http"
+      [invoke_http!(request_payload, method_name: method_name, timeout_seconds: timeout_seconds), nil]
+    else
+      invoke_stdio!(request_payload, method_name: method_name, timeout_seconds: timeout_seconds)
+    end
+
+    if stdout_raw.nil? || stdout_raw.strip.empty?
+      raise ComputeSurfaceContract::StructuredError.new(
+        reason_code: exit_code && exit_code != 0 ? "plugin_crashed" : "plugin_transport_error",
+        message: "Compute surface plugin '#{@surface.id}' returned no response (exit #{exit_code.inspect}).",
+        corrective_action: "Verify the compute surface plugin health and retry.",
+        retry_after_seconds: 5,
+        forbidden_values: forbidden_values
+      )
+    end
+
+    parse_jsonrpc_response!(stdout_raw, request_id: request_id, forbidden_values: forbidden_values)
+  rescue JSON::ParserError
+    raise ComputeSurfaceContract::StructuredError.new(
+      reason_code: "plugin_protocol_error",
+      message: "Compute surface plugin '#{@surface.id}' emitted malformed JSON.",
+      corrective_action: "Inspect plugin output handling so only valid JSON-RPC frames are written."
+    )
+  rescue Errno::ENOENT, Errno::EACCES, Errno::EPIPE, Errno::ECONNREFUSED, Errno::ECONNRESET => e
+    raise ComputeSurfaceContract::StructuredError.new(
+      reason_code: "plugin_transport_error",
+      message: "Failed to communicate with compute surface plugin '#{@surface.id}': #{e.class.name}.",
+      corrective_action: "Verify plugin installation and retry.",
+      retry_after_seconds: 5
+    )
+  end
+
+  def invoke_unix!(request_payload, method_name:, timeout_seconds:)
+    socket_path = @plugin.fetch("socket")
+    Timeout.timeout(timeout_seconds) do
+      UNIXSocket.open(socket_path) do |sock|
+        sock.write("#{request_payload}\n")
+        sock.close_write
+        read_bounded(sock, MAX_RESPONSE_BYTES)
+      end
+    end
+  rescue Timeout::Error
+    raise ComputeSurfaceContract::StructuredError.new(
+      reason_code: "plugin_timeout",
+      message: "Compute surface plugin '#{@surface.id}' timed out during #{method_name}.",
+      corrective_action: "Check compute surface availability and retry the operation.",
+      retry_after_seconds: 5
+    )
+  end
+
+  def invoke_http!(request_payload, method_name:, timeout_seconds:)
+    url = @plugin.fetch("url")
+    session = HTTPX.with(
+      timeout: {connect_timeout: 5, operation_timeout: timeout_seconds, request_timeout: timeout_seconds},
+      headers: {
+        "Content-Type" => "application/json",
+        "Accept" => "application/json",
+        "X-AP-Surface-Id" => @surface.id
+      },
+      body_threshold_size: Float::INFINITY,
+      max_response_body_size: MAX_RESPONSE_BYTES
+    )
+    resp = session.post(url, body: request_payload)
+    if resp.is_a?(HTTPX::ErrorResponse)
+      if resp.error.is_a?(HTTPX::TimeoutError)
+        raise ComputeSurfaceContract::StructuredError.new(
+          reason_code: "plugin_timeout",
+          message: "Compute surface plugin '#{@surface.id}' timed out during #{method_name}.",
+          corrective_action: "Check compute surface availability and retry the operation.",
+          retry_after_seconds: 5
+        )
+      end
+      raise ComputeSurfaceContract::StructuredError.new(
+        reason_code: "plugin_transport_error",
+        message: "HTTP request to compute surface plugin '#{@surface.id}' failed: #{resp.error.class.name}.",
+        corrective_action: "Verify the plugin HTTP endpoint is reachable and retry.",
+        retry_after_seconds: 5
+      )
+    end
+    unless resp.status == 200
+      raise ComputeSurfaceContract::StructuredError.new(
+        reason_code: "upstream_unavailable",
+        message: "Compute surface plugin '#{@surface.id}' returned HTTP #{resp.status}.",
+        corrective_action: "Check compute surface plugin logs and retry.",
+        retry_after_seconds: 5
+      )
+    end
+    resp.to_s
+  ensure
+    session&.close
+  end
+
+  def invoke_stdio!(request_payload, method_name:, timeout_seconds:)
+    verify_plugin_binary!
+
     stdout_raw = nil
-    stderr_raw = nil
     status = nil
 
     Dir.mktmpdir("ap-surface-plugin-") do |plugin_tmp|
@@ -190,7 +292,7 @@ class JsonRpcSurfacePluginDriver
             stdin.close
 
             stdout_raw = read_bounded(stdout, MAX_RESPONSE_BYTES)
-            stderr_raw = read_bounded(stderr, 16 * 1024)
+            read_bounded(stderr, 16 * 1024)
             status = wait_thread.value
           end
         rescue Timeout::Error
@@ -205,18 +307,11 @@ class JsonRpcSurfacePluginDriver
       end
     end
 
-    if stdout_raw.nil? || stdout_raw.strip.empty?
-      exit_code = status ? status.exitstatus : nil
-      raise ComputeSurfaceContract::StructuredError.new(
-        reason_code: exit_code && exit_code != 0 ? "plugin_crashed" : "plugin_transport_error",
-        message: "Compute surface plugin '#{@surface.id}' returned no response (exit #{exit_code.inspect}).",
-        corrective_action: "Verify the compute surface plugin health and retry.",
-        retry_after_seconds: 5,
-        forbidden_values: forbidden_values
-      )
-    end
+    [stdout_raw, status ? status.exitstatus : nil]
+  end
 
-    response = JSON.parse(stdout_raw.lines.first.to_s)
+  def parse_jsonrpc_response!(raw, request_id:, forbidden_values:)
+    response = JSON.parse(raw.lines.first.to_s)
     unless response.is_a?(Hash) && response["jsonrpc"] == "2.0" && response["id"] == request_id
       raise ComputeSurfaceContract::StructuredError.new(
         reason_code: "plugin_protocol_error",
@@ -246,19 +341,6 @@ class JsonRpcSurfacePluginDriver
     end
 
     response["result"]
-  rescue JSON::ParserError
-    raise ComputeSurfaceContract::StructuredError.new(
-      reason_code: "plugin_protocol_error",
-      message: "Compute surface plugin '#{@surface.id}' emitted malformed JSON.",
-      corrective_action: "Inspect plugin stdout handling so only valid JSON-RPC frames are written."
-    )
-  rescue Errno::ENOENT, Errno::EACCES, Errno::EPIPE => e
-    raise ComputeSurfaceContract::StructuredError.new(
-      reason_code: "plugin_transport_error",
-      message: "Failed to communicate with compute surface plugin '#{@surface.id}': #{e.class.name}.",
-      corrective_action: "Verify plugin installation and retry.",
-      retry_after_seconds: 5
-    )
   end
 
   def validate_operation_result!(operation, result)

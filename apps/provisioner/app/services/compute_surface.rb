@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "uri"
+
 class ComputeSurface
   KINDS = %w[local nomad kubernetes elastic plugin].freeze
   TIERS = %w[owned elastic].freeze
@@ -263,6 +265,8 @@ class ComputeSurface
     raise ArgumentError, "plugin config must not contain raw credentials" if ComputeSurfaceContract.contains_forbidden_secret_keys?(plugin)
 
     h = plugin.transform_keys(&:to_s)
+    socket = h["socket"]&.to_s&.strip
+    url = h["url"]&.to_s&.strip
     command = if h["command"].is_a?(Array)
       h["command"].map(&:to_s).reject(&:empty?)
     elsif h["path"].is_a?(String) && !h["path"].strip.empty?
@@ -270,7 +274,32 @@ class ComputeSurface
     else
       []
     end
-    raise ArgumentError, "plugin must specify a non-empty command or path" if command.empty?
+
+    transport = h["transport"]&.to_s&.strip&.downcase
+    if socket && !socket.empty?
+      raise ArgumentError, "plugin socket must be an absolute path" unless socket.start_with?("/")
+
+      return {
+        "protocol" => (h["protocol"] || "jsonrpc-2.0").to_s,
+        "transport" => "unix",
+        "socket" => socket
+      }.freeze
+    end
+
+    if url && !url.empty?
+      uri = URI.parse(url)
+      unless %w[http https].include?(uri.scheme) && uri.host.present?
+        raise ArgumentError, "plugin url must be a valid http or https URL"
+      end
+
+      return {
+        "protocol" => (h["protocol"] || "jsonrpc-2.0").to_s,
+        "transport" => "http",
+        "url" => url
+      }.freeze
+    end
+
+    raise ArgumentError, "plugin must specify a socket, url, or non-empty command" if command.empty?
 
     sha256 = h["sha256"]&.to_s&.strip
     if sha256 && !sha256.empty? && !SHA256_FORMAT.match?(sha256)
@@ -279,10 +308,13 @@ class ComputeSurface
 
     normalized = {
       "protocol" => (h["protocol"] || "jsonrpc-2.0").to_s,
+      "transport" => transport.presence || "stdio",
       "command" => command.freeze
     }
     normalized["sha256"] = sha256.downcase if sha256 && !sha256.empty?
     normalized.freeze
+  rescue URI::InvalidURIError
+    raise ArgumentError, "plugin url must be a valid http or https URL"
   end
 
   def parse_optional_positive_int(value, field)
