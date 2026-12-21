@@ -13,6 +13,7 @@ class SurfaceEnrollmentAndPluginBoundaryTest < PlacementsTest
   end
 
   teardown do
+    EnrolledSurface.delete_all
     if @prev_enc_key.nil?
       ENV.delete("BROKER_ENCRYPTION_KEY")
     else

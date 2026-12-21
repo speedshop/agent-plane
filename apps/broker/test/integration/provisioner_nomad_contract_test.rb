@@ -161,6 +161,7 @@ class ProvisionerNomadContractTest < PlacementsTest
   def load_provisioner_sandbox_lease_verifier
     ns = Module.new
     ns.module_eval(File.read(File.join(PROVISIONER_ROOT, "app/services/signed_lease.rb")))
+    ns.module_eval(File.read(File.join(PROVISIONER_ROOT, "app/services/compute_surface.rb")))
     ns.module_eval(File.read(File.join(PROVISIONER_ROOT, "app/services/sandbox_lease.rb")))
     ns::SandboxLease
   end
