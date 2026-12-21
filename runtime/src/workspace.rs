@@ -1167,6 +1167,37 @@ fi
         }
     }
 
+    async fn trim(&self) -> Result<()> {
+        use tokio::io::AsyncReadExt;
+        let path = crate::snapshot::machine_dir(&self.state)?.join("agent.sock");
+        #[cfg(target_os = "linux")]
+        let socket = rustix::fs::open(
+            &path,
+            rustix::fs::OFlags::PATH | rustix::fs::OFlags::NOFOLLOW,
+            rustix::fs::Mode::empty(),
+        )?;
+        #[cfg(target_os = "linux")]
+        let path = PathBuf::from(format!("/proc/self/fd/{}", socket.as_raw_fd()));
+        ensure!(
+            fs::metadata(&path)?.file_type().is_socket(),
+            "invalid guest socket"
+        );
+        let mut agent = tokio::net::UnixStream::connect(path).await?;
+        let request = br#"{"method":"vm_exec","command":["fstrim","-a"],"timeout_ms":4000}"#;
+        agent.write_u32(request.len().try_into()?).await?;
+        agent.write_all(request).await?;
+        let len = agent.read_u32().await?;
+        ensure!(len <= 4096, "oversized trim response");
+        let mut buf = vec![0; len as usize];
+        agent.read_exact(&mut buf).await?;
+        let response: serde_json::Value = serde_json::from_slice(&buf)?;
+        ensure!(
+            response["status"] == "completed" && response["exit_code"] == 0,
+            "guest trim failed"
+        );
+        Ok(())
+    }
+
     async fn stop(&self) -> Result<()> {
         self.close_file_worker().await;
         if engine::vm_live(&self.job)? {
@@ -1844,6 +1875,11 @@ async fn wait_for_suspend(guest: &Guest) -> Result<()> {
         );
         if guest.job.join("suspend").try_exists()? {
             let _idle = guest.busy.write().await;
+            match timeout(Duration::from_secs(5), guest.trim()).await {
+                Ok(Ok(())) => (),
+                Ok(Err(error)) => eprintln!("workspace trim skipped: {error}"),
+                Err(_) => eprintln!("workspace trim timed out"),
+            }
             return Ok(());
         }
     }

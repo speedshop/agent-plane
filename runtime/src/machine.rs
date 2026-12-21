@@ -14,7 +14,7 @@ use tokio::{
 
 pub const IMAGE: &str =
     "buildpack-deps@sha256:c1074fbc2283024832adb97a9dab3f7717bbbb49e606cd00ccbfcdcb4ca92c8d";
-pub const STORAGE_GIB: u64 = 12;
+pub const STORAGE_GIB: u64 = 30;
 pub const OVERLAY_GIB: u64 = 2;
 const LIMIT: usize = 256 * 1024;
 pub const START: &str = r#"cat >/tmp/ap-command
