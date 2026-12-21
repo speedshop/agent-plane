@@ -17,7 +17,7 @@ module HarnessSteps
         "harnesses/pi/adapter.json",
         "harnesses/pi/launch.mjs",
         "harnesses/claude/adapter.json",
-        "harnesses/claude/launch.py",
+        "harnesses/claude/launch.mjs",
         "harnesses/codex/adapter.json",
         "harnesses/codex/launch.mjs",
         "harnesses/agy/adapter.json",
@@ -36,7 +36,7 @@ module HarnessSteps
         "What the agent writes is not trusted; the harness carries it out only as tool calls."
       ],
       status: :implemented,
-      files: ["harnesses/claude/restrictions.py", "harnesses/pi/launch.mjs", "harnesses/guest/src/main.rs"],
+      files: ["harnesses/guest/src/confine.rs", "harnesses/pi/launch.mjs", "harnesses/guest/src/main.rs"],
       note: "Hosted harnesses disable local execution tools and route all workspace actions through sandbox tool calls."
     ),
     Rule.new(
@@ -67,7 +67,7 @@ module HarnessSteps
       files: [
         "harnesses/guest/src/main.rs",
         "harnesses/guest/src/container.rs",
-        "harnesses/claude/restrictions.py",
+        "harnesses/guest/src/confine.rs",
         "harnesses/pi/launch.mjs",
         "harnesses/adapter/test/spec_contradictions.integration.test.mjs"
       ],
@@ -114,7 +114,7 @@ module HarnessSteps
         "harnesses/adapter/config_layout.mjs",
         "harnesses/adapter/index.mjs",
         "harnesses/pi/sandbox.mjs",
-        "harnesses/claude/restrictions.py",
+        "harnesses/guest/src/confine.rs",
         "harnesses/adapter/test/adapter.integration.test.mjs"
       ],
       note: "All harness tools (sandbox compute and external MCP toolkits) route through the MCP gateway; adapters may optionally alias default-sandbox MCP calls to native tool names."

@@ -626,6 +626,7 @@ pub fn run(args: &[&str]) -> Result<ExitCode> {
     let mut socket_path = PathBuf::from(DEFAULT_SANDBOX_SOCKET);
     let mut token_path = PathBuf::from(DEFAULT_TOKEN_PATH);
     let mut http_path: Option<String> = None;
+    let mut parent_pid: Option<u32> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -646,9 +647,18 @@ pub fn run(args: &[&str]) -> Result<ExitCode> {
                 ensure!(args[i].starts_with('/'), "--http path must start with /");
                 http_path = Some(args[i].to_string());
             }
+            "--parent-pid" => {
+                i += 1;
+                ensure!(i < args.len(), "missing --parent-pid value");
+                parent_pid = Some(args[i].parse().context("invalid --parent-pid value")?);
+            }
             other => bail!("unknown sandbox-mcp argument: {other}"),
         }
         i += 1;
+    }
+
+    if let Some(pid) = parent_pid {
+        crate::confine::set_pdeathsig(pid)?;
     }
 
     let token = read_session_token(&token_path)?;

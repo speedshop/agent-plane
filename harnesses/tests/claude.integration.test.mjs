@@ -372,3 +372,50 @@ test('claude harness supports mid-session model switching via set_model control_
     }
   });
 });
+
+test('claude harness rejects concurrent second writer on /data via exclusive flock', async () => {
+  await withMockNetwork(async ({ networkContainer, modelRootUrl }) => {
+    const dirs = prepareConfigAndData({
+      session: {
+        session_id: crypto.randomUUID(),
+        sandbox: false,
+        model_id: 'claude-sonnet-4-5',
+        model_url: modelRootUrl,
+      },
+    });
+
+    const first = startHarnessSession({
+      image,
+      networkContainer,
+      mode: 'stream-json',
+      configDir: dirs.configDir,
+      dataDir: dirs.dataDir,
+    });
+
+    try {
+      first.sendLine({ type: 'user', message: { role: 'user', content: 'Hold lock' } });
+      await first.waitFor(
+        events => events.some(e => e.type === 'result'),
+        { timeoutMs: 30_000, label: 'first claude turn holding /data lock' },
+      );
+
+      const second = startHarnessSession({
+        image,
+        networkContainer,
+        mode: 'stream-json',
+        configDir: dirs.configDir,
+        dataDir: dirs.dataDir,
+      });
+      try {
+        const exitInfo = await second.waitForExit(15_000);
+        assert.notEqual(exitInfo.code, 0, 'expected second writer on /data to exit non-zero');
+        assert.match(second.stderr, /another Claude process is writing to \/data/);
+      } finally {
+        await second.close();
+      }
+    } finally {
+      await first.close();
+      dirs.cleanup();
+    }
+  });
+});

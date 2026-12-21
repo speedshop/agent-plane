@@ -54,8 +54,7 @@ use tokio_rustls::{
 };
 
 const REPO: &str = "/workspace/repo";
-const SCRIPT: &str = include_str!("tool.py");
-const WORKER_SCRIPT: &str = include_str!("tool_worker.py");
+const GUEST_BIN: &str = "/boot-ap/ap-harness-guest";
 const MAX_FAILURE_DETAIL_BYTES: usize = 2048;
 const MAX_SCRATCH_BUNDLE_BYTES: usize = 32 * 1024 * 1024;
 
@@ -501,6 +500,16 @@ impl Guest {
             lease.cpus.to_string(),
             "--mem".to_owned(),
             lease.memory_mib.to_string(),
+        ]);
+        let boot = env::current_dir()?.join("harnesses/boot");
+        if boot.join("ap-harness-guest").is_file() {
+            ensure!(
+                !boot.as_os_str().as_encoded_bytes().contains(&b':'),
+                "invalid harness boot mount path"
+            );
+            args.extend(["-v".to_owned(), format!("{}:/boot-ap:ro", boot.display())]);
+        }
+        args.extend([
             "--".to_owned(),
             "/bin/sleep".to_owned(),
             "infinity".to_owned(),
@@ -671,12 +680,8 @@ fi"#;
             "--timeout",
             &format!("{left}s"),
             "--",
-            "python3",
-            "-I",
-            "-S",
-            "-u",
-            "-c",
-            WORKER_SCRIPT,
+            GUEST_BIN,
+            "sandbox-tool-worker",
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1249,7 +1254,7 @@ async fn execute_tool(guest: &Arc<Guest>, request: Tool) -> Result<Json<Output>,
     let output = guest
         .exec_with_timeout(
             REPO,
-            &["python3", "-I", "-S", "-c", SCRIPT],
+            &[GUEST_BIN, "sandbox-tool"],
             data,
             engine::TOOL_EXEC_TIMEOUT_SECS,
         )
@@ -1420,12 +1425,8 @@ impl PreviewTarget {
             "--timeout",
             &format!("{left}s"),
             "--",
-            "/usr/bin/python3",
-            "-I",
-            "-S",
-            "-u",
-            "-c",
-            include_str!("preview_relay.py"),
+            GUEST_BIN,
+            "preview-relay",
             &port.to_string(),
         ])
         .stdin(Stdio::piped())

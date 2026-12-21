@@ -16,7 +16,7 @@ class HostedHarnessPlacementService
     "claude" => {
       "harness" => "claude",
       "interfaces" => %w[tui stream-json].freeze,
-      "entrypoint" => "/opt/agent-plane/launch.py",
+      "entrypoint" => "/app/launch.mjs",
       "runs_outside_sandbox" => true
     }.freeze,
     "codex" => {

@@ -470,12 +470,15 @@ jobs:
       - name: Build ${{ matrix.harness }} harness image
         uses: docker/build-push-action@v6
         with:
-          context: ${{ (matrix.harness == 'codex' || matrix.harness == 'agy') && 'harnesses' || format('harnesses/{0}', matrix.harness) }}
+          context: ${{ (matrix.harness == 'codex' || matrix.harness == 'agy' || matrix.harness == 'claude') && 'harnesses' || format('harnesses/{0}', matrix.harness) }}
           file: harnesses/${{ matrix.harness }}/Dockerfile
           load: true
           tags: ap-harness-integration-${{ matrix.harness }}:ci
           cache-from: type=gha,scope=harness-${{ matrix.harness }}
           cache-to: type=gha,mode=max,scope=harness-${{ matrix.harness }}
+      - name: Run claude launcher state and token guard tests
+        if: matrix.harness == 'claude'
+        run: node --test harnesses/claude/launch.test.mjs
       - name: Run ${{ matrix.harness }} harness integration tests
         env:
           AP_HARNESS_IMAGE_CODEX: ap-harness-integration-codex:ci
@@ -669,12 +672,12 @@ jobs:
         if: steps.cache-harness-tars.outputs.cache-hit != 'true'
         run: |
           mkdir -p "$HOME/.cache/ap-kvm/harnesses"
-          for h in pi claude; do
-            docker build -t "ap-kvm-harness-${h}:ci" "harnesses/${h}"
+          docker build -t "ap-kvm-harness-pi:ci" "harnesses/pi"
+          docker save "ap-kvm-harness-pi:ci" -o "$HOME/.cache/ap-kvm/harnesses/pi.tar"
+          for h in claude codex; do
+            docker build -t "ap-kvm-harness-${h}:ci" -f "harnesses/${h}/Dockerfile" harnesses
             docker save "ap-kvm-harness-${h}:ci" -o "$HOME/.cache/ap-kvm/harnesses/${h}.tar"
           done
-          docker build -t "ap-kvm-harness-codex:ci" -f harnesses/codex/Dockerfile harnesses
-          docker save "ap-kvm-harness-codex:ci" -o "$HOME/.cache/ap-kvm/harnesses/codex.tar"
       - name: Build black-box Compose images
         uses: docker/bake-action@v6
         with:

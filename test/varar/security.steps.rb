@@ -156,7 +156,7 @@ module SecuritySteps
         "A sandbox's identity reaches neither gateway, cannot call the dispatcher, and cannot file an access request, so code in a sandbox reaches upstream only through its sandbox grants."
       ],
       status: :implemented,
-      files: ["runtime/src/workspace.rs", "runtime/src/tool.py"],
+      files: ["runtime/src/workspace.rs", "harnesses/guest/src/sandbox_tool.rs"],
       note: "Sandboxes receive no harness/session tokens and cannot call Dispatcher or gateways."
     ),
     Rule.new(
@@ -402,7 +402,7 @@ module SecuritySteps
       ],
       status: :implemented,
       files: [
-        "harnesses/claude/restrictions.py",
+        "harnesses/guest/src/confine.rs",
         "harnesses/pi/launch.mjs",
         "harnesses/guest/src/main.rs",
         "apps/provisioner/app/services/sandbox_isolation_runner.rb",

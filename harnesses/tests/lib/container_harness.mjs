@@ -20,7 +20,7 @@ export function ensureHarnessImage(name) {
     return builtImages.get(name);
   }
   const tag = `ap-harness-integration-${name}:test`;
-  const useHarnessesContext = name === 'agy' || name === 'codex';
+  const useHarnessesContext = name === 'agy' || name === 'codex' || name === 'claude';
   const buildArgs = useHarnessesContext
     ? ['build', '-t', tag, '-f', path.join(repoRoot, 'harnesses', name, 'Dockerfile'), path.join(repoRoot, 'harnesses')]
     : ['build', '-t', tag, path.join(repoRoot, 'harnesses', name)];

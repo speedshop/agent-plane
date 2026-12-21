@@ -1431,7 +1431,7 @@ case "$1:$2" in
     exit 1;;
   machine:exec)
     for last do
-      if test "$last" = /usr/bin/python3; then preview=1; fi
+      if test "$last" = preview-relay; then preview=1; fi
     done
     if test "$preview" = 1; then
       printf '%s\n' "$$" >"$events/preview-$last-$$"

@@ -32,7 +32,7 @@ class HarnessAdapterRegistry
       display_name: "Claude Code",
       interfaces: %w[tui stream-json].freeze,
       adapter_protocol: "ap-adapter-v1",
-      guest_entrypoint: "/opt/agent-plane/launch.py",
+      guest_entrypoint: "/app/launch.mjs",
       runs_outside_sandbox: true,
       sandbox_optional: true
     ),

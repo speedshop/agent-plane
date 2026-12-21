@@ -6,8 +6,8 @@
   "local_execution_disabled": true,
   "sandbox_optional": true,
   "dockerfile": "Dockerfile",
-  "launcher": "launch.py",
-  "guest_entrypoint": "/opt/agent-plane/launch.py",
+  "launcher": "launch.mjs",
+  "guest_entrypoint": "/app/launch.mjs",
   "supported_interfaces": ["tui", "stream-json"],
   "default_model_path": ""
 }

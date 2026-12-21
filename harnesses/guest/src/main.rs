@@ -1,6 +1,9 @@
+mod confine;
 mod container;
+mod preview_relay;
 mod remote;
 mod sandbox_mcp;
+mod sandbox_tool;
 
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -253,8 +256,13 @@ async fn expiry(deadline: Option<SystemTime>) {
 fn main() -> Result<ExitCode> {
     let args: Vec<_> = env::args().skip(1).collect();
     let args: Vec<_> = args.iter().map(String::as_str).collect();
-    if let Some((&"sandbox-mcp", rest)) = args.split_first() {
-        return sandbox_mcp::run(rest);
+    match args.split_first() {
+        Some((&"sandbox-mcp", rest)) => return sandbox_mcp::run(rest),
+        Some((&"sandbox-tool", [])) => return sandbox_tool::run_once(),
+        Some((&"sandbox-tool-worker", [])) => return sandbox_tool::run_worker(),
+        Some((&"preview-relay", rest)) => return preview_relay::run(rest),
+        Some((&"confine-exec", rest)) => return confine::run(rest),
+        _ => {}
     }
     let (deadline, pooled, remote_mode, harness, interface) = match args.as_slice() {
         ["remote", harness, interface, expires] => {
@@ -279,11 +287,7 @@ fn main() -> Result<ExitCode> {
     };
     let (vm_uid, binary, argv): (_, _, &[&str]) = match (harness, interface) {
         ("pi", "tui" | "rpc") => (1000, "/usr/local/bin/node", &["/app/launch.mjs"]),
-        ("claude", "tui" | "stream-json") => (
-            65532,
-            "/usr/local/bin/python",
-            &["-I", "-B", "/opt/agent-plane/launch.py"],
-        ),
+        ("claude", "tui" | "stream-json") => (65532, "/usr/local/bin/node", &["/app/launch.mjs"]),
         ("codex", "tui" | "rpc" | "stream-json") => {
             (1000, "/usr/local/bin/node", &["/app/launch.mjs"])
         }

@@ -151,7 +151,7 @@ module SandboxSteps
       status: :implemented,
       files: [
         "runtime/src/workspace.rs",
-        "runtime/src/tool.py",
+        "harnesses/guest/src/sandbox_tool.rs",
         "apps/provisioner/test/integration/spec_contradictions_test.rb"
       ],
       note: "CONTRADICTION: Provisioner SandboxCapabilityToken falls back to hardcoded 'dev-sandbox-capability-secret' when PROVISIONER_SANDBOX_CAPABILITY_SECRET is unset."
@@ -229,7 +229,7 @@ module SandboxSteps
         "A sandbox identity files no access requests and reaches neither gateway."
       ],
       status: :implemented,
-      files: ["runtime/src/workspace.rs", "runtime/src/tool.py"],
+      files: ["runtime/src/workspace.rs", "harnesses/guest/src/sandbox_tool.rs"],
       note: "Sandbox tokens are not accepted by model/MCP gateways or Dispatcher."
     ),
     Rule.new(
