@@ -171,6 +171,7 @@ class ShareTranscriptMcpTest < ActionDispatch::IntegrationTest
     broker_req = @broker_requests.first
     assert_equal "/v1/transcripts/gist", broker_req[:path]
     assert_equal "Bearer #{@broker_token}", broker_req[:auth]
+    assert_match %r{\Aapplication/json\b}, broker_req[:content_type].to_s
     assert_equal session_id, broker_req[:body]["session_id"]
     assert_equal "personal", broker_req[:body]["compartment"]
     assert_equal "transcript.json", broker_req[:body]["filename"]
@@ -248,6 +249,7 @@ class ShareTranscriptMcpTest < ActionDispatch::IntegrationTest
             method: method,
             path: path,
             auth: headers["authorization"],
+            content_type: headers["content-type"],
             body: raw_body.empty? ? {} : JSON.parse(raw_body)
           }
           resp_body = JSON.generate(@broker_response)

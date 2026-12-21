@@ -166,7 +166,7 @@ class BrokerClient
     body = {"mcp_token" => mcp_token, "toolkit" => toolkit}
     body["method"] = method if method.present?
     body["tool_name"] = tool_name if tool_name.present?
-    exchange(:post, @uri.merge("/v1/mcp/authorize"), body: JSON.generate(body), max_nesting: 16)
+    exchange(:post, @uri.merge("/v1/mcp/authorize"), json: body, max_nesting: 16)
   end
 
   def publish_transcript_gist(session_id:, compartment:, filename:, content:, description:, public: false)
@@ -181,7 +181,7 @@ class BrokerClient
     exchange(
       :post,
       @uri.merge("/v1/transcripts/gist"),
-      body: JSON.generate(body),
+      json: body,
       max_nesting: 16,
       timeout: {connect_timeout: 5, total_request_timeout: 30}
     )
