@@ -33,6 +33,7 @@ class SignedLease
   def self.valid_audience?(aud, configuration)
     return false unless aud.is_a?(String) && !aud.empty?
     return true if aud == configuration.runtime_id
+    return false unless defined?(ComputeSurfaceRegistry)
 
     surface = ComputeSurfaceRegistry.default.find(aud)
     surface&.plugin? == true

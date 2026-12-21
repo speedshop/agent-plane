@@ -19,6 +19,8 @@ class SandboxLease < SignedLease
   SNAPSHOT_BINDINGS = %w[build compartment project].freeze
   NETWORK_KEYS = %w[allow_hosts allow_patterns allow_private deny_cidrs mode].freeze
   NETWORK_MODES = %w[none public allowlist].freeze
+  SURFACE_ID = /\A[a-z0-9][a-z0-9._-]{0,63}\z/
+  SURFACE_TIERS = %w[owned elastic].freeze
   DNS_LABEL = /\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\z/
   CIDR_PREFIX = /\A(?:0|[1-9]\d{0,2})\z/
   FORBIDDEN_PRIVATE_CIDRS = %w[
@@ -73,10 +75,10 @@ class SandboxLease < SignedLease
     end
     if claims.key?("surfaces")
       surfaces = claims["surfaces"]
-      raise Invalid unless surfaces.is_a?(Array) && surfaces.all? { |s| s.is_a?(String) && ComputeSurface::ID_FORMAT.match?(s) }
+      raise Invalid unless surfaces.is_a?(Array) && surfaces.all? { |s| s.is_a?(String) && SURFACE_ID.match?(s) }
     end
     if claims.key?("tier")
-      raise Invalid unless ComputeSurface::TIERS.include?(claims["tier"].to_s)
+      raise Invalid unless SURFACE_TIERS.include?(claims["tier"].to_s)
     end
     raise Invalid unless claims.values_at("jti", "sub").all? { |value| valid_id?(value) }
     raise Invalid unless valid_repository?(claims["repository"], workspace: claims["workspace"])

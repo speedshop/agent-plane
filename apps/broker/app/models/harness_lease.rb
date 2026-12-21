@@ -9,11 +9,8 @@ class HarnessLease < ActiveRecord::Base
   }.freeze
 
   def self.authorized(settings)
-    allowed_runtimes = [settings.runtime_id]
-    if ActiveRecord::Base.connection.data_source_exists?("enrolled_surfaces")
-      allowed_runtimes.concat(EnrolledSurface.active.pluck(:name))
-    end
-    scope = where(runtime_id: allowed_runtimes.uniq, provisioner_url: settings.provisioner_uri.to_s)
+    scope = where(provisioner_url: settings.provisioner_uri.to_s)
+      .where("runtime_id = ? OR runtime_id IN (SELECT name FROM enrolled_surfaces WHERE revoked_at IS NULL)", settings.runtime_id)
     if settings.catalog
       revisions = settings.catalog.accepted_revisions
       if ActiveRecord::Base.connection.data_source_exists?("pinned_session_policies")
