@@ -269,7 +269,7 @@ class SessionsController < OperatorController
     return render_error("invalid_request", 400) unless body
 
     target_harness = body["target_harness"]
-    unless target_harness.is_a?(String) && TemplateCatalog::SUPPORTED_HARNESSES.include?(target_harness)
+    unless target_harness.is_a?(String) && TemplateCatalog.supported_harnesses.include?(target_harness)
       return render json: {error: "invalid_harness", reason: "Unsupported target harness: #{target_harness.inspect}"}, status: 422
     end
 
@@ -299,7 +299,7 @@ class SessionsController < OperatorController
     return render_error("invalid_request", 400) unless body
 
     target_harness = body["target_harness"] || @placement.harness
-    unless target_harness.is_a?(String) && TemplateCatalog::SUPPORTED_HARNESSES.include?(target_harness)
+    unless target_harness.is_a?(String) && TemplateCatalog.supported_harnesses.include?(target_harness)
       return render json: {error: "invalid_harness", reason: "Unsupported target harness: #{target_harness.inspect}"}, status: 422
     end
 
@@ -484,7 +484,7 @@ class SessionsController < OperatorController
     return render_error("invalid_request", 400) unless body
 
     target_harness = body["harness"] || @placement.harness
-    unless target_harness.is_a?(String) && TemplateCatalog::SUPPORTED_HARNESSES.include?(target_harness)
+    unless target_harness.is_a?(String) && TemplateCatalog.supported_harnesses.include?(target_harness)
       return render json: {error: "invalid_harness", reason: "Unsupported harness: #{target_harness.inspect}"}, status: 422
     end
 

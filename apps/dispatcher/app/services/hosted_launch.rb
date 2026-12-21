@@ -6,8 +6,6 @@ class HostedLaunch
   OPTIONAL_CLAIMS = %w[args git_ref template thinking_level].freeze
   SCRATCH_REF = /\Arefs\/scratch\/[A-Za-z0-9._-]{1,128}\z/
   SUSPEND_CLAIMS = %w[aud compartment exp iat policy_revision project repository session_id sub].freeze
-  INTERFACES = HarnessAdapterRegistry::INTERFACES
-  HARNESSES = HarnessAdapterRegistry::SUPPORTED_HARNESSES
   MODEL_ID = %r{\A[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,199}\z}
   PLACEMENT_FIELDS = %w[harness interface model_id sandbox_id resume_from session_id workspace_seconds].freeze
   SCOPE_FIELDS = %w[project compartment policy_revision repository].freeze

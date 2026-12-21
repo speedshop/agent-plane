@@ -3,7 +3,6 @@ require_relative "ap_catalog_client"
 class TemplateCatalog
   ALLOWED_SCOPES = %w[reusable project-pinned compartment-pinned].freeze
   ALLOWED_VISIBILITIES = %w[public private].freeze
-  SUPPORTED_HARNESSES = ApCatalogClient.harnesses.map { |d| d.fetch("harness") }.freeze
   DEFAULT_THINKING_LEVELS = %w[low medium high xhigh].freeze
   DEFAULT_THINKING_LEVEL = "medium".freeze
   MAX_SCRIPT_BYTES = 65_536
@@ -154,6 +153,16 @@ class TemplateCatalog
   )
 
   attr_reader :path, :revision, :resolved_revision, :projects, :project_rules, :templates, :routes, :models, :rules, :raw_templates, :project_slugs, :template_sources
+
+  def self.supported_harnesses
+    @supported_harnesses ||= ApCatalogClient.harnesses.map { |d| d.fetch("harness") }.freeze
+  end
+
+  def self.const_missing(name)
+    return const_set(:SUPPORTED_HARNESSES, supported_harnesses) if name == :SUPPORTED_HARNESSES
+
+    super
+  end
 
   def self.load(path, revision:, enforce_starlark_rules: true, validate_scripts: true, apply_starlark_filters: false)
     new(

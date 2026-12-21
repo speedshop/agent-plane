@@ -86,7 +86,7 @@ class HarnessEventNormalizer
   def initialize(harness)
     unless HarnessAdapterRegistry.supported?(harness)
       raise ArgumentError,
-        "Unsupported harness #{harness.inspect}. Expected one of: #{HarnessAdapterRegistry::SUPPORTED_HARNESSES.join(", ")}"
+        "Unsupported harness #{harness.inspect}. Expected one of: #{HarnessAdapterRegistry.supported_harnesses.join(", ")}"
     end
 
     @harness = harness

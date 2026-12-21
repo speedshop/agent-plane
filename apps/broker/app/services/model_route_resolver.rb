@@ -3,7 +3,6 @@ class ModelRouteResolver
   class RouteNotAllowed < StandardError; end
   class RoutesExhausted < StandardError; end
 
-  SUPPORTED_HARNESSES = TemplateCatalog::SUPPORTED_HARNESSES
   MODEL_ID_PATTERN = /\A[a-zA-Z0-9][a-zA-Z0-9_.:\/-]{0,199}\z/
   FIRST_PARTY_PASSTHROUGH_PROVIDERS = %w[claude claude-code anthropic].freeze
   HOST_AUTH_PROVIDERS = %w[agy].freeze
@@ -286,7 +285,7 @@ class ModelRouteResolver
   end
 
   def validate_inputs!(harness:, model_id:, inference_policy:)
-    unless harness.is_a?(String) && SUPPORTED_HARNESSES.include?(harness)
+    unless harness.is_a?(String) && TemplateCatalog.supported_harnesses.include?(harness)
       raise InvalidRequest, "invalid or unsupported harness"
     end
     unless model_id.is_a?(String) && MODEL_ID_PATTERN.match?(model_id)
