@@ -109,7 +109,7 @@ class WorkspaceDemand
 
   def reserve(prior, now)
     resolved = resolve_project
-    cpus, memory = resolve_sandbox_profile(resolved)
+    cpus, memory = SandboxLaunch.profile_for(resolved&.template)
     id = SecureRandom.hex(16)
     lease = SandboxLease.new(@harness.attributes.slice("project", "compartment", "repository",
       "runtime_id", "provisioner_url", "session_id"))
@@ -131,18 +131,6 @@ class WorkspaceDemand
       scratch_git_url: scratch&.scratch_git_url,
       git_ref: scratch&.git_ref
     )
-  end
-
-  def resolve_sandbox_profile(resolved)
-    default_cpus, default_memory = NomadDispatch::SANDBOX_PROFILE
-    template = resolved&.template
-    return [default_cpus, default_memory] unless template
-
-    cpus = template.sandbox_cpus || default_cpus
-    memory = template.sandbox_memory_mib || default_memory
-    cpus = cpus.clamp(BrokerSettings::CPU_RANGE.begin, BrokerSettings::CPU_RANGE.end)
-    memory = memory.clamp(BrokerSettings::MEMORY_RANGE.begin, BrokerSettings::MEMORY_RANGE.end)
-    [cpus, memory]
   end
 
   def resolve_project

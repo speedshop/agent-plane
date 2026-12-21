@@ -296,6 +296,16 @@ class HarnessesTest < PlacementsTest
     demand(harness, key, issued: Time.now.to_i)
     assert_response :ok
     assert_equal "running", response.parsed_body.fetch("status")
+    @provider.requests.pop(true)
+
+    claims = snapshot_claims.merge(
+      "project" => "puma/puma", "compartment" => "oss",
+      "repository" => "puma/puma", "policy_revision" => "HEAD"
+    )
+    submit(CompactJws.sign(claims, @operator))
+    assert_response :ok
+    snapshot = payload(@provider.requests.pop(true).body.fetch("lease"))
+    assert_equal [2, 2048], snapshot.values_at("cpus", "memory_mib")
   ensure
     FileUtils.rm_rf(catalog_dir) if catalog_dir
   end

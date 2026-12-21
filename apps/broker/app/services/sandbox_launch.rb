@@ -4,6 +4,13 @@ class SandboxLaunch
   class CapacityExhausted < StandardError; end
   class OperationConflict < StandardError; end
 
+  def self.profile_for(template, fallback: NomadDispatch::SANDBOX_PROFILE)
+    cpus, memory = fallback
+    cpus = template&.sandbox_cpus || cpus
+    memory = template&.sandbox_memory_mib || memory
+    [cpus.clamp(BrokerSettings::CPU_RANGE), memory.clamp(BrokerSettings::MEMORY_RANGE)]
+  end
+
   def initialize(settings)
     @settings = settings
   end
@@ -116,6 +123,10 @@ class SandboxLaunch
       effective_repository = prior&.repository || launch.repository
       effective_cpus = prior&.cpus || launch.cpus
       effective_memory_mib = prior&.memory_mib || launch.memory_mib
+      template = sandbox_template(launch)
+      if launch.snapshot_build?
+        effective_cpus, effective_memory_mib = self.class.profile_for(template, fallback: [launch.cpus, launch.memory_mib])
+      end
       if launch.resume_from
         harness = bound_harness(launch, now, prior: prior)
         raise OperationConflict if harness && harness.status != "running"
@@ -133,7 +144,7 @@ class SandboxLaunch
         @settings,
         now,
         launch.command,
-        network: resolve_network_policy(launch),
+        network: launch.pinned_policy ? launch.pinned_policy.sandbox_network_policy : template&.sandbox_network_policy,
         setup_script: resolve_project_script(launch, :setup_script),
         resume_script: resolve_project_script(launch, :resume_script)
       )
@@ -147,17 +158,14 @@ class SandboxLaunch
     @settings.catalog&.projects&.[](launch.project)&.public_send(field)
   end
 
-  def resolve_network_policy(launch)
-    return launch.pinned_policy.sandbox_network_policy if launch.pinned_policy
-
+  def sandbox_template(launch)
     resolved = launch.resolved
     return nil unless resolved
 
-    template = if launch.snapshot_build? && launch.template.nil? && resolved.snapshot_template
+    if launch.snapshot_build? && launch.template.nil? && resolved.snapshot_template
       @settings.catalog&.templates&.[](resolved.snapshot_template) || resolved.template
     else
       resolved.template
     end
-    template&.sandbox_network_policy
   end
 end
