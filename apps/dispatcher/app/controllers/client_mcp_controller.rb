@@ -6,59 +6,37 @@ require "openssl"
 require "securerandom"
 
 class ClientMcpController < ActionController::API
+  include McpControllerBase
+
   MAX_BODY_BYTES = 262_144
   ALLOWED_TOOLKITS = %w[client t3].freeze
 
-  def handle
-    response.headers["Cache-Control"] = "no-store"
+  private
 
-    raw = request.body.read(MAX_BODY_BYTES + 1)
-    if raw.nil? || raw.empty? || raw.bytesize > MAX_BODY_BYTES
-      return render json: jsonrpc_error(nil, -32700, "Invalid or oversized request body"), status: :bad_request
-    end
-
-    body = JSON.parse(raw)
-    unless body.is_a?(Hash) && body["jsonrpc"] == "2.0" && body["method"].is_a?(String)
-      return render json: jsonrpc_error(body.is_a?(Hash) ? body["id"] : nil, -32600, "Invalid JSON-RPC 2.0 request"), status: :bad_request
-    end
-
-    id = body["id"]
-    method = body["method"]
-    params = body["params"].is_a?(Hash) ? body["params"] : {}
-    requested_tool = method == "tools/call" ? params["name"] : nil
-
-    return unless authenticate_client_mcp(method: method, tool_name: requested_tool)
-
-    case method
-    when "initialize"
-      render json: jsonrpc_result(id, {
-        "protocolVersion" => "2024-11-05",
-        "capabilities" => {"tools" => {}},
-        "serverInfo" => {"name" => "agent-plane-client-mcp", "version" => "1.0.0"}
-      })
-    when "notifications/initialized"
-      head :no_content
-    when "tools/list"
-      relay_tools_list(id)
-    when "tools/call"
-      tool_name = params["name"]
-      arguments = params["arguments"] || {}
-      unless tool_name.is_a?(String) && !tool_name.strip.empty?
-        return render_tool_error(id, "Tool name is required")
-      end
-      unless arguments.is_a?(Hash)
-        return render_tool_error(id, "arguments must be an object")
-      end
-
-      relay_tools_call(id, tool_name.strip, arguments)
-    else
-      render json: jsonrpc_error(id, -32601, "Method not found: #{method}")
-    end
-  rescue JSON::ParserError
-    render json: jsonrpc_error(nil, -32700, "Parse error"), status: :bad_request
+  def authorize_mcp_request(method:, tool_name:)
+    authenticate_client_mcp(method: method, tool_name: tool_name)
   end
 
-  private
+  def mcp_server_info
+    {"name" => "agent-plane-client-mcp", "version" => "1.0.0"}
+  end
+
+  def mcp_tools_list
+    relay_tools_list
+  end
+
+  def handle_mcp_tools_call(id, params)
+    tool_name = params["name"]
+    arguments = params["arguments"] || {}
+    unless tool_name.is_a?(String) && !tool_name.strip.empty?
+      return render_text_tool_error(id, "Tool name is required")
+    end
+    unless arguments.is_a?(Hash)
+      return render_text_tool_error(id, "arguments must be an object")
+    end
+
+    relay_tools_call(id, tool_name.strip, arguments)
+  end
 
   def configuration
     @configuration ||= Rails.configuration.x.dispatcher
@@ -69,10 +47,9 @@ class ClientMcpController < ActionController::API
   end
 
   def authenticate_client_mcp(method:, tool_name:)
-    token = /\ABearer\s+(\S+)\z/i.match(request.authorization.to_s)&.[](1)
+    token = extract_bearer_token
     if token.blank?
-      response.headers["WWW-Authenticate"] = "Bearer"
-      render json: {error: "unauthorized"}, status: :unauthorized
+      render_mcp_unauthorized
       return false
     end
 
@@ -100,8 +77,7 @@ class ClientMcpController < ActionController::API
       return true
     end
 
-    response.headers["WWW-Authenticate"] = "Bearer"
-    render json: {error: "unauthorized"}, status: :unauthorized
+    render_mcp_unauthorized
     false
   end
 
@@ -132,17 +108,13 @@ class ClientMcpController < ActionController::API
     HostedPlacement.where(broker_id: configuration.broker_id, session_id: session_id).order(id: :desc).first
   end
 
-  def relay_tools_list(id)
+  def relay_tools_list
     session_id = @grant["session_id"].to_s
     client_id = ClientToolBroker.active_client_id(session_id: session_id)
-    unless client_id
-      return render json: jsonrpc_result(id, {"tools" => []})
-    end
+    return [] unless client_id
 
     placement = find_active_placement(session_id)
-    unless placement
-      return render json: jsonrpc_result(id, {"tools" => []})
-    end
+    return [] unless placement
 
     call_id = SecureRandom.hex(16)
     ClientToolBroker.register(session_id: session_id, call_id: call_id)
@@ -158,10 +130,9 @@ class ClientMcpController < ActionController::API
 
     outcome = ClientToolBroker.wait(session_id: session_id, call_id: call_id)
     if outcome[:error]
-      render json: jsonrpc_result(id, {"tools" => []})
+      []
     else
-      tools = outcome[:result].is_a?(Hash) ? Array(outcome[:result]["tools"]) : []
-      render json: jsonrpc_result(id, {"tools" => tools})
+      outcome[:result].is_a?(Hash) ? Array(outcome[:result]["tools"]) : []
     end
   end
 
@@ -169,12 +140,12 @@ class ClientMcpController < ActionController::API
     session_id = @grant["session_id"].to_s
     client_id = ClientToolBroker.active_client_id(session_id: session_id)
     unless client_id
-      return render_tool_error(id, "No client with MCP tools is currently attached to this session")
+      return render_text_tool_error(id, "No client with MCP tools is currently attached to this session")
     end
 
     placement = find_active_placement(session_id)
     unless placement
-      return render_tool_error(id, "Active session not found for client MCP tool call")
+      return render_text_tool_error(id, "Active session not found for client MCP tool call")
     end
 
     call_id = SecureRandom.hex(16)
@@ -193,7 +164,7 @@ class ClientMcpController < ActionController::API
 
     outcome = ClientToolBroker.wait(session_id: session_id, call_id: call_id)
     if outcome[:error]
-      render_tool_error(id, outcome[:error].to_s)
+      render_text_tool_error(id, outcome[:error].to_s)
     else
       result = outcome[:result]
       if result.is_a?(Hash) && result["content"].is_a?(Array)
@@ -205,20 +176,5 @@ class ClientMcpController < ActionController::API
         })
       end
     end
-  end
-
-  def jsonrpc_result(id, result)
-    {"jsonrpc" => "2.0", "id" => id, "result" => result}
-  end
-
-  def jsonrpc_error(id, code, message)
-    {"jsonrpc" => "2.0", "id" => id, "error" => {"code" => code, "message" => message}}
-  end
-
-  def render_tool_error(id, message)
-    render json: jsonrpc_result(id, {
-      "content" => [{"type" => "text", "text" => message}],
-      "isError" => true
-    })
   end
 end

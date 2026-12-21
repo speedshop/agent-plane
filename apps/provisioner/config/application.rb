@@ -16,5 +16,15 @@ module Provisioner
     config.filter_parameters += %i[authorization lease command response_body input data]
     config.log_level = :warn
     config.logger = ActiveSupport::Logger.new($stdout) if Rails.env.production?
+
+    shared_lib = [
+      File.expand_path("../../../lib/agent_plane_shared", __dir__),
+      File.expand_path("../lib/agent_plane_shared", __dir__)
+    ].find { |path| Dir.exist?(path) }
+    if shared_lib
+      $LOAD_PATH.unshift(shared_lib) unless $LOAD_PATH.include?(shared_lib)
+      config.autoload_paths << shared_lib
+      config.eager_load_paths << shared_lib
+    end
   end
 end

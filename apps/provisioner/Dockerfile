@@ -3,7 +3,7 @@ FROM ${RUBY_IMAGE} AS build
 WORKDIR /app
 ENV BUNDLE_FROZEN=true BUNDLE_WITHOUT=test
 RUN apt-get update && apt-get install --no-install-recommends -y build-essential && rm -rf /var/lib/apt/lists/*
-COPY Gemfile Gemfile.lock ./
+COPY apps/provisioner/Gemfile apps/provisioner/Gemfile.lock ./
 RUN bundle install && rm -rf /usr/local/bundle/cache
 
 FROM ${RUBY_IMAGE}
@@ -15,7 +15,8 @@ RUN apt-get update && apt-get install --no-install-recommends -y libjemalloc2 gi
     && test -e /usr/local/lib/libjemalloc.so.2
 ENV LD_PRELOAD=/usr/local/lib/libjemalloc.so.2
 COPY --from=build /usr/local/bundle /usr/local/bundle
-COPY . .
+COPY apps/provisioner/ .
+COPY lib/agent_plane_shared /app/lib/agent_plane_shared
 RUN groupadd --system --gid 10001 provisioner && useradd --system --uid 10001 --gid provisioner provisioner && install -d -m 0700 -o provisioner -g provisioner /app/storage
 USER 10001:10001
 EXPOSE 3000

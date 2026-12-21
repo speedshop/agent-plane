@@ -6,6 +6,8 @@ require "openssl"
 require "securerandom"
 
 class DispatcherMcpController < ActionController::API
+  include McpControllerBase
+
   MAX_BODY_BYTES = 262_144
   MAX_PROMPT_BYTES = 256 * 1024
   MAX_TRANSCRIPT_LIMIT = 200
@@ -25,66 +27,39 @@ class DispatcherMcpController < ActionController::API
     trigger_snapshot
   ].freeze
 
-  def handle
-    response.headers["Cache-Control"] = "no-store"
+  private
 
-    raw = request.body.read(MAX_BODY_BYTES + 1)
-    if raw.nil? || raw.empty? || raw.bytesize > MAX_BODY_BYTES
-      return render json: jsonrpc_error(nil, -32700, "Invalid or oversized request body"), status: :bad_request
-    end
-
-    body = JSON.parse(raw)
-    unless body.is_a?(Hash) && body["jsonrpc"] == "2.0" && body["method"].is_a?(String)
-      return render json: jsonrpc_error(body.is_a?(Hash) ? body["id"] : nil, -32600, "Invalid JSON-RPC 2.0 request"), status: :bad_request
-    end
-
-    id = body["id"]
-    method = body["method"]
-    params = body["params"].is_a?(Hash) ? body["params"] : {}
-    requested_tool = method == "tools/call" ? params["name"] : nil
-
-    return unless authenticate_dispatcher_mcp(method: method, tool_name: requested_tool)
-
-    case method
-    when "initialize"
-      render json: jsonrpc_result(id, {
-        "protocolVersion" => "2024-11-05",
-        "capabilities" => {"tools" => {}},
-        "serverInfo" => {"name" => "agent-plane-dispatcher", "version" => "1.0.0"},
-        "instructions" => build_instructions
-      })
-    when "notifications/initialized"
-      head :no_content
-    when "tools/list"
-      render json: jsonrpc_result(id, {"tools" => visible_tool_definitions})
-    when "tools/call"
-      tool_name = params["name"]
-      arguments = params["arguments"] || {}
-      unless tool_name.is_a?(String) && !tool_name.empty?
-        return render json: jsonrpc_error(id, -32602, "Missing tool name")
-      end
-
-      unless ALL_TOOLS.include?(tool_name)
-        return render_tool_error(id, "unknown_tool", "Unknown tool: #{tool_name}")
-      end
-
-      unless tool_permitted?(tool_name)
-        return render_tool_error(id, "forbidden", "Tool #{tool_name} is not granted")
-      end
-
-      unless arguments.is_a?(Hash)
-        return render_tool_error(id, "invalid_arguments", "arguments must be an object")
-      end
-
-      dispatch_tool(id, tool_name, arguments)
-    else
-      render json: jsonrpc_error(id, -32601, "Method not found: #{method}")
-    end
-  rescue JSON::ParserError
-    render json: jsonrpc_error(nil, -32700, "Parse error"), status: :bad_request
+  def authorize_mcp_request(method:, tool_name:)
+    authenticate_dispatcher_mcp(method: method, tool_name: tool_name)
   end
 
-  private
+  def mcp_server_info
+    {"name" => "agent-plane-dispatcher", "version" => "1.0.0"}
+  end
+
+  def mcp_instructions
+    build_instructions
+  end
+
+  def mcp_tools_list
+    visible_tool_definitions
+  end
+
+  def call_mcp_tool(id, tool_name, arguments)
+    unless ALL_TOOLS.include?(tool_name)
+      return render_tool_error(id, "unknown_tool", "Unknown tool: #{tool_name}")
+    end
+
+    unless tool_permitted?(tool_name)
+      return render_tool_error(id, "forbidden", "Tool #{tool_name} is not granted")
+    end
+
+    unless arguments.is_a?(Hash)
+      return render_tool_error(id, "invalid_arguments", "arguments must be an object")
+    end
+
+    dispatch_tool(id, tool_name, arguments)
+  end
 
   def configuration
     @configuration ||= Rails.configuration.x.dispatcher
@@ -95,10 +70,9 @@ class DispatcherMcpController < ActionController::API
   end
 
   def authenticate_dispatcher_mcp(method:, tool_name:)
-    token = /\ABearer\s+(\S+)\z/i.match(request.authorization.to_s)&.[](1)
+    token = extract_bearer_token
     if token.blank?
-      response.headers["WWW-Authenticate"] = "Bearer"
-      render json: {error: "unauthorized"}, status: :unauthorized
+      render_mcp_unauthorized
       return false
     end
 
@@ -140,8 +114,7 @@ class DispatcherMcpController < ActionController::API
       return true
     end
 
-    response.headers["WWW-Authenticate"] = "Bearer"
-    render json: {error: "unauthorized"}, status: :unauthorized
+    render_mcp_unauthorized
     false
   rescue StandardError
     render json: {error: "unauthorized"}, status: :unauthorized
@@ -194,11 +167,7 @@ class DispatcherMcpController < ActionController::API
     when "trigger_snapshot" then handle_trigger_snapshot(arguments)
     end
 
-    render json: jsonrpc_result(id, {
-      "content" => [{"type" => "text", "text" => JSON.generate(result)}],
-      "structuredContent" => result,
-      "isError" => false
-    })
+    render_tool_result(id, result)
   rescue ToolError => e
     render_tool_error(id, e.code, e.message)
   end
@@ -743,20 +712,4 @@ class DispatcherMcpController < ActionController::API
     ]
   end
 
-  def render_tool_error(id, code, message)
-    err_payload = {"error" => code, "message" => message}
-    render json: jsonrpc_result(id, {
-      "content" => [{"type" => "text", "text" => JSON.generate(err_payload)}],
-      "structuredContent" => err_payload,
-      "isError" => true
-    })
-  end
-
-  def jsonrpc_result(id, result)
-    {"jsonrpc" => "2.0", "id" => id, "result" => result}
-  end
-
-  def jsonrpc_error(id, code, message)
-    {"jsonrpc" => "2.0", "id" => id, "error" => {"code" => code, "message" => message}}
-  end
 end
