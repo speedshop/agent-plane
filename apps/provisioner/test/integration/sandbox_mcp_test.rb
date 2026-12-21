@@ -375,4 +375,26 @@ class SandboxMcpTest < ActionDispatch::IntegrationTest
     assert_equal "cancelled", ManagedSandbox.find_by!(sandbox_id: running_sb["sandbox_id"]).status
     refute Dir.exist?(scratch_repo), "scratch git bare repo should be deleted on revoke"
   end
+
+  test "exec injects live AP_HARNESS and AP_MODEL from capability token across mid-session model switches" do
+    token_v1 = issue_token("session_id" => "sess-env", "harness" => "claude", "model" => "claude-sonnet-4-6")
+    sb = call_tool("create_sandbox", {"name" => "interactive"}, token: token_v1)["structuredContent"]
+
+    res1 = call_tool(
+      "exec",
+      {"sandbox_id" => sb["sandbox_id"], "command" => 'printf "%s|%s" "$AP_HARNESS" "$AP_MODEL"'},
+      token: token_v1
+    )["structuredContent"]
+    assert_equal 0, res1["exit_code"]
+    assert_equal "claude|claude-sonnet-4-6", res1["stdout"]
+
+    token_v2 = issue_token("session_id" => "sess-env", "harness" => "claude", "model" => "claude-opus-4-6")
+    res2 = call_tool(
+      "exec",
+      {"sandbox_id" => sb["sandbox_id"], "command" => 'printf "%s|%s" "$AP_HARNESS" "$AP_MODEL"'},
+      token: token_v2
+    )["structuredContent"]
+    assert_equal 0, res2["exit_code"]
+    assert_equal "claude|claude-opus-4-6", res2["stdout"]
+  end
 end

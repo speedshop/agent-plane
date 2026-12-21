@@ -301,10 +301,7 @@ printf '%s\n' "$new""#,
         } else {
             self.configure_git_egress(config, lease, true).await?;
         }
-        let git_cfg = space
-            .git
-            .as_ref()
-            .filter(|g| g.author.is_some() || g.co_author.is_some());
+        let git_cfg = space.git.as_ref().filter(|g| g.author.is_some());
         let (git_res, svc_res, ()) = tokio::join!(
             async {
                 if let Some(git) = git_cfg {
@@ -375,16 +372,6 @@ printf '%s\n' "$new""#,
             .as_ref()
             .map(|c| c.email.as_str())
             .unwrap_or("");
-        let co_author_name = git
-            .co_author
-            .as_ref()
-            .map(|c| c.name.as_str())
-            .unwrap_or("");
-        let co_author_email = git
-            .co_author
-            .as_ref()
-            .map(|c| c.email.as_str())
-            .unwrap_or("");
 
         let result = self
             .exec(
@@ -395,13 +382,10 @@ printf '%s\n' "$new""#,
                     crate::scripts::git_identity_bootstrap(),
                     "sh",
                     "--system",
-                    crate::scripts::DEFAULT_GIT_HOOKS_DIR,
                     author_name,
                     author_email,
                     committer_name,
                     committer_email,
-                    co_author_name,
-                    co_author_email,
                 ],
                 vec![],
             )

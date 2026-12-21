@@ -236,6 +236,7 @@ class McpController < ApplicationController
         "iat" => now,
         "exp" => now + SandboxCapabilityToken::DEFAULT_TTL_SECONDS
       }
+      cap_payload.merge!(McpGatewayAuthorizationService.active_harness_claims(mcp_token.session_id))
       cap_payload["network"] = grant["network"] if grant["network"].is_a?(Hash) || grant["network"].is_a?(String)
       cap_payload["requestable"] = grant["requestable"] if grant["requestable"].is_a?(Hash)
       cap_payload["allowed_tools"] = mcp_token.allowed_tools if mcp_token.toolkit == McpToken::DISPATCHER_TOOLKIT || mcp_token.toolkit == McpToken::CLIENT_TOOLKIT

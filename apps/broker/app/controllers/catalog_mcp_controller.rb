@@ -294,7 +294,7 @@ class CatalogMcpController < ApplicationController
             },
             "changes" => {
               "type" => "object",
-              "description" => "For 'template': top-level YAML fields to merge into templates/<template>.yml (e.g. description, skills, harnesses, git_co_author, grants) or shorthand 'sandbox' for grants.sandbox.granted. Null values delete keys. For 'project': 'setup', 'resume', and/or 'git_author'."
+              "description" => "For 'template': top-level YAML fields to merge into templates/<template>.yml (e.g. description, skills, harnesses, grants) or shorthand 'sandbox' for grants.sandbox.granted. Null values delete keys. For 'project': 'setup', 'resume', and/or 'git_author'."
             },
             "reason" => {"type" => "string", "description" => "Short human-readable explanation of why this change is needed."}
           }

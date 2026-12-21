@@ -561,8 +561,11 @@ class SandboxMcpService
     raise ToolError.new("invalid_arguments", "command is required") unless command
 
     timeout = clamp_timeout(args["timeout_seconds"], DEFAULT_EXEC_TIMEOUT)
+    env = session_exec_env
     if (runtime_sandbox_id = resolve_runtime_sandbox_id(args["sandbox_id"]))
-      output = call_runtime_tool!(runtime_sandbox_id, {"tool" => "bash", "arguments" => {"command" => command}}, timeout: timeout + 5)
+      bash_args = {"command" => command}
+      bash_args["env"] = env unless env.empty?
+      output = call_runtime_tool!(runtime_sandbox_id, {"tool" => "bash", "arguments" => bash_args}, timeout: timeout + 5)
       return {
         "sandbox_id" => runtime_sandbox_id,
         "exit_code" => output["exit_code"].to_i,
@@ -574,12 +577,17 @@ class SandboxMcpService
     sandbox = resolve_interactive_sandbox!(args["sandbox_id"])
 
     if (plugin_surface = plugin_surface_for(sandbox))
+      plugin_argv = if env.empty?
+        ["/bin/sh", "-c", command]
+      else
+        ["/usr/bin/env", *env.map { |k, v| "#{k}=#{v}" }, "/bin/sh", "-c", command]
+      end
       result = invoke_plugin_surface!(
         plugin_surface,
         operation: "exec_bounded",
         params: {
           "sandbox_id" => sandbox.sandbox_id,
-          "command" => ["/bin/sh", "-c", command],
+          "command" => plugin_argv,
           "timeout_ms" => timeout * 1000,
           "max_output_bytes" => 256 * 1024
         }
@@ -597,6 +605,7 @@ class SandboxMcpService
     result = SandboxIsolationRunner.exec(
       workspace_dir: sandbox.workspace_dir,
       command: command,
+      extra_env: env,
       timeout: timeout
     )
 
@@ -1015,8 +1024,18 @@ class SandboxMcpService
     raise ToolError.new("workspace_error", e.message)
   end
 
+  def session_exec_env
+    env = {}
+    harness = @grant["harness"]
+    model = @grant["model"]
+    env["AP_HARNESS"] = harness if harness.is_a?(String) && !harness.strip.empty?
+    env["AP_MODEL"] = model if model.is_a?(String) && !model.strip.empty?
+    env
+  end
+
   def launch_oneshot_thread(sandbox, command, workspace_dir, artifacts_globs)
     sandbox_id = sandbox.sandbox_id
+    extra_env = session_exec_env
 
     Thread.new do
       begin
@@ -1028,6 +1047,7 @@ class SandboxMcpService
         exit_code = SandboxIsolationRunner.stream_exec(
           workspace_dir: workspace_dir,
           command: command,
+          extra_env: extra_env,
           on_start: ->(pid) do
             self.class.register_process(sandbox_id, pid: pid, thread: Thread.current)
             if self.class.process_cancelled?(sandbox_id)

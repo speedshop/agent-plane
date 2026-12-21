@@ -31,7 +31,7 @@ class GitIdentityTest < PlacementsTest
     FileUtils.rm_rf(@catalog_dir) if @catalog_dir
   end
 
-  test "workspace lease includes split author, github app committer, and model/harness co-author" do
+  test "workspace lease includes split author and github app committer without co_author" do
     Connection.create!(
       name: "speedshop-github",
       compartment: "speedshop",
@@ -81,7 +81,7 @@ class GitIdentityTest < PlacementsTest
       {"name" => "agentplane-for-agentplane[bot]", "email" => "6205839+agentplane-for-agentplane[bot]@users.noreply.github.com"},
       git["committer"]
     )
-    assert_equal({"name" => "claude-sonnet-4-6 (claude)", "email" => "noreply@anthropic.com"}, git["co_author"])
+    assert_nil git["co_author"]
   end
 
   test "declared project inherits git_author from matching rule and derives committer from app_slug and bot_user_id" do
@@ -127,7 +127,40 @@ class GitIdentityTest < PlacementsTest
     git = @captured_leases.last.dig("workspace", "git")
     assert_equal({"name" => "Acme Dev", "email" => "dev@acme.example"}, git["author"])
     assert_equal({"name" => "ap-acme[bot]", "email" => "999001+ap-acme[bot]@users.noreply.github.com"}, git["committer"])
-    assert_equal({"name" => "gpt-5.3-codex (codex)", "email" => "noreply@openai.com"}, git["co_author"])
+    assert_nil git["co_author"]
+  end
+
+  test "sandbox capability token carries live harness and model across mid-session model switches" do
+    session_id = SecureRandom.hex(16)
+    harness_lease = HarnessLease.create!(
+      operation_id: SecureRandom.hex(16),
+      harness_id: SecureRandom.hex(16),
+      launch_digest: SecureRandom.hex(32),
+      project: "speedshop/agent-plane",
+      compartment: "speedshop",
+      repository: "speedshop/agent-plane",
+      policy_revision: @rev,
+      template: "github",
+      harness: "claude",
+      interface: "stream-json",
+      session_id: session_id,
+      model_id: "claude-sonnet-4-6",
+      runtime_id: @env.fetch("BROKER_RUNTIME_ID"),
+      provisioner_url: @provider.origin,
+      cpus: 1,
+      memory_mib: 1536,
+      status: "running",
+      expires_at: Time.now.to_i + 600
+    )
+
+    claims = McpGatewayAuthorizationService.active_harness_claims(session_id)
+    assert_equal({"harness" => "claude", "model" => "claude-sonnet-4-6"}, claims)
+
+    harness_lease.update!(model_id: "claude-opus-4-6")
+    updated_claims = McpGatewayAuthorizationService.active_harness_claims(session_id)
+    assert_equal({"harness" => "claude", "model" => "claude-opus-4-6"}, updated_claims)
+
+    assert_equal({}, McpGatewayAuthorizationService.active_harness_claims(SecureRandom.hex(16)))
   end
 
   test "leaves git author and committer unconfigured when neither project nor rule sets git_author" do

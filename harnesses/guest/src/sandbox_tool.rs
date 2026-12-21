@@ -204,10 +204,21 @@ pub fn run_once() -> Result<ExitCode> {
             .get("command")
             .and_then(Value::as_str)
             .context("missing command")?;
-        let status = Command::new("/bin/sh")
-            .args(["-c", command])
-            .stdin(Stdio::null())
-            .status()?;
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", command]).stdin(Stdio::null());
+        if let Some(env_map) = req.arguments.get("env").and_then(Value::as_object) {
+            for (key, value) in env_map {
+                if !key.is_empty()
+                    && !key.contains('=')
+                    && !key.contains('\0')
+                    && let Some(val) = value.as_str()
+                    && !val.contains('\0')
+                {
+                    cmd.env(key, val);
+                }
+            }
+        }
+        let status = cmd.status()?;
         sync_filesystem();
         let code = match status.code() {
             Some(c) => c,

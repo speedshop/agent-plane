@@ -125,6 +125,19 @@ fn sandbox_tool_handles_write_read_edit_bash_and_guards() {
     assert_eq!(out.status.code(), Some(7));
     assert_eq!(String::from_utf8_lossy(&out.stdout), "hello-bash");
 
+    let out = run_sandbox_tool(
+        &ws,
+        &json!({
+            "tool": "bash",
+            "arguments": {
+                "command": "printf '%s|%s' \"$AP_HARNESS\" \"$AP_MODEL\"",
+                "env": {"AP_HARNESS": "claude", "AP_MODEL": "claude-opus-4-6"}
+            }
+        }),
+    );
+    assert!(out.status.success(), "{:?}", out);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "claude|claude-opus-4-6");
+
     let _ = fs::remove_dir_all(&ws);
     let _ = fs::remove_dir_all(&outside);
 }

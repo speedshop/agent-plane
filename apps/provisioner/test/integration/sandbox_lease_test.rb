@@ -134,8 +134,7 @@ class SandboxLeaseTest < ActiveSupport::TestCase
     }
     valid_git = {
       "author" => {"name" => "Nate Berkopec", "email" => "nate.berkopec@gmail.com"},
-      "committer" => {"name" => "agentplane-for-agentplane[bot]", "email" => "6205839+agentplane-for-agentplane[bot]@users.noreply.github.com"},
-      "co_author" => {"name" => "claude-sonnet-4-6 (claude)", "email" => "noreply@anthropic.com"}
+      "committer" => {"name" => "agentplane-for-agentplane[bot]", "email" => "6205839+agentplane-for-agentplane[bot]@users.noreply.github.com"}
     }
     payload = claims.except("command").merge("workspace" => workspace.merge("git" => valid_git))
     assert_equal valid_git, verify(sign(payload)).dig("workspace", "git")
@@ -143,6 +142,7 @@ class SandboxLeaseTest < ActiveSupport::TestCase
     [
       {},
       {"committer" => valid_git["committer"]},
+      {"co_author" => {"name" => "claude-sonnet-4-6 (claude)", "email" => "noreply@anthropic.com"}},
       {"author" => {"name" => "Nate <bad>", "email" => "nate@example.com"}},
       {"author" => {"name" => "Nate", "email" => ""}},
       {"author" => valid_git["author"], "extra" => valid_git["author"]}

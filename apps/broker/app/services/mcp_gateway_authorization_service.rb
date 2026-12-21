@@ -263,6 +263,18 @@ class McpGatewayAuthorizationService
     end
   end
 
+  def self.active_harness_claims(session_id)
+    return {} if session_id.blank?
+
+    harness_lease = HarnessLease.where(session_id: session_id).order(id: :desc).first
+    return {} unless harness_lease
+
+    claims = {}
+    claims["harness"] = harness_lease.harness if harness_lease.harness.present?
+    claims["model"] = harness_lease.model_id if harness_lease.model_id.present?
+    claims
+  end
+
   def mint_plane_capability_authorization(mcp_token)
     now = Time.now.to_i
     grant = mcp_token.sandbox_grant
@@ -285,6 +297,7 @@ class McpGatewayAuthorizationService
       "iat" => now,
       "exp" => now + SandboxCapabilityToken::DEFAULT_TTL_SECONDS
     }
+    cap_payload.merge!(self.class.active_harness_claims(mcp_token.session_id))
     cap_payload["network"] = grant["network"] if grant["network"].is_a?(Hash) || grant["network"].is_a?(String)
     cap_payload["requestable"] = grant["requestable"] if grant["requestable"].is_a?(Hash)
     cap_payload["allowed_tools"] = mcp_token.allowed_tools if mcp_token.toolkit == McpToken::DISPATCHER_TOOLKIT || mcp_token.toolkit == McpToken::CLIENT_TOOLKIT

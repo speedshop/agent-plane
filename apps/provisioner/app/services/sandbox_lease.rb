@@ -13,7 +13,7 @@ class SandboxLease < SignedLease
   WORKSPACE = (COMMON_CLAIMS + %w[workspace]).sort.freeze
   BINDINGS = %w[compartment id project resume_from session_id token_sha256].freeze
   OPTIONAL_BINDINGS = %w[git].freeze
-  GIT_KEYS = %w[author co_author committer stand_in_token].freeze
+  GIT_KEYS = %w[author committer stand_in_token].freeze
   STAND_IN_TOKEN = /\Aap_si_[0-9a-f]{16,128}\z/
   GIT_IDENTITY_KEYS = %w[email name].freeze
   SNAPSHOT_BINDINGS = %w[build compartment project].freeze

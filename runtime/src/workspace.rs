@@ -108,6 +108,8 @@ impl std::error::Error for PrepareFailure {}
 pub(crate) enum Tool {
     Bash {
         command: String,
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        env: std::collections::BTreeMap<String, String>,
     },
     Read {
         path: String,

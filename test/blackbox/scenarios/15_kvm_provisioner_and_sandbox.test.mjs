@@ -706,7 +706,7 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
     );
   });
 
-  test("KVM: deferred workspace on-demand placement, commit identity co-author hook, and harness/sandbox VM separation", async (t) => {
+  test("KVM: deferred workspace on-demand placement, git hooks untouched, per-exec env, and harness/sandbox VM separation", async (t) => {
     if (!kvmEnabled) {
       t.skip("requires AP_E2E_KVM=1 with real ap-runtime + smolvm");
       return;
@@ -866,24 +866,25 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
                 "set -eu",
                 "UNSET_NAME=$(git config --get user.name || true)",
                 "UNSET_EMAIL=$(git config --get user.email || true)",
-                "HOOKS_PATH=$(git config --get core.hooksPath)",
-                "test -x \"$HOOKS_PATH/prepare-commit-msg\"",
-                "git -c user.name='Test Dev' -c user.email='dev@example.com' commit --allow-empty -m 'feat: verify co-author hook' >/dev/null",
+                "HOOKS_PATH=$(git config --get core.hooksPath || true)",
+                "git -c user.name='Test Dev' -c user.email='dev@example.com' commit --allow-empty -m 'feat: plain commit' >/dev/null",
                 "MSG1=$(git log -1 --format=%B)",
-                "git -c user.name='Test Dev' -c user.email='dev@example.com' commit --allow-empty -m 'feat: already attributed' -m 'Co-authored-by: Existing <noreply@anthropic.com>' >/dev/null",
-                "MSG2_COUNT=$(git log -1 --format=%B | grep -ci '^Co-authored-by:')",
-                "printf 'unset_name=%s|unset_email=%s|hooks=%s|msg2_count=%s\\n---MSG1---\\n%s\\n' \"$UNSET_NAME\" \"$UNSET_EMAIL\" \"$HOOKS_PATH\" \"$MSG2_COUNT\" \"$MSG1\"",
+                "printf 'unset_name=%s|unset_email=%s|hooks=%s|harness=%s|model=%s\\n---MSG1---\\n%s\\n' \"$UNSET_NAME\" \"$UNSET_EMAIL\" \"$HOOKS_PATH\" \"${AP_HARNESS:-}\" \"${AP_MODEL:-}\" \"$MSG1\"",
               ].join("\n"),
+              env: {
+                AP_HARNESS: "pi",
+                AP_MODEL: "claude-sonnet-4-5",
+              },
             },
           },
         });
         assert.equal(gitCheck.status, 200, `gitCheck HTTP failed: ${gitCheck.text}`);
         assert.equal(gitCheck.json.exit_code, 0, `gitCheck script failed: ${gitCheck.text}`);
-        assert.match(gitCheck.json.stdout, /unset_name=\|unset_email=\|hooks=\/etc\/agent-plane\/git-hooks\|msg2_count=1/);
-        assert.match(
+        assert.match(gitCheck.json.stdout, /unset_name=\|unset_email=\|hooks=\|harness=pi\|model=claude-sonnet-4-5/);
+        assert.doesNotMatch(
           gitCheck.json.stdout,
-          /Co-authored-by: claude-sonnet-4-5 \(pi\) <noreply@anthropic\.com>/,
-          `expected Co-authored-by trailer in commit message: ${gitCheck.json.stdout}`
+          /Co-authored-by:/i,
+          `expected no runtime Co-authored-by trailer in commit message: ${gitCheck.json.stdout}`
         );
 
         const isoRes = await unixJsonRequest(toolSock, "/v1/tools", {

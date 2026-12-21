@@ -6,56 +6,19 @@ class GitIdentity
     new(settings: settings, lease: lease).build
   end
 
-  def self.co_author_for(harness:, model_id:)
-    return nil if blank?(harness) || blank?(model_id)
-
-    name = "#{model_id.strip} (#{harness.strip})"
-    email = provider_noreply_email(model_id)
-    return nil if name.bytesize > 256 || email.bytesize > 256 || invalid_chars?(name) || invalid_chars?(email)
-
-    {"name" => name, "email" => email}
-  end
-
-  def self.provider_noreply_email(model_id)
-    normalized = model_id.to_s.downcase
-    if normalized.include?("anthropic") || normalized.include?("claude")
-      "noreply@anthropic.com"
-    elsif normalized.include?("openai") || normalized.match?(/(?:\A|\/)(?:gpt|codex|o[134])(?:\b|[-_.])/)
-      "noreply@openai.com"
-    elsif normalized.include?("google") || normalized.include?("gemini")
-      "noreply@google.com"
-    else
-      "noreply@agent-plane.local"
-    end
-  end
-
-  def self.blank?(value)
-    !value.is_a?(String) || value.strip.empty?
-  end
-
-  def self.invalid_chars?(value)
-    value.match?(/[<>\r\n\0]/)
-  end
-
   def initialize(settings:, lease:)
     @settings = settings
     @lease = lease
   end
 
   def build
-    result = {}
-
     author = resolve_author
-    if author
-      result["author"] = author
-      committer = resolve_committer
-      result["committer"] = committer if committer
-    end
+    return nil unless author
 
-    co_author = resolve_co_author
-    result["co_author"] = co_author if co_author
-
-    result.empty? ? nil : result
+    result = {"author" => author}
+    committer = resolve_committer
+    result["committer"] = committer if committer
+    result
   end
 
   private
@@ -104,16 +67,5 @@ class GitIdentity
     nil
   rescue TemplateCatalog::InvalidCatalog
     nil
-  end
-
-  def resolve_co_author
-    harness_lease = if @lease.bound_harness_id.present?
-      HarnessLease.find_by(harness_id: @lease.bound_harness_id)
-    elsif @lease.session_id.present?
-      HarnessLease.where(session_id: @lease.session_id).order(id: :desc).first
-    end
-    return nil unless harness_lease
-
-    self.class.co_author_for(harness: harness_lease.harness, model_id: harness_lease.model_id)
   end
 end

@@ -71,8 +71,7 @@ async fn lease_verifies_valid_git_identity_and_rejects_invalid() {
 
     let split = base_workspace_lease(Some(json!({
         "author": {"name": "Nate Berkopec", "email": "nate.berkopec@gmail.com"},
-        "committer": {"name": "agentplane-for-agentplane[bot]", "email": "6205839+agentplane-for-agentplane[bot]@users.noreply.github.com"},
-        "co_author": {"name": "claude-sonnet-4-6 (claude)", "email": "noreply@anthropic.com"}
+        "committer": {"name": "agentplane-for-agentplane[bot]", "email": "6205839+agentplane-for-agentplane[bot]@users.noreply.github.com"}
     })));
     let verified = Lease::verify(&sign_lease(&key, &split), &verifying, "runtime-test")
         .await
@@ -80,20 +79,11 @@ async fn lease_verifies_valid_git_identity_and_rejects_invalid() {
     let git = verified.workspace.unwrap().git.unwrap();
     assert_eq!(git.author.unwrap().email, "nate.berkopec@gmail.com");
     assert_eq!(git.committer.unwrap().name, "agentplane-for-agentplane[bot]");
-    assert_eq!(git.co_author.unwrap().name, "claude-sonnet-4-6 (claude)");
-
-    let co_author_only = base_workspace_lease(Some(json!({
-        "co_author": {"name": "gpt-5.3-codex (codex)", "email": "noreply@openai.com"}
-    })));
-    assert!(
-        Lease::verify(&sign_lease(&key, &co_author_only), &verifying, "runtime-test")
-            .await
-            .is_ok()
-    );
 
     let invalid_cases = vec![
         json!({}),
         json!({"committer": {"name": "bot", "email": "bot@example.com"}}),
+        json!({"co_author": {"name": "gpt-5.3-codex (codex)", "email": "noreply@openai.com"}}),
         json!({"author": {"name": "", "email": "nate@example.com"}}),
         json!({"author": {"name": "Nate <bad>", "email": "nate@example.com"}}),
         json!({"author": {"name": "Nate\nInjected", "email": "nate@example.com"}}),
@@ -161,11 +151,10 @@ async fn command_lease_verifies_top_level_git_stand_in_token() {
 }
 
 #[test]
-fn bootstrap_configures_split_author_committer_and_deduped_co_author_hook() {
+fn bootstrap_configures_split_author_committer_without_touching_hooks_path() {
     let dir = TempDir::new().unwrap();
     let repo = dir.path().join("repo");
     let cfg = dir.path().join("gitconfig");
-    let hooks = dir.path().join("git-hooks");
     fs::create_dir_all(&repo).unwrap();
 
     assert!(git_cmd(&repo, &cfg, &["init", "-q"]).status.success());
@@ -176,17 +165,21 @@ fn bootstrap_configures_split_author_committer_and_deduped_co_author_hook() {
             git_identity_bootstrap(),
             "sh",
             cfg.to_str().unwrap(),
-            hooks.to_str().unwrap(),
             "Nate Berkopec",
             "nate.berkopec@gmail.com",
             "agentplane-for-agentplane[bot]",
             "6205839+agentplane-for-agentplane[bot]@users.noreply.github.com",
-            "claude-sonnet-4-6 (claude)",
-            "noreply@anthropic.com",
         ])
         .status()
         .unwrap();
     assert!(status.success());
+
+    let hooks_path = git_cmd(&repo, &cfg, &["config", "--get", "core.hooksPath"]);
+    assert!(
+        !hooks_path.status.success(),
+        "expected core.hooksPath to remain unset, got: {}",
+        String::from_utf8_lossy(&hooks_path.stdout)
+    );
 
     fs::write(repo.join("a.txt"), "one\n").unwrap();
     assert!(git_cmd(&repo, &cfg, &["add", "a.txt"]).status.success());
@@ -210,46 +203,9 @@ fn bootstrap_configures_split_author_committer_and_deduped_co_author_hook() {
         "unexpected split identity: {log1_text}"
     );
     assert!(
-        log1_text.contains("Co-authored-by: claude-sonnet-4-6 (claude) <noreply@anthropic.com>"),
-        "expected co-author trailer in: {log1_text}"
+        !log1_text.to_ascii_lowercase().contains("co-authored-by:"),
+        "expected no runtime co-author trailer in: {log1_text}"
     );
-
-    fs::write(repo.join("b.txt"), "two\n").unwrap();
-    assert!(git_cmd(&repo, &cfg, &["add", "b.txt"]).status.success());
-    let commit2 = git_cmd(
-        &repo,
-        &cfg,
-        &[
-            "commit",
-            "-q",
-            "-m",
-            "Second change\n\nCo-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>",
-        ],
-    );
-    assert!(commit2.status.success());
-    let body2 = String::from_utf8(git_cmd(&repo, &cfg, &["log", "-1", "--format=%B"]).stdout).unwrap();
-    let co_lines: Vec<&str> = body2
-        .lines()
-        .filter(|line| line.to_ascii_lowercase().starts_with("co-authored-by:"))
-        .collect();
-    assert_eq!(co_lines.len(), 1, "expected no duplicate trailer: {body2}");
-
-    fs::write(repo.join("c.txt"), "three\n").unwrap();
-    assert!(git_cmd(&repo, &cfg, &["add", "c.txt"]).status.success());
-    let commit3 = git_cmd(
-        &repo,
-        &cfg,
-        &[
-            "commit",
-            "-q",
-            "-m",
-            "Third change\n\nCo-authored-by: Alice <alice@example.com>",
-        ],
-    );
-    assert!(commit3.status.success());
-    let body3 = String::from_utf8(git_cmd(&repo, &cfg, &["log", "-1", "--format=%B"]).stdout).unwrap();
-    assert!(body3.contains("Co-authored-by: Alice <alice@example.com>"));
-    assert!(body3.contains("Co-authored-by: claude-sonnet-4-6 (claude) <noreply@anthropic.com>"));
 }
 
 #[test]
@@ -257,7 +213,6 @@ fn bootstrap_without_committer_sets_author_for_both() {
     let dir = TempDir::new().unwrap();
     let repo = dir.path().join("repo");
     let cfg = dir.path().join("gitconfig");
-    let hooks = dir.path().join("git-hooks");
     fs::create_dir_all(&repo).unwrap();
 
     assert!(git_cmd(&repo, &cfg, &["init", "-q"]).status.success());
@@ -268,11 +223,8 @@ fn bootstrap_without_committer_sets_author_for_both() {
             git_identity_bootstrap(),
             "sh",
             cfg.to_str().unwrap(),
-            hooks.to_str().unwrap(),
             "Nate Berkopec",
             "nate.berkopec@gmail.com",
-            "",
-            "",
             "",
             "",
         ])
