@@ -17,20 +17,11 @@ module ClientSteps
       note: "CLI client holds no session state and communicates exclusively with the dispatcher."
     ),
     Rule.new(
-      id: "CLI-MESSAGE-ACCOUNT-LINK",
-      spec: "spec/1_client.md#client",
-      sentences: [
-        "A message client is linked to the operator's account on its message service, and its channel adapter acts only on messages from that account."
-      ],
-      status: :someday,
-      note: "Deferred (Someday/Maybe): message clients and channel adapters."
-    ),
-    Rule.new(
       id: "CLI-OPERATOR-AUTHORITY-AND-REVOCATION",
       spec: "spec/1_client.md#client",
       sentences: [
         "A client acts with its operator's authority until its sign-in expires or is revoked.",
-        "Revoking an operator, a device, or a message link makes the dispatcher end every session it started, closing all session and sandbox identities within one minute and opening no new ones."
+        "Revoking an operator or a device makes the dispatcher end every session it started, closing all session and sandbox identities within one minute and opening no new ones."
       ],
       status: :todo,
       note: "Needs multi-operator/device revocation and 1-minute identity/session teardown."
@@ -133,10 +124,10 @@ module ClientSteps
       id: "CLI-NOTIFICATIONS",
       spec: "spec/1_client.md#support",
       sentences: [
-        "Only message and GUI clients get notifications."
+        "Only GUI clients get notifications."
       ],
       status: :someday,
-      note: "Deferred (Someday/Maybe): push and channel notifications."
+      note: "Deferred (Someday/Maybe): push notifications for GUI clients."
     ),
     Rule.new(
       id: "CLI-LAUNCH-BY-REPO",

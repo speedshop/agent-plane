@@ -160,15 +160,6 @@ module SecuritySteps
       note: "Sandboxes receive no harness/session tokens and cannot call Dispatcher or gateways."
     ),
     Rule.new(
-      id: "SEC-P09-NO-GRANT-INHERITANCE",
-      spec: "SECURITY.md#grants-and-sessions",
-      sentences: [
-        "A session that schedules a follow-up session, or asks another session for something over the intercom, passes no useful privileges or credentials: the other session acts only with its own grants, never ones inherited from the caller."
-      ],
-      status: :someday,
-      note: "Intercom and follow-up session scheduling not yet built."
-    ),
-    Rule.new(
       id: "SEC-P10-AUTOMATIC-CEILING",
       spec: "SECURITY.md#approvals",
       sentences: [
@@ -349,15 +340,6 @@ module SecuritySteps
       note: "CONTRADICTION: Provisioner SandboxLifecycleService copies transcripts as plaintext JSON to unencrypted disk (defaulting to /tmp)."
     ),
     Rule.new(
-      id: "SEC-P20-INTERCOM-COMPARTMENT",
-      spec: "SECURITY.md#confidential-information",
-      sentences: [
-        "agent-plane's own channels between sessions, the intercom and follow-up sessions, stay within one compartment."
-      ],
-      status: :someday,
-      note: "Intercom and follow-up sessions not yet implemented."
-    ),
-    Rule.new(
       id: "SEC-P21-SANDBOX-ISOLATION",
       spec: "SECURITY.md#isolation",
       sentences: [
@@ -512,7 +494,7 @@ module SecuritySteps
       id: "SEC-P29-OPERATOR-REVOCATION",
       spec: "SECURITY.md#clients",
       sentences: [
-        "Revoking an operator, a device or a message account's link closes every session and sandbox identity it started within one minute.",
+        "Revoking an operator or a device closes every session and sandbox identity it started within one minute.",
         "It also invalidates any active preview tunnels and preview browser sessions that operator or device opened within one minute."
       ],
       status: :todo,
@@ -585,15 +567,6 @@ module SecuritySteps
         "gateways/preview/browser_test.go"
       ],
       note: "Preview gateway binds Ed25519 challenge-response cookies strictly to the configured dedicated preview origin."
-    ),
-    Rule.new(
-      id: "SEC-EXPOSURE-WEBHOOK-VERIFICATION",
-      spec: "SECURITY.md#deployment-and-exposure-boundaries",
-      sentences: [
-        "Upstream HMAC / Ed25519 signature verification, replay fencing, and explicit project/template allowlist"
-      ],
-      status: :someday,
-      note: "Inbound webhooks and channel adapters with HMAC/Ed25519 verification, replay fencing, and project/template allowlists are not yet implemented."
     ),
     Rule.new(
       id: "SEC-SURFACE-PLUGIN-BOUNDARY",

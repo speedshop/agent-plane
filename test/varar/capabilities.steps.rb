@@ -428,7 +428,7 @@ module CapabilitiesSteps
       spec: "spec/6_capabilities.md#who-grants",
       sentences: [
         "Before opening identities the broker verifies the initiating operator and the requested project, compartment and template.",
-        "It requires evidence independent of the dispatcher: a single-use broker-minted launch ticket (issued at the broker's private operator ingress from local socket, private-network/edge identity, or `HttpOnly` browser session), a single-use Ed25519-signed launch from an enrolled CLI or API client, or a broker-authorized follow-up bound to those choices.",
+        "It requires evidence independent of the dispatcher: a single-use broker-minted launch ticket (issued at the broker's private operator ingress from local socket, private-network/edge identity, or `HttpOnly` browser session) or a single-use Ed25519-signed launch from an enrolled CLI or API client.",
         "The broker consumes the launch authorization once; missing or mismatched bindings fail closed."
       ],
       status: :implemented,
@@ -443,11 +443,10 @@ module CapabilitiesSteps
       id: "CAP-FOLLOWUP-AND-REPO-ONLY-LAUNCH-BINDING",
       spec: "spec/6_capabilities.md#who-grants",
       sentences: [
-        "A follow-up stays in the caller's compartment.",
         "For repository-only launches the broker checks the declared project or first matching project rule and default template in that revision."
       ],
       status: :someday,
-      note: "Needs compartment-bound follow-up authorization and project-rule resolution for repo-only launches."
+      note: "Needs project-rule resolution for repo-only launches in broker."
     ),
     Rule.new(
       id: "CAP-INFERENCE-POLICY-RESOLUTION",

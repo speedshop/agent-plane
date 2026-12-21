@@ -1,7 +1,7 @@
 {
   "version": 3,
   "oathPath": "spec/1_client.md",
-  "sourceHash": "fnv1a:288fae1f",
+  "sourceHash": "fnv1a:ebc023e9",
   "examples": [
     {
       "name": "Client",
@@ -17,49 +17,49 @@
       "name": "Kinds",
       "status": "passed",
       "lines": [
-        20
+        19
       ]
     },
     {
       "name": "Support",
       "status": "passed",
       "lines": [
+        25,
         26,
         27,
-        28,
-        30
+        29
       ]
     },
     {
       "name": "Terminal client ergonomics",
       "status": "passed",
       "lines": [
-        34,
-        36,
-        38,
-        40
+        33,
+        35,
+        37,
+        39
       ]
     },
     {
       "name": "Local `.agent-plane` defaults",
       "status": "passed",
       "lines": [
-        44,
-        46
+        43,
+        45
       ]
     },
     {
       "name": "GUI clients",
       "status": "passed",
       "lines": [
-        50,
+        49,
+        51,
         52,
         53,
         54,
         55,
         56,
-        57,
-        58
+        57
       ]
     }
   ]

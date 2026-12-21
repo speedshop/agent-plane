@@ -28,10 +28,14 @@ module LifecycleSteps
       spec: "spec/7_session-lifecycle.md#session-lifecycle",
       sentences: [
         "For a session, all placement and lifecycle requests below go through the broker:",
-        "A client asks the [dispatcher](2_dispatcher.md) to start a session, or a session schedules a follow-up."
+        "A client asks the [dispatcher](2_dispatcher.md) to start a session."
       ],
-      status: :someday,
-      note: "Client-initiated hosted session start is implemented (apps/dispatcher/app/services/hosted_launch.rb); follow-up session scheduling is todo."
+      status: :implemented,
+      files: [
+        "apps/dispatcher/app/services/hosted_launch.rb",
+        "apps/dispatcher/app/controllers/sessions_controller.rb"
+      ],
+      note: "Client-initiated hosted session start goes through the dispatcher and broker."
     ),
     Rule.new(
       id: "LIFECYCLE-LAUNCH-VERIFY-AND-DEFERRED-WORKSPACE",

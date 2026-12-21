@@ -16,13 +16,9 @@ What the dispatcher gives a terminal client to attach to one hosted harness's pa
 
 A service or resource an identity can use through a grant, such as a GitHub repository, an inference provider or sandbox compute.
 
-**Channel adapter**
-
-The dispatcher's per-client mapping between a message client's threads and sessions.
-
 **Client**
 
-Anything that starts, watches, or steers sessions through the dispatcher, signed in as one operator. Terminal, message, GUI, and API clients. Anything that starts sessions on a schedule or an event, such as a Fabro workflow, is an API client.
+Anything that starts, watches, or steers sessions through the dispatcher, signed in as one operator. Terminal, GUI, and API clients. Anything that starts sessions on a schedule or an event, such as a Fabro workflow, is an API client.
 
 **Compartment**
 
@@ -79,10 +75,6 @@ A named condition on which model routes a launch may use. For example, `usa-no-t
 **Inference provider**
 
 A service that serves a model. Anthropic, OpenAI, or Google.
-
-**Intercom**
-
-A communication bus between sessions in the same project.
 
 **Invocation**
 

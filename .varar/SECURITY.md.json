@@ -1,7 +1,7 @@
 {
   "version": 3,
   "oathPath": "SECURITY.md",
-  "sourceHash": "fnv1a:2f12f723",
+  "sourceHash": "fnv1a:27423ab4",
   "examples": [
     {
       "name": "Trust › The access broker is the one trusted component",
@@ -35,73 +35,71 @@
         72,
         73,
         74,
-        75,
-        76
+        75
       ]
     },
     {
       "name": "Approvals",
       "status": "passed",
       "lines": [
+        79,
         80,
         81,
         82,
         83,
         84,
-        85,
-        86
+        85
       ]
     },
     {
       "name": "Confidential information",
       "status": "passed",
       "lines": [
+        89,
         90,
-        91,
-        92,
-        93
+        91
       ]
     },
     {
       "name": "Isolation",
       "status": "passed",
       "lines": [
-        97,
-        98
+        95,
+        96
       ]
     },
     {
       "name": "Network",
       "status": "passed",
       "lines": [
-        102,
-        103
+        100,
+        101
       ]
     },
     {
       "name": "Audit and recovery",
       "status": "passed",
       "lines": [
-        107,
-        108,
-        109
+        105,
+        106,
+        107
       ]
     },
     {
       "name": "Clients",
       "status": "passed",
       "lines": [
-        113,
-        114
+        111,
+        112
       ]
     },
     {
       "name": "Deployment and exposure boundaries",
       "status": "passed",
       "lines": [
-        118,
-        129,
-        131
+        116,
+        126,
+        128
       ]
     }
   ]

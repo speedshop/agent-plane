@@ -2,7 +2,7 @@
 
 A client starts, watches and steers sessions. It owns no session state and talks only to the dispatcher. It is only a view.
 
-Each client signs in as one operator. A message client is linked to the operator's account on its message service, and its channel adapter acts only on messages from that account. A client acts with its operator's authority until its sign-in expires or is revoked. Revoking an operator, a device, or a message link makes the dispatcher end every session it started, closing all session and sandbox identities within one minute and opening no new ones.
+Each client signs in as one operator. A client acts with its operator's authority until its sign-in expires or is revoked. Revoking an operator or a device makes the dispatcher end every session it started, closing all session and sandbox identities within one minute and opening no new ones.
 
 Operators are trusted members of one tenant with no inter-operator privacy or per-operator compartment ACLs: every operator can list, watch, co-steer, and fork any session, view any preview, launch in any compartment or project, and approve any pending access request. Normal client operations and launches never require a hardware authenticator touch per action; clients authenticate silently as an operator through the access broker's private operator ingress (local `0600` Unix socket or `localhost` cookie on a laptop, private-network/edge identity such as Tailscale `WhoIs` or a trusted proxy header plus optional `HttpOnly` browser cookie on a cluster, or an enrolled revocable key for CLI and API clients).
 
@@ -13,9 +13,8 @@ A person decides access requests through the [access broker's configured approva
 | Kind | Gets | Examples |
 |---|---|---|
 | Terminal | The full TUI of a hosted harness, in a named pane, through the dispatcher's tunnel. | `ap`, Herdr, tmux |
-| Message | Text in, text out, notifications. A channel adapter in the dispatcher maps a thread to a session. | Slack, Telegram, phone apps |
 | GUI | Structured events, from each harness's harness adapter. | T3 Code, BB, Paseo |
-| API | The session API, with no person at the keyboard. | A scheduler, a CI job, a Fabro workflow |
+| API | The session API, with no person at the keyboard. | A scheduler, a CI job, a Fabro workflow, a chat bot |
 
 An API client acts for the operator it signs in as, so a session it starts records that operator as who started it. Starting sessions on a schedule or an event, chaining them, and acting on their results is the API client's job, not the plane's.
 
@@ -25,7 +24,7 @@ The session API is the contract. Clients will almost always use only part of it,
 
 - A harness is supported when it has a harness adapter. Only a supported harness can run a session.
 - Every kind of client can start, list, inspect and end sessions, and read transcripts.
-- Only terminal clients attach to a hosted harness's pane. Only GUI clients get structured events. Only message and GUI clients get notifications.
+- Only terminal clients attach to a hosted harness's pane. Only GUI clients get structured events. Only GUI clients get notifications.
 
 Some clients may only access a single project. Where possible, we expose multiple projects to a client in their native format. A client needs no list of projects: it can start a session by naming a repository, and the dispatcher [finds or creates its project](2_dispatcher.md#launching-by-repository).
 
