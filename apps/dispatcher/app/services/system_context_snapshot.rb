@@ -16,12 +16,6 @@ class SystemContextSnapshot
     {"name" => "edit", "description" => "Replace exact text in a file in the remote sandbox."}
   ].freeze
 
-  GUI_TOOLS = [
-    {"name" => "html_render", "description" => "Render inline HTML in the client UI."},
-    {"name" => "html_preview", "description" => "Preview inline HTML before html_render and inspect its rendered PNG and height."},
-    {"name" => "send_to_user", "description" => "Send a message or file to the user."}
-  ].freeze
-
   @mutex = Mutex.new
   @git_refreshed_at = {}
 
@@ -317,7 +311,6 @@ class SystemContextSnapshot
     if @placement.sandbox_id.present? || grants&.key?("sandbox")
       tools.concat(SANDBOX_TOOLS)
     end
-    tools.concat(GUI_TOOLS)
     if grants&.dig("propose_catalog_change") == true
       tools << {"name" => "get_catalog_config", "description" => "Read the current catalog configuration for this session's project and template."}
       tools << {"name" => "propose_catalog_change", "description" => "Submit a catalog change proposal for operator approval."}
