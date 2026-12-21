@@ -1395,8 +1395,12 @@ fn sign_hosted_launch_jws(
     if let Some(template) = extras.template {
         claims["template"] = json!(template);
     }
-    if !extras.args.is_empty() {
-        claims["args"] = json!(extras.args);
+    match (placement.selection.harness, extras.args) {
+        (Harness::Pi, [flag, level]) if flag == "--thinking" => {
+            claims["thinking_level"] = json!(level);
+        }
+        (_, []) => {}
+        (_, args) => claims["args"] = json!(args),
     }
     if let Some(git_ref) = extras.git_ref {
         claims["git_ref"] = json!(git_ref);
@@ -2047,20 +2051,21 @@ pub fn launch_ergonomic(
     let plane_home = crate::ergonomics::resolve_plane_home(home, uid, request.plane.as_deref())?;
     let home = ClientHome::open(&plane_home, uid)?;
     let mut config = home.config()?;
+    let harness = Harness::parse(&request.harness)?;
+    let dispatcher = Dispatcher::open(&home, &config)?;
     let catalog_resolved = request.repository != config.repository;
     if request.repository == crate::ergonomics::SCRATCH_PROJECT {
         config.project = crate::ergonomics::SCRATCH_PROJECT.to_owned();
         config.repository = crate::ergonomics::SCRATCH_PROJECT.to_owned();
-    } else if request.repository != config.repository {
+    } else if catalog_resolved {
         if valid_repository(&request.repository) {
-            config.repository = request.repository.clone();
+            let (bindings, _) =
+                super::resolve_repository_bindings(&dispatcher, &config, &request.repository)?;
+            config = config.with_launch_bindings(&bindings);
         } else {
             config.project = request.repository.clone();
         }
     }
-
-    let harness = Harness::parse(&request.harness)?;
-    let dispatcher = Dispatcher::open(&home, &config)?;
 
     if request.continue_session {
         let Some(last) = find_last_session(&dispatcher, harness, &config.project)? else {
