@@ -1,4 +1,4 @@
-use super::{Dispatcher, DispatcherError, MAX_POLL_RETRIES, read_json};
+use super::{Dispatcher, DispatcherError, MAX_POLL_RETRIES, POLL_INTERVAL, read_json};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use http::StatusCode;
@@ -13,7 +13,7 @@ use std::{
         mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const INPUT_BYTES: usize = 8192;
@@ -323,6 +323,7 @@ pub(super) fn attach(
         })?;
     let mut output = Output::new(mode);
     let mut retries = 0;
+    let mut retry_at = None;
     let mut buffer = [0; INPUT_BYTES];
     let mut rpc_record = Vec::new();
     let mut stdin_open = true;
@@ -332,6 +333,10 @@ pub(super) fn attach(
     loop {
         let signal = INTERRUPTED.load(Ordering::Relaxed);
         ensure!(signal == 0, "pane detached after signal {signal}");
+        if retry_at.is_some_and(|at| Instant::now() >= at) {
+            requests.send(output.offset).context("retrying pane poll")?;
+            retry_at = None;
+        }
         match frames.try_recv() {
             Ok(Ok(frame)) => {
                 if output.render(&mut stdout, frame)? {
@@ -342,7 +347,7 @@ pub(super) fn attach(
             }
             Ok(Err(error)) if error.is_retryable() && retries < MAX_POLL_RETRIES => {
                 retries += 1;
-                requests.send(output.offset).context("retrying pane poll")?;
+                retry_at = Some(Instant::now() + POLL_INTERVAL);
             }
             Ok(Err(error @ DispatcherError::Status(StatusCode::CONFLICT, _)))
                 if !tui && output.offset.is_some() =>
