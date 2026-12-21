@@ -74,26 +74,34 @@ class LifecycleThresholds
     return {} if surface.nil?
 
     resolved = if surface.is_a?(String)
-      ComputeSurfaceRegistry.default.find(surface)
+      registry = begin
+        Object.const_get(:ComputeSurfaceRegistry)
+      rescue NameError
+        nil
+      end
+      registry ? registry.default.find(surface) : nil
     else
       surface
     end
     return {} if resolved.nil?
 
-    if resolved.is_a?(ComputeSurface)
-      {
-        sandbox_idle_suspend_seconds: resolved.sandbox_idle_suspend_seconds,
-        harness_idle_suspend_seconds: resolved.harness_idle_suspend_seconds,
-        archive_after_seconds: resolved.archive_after_seconds,
-        disk_high_water_percent: resolved.disk_high_water_percent
-      }
-    elsif resolved.is_a?(Hash)
+    if resolved.is_a?(Hash)
       h = resolved.transform_keys(&:to_s)
       {
         sandbox_idle_suspend_seconds: h["sandbox_idle_suspend_seconds"],
         harness_idle_suspend_seconds: h["harness_idle_suspend_seconds"],
         archive_after_seconds: h["archive_after_seconds"],
         disk_high_water_percent: h["disk_high_water_percent"]
+      }
+    elsif resolved.respond_to?(:sandbox_idle_suspend_seconds) &&
+        resolved.respond_to?(:harness_idle_suspend_seconds) &&
+        resolved.respond_to?(:archive_after_seconds) &&
+        resolved.respond_to?(:disk_high_water_percent)
+      {
+        sandbox_idle_suspend_seconds: resolved.sandbox_idle_suspend_seconds,
+        harness_idle_suspend_seconds: resolved.harness_idle_suspend_seconds,
+        archive_after_seconds: resolved.archive_after_seconds,
+        disk_high_water_percent: resolved.disk_high_water_percent
       }
     else
       {}

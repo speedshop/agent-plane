@@ -353,7 +353,7 @@ module ControlPlaneBackup
     def decrypt_transcript(encoded, key)
       raise VerificationError, "transcript ciphertext is empty" unless encoded.is_a?(String) && !encoded.empty?
 
-      raw = Base64.strict_decode64(encoded)
+      raw = Base64.strict_decode64(encoded.delete_prefix("enc:v1:"))
       if raw.bytesize < IV_BYTES + TAG_BYTES
         raise VerificationError, "transcript ciphertext is truncated"
       end

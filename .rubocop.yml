@@ -17,6 +17,7 @@ AgentPlane/NoHardcodedSecretFallback:
   Enabled: true
   Include:
     - "apps/*/app/**/*.rb"
+    - "lib/agent_plane_shared/**/*.rb"
 
 AgentPlane/NoControlPlaneShellExec:
   Enabled: true

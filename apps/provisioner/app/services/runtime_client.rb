@@ -11,7 +11,7 @@ class RuntimeClient
   PREVIEWS_PATH = "http://localhost/v1/previews"
   BOUNDED_TRANSPORT = {
     debug: Logger.new(nil), body_threshold_size: Float::INFINITY, max_response_body_size: 4096,
-    http1_class: BoundedResponseHttp1, decompress_response_body: false
+    http1_class: BoundedHttp1, decompress_response_body: false
   }.freeze
   SANDBOX_OUTPUT_TRANSPORT = BOUNDED_TRANSPORT.merge(max_response_body_size: 4 * 1024 * 1024).freeze
   PANE_TRANSPORT = BOUNDED_TRANSPORT.merge(max_response_body_size: 64 * 1024).freeze

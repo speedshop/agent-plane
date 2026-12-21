@@ -1,16 +1,32 @@
+# frozen_string_literal: true
+
 require "base64"
 require "digest"
 require "openssl"
 
 class TranscriptCipher
-  CIPHER_NAME = "aes-256-gcm".freeze
+  CIPHER_NAME = "aes-256-gcm"
   IV_BYTES = 12
   TAG_BYTES = 16
+  ENCRYPTION_PREFIX = "enc:v1:"
+  DEFAULT_KEY_ENV_VARS = %w[
+    DISPATCHER_ENCRYPTION_KEY
+    DISPATCHER_TRANSCRIPT_KEY
+    PROVISIONER_ENCRYPTION_KEY
+    PROVISIONER_TRANSCRIPT_KEY
+    SECRET_KEY_BASE
+  ].freeze
 
   class ConfigurationError < StandardError; end
   class DecryptionError < StandardError; end
 
   class << self
+    attr_writer :key_env_vars
+
+    def key_env_vars
+      @key_env_vars || default_key_env_vars
+    end
+
     def encrypt(plaintext)
       key = encryption_key
       cipher = OpenSSL::Cipher.new(CIPHER_NAME)
@@ -22,13 +38,14 @@ class TranscriptCipher
 
       encrypted = cipher.update(plaintext.to_s.b) + cipher.final
       tag = cipher.auth_tag(TAG_BYTES)
-      Base64.strict_encode64(iv + encrypted + tag)
+      "#{ENCRYPTION_PREFIX}#{Base64.strict_encode64(iv + encrypted + tag)}"
     end
 
     def decrypt(encoded)
       raise DecryptionError, "Ciphertext must be a non-empty string" unless encoded.is_a?(String) && !encoded.empty?
 
-      raw = Base64.strict_decode64(encoded)
+      payload = encoded.delete_prefix(ENCRYPTION_PREFIX)
+      raw = Base64.strict_decode64(payload)
       if raw.bytesize < IV_BYTES + TAG_BYTES
         raise DecryptionError, "Ciphertext payload is truncated"
       end
@@ -56,12 +73,22 @@ class TranscriptCipher
 
     private
 
+    def default_key_env_vars
+      app_prefix = defined?(Rails) && Rails.application ? Rails.application.class.module_parent_name.upcase : nil
+      if app_prefix && !app_prefix.empty?
+        ["#{app_prefix}_ENCRYPTION_KEY", "#{app_prefix}_TRANSCRIPT_KEY", "SECRET_KEY_BASE"]
+      else
+        DEFAULT_KEY_ENV_VARS
+      end
+    end
+
     def encryption_key
-      raw_secret = ENV["DISPATCHER_ENCRYPTION_KEY"].presence ||
-        ENV["DISPATCHER_TRANSCRIPT_KEY"].presence ||
-        ENV["SECRET_KEY_BASE"].presence ||
-        Rails.application.secret_key_base
-      raise ConfigurationError, "Transcript encryption key is not configured" if raw_secret.blank?
+      raw_secret = key_env_vars.lazy.map { |name| ENV[name] }.find { |v| !v.nil? && !v.strip.empty? }
+      if raw_secret.nil? && defined?(Rails) && Rails.application
+        candidate = Rails.application.secret_key_base
+        raw_secret = candidate unless candidate.nil? || candidate.to_s.strip.empty?
+      end
+      raise ConfigurationError, "Transcript encryption key is not configured" if raw_secret.nil?
 
       Digest::SHA256.digest(raw_secret.to_s)
     end

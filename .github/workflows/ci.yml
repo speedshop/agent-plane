@@ -144,6 +144,7 @@ jobs:
               lib/agent_plane_shared/*)
                 rails_broker=true
                 rails_dispatcher=true
+                rails_provisioner=true
                 e2e=true
                 blackbox_e2e=true
                 blackbox_kvm=true

@@ -70,7 +70,7 @@ module CapabilitiesSteps
       status: :implemented,
       files: [
         "apps/broker/app/models/mcp_token.rb",
-        "apps/broker/app/services/sandbox_capability_token.rb",
+        "lib/agent_plane_shared/sandbox_capability_token.rb",
         "apps/broker/app/services/session_identity_revocation.rb",
         "apps/broker/app/controllers/sandboxes_controller.rb",
         "apps/broker/app/controllers/sessions_controller.rb",

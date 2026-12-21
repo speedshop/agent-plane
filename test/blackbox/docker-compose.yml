@@ -31,8 +31,8 @@ services:
   provisioner:
     image: ap-blackbox-provisioner:ci
     build:
-      context: ../../apps/provisioner
-      dockerfile: Dockerfile
+      context: ../..
+      dockerfile: apps/provisioner/Dockerfile
     security_opt:
       - seccomp=unconfined
       - apparmor=unconfined

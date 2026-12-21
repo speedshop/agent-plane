@@ -340,7 +340,7 @@ module SecuritySteps
       ],
       status: :implemented,
       files: [
-        "apps/dispatcher/app/services/transcript_cipher.rb",
+        "lib/agent_plane_shared/transcript_cipher.rb",
         "apps/dispatcher/app/models/session_transcript.rb",
         "apps/dispatcher/app/controllers/session_transcripts_controller.rb",
         "apps/dispatcher/test/integration/handoff_fork_and_transcripts_test.rb",

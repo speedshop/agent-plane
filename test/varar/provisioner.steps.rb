@@ -108,7 +108,7 @@ module ProvisionerSteps
       ],
       status: :implemented,
       files: [
-        "apps/provisioner/app/services/lifecycle_thresholds.rb",
+        "lib/agent_plane_shared/lifecycle_thresholds.rb",
         "apps/provisioner/app/services/compute_surface.rb",
         "apps/provisioner/app/services/sandbox_lifecycle_service.rb",
         "apps/provisioner/app/controllers/managed_sandboxes_controller.rb",

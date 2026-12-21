@@ -107,7 +107,7 @@ module LifecycleSteps
       status: :implemented,
       files: [
         "apps/dispatcher/app/models/session_transcript.rb",
-        "apps/dispatcher/app/services/transcript_cipher.rb",
+        "lib/agent_plane_shared/transcript_cipher.rb",
         "apps/dispatcher/app/models/session_event.rb",
         "apps/dispatcher/app/services/invocation_bridge.rb",
         "apps/dispatcher/app/controllers/session_invocations_controller.rb",
@@ -245,7 +245,7 @@ module LifecycleSteps
       ],
       status: :implemented,
       files: [
-        "apps/dispatcher/app/services/lifecycle_thresholds.rb",
+        "lib/agent_plane_shared/lifecycle_thresholds.rb",
         "apps/dispatcher/app/models/hosted_placement.rb",
         "apps/dispatcher/app/controllers/session_invocations_controller.rb",
         "apps/dispatcher/test/integration/archive_and_reinvocation_policy_test.rb"
@@ -260,10 +260,9 @@ module LifecycleSteps
       ],
       status: :implemented,
       files: [
-        "apps/provisioner/app/services/lifecycle_thresholds.rb",
+        "lib/agent_plane_shared/lifecycle_thresholds.rb",
         "apps/provisioner/app/services/compute_surface.rb",
         "apps/provisioner/test/integration/archive_lru_and_thresholds_test.rb",
-        "apps/dispatcher/app/services/lifecycle_thresholds.rb",
         "lib/agent_plane_shared/template_catalog.rb",
         "apps/dispatcher/test/integration/archive_and_reinvocation_policy_test.rb"
       ],
