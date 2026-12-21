@@ -109,7 +109,7 @@ export async function withMockNetwork(
   }
 }
 
-export function prepareConfigAndData({ session, agentsMd = null, skills = null } = {}) {
+export function prepareConfigAndData({ session, agentsMd = null, skills = null, files = null } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-harness-run-'));
   const configDir = path.join(root, 'config');
   const dataDir = path.join(root, 'data');
@@ -128,6 +128,13 @@ export function prepareConfigAndData({ session, agentsMd = null, skills = null }
       const skillDir = path.join(skillsRoot, skillName);
       fs.mkdirSync(skillDir, { recursive: true, mode: 0o755 });
       fs.writeFileSync(path.join(skillDir, 'SKILL.md'), content, { mode: 0o644 });
+    }
+  }
+  if (files && typeof files === 'object') {
+    for (const [relPath, content] of Object.entries(files)) {
+      const dest = path.join(configDir, relPath);
+      fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o755 });
+      fs.writeFileSync(dest, content, { mode: 0o644 });
     }
   }
 

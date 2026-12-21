@@ -10,6 +10,36 @@ pub const ALLOWED_VISIBILITIES: &[&str] = &["public", "private"];
 pub const DEFAULT_THINKING_LEVELS: &[&str] = &["low", "medium", "high", "xhigh"];
 pub const DEFAULT_THINKING_LEVEL: &str = "medium";
 pub const MAX_SCRIPT_BYTES: usize = 65_536;
+pub const MAX_CONFIG_FILE_PATH_LEN: usize = 256;
+pub const RESERVED_CONFIG_PATHS: &[&str] = &["session.json", "session.token"];
+
+pub fn valid_config_file_dest_path(path: &str) -> bool {
+    if path.is_empty()
+        || path.len() > MAX_CONFIG_FILE_PATH_LEN
+        || path.starts_with('/')
+        || path.ends_with('/')
+        || path.contains('\\')
+        || path.bytes().any(|b| b < 0x20 || b == 0x7f)
+        || RESERVED_CONFIG_PATHS.contains(&path)
+    {
+        return false;
+    }
+    path.split('/')
+        .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+}
+
+pub fn valid_catalog_rel_path(path: &str) -> bool {
+    if path.is_empty()
+        || path.starts_with('/')
+        || path.ends_with('/')
+        || path.contains('\\')
+        || path.bytes().any(|b| b < 0x20 || b == 0x7f)
+    {
+        return false;
+    }
+    path.split('/')
+        .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+}
 pub const FORBIDDEN_CEILING_ACTIONS: &[&str] = &[
     "merge",
     "deploy",
@@ -129,6 +159,8 @@ pub struct DeclaredProject {
     pub resume_script: Option<String>,
     pub git_author: Option<String>,
     pub pinned: bool,
+    #[serde(default)]
+    pub files: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -163,6 +195,8 @@ pub struct Template {
     pub request_limit: Option<i64>,
     pub skills: Vec<JsonValue>,
     pub agents_md: Option<String>,
+    #[serde(default)]
+    pub files: BTreeMap<String, String>,
     pub lifecycle: JsonValue,
     #[serde(default)]
     pub setup_script: Option<String>,
@@ -225,6 +259,8 @@ pub struct ResolvedProject {
     pub setup_script: Option<String>,
     pub resume_script: Option<String>,
     pub git_author: Option<String>,
+    #[serde(default)]
+    pub files: BTreeMap<String, String>,
     pub source: String,
     pub template: Template,
     pub policy_revision: String,

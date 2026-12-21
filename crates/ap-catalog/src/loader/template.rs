@@ -1,8 +1,11 @@
 use super::{normalize_string_list, opt_str, validate_optional_script};
 use crate::network_policy::{default_policy, parse_network_policy};
-use crate::types::{ALLOWED_SCOPES, CatalogError, SUPPORTED_HARNESSES, Template, fnmatch};
+use crate::types::{
+    ALLOWED_SCOPES, CatalogError, SUPPORTED_HARNESSES, Template, fnmatch, valid_catalog_rel_path,
+    valid_config_file_dest_path,
+};
 use serde_json::{Map as JsonMap, Value as JsonValue, json};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 pub(super) fn build_template(
     data: &JsonMap<String, JsonValue>,
@@ -249,6 +252,7 @@ pub(super) fn build_template(
         .cloned()
         .unwrap_or_default();
     let agents_md = opt_str(data, "agents_md").map(|s| s.trim().to_owned());
+    let files = parse_config_files(data.get("files"), &format!("Template {name}"))?;
 
     let description = data.get("description").and_then(|v| match v {
         JsonValue::Null => None,
@@ -282,9 +286,47 @@ pub(super) fn build_template(
         request_limit,
         skills,
         agents_md,
+        files,
         lifecycle,
         setup_script,
     })
+}
+
+pub(super) fn parse_config_files(
+    raw: Option<&JsonValue>,
+    label: &str,
+) -> Result<BTreeMap<String, String>, CatalogError> {
+    let Some(raw) = raw else {
+        return Ok(BTreeMap::new());
+    };
+    if raw.is_null() {
+        return Ok(BTreeMap::new());
+    }
+    let Some(map) = raw.as_object() else {
+        return Err(CatalogError::invalid_catalog(format!(
+            "{label} files must be a mapping"
+        )));
+    };
+    let mut out = BTreeMap::new();
+    for (dest, val) in map {
+        if !valid_config_file_dest_path(dest) {
+            return Err(CatalogError::invalid_catalog(format!(
+                "{label} files destination path is invalid: {dest:?}"
+            )));
+        }
+        let Some(src) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            return Err(CatalogError::invalid_catalog(format!(
+                "{label} files[{dest:?}] must be a non-empty catalog-relative path"
+            )));
+        };
+        if !valid_catalog_rel_path(src) {
+            return Err(CatalogError::invalid_catalog(format!(
+                "{label} files[{dest:?}] path escapes catalog root or is invalid: {src:?}"
+            )));
+        }
+        out.insert(dest.clone(), src.to_owned());
+    }
+    Ok(out)
 }
 
 type TemplateBudgets = (Option<i64>, Option<i64>, Option<i64>);

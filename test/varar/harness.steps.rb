@@ -159,7 +159,7 @@ module HarnessSteps
       id: "HARNESS-TEMPLATE-CONFIG-LAYOUT",
       spec: "spec/4_harness.md#contract-and-harness-adapter-protocol",
       sentences: [
-        "A harness adapter turns a template into that harness's config layout: `AGENTS.md` and read-only skills readable inside the harness's confinement boundary, and its enabled tools pointed at their endpoints."
+        "A harness adapter turns a template into that harness's config layout: read-only configuration files (such as `AGENTS.md`, skills, and harness extensions) mounted inside the harness's confinement boundary, mapped into that harness's native layout, and its enabled tools pointed at their endpoints."
       ],
       status: :implemented,
       files: [
@@ -167,7 +167,7 @@ module HarnessSteps
         "harnesses/adapter/test/adapter.integration.test.mjs"
       ],
       tags: [:every_harness],
-      note: "materializeHarnessConfig renders read-only AGENTS.md, skills, and endpoint configs for pi, claude, codex, and agy."
+      note: "materializeHarnessConfig and harness launchers map read-only /config/ files (AGENTS.md, skills, extensions) and endpoint configs for pi, claude, codex, and agy."
     ),
     Rule.new(
       id: "HARNESS-ADAPTER-UNIFORM-EVENTS",

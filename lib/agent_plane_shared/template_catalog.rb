@@ -41,7 +41,7 @@ class TemplateCatalog
 
   DeclaredProject = Data.define(
     :name, :title, :compartment, :inference_policy, :default_template,
-    :snapshot_template, :repositories, :setup_script, :resume_script, :git_author, :pinned
+    :snapshot_template, :repositories, :setup_script, :resume_script, :git_author, :pinned, :files
   )
 
   ProjectRule = Data.define(
@@ -52,7 +52,7 @@ class TemplateCatalog
     :name, :scope, :description, :inference_policy, :harness, :harnesses,
     :default_model, :default_thinking_level, :model_set, :model_route,
     :allowed_routes, :allowed_projects, :allowed_compartments, :grants,
-    :token_budget, :spend_budget_usd_micros, :request_limit, :skills, :agents_md, :lifecycle
+    :token_budget, :spend_budget_usd_micros, :request_limit, :skills, :agents_md, :files, :lifecycle
   ) do
     def allowed_for?(project:, compartment:)
       return false if !allowed_projects.empty? && !allowed_projects.include?(project)
@@ -149,7 +149,7 @@ class TemplateCatalog
   ResolvedProject = Data.define(
     :name, :title, :compartment, :inference_policy, :default_template,
     :snapshot_template, :repositories, :setup_script, :resume_script, :git_author,
-    :source, :template, :policy_revision
+    :files, :source, :template, :policy_revision
   )
 
   attr_reader :path, :revision, :resolved_revision, :projects, :project_rules, :templates, :routes, :models, :rules, :raw_templates, :project_slugs, :template_sources
@@ -416,7 +416,8 @@ class TemplateCatalog
       setup_script: h["setup_script"]&.freeze,
       resume_script: h["resume_script"]&.freeze,
       git_author: h["git_author"]&.freeze,
-      pinned: !!h["pinned"]
+      pinned: !!h["pinned"],
+      files: (h["files"] || {}).freeze
     )
   end
 
@@ -453,6 +454,7 @@ class TemplateCatalog
       request_limit: h["request_limit"],
       skills: (h["skills"] || []).freeze,
       agents_md: h["agents_md"]&.freeze,
+      files: (h["files"] || {}).freeze,
       lifecycle: (h["lifecycle"] || {}).freeze
     )
   end
@@ -469,6 +471,7 @@ class TemplateCatalog
       setup_script: h["setup_script"]&.freeze,
       resume_script: h["resume_script"]&.freeze,
       git_author: h["git_author"]&.freeze,
+      files: (h["files"] || {}).freeze,
       source: h["source"].freeze,
       template: build_template_struct(h["template"]),
       policy_revision: h["policy_revision"].freeze
@@ -487,6 +490,7 @@ class TemplateCatalog
       "setup_script" => resolved.setup_script,
       "resume_script" => resolved.resume_script,
       "git_author" => resolved.git_author,
+      "files" => resolved.files,
       "source" => resolved.source,
       "template" => @snapshot["templates"][resolved.template.name] || serialize_template(resolved.template),
       "policy_revision" => resolved.policy_revision
@@ -514,6 +518,7 @@ class TemplateCatalog
       "request_limit" => tpl.request_limit,
       "skills" => tpl.skills,
       "agents_md" => tpl.agents_md,
+      "files" => tpl.files,
       "lifecycle" => tpl.lifecycle
     }
   end

@@ -9,6 +9,9 @@ class HarnessContextResolver
   SKILL_SLUG_RE = /\A[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}\z/
   MAX_SKILLS_BYTES = 200 * 1024
   MAX_AGENTS_MD_BYTES = 48 * 1024
+  MAX_CONFIG_FILES_BYTES = 512 * 1024
+  MAX_CONFIG_FILE_PATH_BYTES = 256
+  RESERVED_CONFIG_PATHS = %w[session.json session.token].freeze
   GIT_REFRESH_TTL_SECONDS = 900
   REPO_AGENTS_TTL_SECONDS = 600
 
@@ -19,20 +22,123 @@ class HarnessContextResolver
   class << self
     def resolve(settings:, template:, compartment:, repository:)
       catalog = settings&.catalog
-      skills = resolve_skills(catalog: catalog, template: template)
+      files = {}
+      total_bytes = 0
+
       agents_md = resolve_agents_md(
         catalog: catalog,
         template: template,
         compartment: compartment,
         repository: repository
       )
-      {agents_md: agents_md, skills: skills}
+      if agents_md.present?
+        total_bytes = put_config_file(files, "AGENTS.md", agents_md, total_bytes)
+      end
+
+      skills = resolve_skills(catalog: catalog, template: template)
+      skills.keys.sort.each do |name|
+        total_bytes = put_config_file(files, "skills/#{name}/SKILL.md", skills[name], total_bytes)
+      end
+
+      resolve_custom_files(
+        catalog: catalog,
+        template: template,
+        files: files,
+        total_bytes: total_bytes
+      )
+
+      {files: files}
     rescue => e
       Rails.logger.warn("harness_context_resolver failed: #{e.class}: #{e.message}")
-      {agents_md: nil, skills: {}}
+      {files: {}}
+    end
+
+    def valid_config_file_path?(rel_path)
+      return false unless rel_path.is_a?(String)
+      return false if rel_path.empty? || rel_path.bytesize > MAX_CONFIG_FILE_PATH_BYTES
+      return false if rel_path.start_with?("/") || rel_path.end_with?("/") || rel_path.include?("\\")
+      return false if rel_path.bytes.any? { |b| b < 0x20 || b == 0x7f }
+      return false if RESERVED_CONFIG_PATHS.include?(rel_path)
+
+      rel_path.split("/").none? { |seg| seg.empty? || seg == "." || seg == ".." }
     end
 
     private
+
+    def put_config_file(files, rel_path, content, total_bytes)
+      return total_bytes unless valid_config_file_path?(rel_path) && content.is_a?(String)
+
+      existing_bytes = files.key?(rel_path) ? files[rel_path].bytesize : 0
+      next_total = total_bytes - existing_bytes + content.bytesize
+      return total_bytes if next_total > MAX_CONFIG_FILES_BYTES
+
+      files[rel_path] = content
+      next_total
+    end
+
+    def resolve_custom_files(catalog:, template:, files:, total_bytes:)
+      return total_bytes unless template && catalog&.path
+
+      catalog_root = File.realpath(catalog.path.to_s)
+
+      local_dirs = [File.join(catalog_root, "templates", template.name.to_s, "files")]
+      if catalog.respond_to?(:project_slugs)
+        Array(template.allowed_projects).each do |proj_name|
+          slug = catalog.project_slugs[proj_name]
+          local_dirs << File.join(catalog_root, "projects", slug, "files") if slug
+        end
+      end
+      local_dirs << File.join(catalog_root, "projects", template.name.to_s, "files")
+
+      local_dirs.uniq.each do |files_dir|
+        next unless File.directory?(files_dir)
+
+        real_dir = File.realpath(files_dir)
+        next unless real_dir == catalog_root || real_dir.start_with?("#{catalog_root}/")
+
+        Dir.glob(File.join(real_dir, "**", "*")).sort.each do |candidate|
+          next unless File.file?(candidate)
+
+          real_file = File.realpath(candidate)
+          next unless real_file.start_with?("#{catalog_root}/")
+
+          rel_path = candidate.delete_prefix("#{real_dir}/")
+          next unless valid_config_file_path?(rel_path)
+
+          content = File.read(real_file, encoding: "UTF-8")
+          total_bytes = put_config_file(files, rel_path, content, total_bytes)
+        end
+      end
+
+      declared_maps = []
+      if catalog.respond_to?(:projects) && catalog.projects.is_a?(Hash)
+        Array(template.allowed_projects).each do |proj_name|
+          proj = catalog.projects[proj_name]
+          declared_maps << proj.files if proj.respond_to?(:files) && proj.files.is_a?(Hash)
+        end
+      end
+      declared_maps << template.files if template.respond_to?(:files) && template.files.is_a?(Hash)
+
+      declared_maps.each do |files_map|
+        files_map.keys.sort.each do |dest|
+          next unless valid_config_file_path?(dest)
+
+          src = files_map[dest].to_s.strip
+          next if src.empty?
+
+          full = File.expand_path(src, catalog_root)
+          next unless File.file?(full)
+
+          real_file = File.realpath(full)
+          next unless real_file.start_with?("#{catalog_root}/")
+
+          content = File.read(real_file, encoding: "UTF-8")
+          total_bytes = put_config_file(files, dest, content, total_bytes)
+        end
+      end
+
+      total_bytes
+    end
 
     def network_fetch_enabled?
       return false if ENV["BROKER_SKILLS_FETCH"] == "0"

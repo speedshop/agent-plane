@@ -41,7 +41,7 @@ use std::{
 use subtle::ConstantTimeEq;
 use tokio::{io::AsyncWriteExt, net::UnixListener, process::Command};
 
-pub(crate) const MAX_LEASE_BODY_BYTES: usize = 512 * 1024;
+pub(crate) const MAX_LEASE_BODY_BYTES: usize = 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

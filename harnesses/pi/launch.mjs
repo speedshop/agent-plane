@@ -20,8 +20,7 @@ const child = spawn('/usr/bin/flock', [
   '/usr/local/bin/node', '--permission', '--allow-net', '--allow-worker',
   '--allow-fs-read=/app', '--allow-fs-read=/work', '--allow-fs-read=/data',
   '--allow-fs-read=/.agents/skills', '--allow-fs-read=/.git',
-  '--allow-fs-read=/config/session.json', '--allow-fs-read=/config/session.token',
-  '--allow-fs-read=/config/AGENTS.md', '--allow-fs-read=/config/skills',
+  '--allow-fs-read=/config',
   `--allow-fs-read=${runtime}`, `--allow-fs-write=${runtime}`, '--allow-fs-write=/data',
   '/app/run-pi.mjs', mode,
 ], {

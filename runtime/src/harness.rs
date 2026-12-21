@@ -87,9 +87,80 @@ struct Bootstrap {
     #[serde(default)]
     thinking_level: Option<String>,
     #[serde(default)]
-    agents_md: Option<String>,
-    #[serde(default)]
-    skills: BTreeMap<String, String>,
+    files: BTreeMap<String, String>,
+}
+
+const MAX_CONFIG_FILE_PATH_LEN: usize = 256;
+const MAX_CONFIG_FILES_BYTES: usize = 512 * 1024;
+const RESERVED_CONFIG_PATHS: &[&str] = &["session.json", "session.token"];
+
+fn valid_config_file_path(path: &str) -> bool {
+    if path.is_empty()
+        || path.len() > MAX_CONFIG_FILE_PATH_LEN
+        || path.starts_with('/')
+        || path.ends_with('/')
+        || path.contains('\\')
+        || path.bytes().any(|b| b < 0x20 || b == 0x7f)
+        || RESERVED_CONFIG_PATHS.contains(&path)
+    {
+        return false;
+    }
+    path.split('/')
+        .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+}
+
+fn valid_config_files(files: &BTreeMap<String, String>) -> bool {
+    let mut total_bytes: usize = 0;
+    for (path, content) in files {
+        if !valid_config_file_path(path) {
+            return false;
+        }
+        let Some(next) = total_bytes.checked_add(content.len()) else {
+            return false;
+        };
+        if next > MAX_CONFIG_FILES_BYTES {
+            return false;
+        }
+        total_bytes = next;
+    }
+    let mut parent_dirs = std::collections::BTreeSet::new();
+    for path in files.keys() {
+        let mut prefix = path.as_str();
+        while let Some((dir, _)) = prefix.rsplit_once('/') {
+            parent_dirs.insert(dir);
+            prefix = dir;
+        }
+    }
+    !files.keys().any(|k| parent_dirs.contains(k.as_str()))
+}
+
+fn write_config_files(config_dir: &Path, files: &BTreeMap<String, String>) -> Result<()> {
+    ensure!(valid_config_files(files), "invalid config files");
+    let mut created_dirs = std::collections::BTreeSet::new();
+    for (rel_path, content) in files {
+        let dest = config_dir.join(rel_path);
+        if let Some(parent) = dest.parent()
+            && parent != config_dir
+        {
+            fs::create_dir_all(parent)?;
+            let mut cur = parent;
+            while cur != config_dir {
+                created_dirs.insert(cur.to_path_buf());
+                let Some(next) = cur.parent() else {
+                    break;
+                };
+                cur = next;
+            }
+        }
+        fs::write(&dest, content)?;
+        fs::set_permissions(&dest, fs::Permissions::from_mode(0o444))?;
+    }
+    let mut dirs: Vec<PathBuf> = created_dirs.into_iter().collect();
+    dirs.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
+    for dir in dirs {
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555))?;
+    }
+    Ok(())
 }
 
 fn valid_mcp_slug(slug: &str) -> bool {
@@ -129,7 +200,7 @@ impl Grant {
                 && grant.model_id.bytes().all(|b| b.is_ascii_graphic())
                 && grant.cpus == 1
                 && grant.memory_mib == 1536
-                && (80..=393_216).contains(&grant.sealed.len())
+                && (80..=786_432).contains(&grant.sealed.len())
                 && grant.exp > grant.iat
                 && grant.exp - grant.iat <= 3600,
             "invalid harness grant"
@@ -192,7 +263,8 @@ impl Grant {
                     .mcp_tokens
                     .iter()
                     .all(|(k, v)| valid_mcp_slug(k) && valid_mcp_token(v))
-                && identity.mcp_servers.iter().all(|s| valid_mcp_slug(s)),
+                && identity.mcp_servers.iter().all(|s| valid_mcp_slug(s))
+                && valid_config_files(&identity.files),
             "invalid session credentials"
         );
         let count = tokens.len();
@@ -499,27 +571,7 @@ async fn run(
         return run_pooled(job, config, grant, identity, &data, &session, slot).await;
     }
     fs::write(settings.join("session.json"), serde_json::to_vec(&session)?)?;
-    if let Some(agents_md) = identity.agents_md.as_deref().filter(|s| !s.trim().is_empty()) {
-        let agents_path = settings.join("AGENTS.md");
-        fs::write(&agents_path, agents_md)?;
-        fs::set_permissions(&agents_path, fs::Permissions::from_mode(0o444))?;
-    }
-    if !identity.skills.is_empty() {
-        let skills_root = settings.join("skills");
-        fs::create_dir(&skills_root)?;
-        for (name, content) in &identity.skills {
-            if !valid_mcp_slug(name) || name.contains("..") {
-                continue;
-            }
-            let skill_dir = skills_root.join(name);
-            fs::create_dir(&skill_dir)?;
-            let skill_file = skill_dir.join("SKILL.md");
-            fs::write(&skill_file, content)?;
-            fs::set_permissions(&skill_file, fs::Permissions::from_mode(0o444))?;
-            fs::set_permissions(&skill_dir, fs::Permissions::from_mode(0o555))?;
-        }
-        fs::set_permissions(&skills_root, fs::Permissions::from_mode(0o555))?;
-    }
+    write_config_files(&settings, &identity.files)?;
     let permissions = fs::Permissions::from_mode(0o700);
     let relative = Path::new("jobs").join(&grant.sub);
     let builder = &mut tempfile::Builder::new();
@@ -745,27 +797,7 @@ async fn run_pooled(
         slot.config_dir.join("session.json"),
         serde_json::to_vec(session)?,
     )?;
-    if let Some(agents_md) = identity.agents_md.as_deref().filter(|s| !s.trim().is_empty()) {
-        let agents_path = slot.config_dir.join("AGENTS.md");
-        fs::write(&agents_path, agents_md)?;
-        fs::set_permissions(&agents_path, fs::Permissions::from_mode(0o444))?;
-    }
-    if !identity.skills.is_empty() {
-        let skills_root = slot.config_dir.join("skills");
-        fs::create_dir_all(&skills_root)?;
-        for (name, content) in &identity.skills {
-            if !valid_mcp_slug(name) || name.contains("..") {
-                continue;
-            }
-            let skill_dir = skills_root.join(name);
-            fs::create_dir_all(&skill_dir)?;
-            let skill_file = skill_dir.join("SKILL.md");
-            fs::write(&skill_file, content)?;
-            fs::set_permissions(&skill_file, fs::Permissions::from_mode(0o444))?;
-            fs::set_permissions(&skill_dir, fs::Permissions::from_mode(0o555))?;
-        }
-        fs::set_permissions(&skills_root, fs::Permissions::from_mode(0o555))?;
-    }
+    write_config_files(&slot.config_dir, &identity.files)?;
     let _ = copy_dir_contents(data, &slot.data_dir);
 
     let relative = Path::new("jobs").join(&grant.sub);

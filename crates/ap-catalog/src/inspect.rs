@@ -2,7 +2,9 @@ use crate::loader::{
     deep_merge_mappings, detect_plaintext_secret, valid_github_owner, valid_github_repo,
 };
 use crate::starlark_policy::{self, PolicyViolation, RuleSource};
-use crate::types::{ALLOWED_SCOPES, FORBIDDEN_CEILING_ACTIONS, SUPPORTED_HARNESSES};
+use crate::types::{
+    ALLOWED_SCOPES, FORBIDDEN_CEILING_ACTIONS, SUPPORTED_HARNESSES, valid_config_file_dest_path,
+};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
@@ -515,6 +517,23 @@ pub fn inspect_catalog(dir: &Path) -> Result<InspectReport> {
                             }
                         }
 
+                        validate_config_files(
+                            &canonical_root,
+                            &rel,
+                            &format!("project {pname}"),
+                            map,
+                            &mut errors,
+                        );
+                        let proj_files_dir = proj_dir.join("files");
+                        if proj_files_dir.is_dir() {
+                            validate_config_files_dir(
+                                &canonical_root,
+                                &proj_files_dir,
+                                &format!("{rel} (projects/{slug}/files)"),
+                                &mut errors,
+                            );
+                        }
+
                         project_refs_to_check.push(ProjectRefCheck {
                             rel: rel.clone(),
                             name: pname.clone(),
@@ -666,6 +685,13 @@ pub fn inspect_catalog(dir: &Path) -> Result<InspectReport> {
                                     "projects.yml: project {pname} references unknown snapshot_template {snap_tpl:?}"
                                 ));
                             }
+                            validate_config_files(
+                                &canonical_root,
+                                "projects.yml",
+                                &format!("project {pname}"),
+                                entry,
+                                &mut errors,
+                            );
                             for script_field in ["setup", "resume"] {
                                 if let Some(script) = yaml_str(entry, script_field)
                                     && let Err(reason) = validate_shell_script_syntax(script)
@@ -1043,6 +1069,16 @@ fn validate_template(
 
     validate_template_agents_md(canonical_root, rel, name, map, errors);
     validate_template_skills(canonical_root, rel, name, map, errors);
+    validate_config_files(canonical_root, rel, &format!("template {name}"), map, errors);
+    let local_files_dir = canonical_root.join("templates").join(name).join("files");
+    if local_files_dir.is_dir() {
+        validate_config_files_dir(
+            canonical_root,
+            &local_files_dir,
+            &format!("{rel} (templates/{name}/files)"),
+            errors,
+        );
+    }
 
     let grants_inference = yaml_mapping(map, "grants").and_then(|g| yaml_mapping(g, "inference"));
     let inference = yaml_mapping(map, "inference").or(grants_inference);
@@ -1481,6 +1517,129 @@ fn validate_local_skills_dir(dir: &Path, label: &str, errors: &mut Vec<String>) 
             errors.push(format!(
                 "{label}: skill {slug:?} is missing non-empty SKILL.md"
             ));
+        }
+    }
+}
+
+fn validate_config_files(
+    canonical_root: &Path,
+    rel: &str,
+    label: &str,
+    map: &Mapping,
+    errors: &mut Vec<String>,
+) {
+    let key = YamlValue::String("files".to_owned());
+    let Some(files_val) = map.get(&key) else {
+        return;
+    };
+    if files_val.is_null() {
+        return;
+    }
+    let Some(files_map) = files_val.as_mapping() else {
+        errors.push(format!("{rel}: {label} files must be a mapping"));
+        return;
+    };
+    for (k, v) in files_map {
+        let Some(dest) = k.as_str() else {
+            errors.push(format!("{rel}: {label} files keys must be strings"));
+            continue;
+        };
+        if !valid_config_file_dest_path(dest) {
+            errors.push(format!(
+                "{rel}: {label} files destination path is invalid: {dest:?}"
+            ));
+            continue;
+        }
+        let Some(src) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            errors.push(format!(
+                "{rel}: {label} files[{dest:?}] must be a non-empty catalog-relative path"
+            ));
+            continue;
+        };
+        let candidate = canonical_root.join(src);
+        match candidate.canonicalize() {
+            Ok(target) => {
+                if !target.starts_with(canonical_root) {
+                    errors.push(format!(
+                        "{rel}: {label} files[{dest:?}] path escapes catalog root: {src}"
+                    ));
+                } else if !target.is_file() {
+                    errors.push(format!(
+                        "{rel}: {label} files[{dest:?}] target is not a file: {src}"
+                    ));
+                }
+            }
+            Err(_) => {
+                if src.starts_with('/')
+                    || Path::new(src)
+                        .components()
+                        .any(|c| matches!(c, std::path::Component::ParentDir))
+                {
+                    errors.push(format!(
+                        "{rel}: {label} files[{dest:?}] path escapes catalog root: {src}"
+                    ));
+                } else {
+                    errors.push(format!(
+                        "{rel}: {label} files[{dest:?}] file missing: {src}"
+                    ));
+                }
+            }
+        }
+    }
+}
+
+fn validate_config_files_dir(
+    canonical_root: &Path,
+    dir: &Path,
+    label: &str,
+    errors: &mut Vec<String>,
+) {
+    validate_config_files_dir_rec(canonical_root, dir, dir, label, errors);
+}
+
+fn validate_config_files_dir_rec(
+    canonical_root: &Path,
+    base_dir: &Path,
+    cur_dir: &Path,
+    label: &str,
+    errors: &mut Vec<String>,
+) {
+    let Ok(entries) = fs::read_dir(cur_dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for path in paths {
+        match path.canonicalize() {
+            Ok(target) => {
+                if !target.starts_with(canonical_root) {
+                    errors.push(format!(
+                        "{label}: file escapes catalog root: {}",
+                        path.display()
+                    ));
+                    continue;
+                }
+                if target.is_dir() {
+                    validate_config_files_dir_rec(canonical_root, base_dir, &path, label, errors);
+                } else if target.is_file() {
+                    let rel = path
+                        .strip_prefix(base_dir)
+                        .ok()
+                        .and_then(|p| p.to_str())
+                        .unwrap_or("");
+                    if !valid_config_file_dest_path(rel) {
+                        errors.push(format!(
+                            "{label}: invalid config file relative path: {rel:?}"
+                        ));
+                    }
+                }
+            }
+            Err(_) => {
+                errors.push(format!(
+                    "{label}: unreadable or broken symlink: {}",
+                    path.display()
+                ));
+            }
         }
     }
 }

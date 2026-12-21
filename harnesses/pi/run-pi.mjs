@@ -139,11 +139,23 @@ try {
   const mcpTools = mcpClient
     ? await mcpClient.discoverTools(AbortSignal.timeout(5_000))
     : [];
+  const extensionArgs = [];
+  if (existsSync('/config/extensions')) {
+    try {
+      const extEntries = readdirSync('/config/extensions')
+        .filter(name => /\.(?:js|mjs|ts)$/i.test(name))
+        .sort();
+      for (const name of extEntries) {
+        extensionArgs.push('--extension', `/config/extensions/${name}`);
+      }
+    } catch {
+    }
+  }
   const { CustomEditor, VERSION, main } = await import('@earendil-works/pi-coding-agent');
   if (VERSION !== '1.10.0') throw new Error('Unexpected Pi version');
   await main([
     '--offline', '--no-approve', '--no-builtin-tools', '--no-extensions',
-    '--extension', 'builtin:codemode', '--tools', '+codemode', '--no-mcp',
+    '--extension', 'builtin:codemode', ...extensionArgs, '--tools', '+codemode', '--no-mcp',
     ...(skillArgs.length > 0 ? skillArgs : ['--no-skills']),
     '--no-prompt-templates', '--no-context-files', '--no-themes',
     '--append-system-prompt', promptPath,

@@ -32,7 +32,7 @@ A pane does not report state. A state hook does. Each supported harness has a sm
 
 The pane is disposable. The transcript is the source of truth. The harness saves it outside its harness host.
 
-A harness adapter turns a template into that harness's config layout: `AGENTS.md` and read-only skills readable inside the harness's confinement boundary, and its enabled tools pointed at their endpoints. Every harness adapter normalizes its harness's native output (such as Pi `rpc`, Claude Code `stream-json`, Codex, and agy) into the single structured event protocol before events reach the dispatcher:
+A harness adapter turns a template into that harness's config layout: read-only configuration files (such as `AGENTS.md`, skills, and harness extensions) mounted inside the harness's confinement boundary, mapped into that harness's native layout, and its enabled tools pointed at their endpoints. Every harness adapter normalizes its harness's native output (such as Pi `rpc`, Claude Code `stream-json`, Codex, and agy) into the single structured event protocol before events reach the dispatcher:
 
 - **Uniform events:** assistant text deltas, tool calls, tool results, invocation completion, state hooks, and errors use one schema across all harnesses, so neither the dispatcher nor GUI clients carry harness-specific stream parsers.
 - **Meta-tool unwrapping:** when a harness wraps MCP calls in a meta-tool (such as `call_mcp_tool`), its harness adapter unwraps local sandbox tools (`bash`, `read`, `write`, `edit`) and attached client MCP tools into bare tool names and arguments on both `tool_call` and `tool_result` events, while preserving toolkit grouping for external MCP gateway tools.

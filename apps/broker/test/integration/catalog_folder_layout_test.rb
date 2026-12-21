@@ -8,6 +8,7 @@ class CatalogFolderLayoutTest < PlacementsTest
       FileUtils.mkdir_p(File.join(dir, "templates"))
       FileUtils.mkdir_p(File.join(dir, "projects/cookpad/templates"))
       FileUtils.mkdir_p(File.join(dir, "projects/cookpad/skills/cookpad-debug"))
+      FileUtils.mkdir_p(File.join(dir, "projects/cookpad/files/extensions"))
       FileUtils.mkdir_p(File.join(dir, "projects/scratch"))
 
       File.write(File.join(dir, "routes.yml"), <<~YAML)
@@ -93,6 +94,7 @@ class CatalogFolderLayoutTest < PlacementsTest
       File.write(File.join(dir, "projects/cookpad/setup"), "#!/usr/bin/env bash\necho setup cookpad\n")
       File.write(File.join(dir, "projects/cookpad/AGENTS.md"), "# Cookpad rules\nAlways run bundle exec rspec.\n")
       File.write(File.join(dir, "projects/cookpad/skills/cookpad-debug/SKILL.md"), "---\nname: cookpad-debug\n---\nDebug instructions.\n")
+      File.write(File.join(dir, "projects/cookpad/files/extensions/cookpad.mjs"), "export default function cookpadExt() {}\n")
 
       File.write(File.join(dir, "projects/cookpad/templates/cookpad-readonly.yml"), <<~YAML)
         name: cookpad-readonly
@@ -139,8 +141,9 @@ class CatalogFolderLayoutTest < PlacementsTest
         compartment: "cookpad",
         repository: "cookpad/global-web"
       )
-      assert_includes ctx[:agents_md], "Always run bundle exec rspec."
-      assert_includes ctx[:skills].keys, "cookpad-debug"
+      assert_includes ctx.dig(:files, "AGENTS.md"), "Always run bundle exec rspec."
+      assert_includes ctx.dig(:files, "skills/cookpad-debug/SKILL.md"), "Debug instructions."
+      assert_includes ctx.dig(:files, "extensions/cookpad.mjs"), "cookpadExt"
 
       p1 = CatalogProposalService.propose!(
         session_id: "sess_folder_1",

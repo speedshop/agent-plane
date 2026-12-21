@@ -62,13 +62,13 @@ module DispatcherSteps
       sentences: [
         "The template catalog (a stand-alone Git repository loaded at a reviewed revision shared with the access broker).",
         "A template may be reusable across projects—scoping its workspace and grants to the launch's project and repositories—or pinned to specific projects or compartments.",
-        "Templates and projects supply instructions (`AGENTS.md`) and skills uniformly to every supported harness on its harness host, inside a read-only path readable within the harness's confinement boundary.",
+        "Templates and projects supply read-only configuration files (such as `AGENTS.md`, skills, and harness extensions) uniformly to every supported harness on its harness host, mounted inside a read-only path readable within the harness's confinement boundary.",
         "Templates are validated by plane-wide rules."
       ],
       status: :implemented,
       files: ["lib/agent_plane_shared/template_catalog.rb", "apps/dispatcher/app/controllers/projects_controller.rb"],
       tags: [:every_harness],
-      note: "Needs Git template catalog loader, uniform read-only AGENTS.md/skills delivery, and plane-wide template validation."
+      note: "Git template catalog loader, uniform read-only config file delivery (/config/), and plane-wide template validation."
     ),
     Rule.new(
       id: "DISP-STATE-HOOKS",

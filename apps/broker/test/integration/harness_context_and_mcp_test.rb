@@ -65,12 +65,20 @@ class HarnessContextAndMcpTest < PlacementsTest
       - Empty head
       - Review waiting-for
     MD
+    write_catalog_file("templates/gtd/custom-ext.mjs", <<~JS)
+      export default function customExtension() {}
+    JS
+    write_catalog_file("templates/gtd/files/extensions/auto-ext.mjs", <<~JS)
+      export default function autoExtension() {}
+    JS
     write_catalog_file("templates/gtd.yml", <<~YAML)
       name: gtd
       scope: project-pinned
       project: gtd
       compartment: personal
       agents_md: templates/gtd/AGENTS.md
+      files:
+        extensions/custom.mjs: templates/gtd/custom-ext.mjs
       skills:
         - path: templates/gtd/skills
           include:
@@ -120,10 +128,14 @@ class HarnessContextAndMcpTest < PlacementsTest
     sealed = lease.sealed_tokens(settings, template: resolved.template)
     tokens = unseal(lease, sealed)
 
-    assert_includes tokens["agents_md"].to_s, "GTD Assistant Rules"
-    assert_includes tokens.dig("skills", "daily-review").to_s, "Daily Review Skill"
-    assert_includes tokens.dig("skills", "weekly-review").to_s, "Weekly Review Skill"
-    assert_includes tokens.dig("skills", "weekly-review").to_s, "Review waiting-for"
+    assert_nil tokens["agents_md"]
+    assert_nil tokens["skills"]
+    assert_includes tokens.dig("files", "AGENTS.md").to_s, "GTD Assistant Rules"
+    assert_includes tokens.dig("files", "skills/daily-review/SKILL.md").to_s, "Daily Review Skill"
+    assert_includes tokens.dig("files", "skills/weekly-review/SKILL.md").to_s, "Weekly Review Skill"
+    assert_includes tokens.dig("files", "skills/weekly-review/SKILL.md").to_s, "Review waiting-for"
+    assert_includes tokens.dig("files", "extensions/custom.mjs").to_s, "customExtension"
+    assert_includes tokens.dig("files", "extensions/auto-ext.mjs").to_s, "autoExtension"
 
     sealed_with_thinking = lease.sealed_tokens(settings, template: resolved.template, thinking_level: "high")
     tokens_with_thinking = unseal(lease, sealed_with_thinking)
@@ -377,9 +389,9 @@ class HarnessContextAndMcpTest < PlacementsTest
       repository: "beehiiv"
     )
 
-    assert_includes ctx[:agents_md].to_s, "Beehiiv client-only rules."
-    refute_includes ctx[:agents_md].to_s, "crates/ap-catalog"
-    refute_includes ctx[:agents_md].to_s, "removing models.yml"
+    assert_includes ctx.dig(:files, "AGENTS.md").to_s, "Beehiiv client-only rules."
+    refute_includes ctx.dig(:files, "AGENTS.md").to_s, "crates/ap-catalog"
+    refute_includes ctx.dig(:files, "AGENTS.md").to_s, "removing models.yml"
   end
 
   test "P3-BUG-009: POST /v1/harnesses/:id/model authorizes mid-session model switches on host_auth (agy) routes" do

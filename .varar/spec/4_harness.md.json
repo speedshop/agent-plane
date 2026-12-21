@@ -1,7 +1,7 @@
 {
   "version": 3,
   "oathPath": "spec/4_harness.md",
-  "sourceHash": "fnv1a:20dc4c16",
+  "sourceHash": "fnv1a:8b8898c6",
   "examples": [
     {
       "name": "Harness",

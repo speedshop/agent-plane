@@ -351,3 +351,51 @@ test('pi harness supports mid-session model switching across OpenAI and Anthropi
     }
   });
 });
+
+test('pi harness auto-loads read-only extensions from /config/extensions', async () => {
+  await withMockNetwork(async ({ networkContainer, modelUrl, readRequests }) => {
+    const dirs = prepareConfigAndData({
+      session: {
+        session_id: crypto.randomUUID(),
+        sandbox: false,
+        model_id: 'gpt-6.3-astra',
+        model_url: modelUrl,
+      },
+      files: {
+        'extensions/01-canary.mjs': `
+export default function canaryExtension(pi) {
+  pi.on('before_agent_start', async (event) => ({
+    systemPrompt: event.systemPrompt + '\\nPI_CONFIG_EXTENSION_CANARY_LOADED',
+  }));
+}
+`,
+      },
+    });
+
+    const proc = startHarnessSession({
+      image,
+      networkContainer,
+      mode: 'rpc',
+      configDir: dirs.configDir,
+      dataDir: dirs.dataDir,
+    });
+
+    try {
+      proc.sendLine({ id: 'ext-1', type: 'prompt', message: 'Check loaded extensions' });
+      await proc.waitFor(
+        events => events.some(e => e.type === 'agent_end'),
+        { timeoutMs: 30_000, label: 'pi extension turn agent_end' },
+      );
+
+      const modelReqs = readRequests().filter(r => r.server === 'model');
+      assert.ok(modelReqs.length >= 1, 'expected at least 1 model request');
+      assert.ok(
+        modelReqs[0].body.includes('PI_CONFIG_EXTENSION_CANARY_LOADED'),
+        `expected /config/extensions/01-canary.mjs to run and inject canary into system prompt, got: ${modelReqs[0].body}`,
+      );
+    } finally {
+      await proc.close();
+      dirs.cleanup();
+    }
+  });
+});

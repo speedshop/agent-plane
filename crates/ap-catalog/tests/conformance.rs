@@ -156,3 +156,71 @@ fn conformance_fixtures_pass_over_blackbox_stdio() {
         }
     }
 }
+
+#[test]
+fn template_and_project_files_validate_and_reject_escapes() {
+    let mut client = StdioClient::spawn();
+    let tmp = tempfile::tempdir().unwrap();
+    let write = |rel: &str, body: &str| {
+        let p = tmp.path().join(rel);
+        if let Some(parent) = p.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(&p, body).unwrap();
+    };
+
+    write(
+        "routes.yml",
+        "openai:\n  provider: openai\n  inference_provider: openai\n  auth_mode: api_key\n  allowed_harnesses: [pi]\n  inference_policies: [unrestricted]\n",
+    );
+    write("templates/dev/custom.mjs", "export default function() {}\n");
+    write(
+        "templates/dev/files/extensions/auto.mjs",
+        "export default function() {}\n",
+    );
+    write(
+        "templates/dev.yml",
+        "name: dev\nscope: reusable\nharnesses: [pi]\nfiles:\n  extensions/custom.mjs: templates/dev/custom.mjs\ngrants:\n  inference:\n    policy: unrestricted\n    routes: [openai]\n    models: [gpt-6.3-astra]\n    default:\n      model: gpt-6.3-astra\n",
+    );
+    write(
+        "projects/app/project.yml",
+        "name: app\ncompartment: personal\ninference_policy: unrestricted\ndefault_template: dev\nfiles:\n  extra/note.txt: projects/app/note.txt\n",
+    );
+    write("projects/app/note.txt", "hello\n");
+    write("projects/app/files/extensions/proj.mjs", "export default function() {}\n");
+
+    let inspect = client.call("inspect", json!({ "dir": tmp.path().to_str().unwrap() }));
+    assert_eq!(inspect["ok"], true, "inspect failed: {inspect}");
+    assert_eq!(inspect["result"]["ok"], true, "inspect errors: {inspect}");
+
+    let loaded = client.call(
+        "load",
+        json!({ "path": tmp.path().to_str().unwrap(), "revision": "v1" }),
+    );
+    assert_eq!(loaded["ok"], true, "load failed: {loaded}");
+    assert_eq!(
+        loaded["result"]["templates"]["dev"]["files"]["extensions/custom.mjs"],
+        "templates/dev/custom.mjs"
+    );
+    assert_eq!(
+        loaded["result"]["projects"]["app"]["files"]["extra/note.txt"],
+        "projects/app/note.txt"
+    );
+
+    // Invalid destination path and catalog-root escape must fail both load and inspect.
+    write(
+        "templates/dev.yml",
+        "name: dev\nscope: reusable\nharnesses: [pi]\nfiles:\n  ../escape.mjs: templates/dev/custom.mjs\n  extensions/bad.mjs: ../../etc/passwd\ngrants:\n  inference:\n    policy: unrestricted\n    routes: [openai]\n    models: [gpt-6.3-astra]\n    default:\n      model: gpt-6.3-astra\n",
+    );
+    let bad_inspect = client.call("inspect", json!({ "dir": tmp.path().to_str().unwrap() }));
+    assert_eq!(bad_inspect["result"]["ok"], false, "expected inspect failure: {bad_inspect}");
+    let errs = bad_inspect["result"]["errors"].to_string();
+    assert!(errs.contains("destination path is invalid"), "errors: {errs}");
+    assert!(errs.contains("escapes catalog root"), "errors: {errs}");
+
+    let bad_load = client.call(
+        "load",
+        json!({ "path": tmp.path().to_str().unwrap(), "revision": "v1" }),
+    );
+    assert_eq!(bad_load["ok"], false, "expected load failure: {bad_load}");
+}

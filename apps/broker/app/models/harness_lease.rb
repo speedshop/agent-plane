@@ -82,8 +82,7 @@ class HarnessLease < ActiveRecord::Base
       compartment: compartment,
       repository: repository
     )
-    tokens[:agents_md] = context[:agents_md] if context[:agents_md].present?
-    tokens[:skills] = context[:skills] if context[:skills].is_a?(Hash) && !context[:skills].empty?
+    tokens[:files] = context[:files] if context[:files].is_a?(Hash) && !context[:files].empty?
     cipher = OpenSSL::Cipher.new("aes-256-gcm").encrypt
     cipher.key = settings.host_key
     nonce = cipher.random_iv

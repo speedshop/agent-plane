@@ -2,7 +2,7 @@ use super::identifiers::{normalize_repository, valid_github_owner};
 use super::source::{
     Loader, deep_merge_mappings, extract_composition_paths, parse_yaml_object,
 };
-use super::template::build_template;
+use super::template::{build_template, parse_config_files};
 use super::{opt_str, validate_optional_git_author, validate_optional_script};
 use crate::types::{
     ALLOWED_VISIBILITIES, CatalogError, DeclaredProject, ProjectRule, Template, TemplateSource,
@@ -281,6 +281,7 @@ pub(super) fn load_projects(
         let pinned = map
             .get("pinned")
             .is_some_and(|v| !matches!(v, JsonValue::Null | JsonValue::Bool(false)));
+        let files = parse_config_files(map.get("files"), &format!("Project {name}"))?;
 
         project_slugs.insert(name.clone(), slug);
         projects.insert(
@@ -297,6 +298,7 @@ pub(super) fn load_projects(
                 resume_script,
                 git_author,
                 pinned,
+                files,
             },
         );
     }
@@ -384,6 +386,7 @@ pub(super) fn load_projects(
                 let pinned = map
                     .get("pinned")
                     .is_some_and(|v| !matches!(v, JsonValue::Null | JsonValue::Bool(false)));
+                let files = parse_config_files(map.get("files"), &format!("Project {name}"))?;
 
                 projects.insert(
                     name.to_owned(),
@@ -399,6 +402,7 @@ pub(super) fn load_projects(
                         resume_script,
                         git_author,
                         pinned,
+                        files,
                     },
                 );
             }

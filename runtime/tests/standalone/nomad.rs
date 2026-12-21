@@ -197,7 +197,9 @@ fn large_harness_body(server: &Server, n: u32) -> String {
         "generation": 1,
         "pane_token": URL_SAFE_NO_PAD.encode([1; 64]),
         "model_token": URL_SAFE_NO_PAD.encode([2; 64]),
-        "agents_md": "a".repeat(64 * 1024),
+        "files": {
+            "AGENTS.md": "a".repeat(64 * 1024),
+        },
     });
     let nonce = [n as u8; 12];
     let encrypted = Aes256Gcm::new(&[0x23; 32].into())
@@ -276,4 +278,116 @@ fn large_harness_lease_over_64kib_succeeds_in_nomad_and_direct_supervise_modes()
         wait_for_file(&job(&server).join("result"));
         assert_eq!(harness_status(&server, ID)["status"], "suspended");
     }
+}
+
+fn harness_body_with_files(server: &Server, n: u32, files: Value) -> String {
+    let id = if n == 1 {
+        ID.to_owned()
+    } else {
+        format!("{n:032x}")
+    };
+    let identity = json!({
+        "generation": 1,
+        "pane_token": URL_SAFE_NO_PAD.encode([1; 64]),
+        "model_token": URL_SAFE_NO_PAD.encode([2; 64]),
+        "files": files,
+    });
+    let nonce = [n as u8; 12];
+    let encrypted = Aes256Gcm::new(&[0x23; 32].into())
+        .encrypt(
+            Nonce::from_slice(&nonce),
+            Payload {
+                msg: &serde_json::to_vec(&identity).unwrap(),
+                aad: format!("ap-harness-v1:lab:{id}").as_bytes(),
+            },
+        )
+        .unwrap();
+    let now = claims()["iat"].as_u64().unwrap();
+    let grant = server.sign_as(
+        "ap-harness+jwt",
+        &json!({
+            "aud": "lab",
+            "sub": id,
+            "jti": format!("{:032x}", 300 + n),
+            "iat": now,
+            "exp": now + 60,
+            "session_id": format!("{:032x}", 200 + n),
+            "project": "example",
+            "compartment": "lab",
+            "harness": "pi",
+            "interface": "rpc",
+            "model_id": "fixture",
+            "sandbox_id": null,
+            "cpus": 1,
+            "memory_mib": 1536,
+            "sealed": URL_SAFE_NO_PAD.encode([nonce.as_slice(), &encrypted].concat()),
+        }),
+    );
+    json!({"lease": grant}).to_string()
+}
+
+#[test]
+fn harness_config_files_materialize_readonly_and_reject_unsafe_paths() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (_dir, vm) = fake_harness();
+    let server = configured_harness(vm, 1, false);
+
+    let invalid_cases = [
+        json!({"../escape.txt": "bad"}),
+        json!({"/etc/passwd": "bad"}),
+        json!({"a/./b.txt": "bad"}),
+        json!({"a\0b.txt": "bad"}),
+        json!({"session.json": "bad"}),
+        json!({"session.token": "bad"}),
+        json!({"ext": "file", "ext/sub.mjs": "conflict"}),
+        json!({"big.txt": "x".repeat(512 * 1024 + 1)}),
+    ];
+    for (idx, bad_files) in invalid_cases.into_iter().enumerate() {
+        let body = harness_body_with_files(&server, 10 + idx as u32, bad_files);
+        server.http("runtime.sock", TOKEN, "POST", "/v1/harnesses", &body, 403);
+    }
+
+    let valid_files = json!({
+        "AGENTS.md": "# Instructions\n",
+        "skills/demo/SKILL.md": "# Demo skill\n",
+        "extensions/custom.mjs": "export default function() {}\n",
+    });
+    let body = harness_body_with_files(&server, 1, valid_files);
+    server.http("runtime.sock", TOKEN, "POST", "/v1/harnesses", &body, 200);
+    wait_for_pids(&server.events.join("clis"), 1);
+
+    let config_dir = job(&server).join("engine/config");
+    assert_eq!(
+        fs::read_to_string(config_dir.join("AGENTS.md")).unwrap(),
+        "# Instructions\n"
+    );
+    assert_eq!(
+        fs::read_to_string(config_dir.join("skills/demo/SKILL.md")).unwrap(),
+        "# Demo skill\n"
+    );
+    assert_eq!(
+        fs::read_to_string(config_dir.join("extensions/custom.mjs")).unwrap(),
+        "export default function() {}\n"
+    );
+    assert_eq!(
+        fs::metadata(config_dir.join("extensions/custom.mjs"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o444
+    );
+    assert_eq!(
+        fs::metadata(config_dir.join("extensions"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o555
+    );
+
+    harness_suspend(&server, ID, "ap-harness-suspend+jwt", &[200, 503]);
+    wait_for_file(&job(&server).join("result"));
+    assert_eq!(harness_status(&server, ID)["status"], "suspended");
 }

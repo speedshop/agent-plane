@@ -245,7 +245,7 @@ class InvocationBridgeTest < ActionDispatch::IntegrationTest
     end
   end
 
-  test "SWARM4-014: expands explicitly invoked $skill mentions from session system_context across all harnesses" do
+  test "delivers raw user prompts verbatim without expanding $skill mentions" do
     with_fake_harness do |script_path, capture_dir|
       with_broker do
         configure(
@@ -295,10 +295,8 @@ class InvocationBridgeTest < ActionDispatch::IntegrationTest
 
         captured = JSON.parse(File.read(File.join(capture_dir, "#{invocation_id}.json")))
         delivered_prompt = captured.dig("stdin", "prompt")
-        assert_includes delivered_prompt, '<invoked_skill name="grill-me">'
-        assert_includes delivered_prompt, "Ask one hard question at a time."
-        refute_includes delivered_prompt, '<invoked_skill name="pr">'
-        refute_includes delivered_prompt, '<invoked_skill name="not-granted">'
+        assert_equal raw_prompt, delivered_prompt
+        refute_includes delivered_prompt, "<invoked_skill"
 
         user_entry = TranscriptEntry.where(session_id: session_id, kind: "user_prompt").last
         assert_equal raw_prompt, user_entry.decrypted_payload["prompt"]
