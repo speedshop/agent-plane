@@ -234,6 +234,14 @@ class BrokerClient
     nil
   end
 
+  def evict_suspended(session_ids)
+    status, body = exchange(:post, @uri.merge("/v1/sessions/evict"), json: {session_ids: session_ids})
+    raise Unconfirmed unless status == 200 && body.is_a?(Hash) && body["disk_usage_percent"].is_a?(Integer) &&
+      (!body.key?("archived_session_id") || session_ids.include?(body["archived_session_id"]))
+
+    body
+  end
+
   def revoke_session(session_id)
     uri = @uri.merge("/v1/sessions/#{CGI.escape(session_id.to_s)}/revoke")
     status, body = exchange(:post, uri, max_nesting: 6, timeout: {connect_timeout: 2, total_request_timeout: 10})

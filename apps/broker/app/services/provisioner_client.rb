@@ -33,6 +33,10 @@ class ProvisionerClient
     @token = settings.provisioner_token
   end
 
+  def disk_usage_percent
+    perform(:get, @endpoint.delete_suffix("/sandboxes") + "/host/disk", nil, 1024)
+  end
+
   def connect_preview(preview, grant)
     perform(:post, @previews, preview, 4096, strict_receipt: true, json: {lease: grant})
   end
@@ -189,6 +193,12 @@ class ProvisionerClient
         body.ascii_only? && !body.match?(%r{[/\\]})
     end
     result = CompactJws.parse_json(body)
+    if lease.nil?
+      raise Unconfirmed unless result.is_a?(Hash) && result["runtime_id"] == @settings.runtime_id &&
+        result["disk_usage_percent"].is_a?(Integer) && result["disk_usage_percent"].between?(0, 100)
+
+      return result.fetch("disk_usage_percent")
+    end
     if lease.is_a?(PreviewGrant)
       raise Unconfirmed unless result == {"preview_id" => lease.preview_id, "status" => "connected"}
       return result

@@ -230,6 +230,23 @@ class SessionsController < ApplicationController
     }
   end
 
+  def evict
+    payload = read_required_json
+    return if performed?
+
+    ids = payload["session_ids"]
+    unless ids.is_a?(Array) && ids.length <= 512 && ids.all? { |id| id.is_a?(String) && /\A[a-f0-9]{32}\z/.match?(id) }
+      return refuse("invalid_request", 400)
+    end
+
+    result = WorkspaceOperation.new(@settings).evict(ids)
+    return refuse("disk_pressure_disabled", 409) unless result
+
+    render json: result
+  rescue ProvisionerClient::Unconfirmed
+    refuse("provisioner_unconfirmed", 502)
+  end
+
   def revoke
     return refuse("invalid_request", 400) unless request.query_string.empty?
 

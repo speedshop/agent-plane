@@ -23,6 +23,10 @@ class HostUpgradeTest < ActionDispatch::IntegrationTest
   end
 
   test "non-disruptive compute host upgrade preserves running sandbox pins and switches new snapshots and sandboxes" do
+    get "/v1/host/disk", headers: auth_headers
+    assert_response :ok
+    assert_includes 0..100, response.parsed_body.fetch("disk_usage_percent")
+
     v1_payload = {
       "version" => "v1.0.0",
       "runtime_sha256" => Digest::SHA256.hexdigest("runtime-v1"),

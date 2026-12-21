@@ -27,6 +27,7 @@ Rails.application.routes.draw do
     post "managed_sandboxes/:sandbox_id/suspend", to: "managed_sandboxes#suspend", constraints: {sandbox_id: /[^\/]+/}
     post "managed_sandboxes/:sandbox_id/wake", to: "managed_sandboxes#wake", constraints: {sandbox_id: /[^\/]+/}
     post "managed_sandboxes/:sandbox_id/archive", to: "managed_sandboxes#archive", constraints: {sandbox_id: /[^\/]+/}
+    get "host/disk", to: "host_upgrades#disk"
     get "host/release", to: "host_upgrades#show"
     post "host/upgrade", to: "host_upgrades#create"
     post "host/gc", to: "host_upgrades#gc"

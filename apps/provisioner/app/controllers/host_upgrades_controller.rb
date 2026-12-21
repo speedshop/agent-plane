@@ -1,11 +1,25 @@
 # frozen_string_literal: true
 
 require "json"
+require "open3"
 
 class HostUpgradesController < ActionController::API
   MAX_BODY_BYTES = 32 * 1024
 
   before_action :authenticate_broker
+
+  def disk
+    config = Rails.application.config.x.provisioner
+    directory = File.dirname(config.runtime_socket)
+    output, status = Open3.capture2({"LC_ALL" => "C"}, "df", "-Pk", directory)
+    fields = output.lines.last.to_s.split
+    used, available = fields.values_at(2, 3).map { |field| Integer(field, 10, exception: false) if field }
+    return render_error(:disk_usage_unavailable, 503) unless status.success? && used && available && used >= 0 && available >= 0 && (used + available).positive?
+
+    render json: {runtime_id: config.runtime_id, disk_usage_percent: used * 100 / (used + available)}
+  rescue SystemCallError
+    render_error(:disk_usage_unavailable, 503)
+  end
 
   def show
     service = HostUpgradeService.new

@@ -576,10 +576,35 @@ class SessionLifecycleService
         end
       end
 
-      {
+      result = {
         "suspended_sandboxes" => suspended_sandboxes,
         "suspended_harnesses" => suspended_harnesses
       }
+      if ENV["DISPATCHER_DISK_PRESSURE_SWEEP"] == "1"
+        result.merge!(evict_suspended!(placements, active_keys, broker))
+      end
+      result
+    end
+
+    def evict_suspended!(placements, active_keys, broker)
+      candidates = placements.select do |p|
+        p.harness_suspended? && !p.ended? && !p.archived? && p.attached_clients_count.to_i.zero? &&
+          !active_keys.include?([p.owner, p.broker_id, p.session_id])
+      end.sort_by { |p| p.last_sandbox_activity_at || p.last_harness_activity_at || p.updated_at }
+      candidates = candidates.index_by(&:session_id)
+      return broker.evict_suspended([]) if candidates.empty?
+
+      result = nil
+      candidates.keys.each_slice(512) do |ids|
+        result = broker.evict_suspended(ids)
+        break if result["archived_session_id"] || !result["under_pressure"]
+      end
+      if (session_id = result["archived_session_id"])
+        placement = candidates.fetch(session_id)
+        placement.archive!(reason: "disk_pressure_lru")
+        SessionEvent.append!(placement: placement, event_type: "state_change", payload: {"state" => "archived", "reason" => "disk_pressure_lru"})
+      end
+      result
     end
 
     def end_session!(

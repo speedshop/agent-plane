@@ -30,33 +30,64 @@ class WorkspaceOperation
       raise LaunchAuthorization::Invalid
     end
 
+    perform(lease, action, now, expiry)
+  rescue CompactJws::Invalid
+    raise LaunchAuthorization::Invalid
+  end
+
+  def evict(session_ids)
+    threshold = Integer(ENV.fetch("DISK_HIGH_WATER_PERCENT", ""), exception: false)
+    return unless threshold&.between?(1, 100)
+
+    usage = ProvisionerClient.new(@settings).disk_usage_percent
+    return {disk_usage_percent: usage} if usage < threshold
+
+    candidates = SandboxLease.authorized(@settings).where(
+      runtime_id: @settings.runtime_id, provisioner_url: @settings.provisioner_uri.to_s,
+      session_id: session_ids, status: %w[suspended archiving]
+    ).where.not(workspace_id: nil).pluck(:session_id)
+    (session_ids & candidates).each do |session_id|
+      lease = SandboxLease.current_workspace(session_id)
+      next unless lease&.placed_on?(@settings) && %w[suspended archiving].include?(lease.status)
+
+      now = Time.now.to_i
+      perform(lease, "archive", now, now + 60, pressure: true)
+      return {disk_usage_percent: usage, archived_session_id: session_id}
+    rescue SandboxLaunch::OperationConflict
+      next
+    end
+    {disk_usage_percent: usage, under_pressure: true}
+  end
+
+  private
+
+  def perform(lease, action, now, expiry, pressure: false)
     if action == "archive"
       return lease if lease.status == "archived"
       lease.reconcile_successor!(@settings)
-      reserve_archive!(lease)
+      reserve_archive!(lease, pressure: pressure)
     else
       return lease if lease.status == "suspended"
       raise SandboxLaunch::OperationConflict unless %w[starting running].include?(lease.status) && lease.expires_at > now
     end
 
     grant = CompactJws.sign({"aud" => @settings.runtime_id, "sub" => lease.sandbox_id, "iat" => now, "exp" => expiry},
-      @settings.lease_key, type: type)
+      @settings.lease_key, type: "ap-#{action}+jwt")
     status = ProvisionerClient.new(@settings).lifecycle(lease, action, grant)
     lease.confirm!(status)
     raise ProvisionerClient::Unconfirmed if lease.status == "archiving"
     lease
-  rescue CompactJws::Invalid
-    raise LaunchAuthorization::Invalid
   end
 
-  private
-
-  def reserve_archive!(lease)
+  def reserve_archive!(lease, pressure:)
     SandboxLease.transaction do
       target = SandboxLease.where(operation_id: lease.operation_id)
-      count = target.where(status: %w[suspended archiving])
-        .or(target.where(status: "exited", workspace_ready: true))
-        .update_all(status: "archiving", updated_at: Time.now)
+      eligible = target.where(status: %w[suspended archiving])
+      eligible = eligible.or(target.where(status: "exited", workspace_ready: true)) unless pressure
+      count = eligible.update_all(status: "archiving", updated_at: Time.now)
+      if pressure && HarnessLease.where(session_id: lease.session_id, status: HarnessLease::ACTIVE).exists?
+        raise SandboxLaunch::OperationConflict
+      end
       raise SandboxLaunch::OperationConflict if count != 1 || lease.successor?
     end
   end
