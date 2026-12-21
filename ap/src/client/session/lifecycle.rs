@@ -8,6 +8,7 @@ use crate::client::{
     MAX_POLL_RETRIES, POLL_INTERVAL, REQUEST_LIMIT, WAIT_LIMIT, pane, read_response,
     workspace::{hosted_workspace, load_pending, lock_pending, save_pending},
 };
+use crate::hosted::Harness;
 use anyhow::{Context, Result, ensure};
 use http::StatusCode;
 use serde_json::json;
