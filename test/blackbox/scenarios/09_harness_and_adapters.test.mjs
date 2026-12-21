@@ -495,7 +495,7 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
             type: "tool_execution_start",
             toolCallId: "c2",
             toolName: "call_mcp_tool",
-            args: { ServerName: "agent_plane", ToolName: "html_render", Arguments: { html: "<p>hi</p>" } },
+            args: { ServerName: "client", ToolName: "render_panel", Arguments: { html: "<p>hi</p>" } },
           },
           {
             type: "tool_execution_end",
@@ -534,11 +534,11 @@ describe("09: Harness adapters, config layout, hosted placement, MCP/model gatew
         assert.deepEqual(piEvents[4], {
           type: "tool_call",
           call_id: "c2",
-          tool: "html_render",
+          tool: "render_panel",
           args: { html: "<p>hi</p>" },
         });
-        assert.equal("toolkit" in piEvents[4], false, "unwrapped GUI tool must not have toolkit");
-        assert.equal(piEvents[5].tool, "html_render");
+        assert.equal("toolkit" in piEvents[4], false, "unwrapped attached client MCP tool must not have toolkit");
+        assert.equal(piEvents[5].tool, "render_panel");
         assert.deepEqual(piEvents[6], {
           type: "tool_call",
           call_id: "c3",

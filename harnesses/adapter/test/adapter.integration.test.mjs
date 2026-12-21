@@ -83,7 +83,7 @@ test('CLI: Pi RPC stream normalizes events, unwraps meta-tools, preserves tool i
       type: 'tool_execution_start',
       toolCallId: 'pi-3',
       toolName: 'call_mcp_tool',
-      args: { ServerName: 'agent_plane', ToolName: 'html_render', Arguments: { html: '<h1>Report</h1>' } },
+      args: { ServerName: 'client', ToolName: 'render_card', Arguments: { html: '<h1>Report</h1>' } },
     },
     {
       type: 'tool_execution_end',
@@ -136,13 +136,13 @@ test('CLI: Pi RPC stream normalizes events, unwraps meta-tools, preserves tool i
   assert.deepEqual(events[6], {
     type: 'tool_call',
     call_id: 'pi-3',
-    tool: 'html_render',
+    tool: 'render_card',
     args: { html: '<h1>Report</h1>' },
   });
   assert.deepEqual(events[7], {
     type: 'tool_result',
     call_id: 'pi-3',
-    tool: 'html_render',
+    tool: 'render_card',
     output: 'rendered',
     is_error: false,
   });
@@ -210,7 +210,7 @@ test('CLI: Claude Code stream-json normalizes MCP-prefixed tools, deduplicates d
         content: [
           { type: 'text', text: 'Checking files...' },
           { type: 'tool_use', id: 'tu-1', name: 'mcp__agent_plane__write', input: { path: 'notes.txt', content: 'hello\nworld\n' } },
-          { type: 'tool_use', id: 'tu-2', name: 'mcp__agent_plane__html_preview', input: { url: 'http://127.0.0.1:3000' } },
+          { type: 'tool_use', id: 'tu-2', name: 'mcp__client__preview_panel', input: { url: 'http://127.0.0.1:3000' } },
           { type: 'tool_use', id: 'tu-3', name: 'mcp__sentry__list_issues', input: { status: 'unresolved' } },
         ],
       },
@@ -240,7 +240,7 @@ test('CLI: Claude Code stream-json normalizes MCP-prefixed tools, deduplicates d
   assert.deepEqual(events[3], {
     type: 'tool_call',
     call_id: 'tu-2',
-    tool: 'html_preview',
+    tool: 'preview_panel',
     args: { url: 'http://127.0.0.1:3000' },
   });
   assert.deepEqual(events[4], {
@@ -261,7 +261,7 @@ test('CLI: Claude Code stream-json normalizes MCP-prefixed tools, deduplicates d
   assert.deepEqual(events[6], {
     type: 'tool_result',
     call_id: 'tu-2',
-    tool: 'html_preview',
+    tool: 'preview_panel',
     output: 'preview ready',
     is_error: false,
   });
@@ -367,7 +367,7 @@ test('CLI: agy JSONL stream unwraps call_mcp_tool, handles malformed JSON lines,
       type: 'tool_call',
       call_id: 'agy-2',
       tool: 'call_mcp_tool',
-      args: { ServerName: 'agent_plane', ToolName: 'send_to_user', Arguments: { message: 'Done!' } },
+      args: { ServerName: 'ap_client', ToolName: 'notify_user', Arguments: { message: 'Done!' } },
     },
     {
       type: 'tool_result',
@@ -385,8 +385,8 @@ test('CLI: agy JSONL stream unwraps call_mcp_tool, handles malformed JSON lines,
   assert.deepEqual(events[1], { type: 'text_delta', text: 'Analyzing...' });
   assert.deepEqual(events[2], { type: 'tool_call', call_id: 'agy-1', tool: 'bash', args: { command: 'pwd' } });
   assert.deepEqual(events[3], { type: 'tool_result', call_id: 'agy-1', tool: 'bash', output: '/work', is_error: false });
-  assert.deepEqual(events[4], { type: 'tool_call', call_id: 'agy-2', tool: 'send_to_user', args: { message: 'Done!' } });
-  assert.deepEqual(events[5], { type: 'tool_result', call_id: 'agy-2', tool: 'send_to_user', output: 'sent', is_error: false });
+  assert.deepEqual(events[4], { type: 'tool_call', call_id: 'agy-2', tool: 'notify_user', args: { message: 'Done!' } });
+  assert.deepEqual(events[5], { type: 'tool_result', call_id: 'agy-2', tool: 'notify_user', output: 'sent', is_error: false });
   assert.equal(events[6].type, 'error');
   assert.match(events[6].message, /Invalid JSON line/);
   assert.deepEqual(events[7], { type: 'state_change', state: 'needs_input' });
@@ -1069,5 +1069,27 @@ test('CLI: drops empty text_delta and thinking_delta blocks across agy, pi, clau
   assert.deepEqual(
     codexOut.filter(e => e.type === 'text_delta'),
     [{ type: 'text_delta', text: 'Codex answer' }],
+  );
+});
+
+test('ejects hardcoded GUI_TOOLS and unwraps arbitrary attached client MCP tools generically', async () => {
+  const adapterMod = await import('../index.mjs');
+  assert.equal('GUI_TOOLS' in adapterMod, false, 'adapter must not export hardcoded GUI_TOOLS');
+
+  assert.deepEqual(
+    adapterMod.unwrapToolCall('mcp__client__custom_panel', { panel: 'diff' }),
+    { tool: 'custom_panel', args: { panel: 'diff' } },
+  );
+  assert.deepEqual(
+    adapterMod.unwrapToolCall('call_mcp_tool', {
+      ServerName: 'agent_plane',
+      ToolName: 'client__custom_card',
+      Arguments: { id: 1 },
+    }),
+    { tool: 'custom_card', args: { id: 1 } },
+  );
+  assert.deepEqual(
+    adapterMod.unwrapToolCall('mcp__agent_plane__html_render', { html: '<p>x</p>' }),
+    { toolkit: 'agent_plane', tool: 'html_render', args: { html: '<p>x</p>' } },
   );
 });

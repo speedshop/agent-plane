@@ -198,7 +198,7 @@ module HarnessSteps
         "test/e2e/story_a_t3_e2e_test.rb"
       ],
       tags: [:every_harness],
-      note: "unwrapToolCall unwraps call_mcp_tool and internal wrappers into bare sandbox/GUI tool names while preserving external MCP toolkit grouping."
+      note: "unwrapToolCall unwraps call_mcp_tool and internal wrappers into bare sandbox and attached client MCP tool names while preserving external MCP toolkit grouping."
     ),
     Rule.new(
       id: "HARNESS-UNIFORM-DIFFS-AND-TOOL-IDENTITY",

@@ -150,4 +150,45 @@ class ClientMcpRelayTest < ActionDispatch::IntegrationTest
 
     responder.join(5)
   end
+
+  test "normalizer unwraps attached client MCP tools generically without hardcoded T3 GUI tools and snapshot omits GUI_TOOLS" do
+    refute HarnessEventNormalizer.const_defined?(:GUI_TOOLS), "HarnessEventNormalizer must not hardcode GUI_TOOLS"
+    refute SystemContextSnapshot.const_defined?(:GUI_TOOLS), "SystemContextSnapshot must not hardcode GUI_TOOLS"
+
+    assert_equal(
+      {"tool" => "custom_panel", "args" => {"panel" => "diff"}},
+      HarnessEventNormalizer.unwrap_tool_call("mcp__client__custom_panel", {"panel" => "diff"})
+    )
+    assert_equal(
+      {"tool" => "notify_user", "args" => {"message" => "hi"}},
+      HarnessEventNormalizer.unwrap_tool_call("call_mcp_tool", {
+        "ServerName" => "ap_client",
+        "ToolName" => "notify_user",
+        "Arguments" => {"message" => "hi"}
+      })
+    )
+    assert_equal(
+      {"tool" => "custom_card", "args" => {}},
+      HarnessEventNormalizer.unwrap_tool_call("call_mcp_tool", {
+        "ServerName" => "agent_plane",
+        "ToolName" => "client__custom_card",
+        "Arguments" => {}
+      })
+    )
+    assert_equal(
+      {"toolkit" => "agent_plane", "tool" => "html_render", "args" => {"html" => "<p>x</p>"}},
+      HarnessEventNormalizer.unwrap_tool_call("mcp__agent_plane__html_render", {"html" => "<p>x</p>"})
+    )
+    assert_equal(
+      {"toolkit" => "t3", "tool" => "html_render", "args" => {}},
+      HarnessEventNormalizer.unwrap_tool_call("t3:html_render", {})
+    )
+
+    placement = create_placement(SecureRandom.hex(16))
+    snapshot = SystemContextSnapshot.build(placement: placement, configuration: Rails.configuration.x.dispatcher)
+    tool_names = Array(snapshot["tools"]).map { |t| t["name"] }
+    %w[html_render html_preview send_to_user].each do |gui_tool|
+      refute_includes tool_names, gui_tool
+    end
+  end
 end

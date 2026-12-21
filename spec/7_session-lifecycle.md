@@ -2,7 +2,7 @@
 
 For a session, all placement and lifecycle requests below go through the broker:
 
-1. A client asks the [dispatcher](2_dispatcher.md) to start a session, or a session schedules a follow-up.
+1. A client asks the [dispatcher](2_dispatcher.md) to start a session.
 2. The dispatcher submits the launch to the [access broker](6_capabilities.md#who-grants) for verification and a session identity. Only if the launch specifies an eager sandbox does the broker reserve compute, open a sandbox identity and request placement; a deferred workspace materializes on demand on the first sandbox tool call.
 3. The dispatcher requests [harness](4_harness.md) placement. If startup fails, close the identities opened and release the resources acquired, including any sandbox started before the harness failed.
 4. The state hook reports each invocation's state, and the dispatcher updates subscribed clients (and sends notifications where configured). The transcript is saved encrypted at rest outside the harness host after every invocation at the latest.
