@@ -29,4 +29,18 @@ class StarlarkPolicyEvaluator
 
     {"ok" => false, "error" => resp.dig("error", "message").to_s}
   end
+
+  def self.rank_surfaces(rules:, request: {}, surfaces: [])
+    resp = ApCatalogClient.call(
+      "rank_surfaces",
+      {
+        "rules" => rules,
+        "request" => request,
+        "surfaces" => surfaces
+      }
+    )
+    return resp["result"] if resp["ok"]
+
+    {"ok" => false, "error" => resp.dig("error", "message").to_s}
+  end
 end

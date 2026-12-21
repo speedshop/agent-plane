@@ -132,21 +132,38 @@ class SandboxLaunch
         raise OperationConflict if harness && harness.status != "running"
         bound_harness_id = harness&.harness_id
       end
+      net_policy = launch.pinned_policy ? launch.pinned_policy.sandbox_network_policy : template&.sandbox_network_policy
+      surface_auth = if template || EnrolledSurface.active.for_compartment(effective_compartment).exists?
+        SurfacePlacementAuthorizer.authorize(
+          settings: @settings,
+          compartment: effective_compartment,
+          project: effective_project,
+          repository: effective_repository,
+          template: template,
+          workload: "sandbox",
+          cpus: effective_cpus,
+          memory_mib: effective_memory_mib,
+          network: net_policy
+        )
+      end
+      selected_runtime_id = (surface_auth && surface_auth[:surfaces].any?) ? surface_auth[:runtime_id] : @settings.runtime_id
       SandboxLease.new(
         bound_harness_id: bound_harness_id,
         session_id: launch.session_id, workspace_id: workspace_id, resume_from: launch.resume_from,
         snapshot_build: launch.snapshot_build?,
         operation_id: launch.operation_id, sandbox_id: sandbox_id, launch_digest: launch.digest,
         project: effective_project, compartment: effective_compartment, policy_revision: launch.policy_revision,
-        repository: effective_repository, runtime_id: @settings.runtime_id, provisioner_url: @settings.provisioner_uri.to_s,
+        repository: effective_repository, runtime_id: selected_runtime_id, provisioner_url: @settings.provisioner_uri.to_s,
         cpus: effective_cpus, memory_mib: effective_memory_mib, status: "reserved", expires_at: now + launch.lease_seconds
       ).sign!(
         @settings,
         now,
         launch.command,
-        network: launch.pinned_policy ? launch.pinned_policy.sandbox_network_policy : template&.sandbox_network_policy,
+        network: net_policy,
         setup_script: resolve_project_script(launch, :setup_script),
-        resume_script: resolve_project_script(launch, :resume_script)
+        resume_script: resolve_project_script(launch, :resume_script),
+        surfaces: surface_auth&.[](:include_in_lease) ? surface_auth[:surfaces] : nil,
+        tier: surface_auth&.[](:include_in_lease) ? surface_auth[:tier] : nil
       )
     end
   end

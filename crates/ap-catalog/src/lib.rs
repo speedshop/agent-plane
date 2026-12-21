@@ -287,6 +287,23 @@ fn dispatch(op: &str, params: &JsonValue) -> Result<JsonValue, CatalogError> {
                 Err(err) => Ok(json!({ "ok": false, "error": err })),
             }
         }
+        "rank_surfaces" => {
+            let rules: Vec<SerializableRule> = parse_field(params, "rules")?;
+            let request = params
+                .get("request")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let surfaces: Vec<JsonValue> = params
+                .get("surfaces")
+                .and_then(JsonValue::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let rule_sources: Vec<RuleSource> = rules.iter().map(RuleSource::from).collect();
+            match starlark_policy::rank_surfaces_rules(&rule_sources, &request, &surfaces) {
+                Ok(ranked) => Ok(json!({ "ok": true, "surfaces": ranked })),
+                Err(err) => Ok(json!({ "ok": false, "error": err })),
+            }
+        }
         "parse_git_identity" => {
             let raw = match params.get("raw") {
                 None | Some(JsonValue::Null) => None,

@@ -46,6 +46,10 @@ pub struct Lease {
     #[serde(default)]
     pub skip_setup: Option<bool>,
     #[serde(default)]
+    pub surfaces: Option<Vec<String>>,
+    #[serde(default)]
+    pub tier: Option<String>,
+    #[serde(default)]
     pub git: Option<GitConfig>,
     #[serde(default)]
     pub egress_attestation: Option<String>,

@@ -22,12 +22,15 @@ class SandboxLease < ActiveRecord::Base
     end
   end
 
-  def sign!(settings, now, command, network: nil, setup_script: nil, resume_script: nil, scratch_git_url: nil, git_ref: nil)
+  def sign!(settings, now, command, network: nil, setup_script: nil, resume_script: nil, scratch_git_url: nil, git_ref: nil, surfaces: nil, tier: nil)
     claims = {"aud" => runtime_id, "jti" => operation_id, "sub" => sandbox_id, "iat" => now, "exp" => expires_at,
       "repository" => repository, "cpus" => cpus, "memory_mib" => memory_mib}
     claims["network"] = SandboxNetworkPolicy.validate!(network) unless network.nil?
     claims["setup_script"] = validate_script!(setup_script, "setup_script") unless setup_script.nil?
     claims["resume_script"] = validate_script!(resume_script, "resume_script") unless resume_script.nil?
+    surface_list = Array(surfaces).map(&:to_s).reject(&:empty?).uniq
+    claims["surfaces"] = surface_list if surface_list.any?
+    claims["tier"] = tier.to_s if tier.present?
     if workspace_id
       token = settings.workspace_token(session_id, sandbox_id, bound_harness_id)
       workspace_claims = {"session_id" => session_id, "resume_from" => resume_from, "id" => workspace_id,
@@ -79,7 +82,13 @@ class SandboxLease < ActiveRecord::Base
   end
 
   def placed_on?(settings)
-    runtime_id == settings.runtime_id && provisioner_url == settings.provisioner_uri.to_s
+    return false unless provisioner_url == settings.provisioner_uri.to_s
+    return true if runtime_id == settings.runtime_id
+
+    ActiveRecord::Base.connection.data_source_exists?("enrolled_surfaces") &&
+      EnrolledSurface.active.exists?(name: runtime_id)
+  rescue ActiveRecord::StatementInvalid, ActiveRecord::NoDatabaseError
+    false
   end
 
   def self.expire_due!(now = Time.now.to_i)

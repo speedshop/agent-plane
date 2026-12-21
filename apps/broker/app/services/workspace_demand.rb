@@ -111,8 +111,25 @@ class WorkspaceDemand
     resolved = resolve_project
     cpus, memory = SandboxLaunch.profile_for(resolved&.template)
     id = SecureRandom.hex(16)
+    net_policy = resolved&.template&.sandbox_network_policy
+    surface_auth = if resolved&.template || EnrolledSurface.active.for_compartment(@harness.compartment).exists?
+      SurfacePlacementAuthorizer.authorize(
+        settings: @settings,
+        compartment: @harness.compartment,
+        project: @harness.project,
+        repository: @harness.repository,
+        template: resolved&.template,
+        workload: "sandbox",
+        cpus: cpus,
+        memory_mib: memory,
+        network: net_policy
+      )
+    end
     lease = SandboxLease.new(@harness.attributes.slice("project", "compartment", "repository",
       "runtime_id", "provisioner_url", "session_id"))
+    if surface_auth && surface_auth[:surfaces].any?
+      lease.runtime_id = surface_auth[:runtime_id]
+    end
     lease.assign_attributes(bound_harness_id: @harness.harness_id, workspace_id: prior&.workspace_id || id,
       policy_revision: effective_policy_revision,
       resume_from: prior&.sandbox_id, sandbox_id: id, operation_id: SecureRandom.hex(16),
@@ -125,11 +142,13 @@ class WorkspaceDemand
       @settings,
       now,
       nil,
-      network: resolved&.template&.sandbox_network_policy,
+      network: net_policy,
       setup_script: resolved&.setup_script,
       resume_script: resolved&.resume_script,
       scratch_git_url: scratch&.scratch_git_url,
-      git_ref: scratch&.git_ref
+      git_ref: scratch&.git_ref,
+      surfaces: surface_auth&.[](:include_in_lease) ? surface_auth[:surfaces] : nil,
+      tier: surface_auth&.[](:include_in_lease) ? surface_auth[:tier] : nil
     )
   end
 

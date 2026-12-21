@@ -68,6 +68,10 @@ struct EvalRequest {
     #[serde(default)]
     models: Vec<JsonValue>,
     #[serde(default)]
+    request: JsonValue,
+    #[serde(default)]
+    surfaces: Vec<JsonValue>,
+    #[serde(default)]
     context: JsonValue,
 }
 
@@ -103,6 +107,18 @@ fn run_eval_starlark_stdin() -> Result<ExitCode> {
                 Ok(models) => serde_json::json!({
                     "ok": true,
                     "models": models,
+                }),
+                Err(err) => serde_json::json!({
+                    "ok": false,
+                    "error": err,
+                }),
+            }
+        }
+        "rank_surfaces" => {
+            match rank_surfaces_rules(&req.rules, &req.request, &req.surfaces) {
+                Ok(surfaces) => serde_json::json!({
+                    "ok": true,
+                    "surfaces": surfaces,
                 }),
                 Err(err) => serde_json::json!({
                     "ok": false,
@@ -181,6 +197,59 @@ pub fn filter_models_rules(
             "filter_models must return a list, got {}",
             other.type_name()
         )),
+    }
+}
+
+pub fn rank_surfaces_rules(
+    rules: &[RuleSource],
+    request: &JsonValue,
+    surfaces: &[JsonValue],
+) -> Result<Vec<JsonValue>, String> {
+    let mut current = Value::List(surfaces.iter().map(Value::from_json).collect());
+    let req_val = Value::from_json(request);
+
+    for rule in rules {
+        current = eval_rule_rank_surfaces(&rule.name, &rule.source, req_val.clone(), current)?;
+    }
+
+    match current {
+        Value::List(items) => Ok(items.into_iter().map(|v| v.to_json()).collect()),
+        other => Err(format!(
+            "rank_surfaces must return a list, got {}",
+            other.type_name()
+        )),
+    }
+}
+
+fn eval_rule_rank_surfaces(
+    rule_name: &str,
+    source: &str,
+    request: Value,
+    surfaces: Value,
+) -> Result<Value, String> {
+    let program = parse_program(source).map_err(|e| format!("rule {rule_name}: {e}"))?;
+    let mut env = Evaluator::new();
+    env.exec_module(&program)
+        .map_err(|e| format!("rule {rule_name}: {e}"))?;
+
+    let Some(func) = env.functions.get("rank_surfaces").cloned() else {
+        return Ok(surfaces);
+    };
+
+    let args = match func.params.len() {
+        0 => vec![],
+        1 => vec![surfaces],
+        _ => vec![request, surfaces],
+    };
+
+    match env.call_user_func(&func, args) {
+        Ok(val @ Value::List(_)) => Ok(val),
+        Ok(other) => Err(format!(
+            "rule {rule_name}: rank_surfaces must return a list, got {}",
+            other.type_name()
+        )),
+        Err(EvalError::Fail { message, .. }) => Err(format!("rule {rule_name}: {message}")),
+        Err(EvalError::Runtime(msg)) => Err(format!("rule {rule_name}: {msg}")),
     }
 }
 
