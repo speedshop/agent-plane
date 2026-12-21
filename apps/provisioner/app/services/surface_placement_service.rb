@@ -18,7 +18,7 @@ class SurfacePlacementService
   end
 
   def candidates(
-    workload:,
+    workload: "sandbox",
     runtime: nil,
     resources: {},
     features: [],
@@ -26,7 +26,8 @@ class SurfacePlacementService
     arch: nil,
     required_surfaces: [],
     preferred_surfaces: [],
-    required_operations: []
+    required_operations: [],
+    required_tier: nil
   )
     matching = @registry.all.select do |surface|
       surface.matches?(
@@ -37,7 +38,8 @@ class SurfacePlacementService
         os: os,
         arch: arch,
         required_surfaces: required_surfaces,
-        required_operations: required_operations
+        required_operations: required_operations,
+        required_tier: required_tier
       )
     end
 
@@ -52,7 +54,7 @@ class SurfacePlacementService
   end
 
   def place!(
-    workload:,
+    workload: "sandbox",
     runtime: nil,
     resources: {},
     features: [],
@@ -61,6 +63,7 @@ class SurfacePlacementService
     required_surfaces: [],
     preferred_surfaces: [],
     required_operations: [],
+    required_tier: nil,
     &placer
   )
     ordered = candidates(
@@ -72,7 +75,8 @@ class SurfacePlacementService
       arch: arch,
       required_surfaces: required_surfaces,
       preferred_surfaces: preferred_surfaces,
-      required_operations: required_operations
+      required_operations: required_operations,
+      required_tier: required_tier
     )
 
     if ordered.empty?

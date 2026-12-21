@@ -7,13 +7,13 @@ class ComputeSurfaceRegistry
 
   def self.default
     MUTEX.synchronize do
-      @default ||= from_env(ENV)
+      @default ||= from_env_and_db(ENV)
     end
   end
 
   def self.configure!(surfaces)
     MUTEX.synchronize do
-      @default = new(surfaces)
+      @default = new(surfaces, persist: false)
     end
   end
 
@@ -23,13 +23,37 @@ class ComputeSurfaceRegistry
     end
   end
 
-  def self.from_env(env = ENV)
+  def self.from_env_and_db(env = ENV)
+    registry = from_env(env, persist: true)
+    load_persisted_surfaces(registry)
+    registry
+  end
+
+  def self.load_persisted_surfaces(registry)
+    return unless db_available?
+
+    ComputeSurfaceRecord.order(:id).each do |record|
+      registry.upsert(record.to_compute_surface, persist: false)
+    end
+  rescue ActiveRecord::StatementInvalid, ActiveRecord::NoDatabaseError
+    nil
+  end
+
+  def self.db_available?
+    defined?(ComputeSurfaceRecord) &&
+      ActiveRecord::Base.connected? &&
+      ActiveRecord::Base.connection.data_source_exists?("compute_surfaces")
+  rescue ActiveRecord::StatementInvalid, ActiveRecord::NoDatabaseError
+    false
+  end
+
+  def self.from_env(env = ENV, persist: false)
     raw = env["PROVISIONER_COMPUTE_SURFACES"]
     if raw && !raw.strip.empty?
       parsed = JSON.parse(raw)
       raise ArgumentError, "PROVISIONER_COMPUTE_SURFACES must be a JSON array" unless parsed.is_a?(Array)
 
-      return new(parsed.map { |entry| ComputeSurface.from_h(entry) })
+      return new(parsed.map { |entry| ComputeSurface.from_h(entry) }, persist: persist)
     end
 
     surface_mode = env.fetch("PROVISIONER_SURFACE", "direct")
@@ -58,10 +82,11 @@ class ComputeSurfaceRegistry
       )
     end
 
-    new([default_surface])
+    new([default_surface], persist: persist)
   end
 
-  def initialize(surfaces = [])
+  def initialize(surfaces = [], persist: false)
+    @persist = persist
     @surfaces = []
     @by_id = {}
     Array(surfaces).each { |surface| register(surface) }
@@ -76,7 +101,7 @@ class ComputeSurfaceRegistry
     entry
   end
 
-  def upsert(surface)
+  def upsert(surface, persist: @persist)
     entry = surface.is_a?(ComputeSurface) ? surface : ComputeSurface.from_h(surface)
     if @by_id.key?(entry.id)
       idx = @surfaces.index { |s| s.id == entry.id }
@@ -85,7 +110,18 @@ class ComputeSurfaceRegistry
       @surfaces << entry
     end
     @by_id[entry.id] = entry
+    persist_record!(entry) if persist
     entry
+  end
+
+  def persist_record!(entry)
+    return unless self.class.db_available?
+
+    record = ComputeSurfaceRecord.find_or_initialize_by(surface_id: entry.id)
+    record.descriptor_json = JSON.generate(entry.to_h)
+    record.save!
+  rescue ActiveRecord::StatementInvalid, ActiveRecord::NoDatabaseError
+    nil
   end
 
   def all

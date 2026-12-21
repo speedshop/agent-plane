@@ -23,11 +23,19 @@ class SignedLease
     raise Invalid unless JSON.parse(decode(header), **grant_json_options) == {"alg" => "EdDSA", "typ" => type}
 
     claims = JSON.parse(decode(payload), **grant_json_options)
-    raise Invalid unless claims.is_a?(Hash) && claims["aud"] == configuration.runtime_id
+    raise Invalid unless claims.is_a?(Hash) && valid_audience?(claims["aud"], configuration)
 
     claims
   rescue JSON::ParserError, ArgumentError, OpenSSL::PKey::PKeyError
     raise Invalid, cause: nil
+  end
+
+  def self.valid_audience?(aud, configuration)
+    return false unless aud.is_a?(String) && !aud.empty?
+    return true if aud == configuration.runtime_id
+
+    surface = ComputeSurfaceRegistry.default.find(aud)
+    surface&.plugin? == true
   end
 
   def self.verify_window(claims, lifetime)

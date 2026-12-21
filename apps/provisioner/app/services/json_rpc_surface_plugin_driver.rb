@@ -9,15 +9,19 @@ require "timeout"
 require "tmpdir"
 
 class JsonRpcSurfacePluginDriver
-  DEFAULT_TIMEOUT_SECONDS = 15
-  MAX_RESPONSE_BYTES = 1024 * 1024
+  DEFAULT_TIMEOUT_SECONDS = 60
+  LONG_OPERATION_TIMEOUT_SECONDS = 300
+  MAX_OPERATION_TIMEOUT_SECONDS = 3600
+  MAX_EXEC_TIMEOUT_SECONDS = 615
+  LONG_OPERATIONS = %w[create wake snapshot prepare_image].freeze
+  MAX_RESPONSE_BYTES = 4 * 1024 * 1024
   SAFE_PATH = "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin:/run/current-system/sw/bin"
 
   attr_reader :surface
 
-  def initialize(surface, timeout_seconds: DEFAULT_TIMEOUT_SECONDS)
+  def initialize(surface, timeout_seconds: nil)
     @surface = surface
-    @timeout_seconds = timeout_seconds.to_f
+    @timeout_seconds = timeout_seconds&.to_f
     @plugin = surface.plugin
     raise ComputeSurfaceContract::StructuredError.new(
       reason_code: "invalid_surface",
@@ -27,9 +31,18 @@ class JsonRpcSurfacePluginDriver
   end
 
   def capabilities
-    result = invoke_rpc!("surface.capabilities", {}, forbidden_values: [])
+    result = invoke_rpc!("surface.capabilities", {}, forbidden_values: [], timeout_seconds: resolve_timeout("capabilities", {}))
     mandatory = Array(result["mandatory"]).map(&:to_s)
     optional = Array(result["optional"]).map(&:to_s)
+    advertised = Array(result["operations"]).map(&:to_s)
+    if advertised.any?
+      normalized = ComputeSurfaceContract.normalize_operations(advertised)
+      return {
+        "operations" => normalized,
+        "mandatory" => normalized & ComputeSurfaceContract::MANDATORY_OPERATIONS,
+        "optional" => normalized & ComputeSurfaceContract::OPTIONAL_OPERATIONS
+      }
+    end
     missing = ComputeSurfaceContract::MANDATORY_OPERATIONS - mandatory
     if missing.any?
       raise ComputeSurfaceContract::StructuredError.new(
@@ -38,9 +51,11 @@ class JsonRpcSurfacePluginDriver
         corrective_action: "Upgrade the compute surface plugin to implement the full mandatory contract."
       )
     end
+    normalized_opt = ComputeSurfaceContract.normalize_optional_operations(optional)
     {
+      "operations" => (ComputeSurfaceContract::MANDATORY_OPERATIONS + normalized_opt).uniq,
       "mandatory" => ComputeSurfaceContract::MANDATORY_OPERATIONS,
-      "optional" => ComputeSurfaceContract.normalize_optional_operations(optional)
+      "optional" => normalized_opt
     }
   rescue ArgumentError => e
     raise ComputeSurfaceContract::StructuredError.new(
@@ -50,7 +65,7 @@ class JsonRpcSurfacePluginDriver
     )
   end
 
-  def call(operation:, params: {}, sealed_operation_credential: nil, forbidden_values: [])
+  def call(operation:, params: {}, sealed_operation_credential: nil, forbidden_values: [], timeout_seconds: nil)
     op = operation.to_s.strip.downcase
     rpc_params = (params.is_a?(Hash) ? params.deep_stringify_keys : {})
     if ComputeSurfaceContract.contains_forbidden_secret_keys?(rpc_params)
@@ -74,7 +89,8 @@ class JsonRpcSurfacePluginDriver
       scrub_list << sealed_operation_credential["ciphertext"].to_s if sealed_operation_credential["ciphertext"]
     end
 
-    result = invoke_rpc!("surface.#{op}", rpc_params, forbidden_values: scrub_list)
+    effective_timeout = timeout_seconds&.to_f || resolve_timeout(op, rpc_params)
+    result = invoke_rpc!("surface.#{op}", rpc_params, forbidden_values: scrub_list, timeout_seconds: effective_timeout)
     validate_operation_result!(op, result)
     result
   end
@@ -104,7 +120,42 @@ class JsonRpcSurfacePluginDriver
     end
   end
 
-  def invoke_rpc!(method_name, params, forbidden_values:)
+  def resolve_timeout(op, params)
+    return @timeout_seconds if @timeout_seconds && @timeout_seconds > 0
+
+    lease_remaining = remaining_lease_seconds(params["expires_at"] || params["expires"])
+    base = if op == "exec_bounded" && params["timeout_ms"]
+      (params["timeout_ms"].to_f / 1000.0) + 15.0
+    elsif LONG_OPERATIONS.include?(op)
+      LONG_OPERATION_TIMEOUT_SECONDS.to_f
+    else
+      DEFAULT_TIMEOUT_SECONDS.to_f
+    end
+
+    cap = (op == "exec_bounded") ? MAX_EXEC_TIMEOUT_SECONDS.to_f : MAX_OPERATION_TIMEOUT_SECONDS.to_f
+    timeout = [base, cap].min
+    if lease_remaining
+      timeout = [timeout, [lease_remaining, 5.0].max].min
+    end
+    timeout
+  end
+
+  def remaining_lease_seconds(expires)
+    return nil if expires.nil?
+
+    exp_time = case expires
+    when Integer, Float then Time.at(expires)
+    when Time then expires
+    when String then Time.iso8601(expires)
+    end
+    return nil unless exp_time
+
+    exp_time - Time.now
+  rescue ArgumentError
+    nil
+  end
+
+  def invoke_rpc!(method_name, params, forbidden_values:, timeout_seconds: DEFAULT_TIMEOUT_SECONDS)
     verify_plugin_binary!
 
     request_id = SecureRandom.hex(8)
@@ -134,7 +185,7 @@ class JsonRpcSurfacePluginDriver
       cmd = @plugin["command"]
       Open3.popen3(clean_env, *cmd, unsetenv_others: true, chdir: plugin_tmp) do |stdin, stdout, stderr, wait_thread|
         begin
-          Timeout.timeout(@timeout_seconds) do
+          Timeout.timeout(timeout_seconds) do
             stdin.write("#{request_payload}\n")
             stdin.close
 

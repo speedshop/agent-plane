@@ -36,7 +36,7 @@ class PlacementController < ActionController::API
       raise
     end
 
-    result = yield placement_id
+    result = yield placement_id, claims, operation
     operation.finish_dispatch(result)
     forward_result(result)
   end
@@ -45,7 +45,11 @@ class PlacementController < ActionController::API
     @placement_id = request.path_parameters.fetch(:id)
     operation = operations.find_by(placement_key => @placement_id)
     return render_error(unknown_error, 404) unless operation
-    return render_error(:runtime_not_configured, 503) unless operation.runtime_id == configuration.runtime_id
+    unless operation.runtime_id == configuration.runtime_id || operation.surface_id.present?
+      return render_error(:runtime_not_configured, 503)
+    end
+
+    @placement_operation = operation
   end
 
   def load_lease

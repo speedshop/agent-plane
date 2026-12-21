@@ -6,6 +6,7 @@ Rails.application.routes.draw do
     get "surfaces", to: "surfaces#index"
     post "surfaces", to: "surfaces#create"
     post "surfaces/place", to: "surfaces#place"
+    post "surfaces/reconcile", to: "surfaces#reconcile"
     post "surfaces/:surface_id/operations/:operation", to: "surfaces#operate",
       constraints: {surface_id: /[a-z0-9][a-z0-9._-]{0,63}/, operation: /[a-z_]+/}
     post "nomad/sandboxes", to: "sandboxes#create", defaults: {surface: "nomad"}

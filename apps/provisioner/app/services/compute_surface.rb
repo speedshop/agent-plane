@@ -16,7 +16,7 @@ class ComputeSurface
   }.freeze
 
   attr_reader :id, :kind, :runtimes, :os, :arch, :features, :tier, :workloads,
-    :max_cpus, :max_memory_mib, :metadata, :optional_operations, :plugin,
+    :max_cpus, :max_memory_mib, :metadata, :optional_operations, :supported_operations, :plugin,
     :disk_high_water_percent, :sandbox_idle_suspend_seconds, :harness_idle_suspend_seconds, :archive_after_seconds
 
   def initialize(
@@ -32,6 +32,7 @@ class ComputeSurface
     max_memory_mib: nil,
     available: true,
     metadata: {},
+    operations: nil,
     optional_operations: nil,
     plugin: nil,
     disk_high_water_percent: nil,
@@ -65,13 +66,19 @@ class ComputeSurface
     @metadata = (metadata.is_a?(Hash) ? metadata.dup : {}).freeze
     raise ArgumentError, "Compute surface metadata must not contain raw credentials" if ComputeSurfaceContract.contains_forbidden_secret_keys?(@metadata)
 
-    default_ops = DEFAULT_OPTIONAL_OPERATIONS.fetch(@kind, []).dup
-    if optional_operations.nil? && @workloads.include?("harness") && !default_ops.include?("place_harness") && @kind == "elastic" && plugin.nil?
-      default_ops << "place_harness"
+    if operations.is_a?(Array)
+      @supported_operations = ComputeSurfaceContract.normalize_operations(operations).freeze
+      @optional_operations = (@supported_operations & ComputeSurfaceContract::OPTIONAL_OPERATIONS).freeze
+    else
+      default_ops = DEFAULT_OPTIONAL_OPERATIONS.fetch(@kind, []).dup
+      if optional_operations.nil? && @workloads.include?("harness") && !default_ops.include?("place_harness") && @kind == "elastic" && plugin.nil?
+        default_ops << "place_harness"
+      end
+      @optional_operations = ComputeSurfaceContract.normalize_optional_operations(
+        optional_operations.nil? ? default_ops : optional_operations
+      ).freeze
+      @supported_operations = (ComputeSurfaceContract::MANDATORY_OPERATIONS + @optional_operations).uniq.freeze
     end
-    @optional_operations = ComputeSurfaceContract.normalize_optional_operations(
-      optional_operations.nil? ? default_ops : optional_operations
-    ).freeze
     @plugin = normalize_plugin(plugin)
     @disk_high_water_percent = parse_optional_percent(disk_high_water_percent, "disk_high_water_percent")
     @sandbox_idle_suspend_seconds = parse_optional_positive_int(sandbox_idle_suspend_seconds, "sandbox_idle_suspend_seconds")
@@ -84,8 +91,14 @@ class ComputeSurface
     h = hash.transform_keys(&:to_s)
     lifecycle = h["lifecycle"].is_a?(Hash) ? h["lifecycle"].transform_keys(&:to_s) : {}
     ops = h["optional_operations"]
-    if ops.nil? && h["operations"].is_a?(Hash)
-      ops = h["operations"]["optional"] || h["operations"][:optional]
+    explicit_ops = nil
+    if h["operations"].is_a?(Array)
+      explicit_ops = h["operations"]
+    elsif h["operations"].is_a?(Hash)
+      ops = h["operations"]["optional"] || h["operations"][:optional] if ops.nil?
+      if h["operations"]["all"].is_a?(Array)
+        explicit_ops = h["operations"]["all"]
+      end
     end
     new(
       id: h.fetch("id"),
@@ -100,6 +113,7 @@ class ComputeSurface
       max_memory_mib: h["max_memory_mib"],
       available: h.key?("available") ? h["available"] : true,
       metadata: h.fetch("metadata", {}),
+      operations: explicit_ops,
       optional_operations: ops,
       plugin: h["plugin"],
       disk_high_water_percent: h["disk_high_water_percent"] || lifecycle["disk_high_water_percent"],
@@ -130,7 +144,14 @@ class ComputeSurface
   end
 
   def supports_workload?(workload)
-    @workloads.include?(workload.to_s.strip.downcase)
+    w = workload.to_s.strip.downcase
+    return false unless @workloads.include?(w)
+
+    case w
+    when "harness" then supports_operation?("place_harness")
+    when "sandbox" then ComputeSurfaceContract::SANDBOX_CORE_OPERATIONS.all? { |op| supports_operation?(op) }
+    else false
+    end
   end
 
   def supports_runtime?(runtime)
@@ -163,14 +184,12 @@ class ComputeSurface
   end
 
   def mandatory_operations
-    ComputeSurfaceContract::MANDATORY_OPERATIONS
+    @supported_operations & ComputeSurfaceContract::MANDATORY_OPERATIONS
   end
 
   def supports_operation?(operation)
     op = operation.to_s.strip.downcase
-    return true if ComputeSurfaceContract.mandatory_operation?(op)
-
-    @optional_operations.include?(op)
+    @supported_operations.include?(op)
   end
 
   def supports_operations?(required_operations)
@@ -178,12 +197,18 @@ class ComputeSurface
     needed.all? { |op| supports_operation?(op) }
   end
 
-  def matches?(workload:, runtime: nil, resources: {}, features: [], os: nil, arch: nil, required_surfaces: [], required_operations: [])
+  def matches?(workload: "sandbox", runtime: nil, resources: {}, features: [], os: nil, arch: nil, required_surfaces: [], required_operations: [], required_tier: nil)
     req_surfaces = Array(required_surfaces).map { |s| s.to_s.strip }.reject(&:empty?)
     return false if req_surfaces.any? && !req_surfaces.include?(@id)
-    return false unless supports_workload?(workload)
+    if required_tier && !required_tier.to_s.strip.empty?
+      return false unless @tier == required_tier.to_s.strip.downcase
+    end
 
     normalized_workload = workload.to_s.strip.downcase
+    unless normalized_workload.empty?
+      return false unless supports_workload?(normalized_workload)
+    end
+
     if normalized_workload == "sandbox"
       return false if @runtimes.empty?
       return false unless supports_runtime?(runtime)
@@ -216,6 +241,7 @@ class ComputeSurface
       "available" => @available,
       "metadata" => @metadata,
       "operations" => {
+        "all" => @supported_operations,
         "mandatory" => mandatory_operations,
         "optional" => @optional_operations
       }

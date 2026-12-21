@@ -17,12 +17,13 @@ class ComputeSurfaceAdapter
 
   def capabilities
     {
+      "all" => @surface.supported_operations,
       "mandatory" => @surface.mandatory_operations,
       "optional" => @surface.optional_operations
     }
   end
 
-  def invoke!(operation:, params: {}, sealed_operation_credential: nil, forbidden_values: [])
+  def invoke!(operation:, params: {}, sealed_operation_credential: nil, forbidden_values: [], timeout_seconds: nil)
     op = operation.to_s.strip.downcase
     unless ComputeSurfaceContract.valid_operation?(op)
       raise ComputeSurfaceContract::StructuredError.new(
@@ -32,21 +33,22 @@ class ComputeSurfaceAdapter
       )
     end
 
-    if ComputeSurfaceContract.optional_operation?(op) && !@surface.supports_operation?(op)
+    unless @surface.supports_operation?(op)
       raise ComputeSurfaceContract::StructuredError.new(
         reason_code: "unsupported_operation",
-        message: "Compute surface '#{@surface.id}' does not advertise optional operation '#{op}'.",
+        message: "Compute surface '#{@surface.id}' does not advertise operation '#{op}'.",
         corrective_action: "Select a compute surface that advertises '#{op}' or remove the requirement."
       )
     end
 
     if @surface.plugin?
-      driver = JsonRpcSurfacePluginDriver.new(@surface)
+      driver = JsonRpcSurfacePluginDriver.new(@surface, timeout_seconds: timeout_seconds)
       return driver.call(
         operation: op,
         params: params,
         sealed_operation_credential: sealed_operation_credential,
-        forbidden_values: forbidden_values
+        forbidden_values: forbidden_values,
+        timeout_seconds: timeout_seconds
       )
     end
 

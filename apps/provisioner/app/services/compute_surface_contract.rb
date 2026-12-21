@@ -3,6 +3,22 @@
 require "set"
 
 module ComputeSurfaceContract
+  SANDBOX_CORE_OPERATIONS = %w[
+    create
+    state
+    exec_bounded
+    terminate
+  ].freeze
+
+  WORKSPACE_OPERATIONS = %w[
+    read_file
+    write_file
+  ].freeze
+
+  HARNESS_OPERATIONS = %w[
+    place_harness
+  ].freeze
+
   MANDATORY_OPERATIONS = %w[
     create
     state
@@ -153,6 +169,41 @@ module ComputeSurfaceContract
     raise ArgumentError, "Unknown optional compute surface operations: #{invalid.join(", ")}" if invalid.any?
 
     normalized
+  end
+
+  def self.normalize_operations(ops)
+    normalized = Array(ops).map { |op| op.to_s.strip.downcase }.reject(&:empty?).uniq
+    invalid = normalized - ALL_OPERATIONS
+    raise ArgumentError, "Unknown compute surface operations: #{invalid.join(", ")}" if invalid.any?
+
+    normalized
+  end
+
+  def self.required_operations_for(
+    workload: "sandbox",
+    mode: nil,
+    network: nil,
+    snapshot: false,
+    suspend: false,
+    preview: false,
+    prepare_image: false,
+    extra: []
+  )
+    ops = []
+    if workload.to_s.strip.downcase == "harness"
+      ops.concat(HARNESS_OPERATIONS)
+    else
+      ops.concat(SANDBOX_CORE_OPERATIONS)
+      ops.concat(WORKSPACE_OPERATIONS) unless mode.to_s.strip.downcase == "oneshot"
+      net_mode = network.is_a?(Hash) ? network["mode"].to_s.strip.downcase : network.to_s.strip.downcase
+      ops << "egress_policy" if !net_mode.empty? && net_mode != "none"
+      ops << "snapshot" if snapshot
+      ops.concat(%w[suspend wake]) if suspend
+      ops << "preview_tunnel" if preview
+      ops << "prepare_image" if prepare_image
+    end
+    ops.concat(Array(extra).map { |op| op.to_s.strip.downcase }.reject(&:empty?))
+    ops.uniq
   end
 
   def self.contains_forbidden_secret_keys?(obj)

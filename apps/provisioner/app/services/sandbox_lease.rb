@@ -4,7 +4,7 @@ class SandboxLease < SignedLease
   REPOSITORY = /\A[A-Za-z0-9-]{1,39}\/[A-Za-z0-9_.-]{1,100}\z/
   REPOLESS_PROJECT = /\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z/
   COMMON_CLAIMS = %w[aud cpus exp iat jti memory_mib repository sub].freeze
-  OPTIONAL_CLAIMS = %w[egress_attestation git network setup_script resume_script skip_setup].freeze
+  OPTIONAL_CLAIMS = %w[egress_attestation git network setup_script resume_script skip_setup surfaces tier].freeze
   MAX_SCRIPT_BYTES = 65_536
   MAX_COMPACT_BYTES = 262_144
   COMMAND = (COMMON_CLAIMS + %w[command]).sort.freeze
@@ -70,6 +70,13 @@ class SandboxLease < SignedLease
     verify_script(claims["resume_script"]) if claims.key?("resume_script")
     if claims.key?("skip_setup") && ![true, false].include?(claims["skip_setup"])
       raise Invalid
+    end
+    if claims.key?("surfaces")
+      surfaces = claims["surfaces"]
+      raise Invalid unless surfaces.is_a?(Array) && surfaces.all? { |s| s.is_a?(String) && ComputeSurface::ID_FORMAT.match?(s) }
+    end
+    if claims.key?("tier")
+      raise Invalid unless ComputeSurface::TIERS.include?(claims["tier"].to_s)
     end
     raise Invalid unless claims.values_at("jti", "sub").all? { |value| valid_id?(value) }
     raise Invalid unless valid_repository?(claims["repository"], workspace: claims["workspace"])

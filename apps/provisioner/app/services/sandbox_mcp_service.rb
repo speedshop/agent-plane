@@ -302,6 +302,7 @@ class SandboxMcpService
   def self.cancel_sandbox_record!(sandbox)
     cancel_process(sandbox.sandbox_id)
     SandboxServiceManager.stop_services!(sandbox.sandbox_id)
+    terminate_plugin_sandbox(sandbox)
     now = Time.current
     preserved_at = SandboxLifecycleService.preserve_hosted_transcript_for_session!(sandbox, reason: "session_ended", now: now)
     if sandbox.active? || sandbox.suspended?
@@ -319,6 +320,17 @@ class SandboxMcpService
     if sandbox.harness_state_dir.present? && Dir.exist?(sandbox.harness_state_dir)
       FileUtils.rm_rf(sandbox.harness_state_dir)
     end
+  end
+
+  def self.terminate_plugin_sandbox(sandbox)
+    return unless sandbox.compute_surface.present?
+
+    surface = ComputeSurfaceRegistry.default.find(sandbox.compute_surface)
+    return unless surface&.plugin?
+
+    ComputeSurfaceAdapter.new(surface).invoke!(operation: "terminate", params: {"sandbox_id" => sandbox.sandbox_id})
+  rescue ComputeSurfaceContract::StructuredError => e
+    Rails.logger.warn("Plugin sandbox terminate failed for #{sandbox.sandbox_id} on #{surface.id}: #{e.reason_code}")
   end
 
   def initialize(grant)
@@ -368,7 +380,8 @@ class SandboxMcpService
     placement = select_compute_surface!(
       runtime: args["runtime"].presence || @grant["runtime"].presence,
       resources: requested_resources,
-      features: requested_features
+      features: requested_features,
+      mode: mode
     )
     selected_surface = placement[:surface]
 
@@ -397,6 +410,20 @@ class SandboxMcpService
       @grant["default_sandbox_id"].to_s
     else
       SecureRandom.hex(16)
+    end
+
+    if selected_surface.plugin?
+      return create_plugin_sandbox!(
+        sandbox_id: sandbox_id,
+        selected_surface: selected_surface,
+        mode: mode,
+        command: command,
+        args: args,
+        requested_features: requested_features,
+        requested_resources: requested_resources,
+        supersede_key: supersede_key,
+        has_active_default: has_active_default
+      )
     end
 
     workspace_dir = File.join(self.class.workspaces_root, sandbox_id)
@@ -546,6 +573,27 @@ class SandboxMcpService
 
     sandbox = resolve_interactive_sandbox!(args["sandbox_id"])
 
+    if (plugin_surface = plugin_surface_for(sandbox))
+      result = invoke_plugin_surface!(
+        plugin_surface,
+        operation: "exec_bounded",
+        params: {
+          "sandbox_id" => sandbox.sandbox_id,
+          "command" => ["/bin/sh", "-c", command],
+          "timeout_ms" => timeout * 1000,
+          "max_output_bytes" => 256 * 1024
+        }
+      )
+      raise ToolError.new("timeout", "Command timed out after #{timeout}s") if result["timed_out"]
+
+      return {
+        "sandbox_id" => sandbox.sandbox_id,
+        "exit_code" => result["exit_code"].to_i,
+        "stdout" => result["stdout"].to_s,
+        "stderr" => result["stderr"].to_s
+      }
+    end
+
     result = SandboxIsolationRunner.exec(
       workspace_dir: sandbox.workspace_dir,
       command: command,
@@ -594,6 +642,32 @@ class SandboxMcpService
     end
 
     sandbox = resolve_interactive_sandbox!(args["sandbox_id"])
+    if (plugin_surface = plugin_surface_for(sandbox))
+      result = invoke_plugin_surface!(
+        plugin_surface,
+        operation: "read_file",
+        params: {"sandbox_id" => sandbox.sandbox_id, "path" => path}
+      )
+      content = result["content"].to_s
+      size_bytes = content.bytesize
+      if !args["offset"].nil? || !args["limit"].nil?
+        lines = content.lines
+        start_idx = args["offset"] ? [args["offset"].to_i - 1, 0].max : 0
+        slice = if args["limit"] && args["limit"].to_i > 0
+          lines[start_idx, args["limit"].to_i] || []
+        else
+          lines[start_idx..] || []
+        end
+        content = slice.join
+      end
+      return {
+        "sandbox_id" => sandbox.sandbox_id,
+        "path" => path,
+        "content" => content,
+        "size_bytes" => size_bytes
+      }
+    end
+
     full_path = confine_path!(sandbox.workspace_dir, path, allow_missing: false)
     raise ToolError.new("not_found", "File not found: #{path}") unless File.file?(full_path)
 
@@ -644,6 +718,37 @@ class SandboxMcpService
     end
 
     sandbox = resolve_interactive_sandbox!(args["sandbox_id"])
+    if (plugin_surface = plugin_surface_for(sandbox))
+      new_content = if !args["old_text"].nil? || !args["new_text"].nil?
+        raise ToolError.new("invalid_arguments", "Both old_text and new_text are required for edit") if args["old_text"].nil? || args["new_text"].nil?
+
+        existing = invoke_plugin_surface!(
+          plugin_surface,
+          operation: "read_file",
+          params: {"sandbox_id" => sandbox.sandbox_id, "path" => path}
+        )["content"].to_s
+        old_text = args["old_text"].to_s
+        raise ToolError.new("edit_mismatch", "old_text not found in #{path}") unless existing.include?(old_text)
+
+        existing.sub(old_text, args["new_text"].to_s)
+      elsif !args["content"].nil?
+        args["content"].to_s
+      else
+        raise ToolError.new("invalid_arguments", "Either content or old_text+new_text must be provided")
+      end
+
+      result = invoke_plugin_surface!(
+        plugin_surface,
+        operation: "write_file",
+        params: {"sandbox_id" => sandbox.sandbox_id, "path" => path, "content" => new_content}
+      )
+      return {
+        "sandbox_id" => sandbox.sandbox_id,
+        "path" => path,
+        "bytes_written" => result["bytes_written"] || new_content.bytesize
+      }
+    end
+
     full_path = confine_path!(sandbox.workspace_dir, path, allow_missing: true)
 
     if !args["old_text"].nil? || !args["new_text"].nil?
@@ -792,9 +897,14 @@ class SandboxMcpService
     end
   end
 
-  def select_compute_surface!(runtime:, resources:, features:)
+  def select_compute_surface!(runtime:, resources:, features:, mode: "interactive")
     required_surfaces = Array(@grant["compute_surfaces"] || @grant["required_surfaces"]).map(&:to_s).reject(&:empty?)
     preferred_surfaces = Array(@grant["preferred_surfaces"]).map(&:to_s).reject(&:empty?)
+    required_operations = ComputeSurfaceContract.required_operations_for(
+      workload: "sandbox",
+      mode: mode,
+      network: @grant["network"]
+    )
     SurfacePlacementService.new.place!(
       workload: "sandbox",
       runtime: runtime,
@@ -803,7 +913,9 @@ class SandboxMcpService
       os: @grant["os"],
       arch: @grant["arch"],
       required_surfaces: required_surfaces,
-      preferred_surfaces: preferred_surfaces
+      preferred_surfaces: preferred_surfaces,
+      required_operations: required_operations,
+      required_tier: @grant["tier"]
     )
   rescue SurfacePlacementService::NoQualifyingSurfaceError => e
     raise ToolError.new("no_qualifying_surface", e.message)
@@ -1037,10 +1149,242 @@ class SandboxMcpService
     end
 
     raise ToolError.new("invalid_state", "Sandbox #{sandbox.sandbox_id} is not running (status: #{sandbox.status})") unless sandbox.status == "running"
-    raise ToolError.new("workspace_missing", "Workspace directory is unavailable") unless sandbox.workspace_dir.present? && Dir.exist?(sandbox.workspace_dir)
+    unless plugin_surface_for(sandbox)
+      raise ToolError.new("workspace_missing", "Workspace directory is unavailable") unless sandbox.workspace_dir.present? && Dir.exist?(sandbox.workspace_dir)
+    end
 
     sandbox.touch_activity!
     sandbox
+  end
+
+  def plugin_surface_for(sandbox)
+    return nil unless sandbox&.compute_surface.present?
+
+    surface = ComputeSurfaceRegistry.default.find(sandbox.compute_surface)
+    surface&.plugin? ? surface : nil
+  end
+
+  def invoke_plugin_surface!(surface, operation:, params:)
+    ComputeSurfaceAdapter.new(surface).invoke!(operation: operation, params: params)
+  rescue ComputeSurfaceContract::StructuredError => e
+    raise ToolError.new(e.reason_code, e.safe_message)
+  end
+
+  def create_plugin_sandbox!(sandbox_id:, selected_surface:, mode:, command:, args:, requested_features:, requested_resources:, supersede_key:, has_active_default:)
+    artifacts_globs = Array(args["artifacts"]).map(&:to_s).reject(&:empty?)
+    declared_services = args["services"].is_a?(Array) ? args["services"] : @grant["services"]
+    expires_at = @grant["expires_at"] ? Time.at(@grant["expires_at"].to_i) : (Time.current + 3600)
+
+    invoke_plugin_surface!(
+      selected_surface,
+      operation: "create",
+      params: {
+        "sandbox_id" => sandbox_id,
+        "identity" => sandbox_id,
+        "runtime" => args["runtime"].presence || @grant["runtime"].presence || selected_surface.runtimes.first,
+        "resources" => requested_resources,
+        "expires_at" => expires_at.to_i,
+        "repository" => @grant["repository"],
+        "ref" => args["ref"]
+      }.compact
+    )
+
+    skip_setup = args["skip_setup"] == true
+    setup_rerun = false
+    if !skip_setup && @grant["setup_script"].present?
+      res = invoke_plugin_surface!(
+        selected_surface,
+        operation: "exec_bounded",
+        params: {
+          "sandbox_id" => sandbox_id,
+          "command" => ["/bin/sh", "-c", @grant["setup_script"]],
+          "timeout_ms" => 300_000,
+          "max_output_bytes" => 256 * 1024,
+          "expires_at" => expires_at.to_i
+        }
+      )
+      raise ToolError.new("setup_failed", "setup script failed (exit #{res["exit_code"]})") unless res["exit_code"].to_i == 0
+      setup_rerun = true
+    end
+
+    if @grant["resume_script"].present?
+      res = invoke_plugin_surface!(
+        selected_surface,
+        operation: "exec_bounded",
+        params: {
+          "sandbox_id" => sandbox_id,
+          "command" => ["/bin/sh", "-c", @grant["resume_script"]],
+          "timeout_ms" => 120_000,
+          "max_output_bytes" => 256 * 1024,
+          "expires_at" => expires_at.to_i
+        }
+      )
+      raise ToolError.new("resume_failed", "resume script failed (exit #{res["exit_code"]})") unless res["exit_code"].to_i == 0
+    end
+
+    if mode == "interactive"
+      sandbox = ManagedSandbox.create!(
+        sandbox_id: sandbox_id,
+        session_id: @session_id,
+        compartment: @grant["compartment"],
+        project: @grant["project"],
+        repository: @grant["repository"],
+        name: args["name"].presence&.to_s,
+        mode: "interactive",
+        status: "running",
+        command: command,
+        git_ref: args["ref"],
+        supersede_key: supersede_key,
+        features_json: JSON.generate(requested_features),
+        resources_json: JSON.generate(requested_resources),
+        priority: args["priority"].presence&.to_s,
+        compute_surface: selected_surface.id,
+        services_json: JSON.generate(Array(declared_services)),
+        artifacts_globs_json: JSON.generate(artifacts_globs),
+        workspace_dir: nil,
+        endpoint_url: "sandbox://#{sandbox_id}",
+        is_default: !has_active_default,
+        started_at: Time.current,
+        last_activity_at: Time.current,
+        expires_at: expires_at
+      )
+      return sandbox.to_api_hash.merge("setup_rerun" => setup_rerun, "running_services" => [])
+    end
+
+    sandbox = ManagedSandbox.create!(
+      sandbox_id: sandbox_id,
+      session_id: @session_id,
+      compartment: @grant["compartment"],
+      project: @grant["project"],
+      repository: @grant["repository"],
+      name: args["name"].presence&.to_s,
+      mode: "oneshot",
+      status: "starting",
+      command: command,
+      git_ref: args["ref"],
+      supersede_key: supersede_key,
+      features_json: JSON.generate(requested_features),
+      resources_json: JSON.generate(requested_resources),
+      priority: args["priority"].presence&.to_s,
+      compute_surface: selected_surface.id,
+      services_json: JSON.generate(Array(declared_services)),
+      artifacts_globs_json: JSON.generate(artifacts_globs),
+      workspace_dir: nil,
+      is_default: false,
+      started_at: Time.current,
+      expires_at: expires_at
+    )
+
+    launch_plugin_oneshot_thread(sandbox, selected_surface, command, artifacts_globs)
+
+    wait_seconds = args["wait_seconds"]&.to_f
+    if wait_seconds && wait_seconds > 0
+      deadline = monotonic_now + [wait_seconds, MAX_TIMEOUT_SECONDS].min
+      poll_without_n_plus_one do
+        loop do
+          ManagedSandbox.uncached { sandbox.reload }
+          break if sandbox.terminal?
+          break if monotonic_now >= deadline
+          sleep POLL_INTERVAL
+        end
+      end
+    end
+
+    ManagedSandbox.uncached { sandbox.reload }.to_api_hash.merge("setup_rerun" => setup_rerun, "running_services" => [])
+  end
+
+  def launch_plugin_oneshot_thread(sandbox, surface, command, artifacts_globs)
+    sandbox_id = sandbox.sandbox_id
+    Thread.new do
+      terminated = false
+      begin
+        with_db_retry do
+          ManagedSandbox.where(sandbox_id: sandbox_id, status: "starting")
+            .update_all(status: "running", updated_at: Time.current)
+        end
+
+        adapter = ComputeSurfaceAdapter.new(surface)
+        res = adapter.invoke!(
+          operation: "exec_bounded",
+          params: {
+            "sandbox_id" => sandbox_id,
+            "command" => ["/bin/sh", "-c", command],
+            "timeout_ms" => MAX_TIMEOUT_SECONDS * 1000,
+            "max_output_bytes" => 256 * 1024
+          }
+        )
+        combined = [res["stdout"].to_s, res["stderr"].to_s].reject(&:empty?).join
+        exit_code = res["exit_code"].to_i
+
+        manifest = []
+        current = with_db_retry { ManagedSandbox.find_by(sandbox_id: sandbox_id) }
+        if current && current.active?
+          manifest = capture_plugin_artifacts(current, surface, adapter, artifacts_globs)
+        end
+        begin
+          adapter.invoke!(operation: "terminate", params: {"sandbox_id" => sandbox_id})
+          terminated = true
+        rescue ComputeSurfaceContract::StructuredError
+          nil
+        end
+
+        with_db_retry do
+          final_status = exit_code == 0 ? "finished" : "failed"
+          ManagedSandbox.where(sandbox_id: sandbox_id, status: ManagedSandbox::ACTIVE_STATUSES).update_all(
+            status: final_status,
+            exit_code: exit_code,
+            output_log: combined,
+            artifacts_manifest_json: JSON.generate(manifest),
+            finished_at: Time.current,
+            updated_at: Time.current
+          )
+        end
+      rescue => e
+        unless terminated
+          begin
+            ComputeSurfaceAdapter.new(surface).invoke!(operation: "terminate", params: {"sandbox_id" => sandbox_id})
+            terminated = true
+          rescue ComputeSurfaceContract::StructuredError
+            nil
+          end
+        end
+        with_db_retry do
+          ManagedSandbox.where(sandbox_id: sandbox_id, status: ManagedSandbox::ACTIVE_STATUSES).update_all(
+            status: "failed",
+            output_log: "\n[provisioner error] #{e.message}\n",
+            finished_at: Time.current,
+            updated_at: Time.current
+          )
+        end
+      ensure
+        unless terminated
+          begin
+            ComputeSurfaceAdapter.new(surface).invoke!(operation: "terminate", params: {"sandbox_id" => sandbox_id})
+          rescue ComputeSurfaceContract::StructuredError
+            nil
+          end
+        end
+      end
+    end
+  end
+
+  def capture_plugin_artifacts(sandbox, surface, adapter, globs)
+    return [] if globs.empty? || !surface.supports_operation?("read_file")
+
+    Dir.mktmpdir("ap-plugin-artifacts-") do |stage_dir|
+      globs.each do |rel_path|
+        next if rel_path.include?("*") || rel_path.include?("?")
+        next if rel_path.include?("\0") || rel_path.start_with?("/") || rel_path.split("/").include?("..")
+
+        file_res = adapter.invoke!(operation: "read_file", params: {"sandbox_id" => sandbox.sandbox_id, "path" => rel_path})
+        target = File.join(stage_dir, rel_path)
+        FileUtils.mkdir_p(File.dirname(target))
+        File.write(target, file_res["content"].to_s)
+      rescue ComputeSurfaceContract::StructuredError
+        next
+      end
+      ArtifactStore.capture!(sandbox: sandbox, workspace_dir: stage_dir, globs: globs)
+    end
   end
 
   def confine_path!(workspace_dir, rel_path, allow_missing:)

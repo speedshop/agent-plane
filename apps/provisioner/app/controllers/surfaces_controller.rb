@@ -127,6 +127,11 @@ class SurfacesController < ActionController::API
     render json: {error: "no_qualifying_surface", reason: e.message}, status: 503
   end
 
+  def reconcile
+    report = SurfaceReconcilerService.new.reconcile!
+    render json: report, status: 200
+  end
+
   private
 
   def parse_json_body
