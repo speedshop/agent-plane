@@ -292,7 +292,10 @@ test('agy harness persists conversation ID and workDir across suspend -> wake wi
         model_id: 'gemini-4-neon',
         model_url: modelUrl,
       },
+      skills: { demo: '# Demo\n' },
     });
+    const skillDir = path.join(dirs.configDir, 'skills', 'demo');
+    fs.chmodSync(skillDir, 0o555);
 
     const stubAgyPath = path.join(dirs.root, 'stub-agy-persist');
     const invocationsPath = path.join(dirs.dataDir, 'agy-persist-invocations.ndjson');
@@ -393,6 +396,7 @@ process.stdin.on('end', () => {
       assert.equal(invocations[1].cwd, invocations[0].cwd);
     } finally {
       await proc2.close();
+      fs.chmodSync(skillDir, 0o755);
       dirs.cleanup();
     }
   });
