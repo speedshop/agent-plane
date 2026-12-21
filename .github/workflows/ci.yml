@@ -646,7 +646,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/ap-kvm/sandbox-base-v1.tar.zst
-          key: ap-kvm-sandbox-base-v1-bookworm-slim-smolvm-1.41.0-${{ hashFiles('runtime/src/base.rs', 'runtime/src/workspace.rs', 'runtime/src/snapshot.rs') }}
+          key: ap-kvm-sandbox-base-v1-bookworm-slim-smolvm-1.41.0-${{ hashFiles('runtime/src/base.rs', 'runtime/src/workspace.rs', 'runtime/src/workspace/**', 'runtime/src/snapshot.rs') }}
       - name: Cache Bundler gems
         uses: actions/cache@v4
         with:
