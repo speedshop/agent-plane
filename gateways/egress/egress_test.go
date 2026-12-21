@@ -586,3 +586,173 @@ func TestGhCLIRepositoryNetworkAndIdentityCheck(t *testing.T) {
 		t.Fatalf("expected X-Agent-Plane-Identity-Check=true for GraphQL __type introspection, got %q", lastIdentityCheck)
 	}
 }
+
+func TestSearchEndpointsAndRepoIsolation(t *testing.T) {
+	const standInToken = "ap_si_gh_search_isolation_0123456789abcdef"
+
+	var lastRepo string
+	var lastTargetURL string
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lastRepo = r.Header.Get("X-Agent-Plane-Repository")
+		lastTargetURL = r.Header.Get("X-Agent-Plane-Target-URL")
+		if lastRepo != "acme/web-app" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":"repository_not_authorized"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":{}}`))
+	}))
+	defer broker.Close()
+
+	h, err := egress.NewHandler(egress.Config{
+		BrokerURL:   broker.URL,
+		BrokerToken: "broker-egress-service-token-0123456789abcdef",
+		UpstreamURL: "https://github.com",
+		Logger:      log.New(io.Discard, "", 0),
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	proxy := httptest.NewServer(h)
+	defer proxy.Close()
+
+	doReq := func(method, path, body string) *http.Response {
+		t.Helper()
+		lastRepo = ""
+		lastTargetURL = ""
+		var rdr io.Reader
+		if body != "" {
+			rdr = strings.NewReader(body)
+		}
+		req, err := http.NewRequest(method, proxy.URL+path, rdr)
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		req.Header.Set("Authorization", "token "+standInToken)
+		req.Header.Set("X-Agent-Plane-Sandbox-Attestation", "test-attestation-search")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("Do %s %s: %v", method, path, err)
+		}
+		return resp
+	}
+
+	resp := doReq(http.MethodPost, "/api/graphql", `{"query":"query PullRequestSearch($q:String!,$limit:Int!){search(type:ISSUE,query:$q,first:$limit){nodes{... on PullRequest{number}}}}","variables":{"q":"repo:acme/web-app is:pr state:open","limit":30}}`)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || lastRepo != "acme/web-app" {
+		t.Fatalf("expected GraphQL $q search to resolve acme/web-app (200), got status=%d repo=%q", resp.StatusCode, lastRepo)
+	}
+
+	resp = doReq(http.MethodPost, "/api/graphql", `{"query":"query { search(type: ISSUE, query: \"repo:acme/web-app is:pr\", first: 5) { issueCount } }"}`)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || lastRepo != "acme/web-app" {
+		t.Fatalf("expected inline GraphQL search to resolve acme/web-app (200), got status=%d repo=%q", resp.StatusCode, lastRepo)
+	}
+
+	resp = doReq(http.MethodGet, "/api/v3/search/issues?q=repo:acme/web-app+is:open+is:pr", "")
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || lastRepo != "acme/web-app" {
+		t.Fatalf("expected REST /api/v3/search/issues to resolve acme/web-app (200), got status=%d repo=%q", resp.StatusCode, lastRepo)
+	}
+	if !strings.HasPrefix(lastTargetURL, "https://api.github.com/search/issues?") {
+		t.Fatalf("expected api.github.com/search/issues target, got %q", lastTargetURL)
+	}
+
+	resp = doReq(http.MethodGet, "/search/issues?q=repo:acme/web-app+is:issue", "")
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || lastRepo != "acme/web-app" {
+		t.Fatalf("expected REST /search/issues to resolve acme/web-app (200), got status=%d repo=%q", resp.StatusCode, lastRepo)
+	}
+	if !strings.HasPrefix(lastTargetURL, "https://api.github.com/search/issues?") {
+		t.Fatalf("expected api.github.com/search/issues target, got %q", lastTargetURL)
+	}
+
+	resp = doReq(http.MethodPost, "/api/graphql", `{"query":"query PullRequestSearch($q:String!){search(type:ISSUE,query:$q,first:5){issueCount}}","variables":{"q":"repo:acme/web-app \"fix OR retry\""}}`)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || lastRepo != "acme/web-app" {
+		t.Fatalf("expected quoted OR inside phrase to be allowed (200), got status=%d repo=%q", resp.StatusCode, lastRepo)
+	}
+
+	unsafeQueries := []string{
+		"-repo:acme/web-app is:pr",
+		"NOT repo:acme/web-app is:pr",
+		"repo:acme/web-app OR is:pr",
+		"is:pr or repo:acme/web-app",
+		"repo:acme/web-app || is:pr",
+		"repo:acme/web-app repo:acme/secret",
+		`"repo:acme/web-app" secret`,
+		"org:acme is:pr",
+		"is:pr state:open",
+	}
+	for _, q := range unsafeQueries {
+		payload, _ := json.Marshal(map[string]any{
+			"query":     `query PullRequestSearch($q:String!){search(type:ISSUE,query:$q,first:5){issueCount}}`,
+			"variables": map[string]any{"q": q},
+		})
+		resp = doReq(http.MethodPost, "/api/graphql", string(payload))
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden || lastRepo != "" {
+			t.Fatalf("unsafe GraphQL search %q must be rejected (403, empty repo), got status=%d repo=%q", q, resp.StatusCode, lastRepo)
+		}
+
+		resp = doReq(http.MethodGet, "/api/v3/search/issues?q="+strings.ReplaceAll(strings.ReplaceAll(q, " ", "+"), `"`, "%22"), "")
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden || lastRepo != "" {
+			t.Fatalf("unsafe REST search %q must be rejected (403, empty repo), got status=%d repo=%q", q, resp.StatusCode, lastRepo)
+		}
+	}
+
+	resp = doReq(http.MethodPost, "/api/graphql", `{"query":"mutation($q:String!){search(type:ISSUE,query:$q,first:1){issueCount}}","variables":{"q":"repo:acme/web-app"}}`)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden || lastRepo != "" {
+		t.Fatalf("mutation smuggling search variable must be rejected, got status=%d repo=%q", resp.StatusCode, lastRepo)
+	}
+}
+
+func TestEgressReturnsJSONErrorsForAPIEndpoints(t *testing.T) {
+	const standInToken = "ap_si_json_errors_0123456789abcdef"
+
+	refusingBroker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error":"repository_not_authorized"}`))
+	}))
+	defer refusingBroker.Close()
+
+	h, err := egress.NewHandler(egress.Config{
+		BrokerURL:   refusingBroker.URL,
+		BrokerToken: "broker-egress-service-token-0123456789abcdef",
+		UpstreamURL: "https://github.com",
+		Logger:      log.New(io.Discard, "", 0),
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	proxy := httptest.NewServer(h)
+	defer proxy.Close()
+
+	req, _ := http.NewRequest(http.MethodGet, proxy.URL+"/api/v3/search/issues?q=is:open", nil)
+	req.Header.Set("Authorization", "token "+standInToken)
+	req.Header.Set("X-Agent-Plane-Sandbox-Attestation", "test-attestation-json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		t.Fatalf("expected application/json Content-Type on API error, got %q (body=%q)", ct, string(body))
+	}
+	var parsed map[string]string
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		t.Fatalf("expected valid JSON error body, got %q (err=%v)", string(body), err)
+	}
+	if parsed["message"] == "" {
+		t.Fatalf("expected non-empty message field in JSON error body, got %v", parsed)
+	}
+}

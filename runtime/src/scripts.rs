@@ -84,6 +84,44 @@ pub fn workspace_services_bootstrap() -> &'static str {
 fi"#
 }
 
+/// POSIX shell script that atomically replaces any local `url.*.insteadOf = https://github.com/`
+/// entries in a workspace repository with the current ephemeral stand-in egress proxy URL.
+///
+/// Positional arguments:
+///   $1: repository directory (e.g. `/workspace/repo`)
+///   $2: new `auth_base` (e.g. `http://x-access-token:<token>@<ip>:<port>`), or empty to clear
+pub fn git_egress_instead_of_bootstrap() -> &'static str {
+    r#"set -eu
+repo="$1"
+auth_base="${2:-}"
+
+if [ ! -d "$repo/.git" ] && ! git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then
+  exit 0
+fi
+
+existing=$(git -C "$repo" config --local --get-regexp '^url\..*\.insteadof$' 2>/dev/null || true)
+if [ -n "$existing" ]; then
+  printf '%s\n' "$existing" | while IFS= read -r line; do
+    key=${line%% *}
+    val=${line#* }
+    if [ "$val" = "https://github.com/" ]; then
+      git -C "$repo" config --local --unset-all "$key" 2>/dev/null || true
+      section=${key%.insteadof}
+      case "$section" in
+        url.http://x-access-token:*|url.https://x-access-token:*)
+          git -C "$repo" config --local --remove-section "$section" 2>/dev/null || true
+          ;;
+      esac
+    fi
+  done
+fi
+
+if [ -n "$auth_base" ]; then
+  git -C "$repo" config --local "url.${auth_base}/.insteadOf" "https://github.com/"
+fi
+"#
+}
+
 fn shell_single_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }

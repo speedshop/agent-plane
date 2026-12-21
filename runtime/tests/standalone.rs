@@ -2495,6 +2495,54 @@ fn harness_wake_succeeds_after_mid_session_model_switch() {
 }
 
 #[test]
+fn workspace_wake_refreshes_git_instead_of_after_suspend() {
+    let (_dir, vm) = engine(&format!(
+        r#"
+if test "$1:$2" = "machine:exec"; then
+  printf '%s\n' "$*" >>"$events/exec-args.log"
+fi
+{WORKSPACE_ENGINE}"#
+    ));
+    let server = Server::with_config(json!({
+        "host_id": "lab",
+        "smolvm": vm,
+        "egress_gateway_url": "http://127.0.0.1:4070"
+    }));
+
+    let mut initial = workspace_lease(ID, None, 30);
+    initial["workspace"]["git"] = json!({
+        "stand_in_token": "ap_si_initial_token_0123456789abcdef"
+    });
+    initial["egress_attestation"] = json!("attestation-initial");
+    server.request(TOKEN, Some(&server.sign(&initial)), 200);
+    wait_status(&server, ID, "running");
+
+    let initial_log = fs::read_to_string(server.events.join("exec-args.log")).unwrap();
+    assert!(
+        initial_log.contains("ap_si_initial_token_0123456789abcdef"),
+        "expected initial workspace boot to configure git stand-in token, got:\n{initial_log}"
+    );
+
+    suspend(&server, ID);
+    fs::write(server.events.join("exec-args.log"), "").unwrap();
+
+    let mut wake = workspace_lease(WAKE, Some(ID), 30);
+    wake["workspace"]["git"] = json!({
+        "stand_in_token": "ap_si_woken_token_fedcba9876543210"
+    });
+    wake["egress_attestation"] = json!("attestation-wake");
+    server.request(TOKEN, Some(&server.sign(&wake)), 200);
+    wait_status(&server, WAKE, "running");
+
+    let wake_log = fs::read_to_string(server.events.join("exec-args.log")).unwrap();
+    assert!(
+        wake_log.contains("http://x-access-token:ap_si_woken_token_fedcba9876543210@127.0.0.1:"),
+        "expected woken workspace to refresh git insteadOf with new ephemeral egress port and stand-in token, got:\n{wake_log}"
+    );
+    suspend(&server, WAKE);
+}
+
+#[test]
 #[ignore = "requires AP_SMOLVM and outbound HTTPS"]
 fn standalone_public_repository_survives_runtime_restart() {
     let mut server = Server::new(real_engine());

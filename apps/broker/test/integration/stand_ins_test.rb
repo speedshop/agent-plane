@@ -528,5 +528,15 @@ class StandInsTest < PlacementsTest
       ),
       headers: headers
     assert_error 403, "repository_not_authorized"
+
+    post "/v1/stand_ins/egress",
+      params: JSON.generate(
+        stand_in_token: alpha_token,
+        repository: "Acme/Web-App",
+        sandbox_attestation: alpha_attestation
+      ),
+      headers: headers
+    assert_response :ok
+    assert_equal "acme/web-app", response.parsed_body["repository"]
   end
 end

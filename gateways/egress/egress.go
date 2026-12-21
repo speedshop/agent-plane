@@ -122,21 +122,21 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	auth, ok := extractStandIn(authHeader)
 	if !ok {
 		h.logger.Printf("egress denied method=%s reason=missing_or_invalid_stand_in", r.Method)
-		http.Error(w, "forbidden", http.StatusForbidden)
+		writeError(w, r, http.StatusForbidden, "forbidden")
 		return
 	}
 
 	attestation := strings.TrimSpace(r.Header.Get(sandboxAttestationHeader))
 	if attestation == "" {
 		h.logger.Printf("egress denied method=%s reason=missing_sandbox_attestation", r.Method)
-		http.Error(w, "forbidden", http.StatusForbidden)
+		writeError(w, r, http.StatusForbidden, "forbidden")
 		return
 	}
 
 	targetURL, targetHost, err := h.resolveTarget(r)
 	if err != nil {
 		h.logger.Printf("egress denied method=%s host=%s reason=target_not_allowed", r.Method, targetHost)
-		http.Error(w, "forbidden", http.StatusForbidden)
+		writeError(w, r, http.StatusForbidden, "forbidden")
 		return
 	}
 
@@ -145,7 +145,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	upstreamReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, h.brokerProxyEndpoint, r.Body)
 	if err != nil {
 		h.logger.Printf("egress failed method=%s host=%s status=502 reason=build_request", r.Method, targetHost)
-		http.Error(w, "bad gateway", http.StatusBadGateway)
+		writeError(w, r, http.StatusBadGateway, "bad gateway")
 		return
 	}
 	upstreamReq.ContentLength = r.ContentLength
@@ -172,14 +172,14 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	resp, err := h.brokerClient.Do(upstreamReq)
 	if err != nil {
 		h.logger.Printf("egress failed method=%s host=%s status=502 reason=broker_unreachable", r.Method, targetHost)
-		http.Error(w, "bad gateway", http.StatusBadGateway)
+		writeError(w, r, http.StatusBadGateway, "bad gateway")
 		return
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		h.logger.Printf("egress denied method=%s host=%s status=403 reason=broker_refused", r.Method, targetHost)
-		http.Error(w, "forbidden", http.StatusForbidden)
+		writeError(w, r, http.StatusForbidden, "forbidden")
 		return
 	}
 
@@ -187,6 +187,16 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(resp.StatusCode)
 	_, _ = io.Copy(w, resp.Body)
 	h.logger.Printf("egress forwarded method=%s host=%s status=%d", r.Method, targetHost, resp.StatusCode)
+}
+
+func writeError(w http.ResponseWriter, r *http.Request, status int, message string) {
+	if isGitSmartHTTPPath(r.URL.Path) {
+		http.Error(w, message, status)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"message": message})
 }
 
 func isGitSmartHTTPPath(rawPath string) bool {
@@ -258,7 +268,7 @@ func (h *handler) resolveTarget(r *http.Request) (*url.URL, string, error) {
 			} else if reqPath == "/api/graphql" || reqPath == "/graphql" {
 				target.Host = "api.github.com"
 				reqPath = "/graphql"
-			} else if strings.HasPrefix(reqPath, "/repos/") {
+			} else if strings.HasPrefix(reqPath, "/repos/") || strings.HasPrefix(reqPath, "/search/") {
 				target.Host = "api.github.com"
 			}
 		}
@@ -315,6 +325,12 @@ func extractRepositoryOrIdentity(r *http.Request, reqPath string) (string, bool)
 		case "", "user", "meta", "rate_limit":
 			return "", true
 		}
+		if strings.HasPrefix(apiPath, "search/") {
+			if searchRepo := extractSearchQueryRepo(r.URL.Query().Get("q")); searchRepo != "" {
+				return searchRepo, false
+			}
+			return "", false
+		}
 	}
 
 	if (trimmed == "graphql" || trimmed == "api/graphql") && r.Method == http.MethodPost && r.Body != nil {
@@ -339,9 +355,23 @@ func extractRepositoryOrIdentity(r *http.Request, reqPath string) (string, bool)
 					if indexedRepo := extractIndexedGraphQLRepo(gql.Variables); indexedRepo != "" {
 						return indexedRepo, false
 					}
-					if searchQuery, ok := gql.Variables["query"].(string); ok {
-						if searchRepo := extractSearchQueryRepo(searchQuery); searchRepo != "" {
-							return searchRepo, false
+					if isSafeGraphQLSearchQuery(gql.Query) {
+						for _, varKey := range []string{"q", "query"} {
+							if searchQuery, ok := gql.Variables[varKey].(string); ok {
+								if searchRepo := extractSearchQueryRepo(searchQuery); searchRepo != "" {
+									return searchRepo, false
+								}
+							}
+						}
+					}
+				}
+				if isSafeGraphQLSearchQuery(gql.Query) {
+					if m := graphqlInlineSearchQueryRe.FindStringSubmatch(gql.Query); len(m) == 2 {
+						var inlineQuery string
+						if json.Unmarshal([]byte(`"`+m[1]+`"`), &inlineQuery) == nil {
+							if searchRepo := extractSearchQueryRepo(inlineQuery); searchRepo != "" {
+								return searchRepo, false
+							}
 						}
 					}
 				}
@@ -381,25 +411,116 @@ func extractIndexedGraphQLRepo(vars map[string]any) string {
 	return resolved
 }
 
-var graphqlSearchRepoRe = regexp.MustCompile(`(?i)\brepo:([^\s"'/]+)/([^\s"'/]+)`)
-
 func extractSearchQueryRepo(query string) string {
-	matches := graphqlSearchRepoRe.FindAllStringSubmatch(query, -1)
-	if len(matches) == 0 {
+	tokens, ok := tokenizeSearchQuery(query)
+	if !ok {
 		return ""
 	}
 	resolved := ""
-	for _, m := range matches {
-		if len(m) != 3 || !validRepoPart(m[1]) || !validRepoPart(m[2]) {
+	prevWasNot := false
+	for _, tok := range tokens {
+		if tok.quoted {
+			prevWasNot = false
+			continue
+		}
+		lower := strings.ToLower(tok.text)
+		if lower == "or" || lower == "||" {
 			return ""
 		}
-		candidate := m[1] + "/" + m[2]
-		if resolved != "" && resolved != candidate {
+		if strings.HasPrefix(lower, "-repo:") {
 			return ""
 		}
-		resolved = candidate
+		if strings.HasPrefix(lower, "repo:") {
+			if prevWasNot {
+				return ""
+			}
+			val := tok.text[len("repo:"):]
+			if len(val) >= 2 && val[0] == '"' && val[len(val)-1] == '"' {
+				val = val[1 : len(val)-1]
+			}
+			owner, repo, hasSlash := strings.Cut(val, "/")
+			if !hasSlash || !validRepoPart(owner) || !validRepoPart(repo) {
+				return ""
+			}
+			candidate := owner + "/" + repo
+			if resolved != "" && !strings.EqualFold(resolved, candidate) {
+				return ""
+			}
+			resolved = candidate
+			prevWasNot = false
+			continue
+		}
+		prevWasNot = lower == "not"
 	}
 	return resolved
+}
+
+type searchToken struct {
+	text   string
+	quoted bool
+}
+
+func tokenizeSearchQuery(query string) ([]searchToken, bool) {
+	var tokens []searchToken
+	i := 0
+	n := len(query)
+	for i < n {
+		for i < n && (query[i] == ' ' || query[i] == '\t' || query[i] == '\r' || query[i] == '\n') {
+			i++
+		}
+		if i >= n {
+			break
+		}
+		if query[i] == '"' {
+			start := i
+			i++
+			for i < n && query[i] != '"' {
+				if query[i] == '\\' && i+1 < n {
+					i += 2
+					continue
+				}
+				i++
+			}
+			if i >= n {
+				return nil, false
+			}
+			i++
+			tokens = append(tokens, searchToken{text: query[start:i], quoted: true})
+			continue
+		}
+		start := i
+		for i < n && query[i] != ' ' && query[i] != '\t' && query[i] != '\r' && query[i] != '\n' {
+			if query[i] == '"' {
+				i++
+				for i < n && query[i] != '"' {
+					if query[i] == '\\' && i+1 < n {
+						i += 2
+						continue
+					}
+					i++
+				}
+				if i >= n {
+					return nil, false
+				}
+			}
+			i++
+		}
+		tokens = append(tokens, searchToken{text: query[start:i], quoted: false})
+	}
+	return tokens, true
+}
+
+func isSafeGraphQLSearchQuery(query string) bool {
+	lower := strings.ToLower(query)
+	if !strings.Contains(lower, "search(") && !strings.Contains(lower, "search (") {
+		return false
+	}
+	for _, forbidden := range []string{"mutation", "organization(", "organization (", "repository(", "repository ("} {
+		if strings.Contains(lower, forbidden) {
+			return false
+		}
+	}
+	return true
 }
 
 func isReadOnlyMetadataGraphQL(query string) bool {
@@ -418,6 +539,7 @@ func isReadOnlyMetadataGraphQL(query string) bool {
 }
 
 var graphqlInlineRepoRe = regexp.MustCompile(`repository\s*\(\s*owner\s*:\s*"([^"]+)"\s*,\s*name\s*:\s*"([^"]+)"`)
+var graphqlInlineSearchQueryRe = regexp.MustCompile(`search\s*\([^)]*\bquery\s*:\s*"((?:\\.|[^"\\])*)"`)
 
 func validRepoPart(s string) bool {
 	return s != "" && s != "." && s != ".." && !strings.ContainsAny(s, "/\\ \t\r\n")

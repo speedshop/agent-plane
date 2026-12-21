@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::dbg_macro)]
 
 use ap_runtime::lease::Lease;
-use ap_runtime::scripts::git_identity_bootstrap;
+use ap_runtime::scripts::{git_egress_instead_of_bootstrap, git_identity_bootstrap};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{Value, json};
@@ -295,5 +295,76 @@ fn bootstrap_without_committer_sets_author_for_both() {
     assert_eq!(
         log.trim(),
         "Nate Berkopec <nate.berkopec@gmail.com>|Nate Berkopec <nate.berkopec@gmail.com>"
+    );
+}
+
+#[test]
+fn git_egress_instead_of_bootstrap_replaces_stale_port_and_purges_old_token() {
+    let dir = TempDir::new().unwrap();
+    let repo = dir.path().join("repo");
+    let cfg = dir.path().join("gitconfig");
+    fs::create_dir_all(&repo).unwrap();
+    assert!(git_cmd(&repo, &cfg, &["init", "-q"]).status.success());
+
+    let initial_base = "http://x-access-token:ap_si_old_token_111111111111@10.200.0.5:31001";
+    let woken_base = "http://x-access-token:ap_si_new_token_222222222222@10.200.0.5:42002";
+
+    let run_script = |base: &str| {
+        let out = Command::new("/bin/sh")
+            .args([
+                "-ec",
+                git_egress_instead_of_bootstrap(),
+                "sh",
+                repo.to_str().unwrap(),
+                base,
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "bootstrap failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    run_script(initial_base);
+    let config_after_initial = fs::read_to_string(repo.join(".git/config")).unwrap();
+    assert!(config_after_initial.contains(initial_base));
+
+    run_script(woken_base);
+    let config_after_wake = fs::read_to_string(repo.join(".git/config")).unwrap();
+    assert!(
+        config_after_wake.contains(woken_base),
+        "expected new auth base in .git/config:\n{config_after_wake}"
+    );
+    assert!(
+        !config_after_wake.contains("ap_si_old_token_111111111111"),
+        "stale stand-in token must be purged from .git/config on wake:\n{config_after_wake}"
+    );
+    assert!(
+        !config_after_wake.contains("31001"),
+        "stale ephemeral port must be purged from .git/config on wake:\n{config_after_wake}"
+    );
+
+    let effective = git_cmd(
+        &repo,
+        &cfg,
+        &["config", "--local", "--get-regexp", r"^url\..*\.insteadof$"],
+    );
+    let lines: Vec<&str> = std::str::from_utf8(&effective.stdout)
+        .unwrap()
+        .lines()
+        .collect();
+    assert_eq!(
+        lines,
+        vec![format!("url.{woken_base}/.insteadof https://github.com/")],
+        "expected exactly one active insteadOf entry"
+    );
+
+    run_script("");
+    let config_cleared = fs::read_to_string(repo.join(".git/config")).unwrap();
+    assert!(
+        !config_cleared.contains("ap_si_new_token_222222222222"),
+        "empty auth_base should clear stale stand-in config:\n{config_cleared}"
     );
 }

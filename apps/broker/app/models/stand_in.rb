@@ -155,7 +155,7 @@ class StandIn < ActiveRecord::Base
   def repository_allowed?(target_repository)
     return true if repository.nil?
 
-    target_repository.is_a?(String) && target_repository == repository
+    target_repository.is_a?(String) && target_repository.casecmp?(repository)
   end
 
   def resolve_connection!

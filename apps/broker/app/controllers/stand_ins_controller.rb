@@ -102,7 +102,7 @@ class StandInsController < ApplicationController
     end
 
     connection = @stand_in.resolve_connection!
-    target_repository = payload["repository"] || @stand_in.repository
+    target_repository = @stand_in.repository || payload["repository"]
 
     response_payload = {
       authorized: true,
@@ -173,7 +173,7 @@ class StandInsController < ApplicationController
     unless identity_check || @stand_in.repository_allowed?(target_repository)
       return refuse("repository_not_authorized", 403)
     end
-    effective_repository = target_repository || @stand_in.repository
+    effective_repository = @stand_in.repository || target_repository
 
     target_method = request.headers["X-Agent-Plane-Target-Method"].to_s.strip.upcase
     return refuse("invalid_request", 400) unless ALLOWED_PROXY_METHODS.include?(target_method)
