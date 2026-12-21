@@ -246,19 +246,24 @@ func ServeWithGracefulShutdown(addr string, handler http.Handler, name string) e
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
+	log.Printf("%s listening on %s", name, addr)
+	return Drain(func() error { return srv.Serve(ln) }, srv)
+}
+
+func Drain(serve func() error, server *http.Server) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-
-	go func() {
-		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	done := make(chan error, 1)
+	go func() { done <- serve() }()
+	select {
+	case err := <-done:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	case <-ctx.Done():
+		deadline, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
-		_ = srv.Shutdown(shutdownCtx)
-	}()
-
-	log.Printf("%s listening on %s", name, addr)
-	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return fmt.Errorf("%s serve error: %w", name, err)
+		return server.Shutdown(deadline)
 	}
-	return nil
 }

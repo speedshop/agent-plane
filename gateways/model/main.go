@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -421,9 +422,8 @@ func (g *gateway) egress(p protocol) http.HandlerFunc {
 	}
 }
 
-func serve(listener net.Listener, mux *http.ServeMux) error {
-	server := http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 5 * time.Second, MaxHeaderBytes: 16384}
-	return server.Serve(listener)
+func gatewayServer(mux *http.ServeMux) *http.Server {
+	return &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 5 * time.Second, MaxHeaderBytes: 16384}
 }
 
 func run() error {
@@ -481,7 +481,13 @@ func run() error {
 		return err
 	}
 	defer back.Close()
-	front, err := net.Listen("unix", gatewaySocketPath())
+	socket := gatewaySocketPath()
+	dir, err := os.MkdirTemp(filepath.Dir(socket), ".gw-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(dir)
+	front, err := net.Listen("unix", filepath.Join(dir, "s"))
 	if err != nil {
 		return err
 	}
@@ -492,20 +498,58 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, agentgatewayBinaryPath(), "-c", string(configBytes))
+	child, stopChild := context.WithCancel(context.Background())
+	defer stopChild()
+	cmd := exec.CommandContext(child, agentgatewayBinaryPath(), "-c", string(configBytes))
 	cmd.Env = []string{"HOME=/tmp"}
 	if err := cmd.Start(); err != nil {
 		return err
 	}
 	done := make(chan error, 3)
 	go func() { done <- cmd.Wait() }()
-	go func() { done <- serve(back, egress) }()
-	go func() { done <- serve(front, ingress) }()
+	public, internal := gatewayServer(ingress), gatewayServer(egress)
+	go func() { done <- internal.Serve(back) }()
+	go func() { done <- public.Serve(front) }()
+	if err := publish(ctx, g.local, front.Addr().String(), socket, done); err != nil {
+		return err
+	}
 	select {
 	case <-ctx.Done():
-		return nil
+		deadline, finish := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer finish()
+		if err := public.Shutdown(deadline); err != nil {
+			return err
+		}
+		return internal.Shutdown(deadline)
 	case err := <-done:
 		return fmt.Errorf("gateway component exited: %v", err)
+	}
+}
+
+func publish(ctx context.Context, client *http.Client, next, path string, done <-chan error) error {
+	ctx, cancel := context.WithTimeout(ctx, 9*time.Second)
+	defer cancel()
+	for {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, agentgatewayReady, nil)
+		if err != nil {
+			return err
+		}
+		if res, err := client.Do(req); err == nil {
+			res.Body.Close()
+			if res.StatusCode == http.StatusOK {
+				if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSocket == 0 {
+					return errors.New("gateway path is not a socket")
+				}
+				return os.Rename(next, path)
+			}
+		}
+		select {
+		case err := <-done:
+			return fmt.Errorf("gateway exited before readiness: %v", err)
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
 }
 

@@ -280,8 +280,30 @@ pub async fn register(
     let pulse = active.pulse.clone();
     let task = tokio::spawn(async move {
         let _permit = permit;
-        if let Err(error) = active.serve(&runtime, connection).await {
-            eprintln!("runtime: preview tunnel closed: {error}");
+        let mut current = connection;
+        loop {
+            if let Err(error) = active.serve(&runtime, current).await {
+                eprintln!("runtime: preview tunnel closed: {error}");
+            }
+            if !matches!(tunnel_endpoint(&runtime.config), Ok(TunnelEndpoint::Tcp(_))) {
+                return;
+            }
+            loop {
+                tokio::time::sleep(LIVENESS_CHECK).await;
+                if active.check(&runtime).is_err() {
+                    return;
+                }
+                let handshake = connect(&runtime, &active.grant, &body.lease, &active.digest);
+                if let Ok(Ok((next, renewed))) = timeout(HANDSHAKE_TIMEOUT, handshake).await {
+                    if active.check(&runtime).is_err() || !renewed.live() {
+                        return;
+                    }
+                    let Ok(mut deadline) = active.pulse.lock() else { return };
+                    *deadline = renewed;
+                    current = next;
+                    break;
+                }
+            }
         }
     });
     *route = Some(Route {

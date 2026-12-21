@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/speedshop/agent-plane/gateways/internal/gwhttp"
 	"github.com/speedshop/agent-plane/gateways/preview/tunnel"
 )
 
@@ -142,10 +143,12 @@ func runWithConfig(rc runConfig) error {
 	defer ingress.Close()
 	server := browserServer(httpHandler)
 	defer server.Close()
-	stopped := make(chan error, 2)
-	go func() { stopped <- registry.Serve(private) }()
-	go func() { stopped <- server.Serve(browserListener{ingress}) }()
-	return <-stopped
+	return gwhttp.Drain(func() error {
+		stopped := make(chan error, 2)
+		go func() { stopped <- registry.Serve(private) }()
+		go func() { stopped <- server.Serve(browserListener{ingress}) }()
+		return <-stopped
+	}, server)
 }
 
 func decodePEM(path, kind string) ([]byte, error) {
