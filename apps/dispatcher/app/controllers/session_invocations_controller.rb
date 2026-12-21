@@ -111,53 +111,57 @@ class SessionInvocationsController < SessionResourcesController
       end
     end
 
-    invocation = SessionInvocation.submit!(
-      placement: @placement,
-      prompt: body.fetch("prompt"),
-      attachments: body["attachments"] || [],
-      model: body["model"],
-      thinking_level: body["thinking_level"],
-      resumed_from: previous_harness_id
-    )
-
-    SessionTranscript.append!(
-      placement: @placement,
-      role: "user",
-      content: invocation.prompt,
-      invocation_id: invocation.invocation_id,
-      harness: @placement.harness
-    )
-
-    if previous_harness_id || sandbox_woken
-      event_payload = {
-        "state" => "running",
-        "phase" => "running",
-        "resumed" => previous_harness_id.present?,
-        "sandbox_woken" => sandbox_woken,
-        "harness_id" => @placement.harness_id
-      }
-      event_payload["resumed_from"] = previous_harness_id if previous_harness_id
-      if resumed_from_archive
-        event_payload["resumed_from_archive"] = true
-        event_payload["sandbox_id"] = @placement.sandbox_id
-        event_payload["sandbox_endpoint_id"] = @placement.sandbox_endpoint_id
-        event_payload["transcript_entries"] = durable_transcript.size
-      end
-      SessionEvent.append!(
+    invocation = InvocationBridge.submit do
+      invocation = SessionInvocation.submit!(
         placement: @placement,
-        event_type: "state_change",
+        prompt: body.fetch("prompt"),
+        attachments: body["attachments"] || [],
+        model: body["model"],
+        thinking_level: body["thinking_level"],
+        resumed_from: previous_harness_id
+      )
+
+      SessionTranscript.append!(
+        placement: @placement,
+        role: "user",
+        content: invocation.prompt,
         invocation_id: invocation.invocation_id,
-        payload: event_payload
+        harness: @placement.harness
       )
-    end
 
-    if InvocationBridge.enabled?(configuration)
-      InvocationBridge.dispatch!(
-        placement: @placement,
-        invocation: invocation,
-        configuration: configuration,
-        previous_model_id: previous_model_id
-      )
+      if previous_harness_id || sandbox_woken
+        event_payload = {
+          "state" => "running",
+          "phase" => "running",
+          "resumed" => previous_harness_id.present?,
+          "sandbox_woken" => sandbox_woken,
+          "harness_id" => @placement.harness_id
+        }
+        event_payload["resumed_from"] = previous_harness_id if previous_harness_id
+        if resumed_from_archive
+          event_payload["resumed_from_archive"] = true
+          event_payload["sandbox_id"] = @placement.sandbox_id
+          event_payload["sandbox_endpoint_id"] = @placement.sandbox_endpoint_id
+          event_payload["transcript_entries"] = durable_transcript.size
+        end
+        SessionEvent.append!(
+          placement: @placement,
+          event_type: "state_change",
+          invocation_id: invocation.invocation_id,
+          payload: event_payload
+        )
+      end
+
+      if InvocationBridge.enabled?(configuration)
+        InvocationBridge.dispatch!(
+          placement: @placement,
+          invocation: invocation,
+          configuration: configuration,
+          previous_model_id: previous_model_id
+        )
+      end
+
+      invocation
     end
 
     response_payload = invocation.as_api_json

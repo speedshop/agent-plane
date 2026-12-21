@@ -542,6 +542,11 @@ class LifecycleRecoverySuspendCleanupTest < ActionDispatch::IntegrationTest
         invocation_id: inv.invocation_id
       )
 
+      inv.update!(bridge_pending: true)
+      assert_equal 0, InvocationBridge.reconcile_orphaned_invocations!(broker_id: placement.broker_id)
+      assert_equal "running", inv.reload.status
+      inv.update!(bridge_pending: false)
+
       lock_dir = File.join(ENV.fetch("DISPATCHER_DATA_DIR", Rails.root.join("storage").to_s), "invocation-locks")
       FileUtils.mkdir_p(lock_dir)
       lock_path = File.join(lock_dir, "#{inv.invocation_id}.lock")

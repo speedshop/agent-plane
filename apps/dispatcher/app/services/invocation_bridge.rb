@@ -49,11 +49,18 @@ class InvocationBridge
       candidate && !candidate.strip.empty? ? candidate : DEFAULT_ADAPTER_BIN
     end
 
-    def dispatch!(placement:, invocation:, configuration: nil, previous_model_id: nil)
-      cmd = bridge_command(configuration)
-      return nil unless cmd
+    def external_worker?
+      ENV["DISPATCHER_INVOCATION_WORKER"] == "1"
+    end
 
-      adapter = adapter_bin(configuration)
+    def submit(&block)
+      return yield unless external_worker?
+
+      SessionInvocation.transaction(&block)
+    end
+
+    def dispatch!(placement:, invocation:, configuration: nil, previous_model_id: nil)
+      return unless enabled?(configuration)
 
       SessionState.record!(
         owner: placement.owner,
@@ -91,8 +98,44 @@ class InvocationBridge
         }.compact
       )
 
-      lock_file = acquire_invocation_lock(invocation.invocation_id)
+      if external_worker?
+        invocation.update!(bridge_pending: true, previous_model_id: previous_model_id)
+        return
+      end
 
+      lock_file = acquire_invocation_lock(invocation.invocation_id)
+      raise SessionInvocation::Conflict unless lock_file
+
+      start(placement, invocation, configuration, previous_model_id, lock_file)
+    end
+
+    def claim!(invocation, configuration)
+      lock_file = acquire_invocation_lock(invocation.invocation_id)
+      return unless lock_file
+
+      begin
+        claimed = SessionInvocation.where(id: invocation.id, bridge_pending: true, status: "running")
+          .update_all(bridge_pending: false)
+        return unless claimed == 1
+
+        placement = HostedPlacement.where(
+          owner: invocation.owner, broker_id: invocation.broker_id, session_id: invocation.session_id,
+          harness_id: invocation.harness_id
+        ).order(:id).last
+        unless placement && !placement.ended? && !placement.archived?
+          invocation.cancel!
+          return
+        end
+
+        thread = start(placement, invocation.reload, configuration, invocation.previous_model_id, lock_file)
+      ensure
+        release_invocation_lock(lock_file) unless thread
+      end
+    end
+
+    def start(placement, invocation, configuration, previous_model_id, lock_file)
+      cmd = bridge_command(configuration)
+      adapter = adapter_bin(configuration)
       entry = {
         invocation_id: invocation.invocation_id,
         cancelled: false,
@@ -128,6 +171,8 @@ class InvocationBridge
       entry[:mutex].synchronize { entry[:thread] = thread }
       thread
     end
+
+    private :start
 
     def cancel!(invocation_id, grace_seconds: CANCEL_GRACE_SECONDS)
       entry = @mutex.synchronize { @active[invocation_id] }
@@ -202,11 +247,18 @@ class InvocationBridge
       end
     end
 
+    def cancel_revoked!
+      ids = @mutex.synchronize { @active.keys }
+      return if ids.empty?
+
+      SessionInvocation.where(invocation_id: ids, status: "cancelled").pluck(:invocation_id).each { |id| cancel!(id) }
+    end
+
     def reconcile_orphaned_invocations!(broker_id: nil)
       return 0 unless ActiveRecord::Base.connection.data_source_exists?("session_invocations") &&
         ActiveRecord::Base.connection.data_source_exists?("hosted_placements")
 
-      scope = SessionInvocation.where(status: SessionInvocation::ACTIVE_STATUSES)
+      scope = SessionInvocation.where(status: SessionInvocation::ACTIVE_STATUSES, bridge_pending: [nil, false])
       scope = scope.where(broker_id: broker_id) if broker_id.present?
       reconciled = 0
 
@@ -218,7 +270,7 @@ class InvocationBridge
 
         begin
           inv.reload
-          next unless SessionInvocation::ACTIVE_STATUSES.include?(inv.status)
+          next if inv.bridge_pending? || !SessionInvocation::ACTIVE_STATUSES.include?(inv.status)
 
           placement = HostedPlacement.find_by(
             owner: inv.owner,
@@ -234,7 +286,7 @@ class InvocationBridge
           record_failure!(
             placement: placement,
             invocation: inv,
-            reason: "Dispatcher restarted while invocation was in progress",
+            reason: inv.bridge_pending.nil? ? "Dispatcher restarted while invocation was in progress" : "Invocation worker stopped before completion",
             exit_status: nil,
             last_recorded_state: "running"
           )
@@ -252,7 +304,7 @@ class InvocationBridge
     def peer_active_invocations?(broker_id: nil)
       return false unless ActiveRecord::Base.connection.data_source_exists?("session_invocations")
 
-      scope = SessionInvocation.where(status: SessionInvocation::ACTIVE_STATUSES)
+      scope = SessionInvocation.where(status: SessionInvocation::ACTIVE_STATUSES, bridge_pending: [nil, false])
       scope = scope.where(broker_id: broker_id) if broker_id.present?
       scope.pluck(:invocation_id).any? { |id| !active?(id) }
     end
@@ -294,7 +346,7 @@ class InvocationBridge
     private
 
     def run_invocation(placement:, invocation:, bridge_cmd:, adapter_bin:, configuration:, entry:, previous_model_id: nil)
-      return if cancelled?(entry)
+      return if cancelled?(entry) || invocation.status == "cancelled"
 
       last_recorded_state = "running"
       subsequent_turn = placement.harness_id.present? &&

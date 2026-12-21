@@ -9,6 +9,7 @@ Rails.application.config.after_initialize do
 
   config = Rails.application.config.x.dispatcher
   next unless InvocationBridge.enabled?(config)
+  next if InvocationBridge.external_worker?
 
   reconciled = InvocationBridge.reconcile_orphaned_invocations!(broker_id: config.broker_id)
   Rails.logger&.info("[InvocationBridge] reconciled #{reconciled} orphaned invocation(s) on boot") if reconciled.positive?
