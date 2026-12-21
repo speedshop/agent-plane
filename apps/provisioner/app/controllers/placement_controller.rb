@@ -13,7 +13,8 @@ class PlacementController < ActionController::API
   def create_placement(verifier, operations, placement_key)
     claims = verifier.verify(@compact, configuration)
     nomad_route = request.path_parameters[:surface] == "nomad"
-    return render_error(:unsupported_surface, 404) unless nomad_route == configuration.nomad?
+    plugin_target = ComputeSurfaceRegistry.default.find(claims["aud"])&.plugin?
+    return render_error(:unsupported_surface, 404) unless plugin_target || nomad_route == configuration.nomad?
 
     operation_id, placement_id, runtime_id = claims.values_at("jti", "sub", "aud")
     digest = Digest::SHA256.hexdigest(@compact)

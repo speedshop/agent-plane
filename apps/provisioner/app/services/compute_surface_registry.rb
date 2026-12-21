@@ -40,10 +40,12 @@ class ComputeSurfaceRegistry
   end
 
   def self.db_available?
-    defined?(ComputeSurfaceRecord) &&
-      ActiveRecord::Base.connected? &&
-      ActiveRecord::Base.connection.data_source_exists?("compute_surfaces")
-  rescue ActiveRecord::StatementInvalid, ActiveRecord::NoDatabaseError
+    return false unless defined?(ComputeSurfaceRecord)
+
+    ActiveRecord::Base.connection_pool.with_connection do |conn|
+      conn.data_source_exists?("compute_surfaces")
+    end
+  rescue ActiveRecord::StatementInvalid, ActiveRecord::NoDatabaseError, ActiveRecord::ConnectionNotEstablished
     false
   end
 

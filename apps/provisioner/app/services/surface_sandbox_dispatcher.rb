@@ -114,8 +114,6 @@ class SurfaceSandboxDispatcher
         "identity" => sandbox_id,
         "runtime" => runtime,
         "resources" => {"cpus" => claims["cpus"], "memory_mib" => claims["memory_mib"]},
-        "expires_at" => claims["exp"],
-        "repository" => claims["repository"],
         "snapshot_id" => current_snap&.snapshot_id
       }.compact
 
@@ -157,9 +155,8 @@ class SurfaceSandboxDispatcher
           params: {
             "sandbox_id" => sandbox_id,
             "command" => ["/bin/sh", "-c", claims["command"]],
-            "timeout_ms" => remaining_ms(claims["exp"]),
-            "max_output_bytes" => 256 * 1024,
-            "expires_at" => claims["exp"]
+            "timeout_ms" => [remaining_ms(claims["exp"]), 8_000].min,
+            "max_output_bytes" => 65_536
           }
         )
         begin
