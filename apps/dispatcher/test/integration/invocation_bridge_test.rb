@@ -17,7 +17,7 @@ class InvocationBridgeTest < ActionDispatch::IntegrationTest
 
   AUTH = {"Authorization" => "Bearer #{OPERATOR_TOKEN}"}.freeze
 
-  test "streams normalized events via real ap-adapter.mjs across claude, pi, codex, and agy with state, usage, and encrypted transcript" do
+  test "streams normalized events in-process across claude, pi, codex, and agy with state, usage, and encrypted transcript" do
     with_fake_harness do |script_path, capture_dir|
       with_broker do
         configure(
@@ -302,6 +302,116 @@ class InvocationBridgeTest < ActionDispatch::IntegrationTest
 
         user_entry = TranscriptEntry.where(session_id: session_id, kind: "user_prompt").last
         assert_equal raw_prompt, user_entry.decrypted_payload["prompt"]
+      end
+    end
+  end
+
+  test "normalizes thinking dedup, external toolkits, agy step_update, codex file_change/reconnects, and pi errors in-process without node" do
+    Dir.mktmpdir("ap-ruby-harness-", "/tmp") do |dir|
+      script_path = File.join(dir, "ruby_harness.rb")
+      File.write(script_path, <<~RUBY)
+        #!/usr/bin/env ruby
+        require "json"
+        $stdin.read
+        emit = ->(obj) { $stdout.puts(JSON.generate(obj)); $stdout.flush }
+        case ENV["AP_HARNESS"]
+        when "pi"
+          emit.call(type: "agent_start")
+          emit.call(type: "turn_start")
+          emit.call(type: "message_update", assistantMessageEvent: {type: "thinking_delta", delta: "step 1"})
+          emit.call(type: "message_end", message: {role: "assistant", content: [{type: "thinking", thinking: "step 1"}]})
+          emit.call(type: "extension_ui_request", method: "confirm")
+          emit.call(type: "tool_execution_start", toolCallId: "pi_ext_1", toolName: "mcp__linear__list_issues", args: {team: "ENG"})
+          emit.call(type: "tool_execution_end", toolCallId: "pi_ext_1", toolName: "mcp__linear__list_issues", result: {text: "ok"}, isError: false)
+          emit.call(type: "agent_end", messages: [{stopReason: "error", errorMessage: "rate limit"}], usage: {input_tokens: 10, output_tokens: 5})
+        when "claude"
+          emit.call(type: "system", subtype: "init")
+          emit.call(type: "stream_event", event: {type: "content_block_delta", delta: {type: "thinking_delta", thinking: "plan"}})
+          emit.call(type: "assistant", message: {content: [{type: "thinking", thinking: "plan"}, {type: "text", text: "done"}]})
+          emit.call(type: "permission_request")
+          emit.call(type: "result", is_error: false, usage: {input_tokens: 11, output_tokens: 6})
+        when "codex"
+          emit.call(type: "turn.started")
+          emit.call(type: "error", message: "Reconnecting... 1/3")
+          emit.call(type: "item.started", item: {id: "fc_1", type: "file_change", kind: "create", path: "new.rb", after: "puts 1\\n"})
+          emit.call(type: "item.completed", item: {id: "fc_1", type: "file_change", kind: "create", path: "new.rb", after: "puts 1\\n", summary: "Created new.rb"})
+          emit.call(type: "turn.completed", usage: {input_tokens: 12, output_tokens: 7})
+        when "agy"
+          emit.call(event: "init")
+          emit.call(event: "step_update", step_update: {
+            step_index: 0,
+            thinking_delta: "thinking",
+            tool_info: {name: "mcp__github__get_pr", parameters: {number: 42}}
+          })
+          emit.call(event: "step_update", step_update: {
+            step_index: 0,
+            state: "DONE",
+            tool_info: {name: "mcp__github__get_pr", output: "merged"}
+          })
+          emit.call(event: "result", result: {status: "OK", response: "final answer", usage: {input_tokens: 13, output_tokens: 8}})
+        end
+      RUBY
+      File.chmod(0o755, script_path)
+
+      with_broker do
+        configure(
+          "http://127.0.0.1:1",
+          "DISPATCHER_HARNESS_BRIDGE_CMD" => "ruby #{script_path}"
+        )
+
+        %w[pi claude codex agy].each_with_index do |harness, idx|
+          session_id = "%032x" % (idx + 700)
+          create_running_session(
+            session_id: session_id,
+            harness_id: "%032x" % (idx + 800),
+            operation_id: "%032x" % (idx + 900),
+            harness: harness,
+            model_id: "local/model"
+          )
+
+          post "/v1/sessions/#{session_id}/invocations",
+            params: {prompt: "exercise #{harness}"},
+            headers: AUTH,
+            as: :json
+          assert_response :created
+
+          wait_until(timeout: 10.0) do
+            get "/v1/sessions/#{session_id}/state", headers: AUTH
+            response.parsed_body.dig("current", "state") == "finished"
+          end
+
+          get "/v1/sessions/#{session_id}/events", headers: AUTH.merge("Accept" => "application/json")
+          assert_response :ok
+          events = response.parsed_body["events"]
+
+          case harness
+          when "pi"
+            assert_equal ["step 1"], events.select { |e| e["type"] == "thinking_delta" }.map { |e| e.dig("payload", "text") }
+            assert_includes events.select { |e| e["type"] == "state_change" }.map { |e| e.dig("payload", "state") }, "needs_approval"
+            tc = events.find { |e| e["type"] == "tool_call" }
+            assert_equal "linear", tc.dig("payload", "toolkit")
+            assert_equal "list_issues", tc.dig("payload", "tool")
+            assert_equal ["rate limit"], events.select { |e| e["type"] == "error" }.map { |e| e.dig("payload", "message") }
+          when "claude"
+            assert_equal ["plan"], events.select { |e| e["type"] == "thinking_delta" }.map { |e| e.dig("payload", "text") }
+            assert_equal ["done"], events.select { |e| e["type"] == "text_delta" }.map { |e| e.dig("payload", "text") }
+            assert_includes events.select { |e| e["type"] == "state_change" }.map { |e| e.dig("payload", "state") }, "needs_approval"
+          when "codex"
+            assert_empty events.select { |e| e["type"] == "error" }
+            tr = events.find { |e| e["type"] == "tool_result" }
+            assert_equal "write", tr.dig("payload", "tool")
+            assert_equal "new.rb", tr.dig("payload", "diff", "path")
+            assert_includes tr.dig("payload", "diff", "unified"), "+puts 1"
+          when "agy"
+            assert_equal ["thinking"], events.select { |e| e["type"] == "thinking_delta" }.map { |e| e.dig("payload", "text") }
+            assert_equal ["final answer"], events.select { |e| e["type"] == "text_delta" }.map { |e| e.dig("payload", "text") }
+            tc = events.find { |e| e["type"] == "tool_call" }
+            assert_equal "github", tc.dig("payload", "toolkit")
+            assert_equal "get_pr", tc.dig("payload", "tool")
+            tr = events.find { |e| e["type"] == "tool_result" }
+            assert_equal "merged", tr.dig("payload", "output")
+          end
+        end
       end
     end
   end

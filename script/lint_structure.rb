@@ -3,14 +3,6 @@
 
 errors = []
 
-%w[index.mjs config_layout.mjs bin/ap-adapter.mjs].each do |rel|
-  canonical = File.join("harnesses/adapter", rel)
-  vendored = File.join("apps/dispatcher/lib/adapter", rel)
-  if File.file?(canonical) && File.file?(vendored) && File.read(canonical) != File.read(vendored)
-    errors << "#{vendored}: drifted out of sync with #{canonical} (copy canonical adapter)"
-  end
-end
-
 Dir.glob("apps/*/db/migrate").sort.each do |migrate_dir|
   by_version = Hash.new { |h, k| h[k] = [] }
   Dir.glob(File.join(migrate_dir, "*.rb")).sort.each do |file|

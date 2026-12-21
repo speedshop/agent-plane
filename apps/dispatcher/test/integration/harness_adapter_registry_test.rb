@@ -15,13 +15,19 @@ class HarnessAdapterRegistryTest < ActionDispatch::IntegrationTest
 
   test "authoritative registry exposes pi, claude, codex, and agy adapters running outside sandboxes" do
     assert_equal %w[pi claude codex agy], HarnessAdapterRegistry::SUPPORTED_HARNESSES
+    assert_equal HarnessAdapterRegistry::SUPPORTED_HARNESSES, TemplateCatalog::SUPPORTED_HARNESSES
     assert_equal 4, HarnessAdapterRegistry.all.length
 
+    harnesses_root = File.expand_path("../../../../harnesses", __dir__)
     HarnessAdapterRegistry.all.each do |adapter|
-      assert adapter.runs_outside_sandbox
-      assert adapter.sandbox_optional
-      assert_equal "ap-adapter-v1", adapter.adapter_protocol
-      assert_not_empty adapter.interfaces
+      manifest = JSON.parse(File.read(File.join(harnesses_root, adapter.harness, "adapter.json")))
+      assert_equal manifest.fetch("display_name"), adapter.display_name
+      assert_equal manifest.fetch("adapter_protocol"), adapter.adapter_protocol
+      assert_equal manifest.fetch("guest_entrypoint"), adapter.guest_entrypoint
+      assert_equal manifest.fetch("supported_interfaces"), adapter.interfaces
+      assert_equal manifest.fetch("runs_outside_sandbox"), adapter.runs_outside_sandbox
+      assert_equal manifest.fetch("sandbox_optional"), adapter.sandbox_optional
+      assert_equal manifest.fetch("default_model_path"), adapter.default_model_path
     end
 
     assert HarnessAdapterRegistry.supported?("pi")

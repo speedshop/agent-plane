@@ -30,6 +30,19 @@ class ApCatalogClient
       end
     end
 
+    def harnesses
+      @harnesses ||= begin
+        resp = call("harnesses")
+        unless resp["ok"] && resp["result"].is_a?(Array)
+          raise "ap-catalog failed to load harness descriptors: #{resp.dig("error", "message")}"
+        end
+
+        resp["result"].map do |entry|
+          entry.transform_values { |v| v.is_a?(Array) ? v.map(&:freeze).freeze : v.freeze }.freeze
+        end.freeze
+      end
+    end
+
     def binary_path
       env_bin = ENV["AP_CATALOG_BIN"].to_s.strip
       return env_bin if !env_bin.empty? && File.executable?(env_bin)

@@ -1,7 +1,10 @@
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
-pub const SUPPORTED_HARNESSES: &[&str] = &["pi", "claude", "codex", "agy"];
+pub use ap_catalog::harnesses::{
+    HARNESS_DESCRIPTORS, HarnessDescriptor, SUPPORTED_HARNESSES, default_model_url, find_harness,
+    is_supported_harness,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HarnessAdapterSpec {
@@ -20,29 +23,12 @@ pub struct HarnessAdapterSpec {
     pub runs_outside_sandbox: bool,
 }
 
-pub fn is_supported_harness(harness: &str) -> bool {
-    SUPPORTED_HARNESSES.contains(&harness)
-}
-
 pub fn validate_harness_interface(harness: &str, interface: &str) -> Result<()> {
     ensure!(
-        matches!(
-            (harness, interface),
-            ("pi", "tui" | "rpc")
-                | ("claude", "tui" | "stream-json")
-                | ("codex", "tui" | "rpc" | "stream-json")
-                | ("agy", "tui" | "rpc" | "stream-json")
-        ),
+        ap_catalog::harnesses::supports_interface(harness, interface),
         "unsupported harness/interface combination: ({harness}, {interface})"
     );
     Ok(())
-}
-
-pub fn default_model_url(harness: &str) -> &'static str {
-    match harness {
-        "pi" | "codex" | "agy" => "http://127.0.0.1:18267/v1",
-        _ => "http://127.0.0.1:18267",
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -57,6 +43,8 @@ pub fn build_adapter_launch_spec(
     mcp_servers: &[String],
 ) -> Result<HarnessAdapterSpec> {
     validate_harness_interface(harness, interface)?;
+    let descriptor = find_harness(harness)
+        .ok_or_else(|| anyhow::anyhow!("unsupported harness: {harness}"))?;
     ensure!(!session_id.trim().is_empty(), "session_id must not be empty");
     ensure!(
         (1..=200).contains(&model_id.len()) && model_id.bytes().all(|b| b.is_ascii_graphic()),
@@ -65,7 +53,7 @@ pub fn build_adapter_launch_spec(
 
     let resolved_model_url = model_url
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| default_model_url(harness))
+        .unwrap_or(descriptor.default_model_url)
         .to_owned();
     let sandbox_ep = sandbox_endpoint
         .map(str::trim)
@@ -98,7 +86,7 @@ pub fn build_adapter_launch_spec(
         project: None,
         repository: None,
         thinking_level: None,
-        runs_outside_sandbox: true,
+        runs_outside_sandbox: descriptor.runs_outside_sandbox,
     })
 }
 

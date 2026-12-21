@@ -1,6 +1,7 @@
 {
   "harness": "pi",
   "display_name": "Pi",
+  "order": 1,
   "adapter_protocol": "ap-adapter-v1",
   "runs_outside_sandbox": true,
   "local_execution_disabled": true,

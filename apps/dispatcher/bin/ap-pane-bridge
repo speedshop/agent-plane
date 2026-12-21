@@ -1,622 +1,559 @@
-#!/usr/bin/env node
-'use strict';
+#!/usr/bin/env ruby
+# frozen_string_literal: true
 
-const http = require('node:http');
-const https = require('node:https');
-const { StringDecoder } = require('node:string_decoder');
+require "base64"
+require "json"
+require "net/http"
+require "openssl"
+require "set"
+require "socket"
+require "uri"
 
-const MAX_INPUT_CHUNK_BYTES = 32 * 1024;
-const MAX_STALE_HISTORY_DRAIN_STEPS = 64;
-const REQUEST_TIMEOUT_MS = 10_000;
-const DEFAULT_RETRY_WINDOW_MS = 30_000;
-const RETRY_BASE_DELAY_MS = 250;
-const RETRY_MAX_DELAY_MS = 2_000;
+MAX_INPUT_CHUNK_BYTES = 32 * 1024
+MAX_STALE_HISTORY_DRAIN_STEPS = 64
+REQUEST_TIMEOUT_SECONDS = 10.0
+DEFAULT_RETRY_WINDOW_MS = 30_000
+RETRY_BASE_DELAY_SECONDS = 0.25
+RETRY_MAX_DELAY_SECONDS = 2.0
 
-const RETRYABLE_HTTP_STATUSES = new Set([429, 502, 503, 504]);
-const RETRYABLE_ERROR_CODES = new Set([
-  'ECONNREFUSED',
-  'ECONNRESET',
-  'ETIMEDOUT',
-  'EPIPE',
-  'EAI_AGAIN',
-  'ENOTFOUND',
-  'UND_ERR_SOCKET',
-  'ECONNABORTED',
-]);
-const RETRYABLE_ERROR_PATTERNS = [
-  'ECONNREFUSED',
-  'ECONNRESET',
-  'ETIMEDOUT',
-  'EPIPE',
-  'EAI_AGAIN',
-  'ENOTFOUND',
-  'UND_ERR_SOCKET',
-  'socket hang up',
-  'Pane exchange request timed out',
-];
+RETRYABLE_HTTP_STATUSES = Set.new([429, 502, 503, 504]).freeze
+RETRYABLE_EXCEPTIONS = [
+  Errno::ECONNREFUSED,
+  Errno::ECONNRESET,
+  Errno::ETIMEDOUT,
+  Errno::EPIPE,
+  Errno::ECONNABORTED,
+  SocketError,
+  EOFError,
+  IOError,
+  Net::OpenTimeout,
+  Net::ReadTimeout,
+  Net::WriteTimeout,
+  OpenSSL::SSL::SSLError
+].freeze
+PI_THINKING_LEVELS = Set.new(%w[off minimal low medium high xhigh]).freeze
 
-let activeRequest = null;
-let activeSleepTimer = null;
-let aborted = false;
-let activePaneContext = null;
+class PaneHttpError < StandardError
+  attr_reader :status_code
 
-function sendBestEffortCancel(signal) {
-  const exitCode = signal === 'SIGINT' ? 130 : 143;
-  if (!activePaneContext) {
-    process.exit(exitCode);
-    return;
-  }
-  const ctx = activePaneContext;
-  activePaneContext = null;
-  const timer = setTimeout(() => process.exit(exitCode), 350);
-  timer.unref?.();
-  const cancelPayload = ctx.invocationId
-    ? { type: 'ap_cancel', ap_invocation_id: ctx.invocationId }
-    : { type: 'ap_cancel' };
-  exchangePane({
-    harnessId: ctx.harnessId,
-    token: ctx.token,
-    paneSocket: ctx.paneSocket,
-    paneUrl: ctx.paneUrl,
-    offset: ctx.offset,
-    inputChunk: Buffer.from(`${JSON.stringify(cancelPayload)}\n`, 'utf8'),
-    eof: false,
-  })
-    .catch(() => {})
-    .finally(() => {
-      clearTimeout(timer);
-      process.exit(exitCode);
-    });
-}
+  def initialize(message, status_code: nil)
+    super(message)
+    @status_code = status_code
+  end
+end
 
-function handleSignal(signal) {
-  if (aborted) return;
-  aborted = true;
-  if (activeSleepTimer) {
-    clearTimeout(activeSleepTimer);
-    activeSleepTimer = null;
-  }
-  if (activeRequest) {
-    activeRequest.destroy(new Error(`Terminated by ${signal}`));
-  }
-  sendBestEffortCancel(signal);
-}
+class UnixNetHTTP < Net::HTTP
+  def initialize(socket_path, _port = nil)
+    super("localhost", 80)
+    @socket_path = socket_path
+  end
 
-process.on('SIGTERM', () => handleSignal('SIGTERM'));
-process.on('SIGINT', () => handleSignal('SIGINT'));
+  def connect
+    sock = UNIXSocket.new(@socket_path)
+    @socket = Net::BufferedIO.new(sock)
+    @socket.read_timeout = @read_timeout
+    @socket.continue_timeout = @continue_timeout
+    @socket.debug_output = @debug_output
+    on_connect
+  end
+end
 
-async function readStdin() {
-  const chunks = [];
-  for await (const chunk of process.stdin) {
-    chunks.push(chunk);
-  }
-  return Buffer.concat(chunks).toString('utf8');
-}
+class PaneBridge
+  def initialize
+    @mutex = Mutex.new
+    @aborted = false
+    @active_http = nil
+    @active_pane_context = nil
+    @sig_r, @sig_w = IO.pipe
+    install_signal_handlers
+  end
 
-const PI_THINKING_LEVELS = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh']);
+  def run
+    $stdout.sync = true
+    raw_stdin = $stdin.read.to_s.strip
+    raise "Missing JSON prompt input on stdin" if raw_stdin.empty?
 
-function normalizePiThinkingLevel(level) {
-  if (typeof level !== 'string') return '';
-  const trimmed = level.trim().toLowerCase();
-  if (!trimmed) return '';
-  if (trimmed === 'max') return 'xhigh';
-  return PI_THINKING_LEVELS.has(trimmed) ? trimmed : '';
-}
+    payload = JSON.parse(raw_stdin)
+    prompt = payload["prompt"].is_a?(String) ? payload["prompt"] : ""
+    attachments = payload["attachments"].is_a?(Array) ? payload["attachments"] : []
+    requested_model = payload["model"].is_a?(String) ? payload["model"].strip : ""
+    session_model = ENV["AP_SESSION_MODEL"].to_s.strip
+    thinking_level = (payload["thinking_level"].is_a?(String) ? payload["thinking_level"] : ENV["AP_THINKING_LEVEL"].to_s).strip
+    invocation_id = (payload["invocation_id"].is_a?(String) ? payload["invocation_id"] : ENV["AP_INVOCATION_ID"].to_s).strip
+    harness = (ENV["AP_HARNESS"].to_s.empty? ? payload["harness"].to_s : ENV["AP_HARNESS"].to_s).strip
+    iface = ENV["AP_INTERFACE"].to_s.strip
+    harness_id = ENV["AP_HARNESS_ID"].to_s.strip
+    token = ENV["AP_PANE_TOKEN"].to_s.strip
+    pane_socket = ENV["AP_PANE_SOCKET"].to_s.strip
+    pane_url = ENV["AP_PANE_URL"].to_s.strip
+    drain_history = ENV["AP_PANE_DRAIN"].to_s.strip == "1"
+    switched_model =
+      if !requested_model.empty? && (drain_history || (!session_model.empty? && requested_model != session_model))
+        requested_model
+      else
+        ""
+      end
 
-function extractImageAttachments(attachments) {
-  if (!Array.isArray(attachments) || attachments.length === 0) return [];
-  const images = [];
-  for (const att of attachments) {
-    if (!att || typeof att !== 'object') continue;
-    const mimeType = String(att.mime_type || att.mimeType || att.media_type || att.content_type || '').trim();
-    const isImage = mimeType.startsWith('image/') || att.type === 'image';
-    if (!isImage) continue;
-    let data = typeof att.data === 'string'
-      ? att.data
-      : (typeof att.base64 === 'string'
-        ? att.base64
-        : (typeof att.content === 'string' ? att.content : null));
-    let resolvedMime = mimeType || 'image/png';
-    if (!data && typeof att.url === 'string' && att.url.startsWith('data:')) {
-      const m = /^data:([^;]+);base64,(.+)$/i.exec(att.url);
-      if (m) {
-        resolvedMime = m[1];
-        data = m[2];
-      }
-    }
-    if (data) {
-      images.push({ data, mimeType: resolvedMime });
-    }
-  }
-  return images;
-}
+    raise "AP_HARNESS_ID is required" if harness_id.empty?
+    raise "AP_PANE_TOKEN is required" if token.empty?
+    raise "AP_PANE_SOCKET or AP_PANE_URL is required" if pane_socket.empty? && pane_url.empty?
 
-function formatPrompt(harness, iface, prompt, thinkingLevel = '', { attachments = [], model = '', invocationId = '' } = {}) {
-  const images = extractImageAttachments(attachments);
-  const trimmedModel = typeof model === 'string' ? model.trim() : '';
-  const trimmedInvocationId = typeof invocationId === 'string' ? invocationId.trim() : '';
-  switch (harness) {
-    case 'pi': {
-      const lines = [];
-      if (trimmedModel) {
-        lines.push(JSON.stringify({ type: 'set_model', provider: 'agent-plane', modelId: trimmedModel }));
-      }
-      const piLevel = normalizePiThinkingLevel(thinkingLevel);
-      if (piLevel) {
-        lines.push(JSON.stringify({ type: 'set_thinking_level', level: piLevel }));
-      }
-      const promptCmd = { type: 'prompt', message: prompt };
-      if (trimmedInvocationId) promptCmd.ap_invocation_id = trimmedInvocationId;
-      if (images.length > 0) {
-        promptCmd.images = images.map(img => ({
-          type: 'image',
-          data: img.data,
-          mimeType: img.mimeType,
-        }));
-      }
-      lines.push(JSON.stringify(promptCmd));
-      return {
-        input: `${lines.join('\n')}\n`,
-        eof: false,
-      };
-    }
-    case 'claude': {
-      const lines = [];
-      if (trimmedModel) {
-        lines.push(JSON.stringify({
-          type: 'control_request',
-          request_id: `ap-model-${Date.now()}`,
-          request: { subtype: 'set_model', model: trimmedModel },
-        }));
-      }
-      const content = images.length > 0
-        ? [
-            ...(prompt ? [{ type: 'text', text: prompt }] : []),
-            ...images.map(img => ({
-              type: 'image',
-              source: { type: 'base64', media_type: img.mimeType, data: img.data },
-            })),
-          ]
-        : prompt;
-      const userMsg = { type: 'user', message: { role: 'user', content } };
-      if (trimmedInvocationId) userMsg.ap_invocation_id = trimmedInvocationId;
-      lines.push(JSON.stringify(userMsg));
-      return {
-        input: `${lines.join('\n')}\n`,
-        eof: false,
-      };
-    }
-    case 'codex': {
-      const trimmedLevel = typeof thinkingLevel === 'string' ? thinkingLevel.trim() : '';
-      const msg = { type: 'prompt', message: prompt };
-      if (trimmedInvocationId) msg.ap_invocation_id = trimmedInvocationId;
-      if (trimmedLevel) msg.thinking_level = trimmedLevel;
-      if (trimmedModel) msg.model = trimmedModel;
-      if (images.length > 0) msg.images = images;
-      return {
-        input: `${JSON.stringify(msg)}\n`,
-        eof: false,
-      };
-    }
-    case 'agy':
-      if (iface === 'rpc') {
-        const lines = [];
-        if (trimmedModel) {
-          lines.push(JSON.stringify({ type: 'set_model', model: trimmedModel }));
-        }
-        const trimmedLevel = typeof thinkingLevel === 'string' ? thinkingLevel.trim() : '';
-        const msg = { type: 'user', message: { role: 'user', content: prompt } };
-        if (trimmedInvocationId) msg.ap_invocation_id = trimmedInvocationId;
-        if (trimmedLevel) {
-          msg.thinking_level = trimmedLevel;
-        }
-        if (images.length > 0) {
-          msg.images = images;
-        }
-        lines.push(JSON.stringify(msg));
-        return {
-          input: `${lines.join('\n')}\n`,
+    formatted = format_prompt(
+      harness, iface, prompt, thinking_level,
+      attachments: attachments, model: switched_model, invocation_id: invocation_id
+    )
+    input_bytes = formatted[:input].b
+    send_eof = formatted[:eof]
+
+    chunks = []
+    pos = 0
+    while pos < input_bytes.bytesize
+      chunks << input_bytes.byteslice(pos, MAX_INPUT_CHUNK_BYTES)
+      pos += MAX_INPUT_CHUNK_BYTES
+    end
+    chunks << "".b if chunks.empty?
+
+    pending_bytes = +"".b
+    offset = nil
+    closed = false
+    done = false
+    set_active_context(
+      harness_id: harness_id,
+      token: token,
+      pane_socket: pane_socket,
+      pane_url: pane_url,
+      offset: nil,
+      invocation_id: invocation_id
+    )
+
+    emit_fenced_line = lambda do |raw_line, append_newline|
+      trimmed = raw_line.strip
+      parsed = nil
+      unless trimmed.empty?
+        begin
+          parsed = JSON.parse(trimmed)
+        rescue JSON::ParserError
+          parsed = nil
+        end
+      end
+      if !invocation_id.empty? &&
+          parsed.is_a?(Hash) &&
+          parsed["ap_invocation_id"].is_a?(String) &&
+          !parsed["ap_invocation_id"].strip.empty? &&
+          parsed["ap_invocation_id"].strip != invocation_id
+        return
+      end
+
+      $stdout.write(append_newline ? "#{raw_line}\n" : raw_line)
+      $stdout.flush
+      done = true if parsed && turn_complete?(harness, parsed)
+    end
+
+    process_data = lambda do |base64_data|
+      return if base64_data.nil? || base64_data.empty?
+
+      bytes = Base64.urlsafe_decode64(base64_data)
+      return if bytes.empty?
+
+      pending_bytes << bytes
+      while (nl = pending_bytes.index("\n".b))
+        raw_line = pending_bytes.byteslice(0, nl).force_encoding(Encoding::UTF_8)
+        pending_bytes = pending_bytes.byteslice((nl + 1)..).to_s
+        emit_fenced_line.call(raw_line, true)
+      end
+    end
+
+    if drain_history
+      offset, closed = drain_stale_pane_history(
+        harness_id: harness_id,
+        token: token,
+        pane_socket: pane_socket,
+        pane_url: pane_url,
+        offset: offset,
+        closed: closed
+      )
+    end
+
+    chunks.each_with_index do |chunk, idx|
+      return if aborted?
+
+      is_last = idx == chunks.length - 1
+      frame = exchange_pane_with_retry(
+        harness_id: harness_id,
+        token: token,
+        pane_socket: pane_socket,
+        pane_url: pane_url,
+        offset: offset,
+        input_chunk: chunk,
+        eof: is_last ? send_eof : false
+      )
+      offset = frame["offset"]
+      update_active_offset(offset)
+      closed = frame["closed"]
+      process_data.call(frame["data"])
+    end
+
+    while !done && !closed && !aborted?
+      frame = exchange_pane_with_retry(
+        harness_id: harness_id,
+        token: token,
+        pane_socket: pane_socket,
+        pane_url: pane_url,
+        offset: offset,
+        input_chunk: "".b,
+        eof: false
+      )
+      offset = frame["offset"]
+      update_active_offset(offset)
+      closed = frame["closed"]
+      process_data.call(frame["data"])
+    end
+    set_active_context(nil)
+
+    unless pending_bytes.empty?
+      trailing = pending_bytes.force_encoding(Encoding::UTF_8)
+      pending_bytes = +"".b
+      emit_fenced_line.call(trailing, false)
+    end
+  end
+
+  private
+
+  def install_signal_handlers
+    Thread.new do
+      sig = @sig_r.gets&.strip
+      next unless sig
+
+      handle_signal(sig)
+    end
+
+    Signal.trap("TERM") do
+      @sig_w.write_nonblock("SIGTERM\n")
+    rescue IOError, Errno::EAGAIN
+      nil
+    end
+
+    Signal.trap("INT") do
+      @sig_w.write_nonblock("SIGINT\n")
+    rescue IOError, Errno::EAGAIN
+      nil
+    end
+  end
+
+  def handle_signal(signal)
+    exit_code = signal == "SIGINT" ? 130 : 143
+    ctx, http = @mutex.synchronize do
+      return if @aborted
+
+      @aborted = true
+      c = @active_pane_context
+      @active_pane_context = nil
+      h = @active_http
+      @active_http = nil
+      [c, h]
+    end
+
+    begin
+      http&.finish if http&.started?
+    rescue StandardError
+      nil
+    end
+
+    if ctx
+      cancel_payload = ctx[:invocation_id].empty? ? {type: "ap_cancel"} : {type: "ap_cancel", ap_invocation_id: ctx[:invocation_id]}
+      begin
+        exchange_pane(
+          harness_id: ctx[:harness_id],
+          token: ctx[:token],
+          pane_socket: ctx[:pane_socket],
+          pane_url: ctx[:pane_url],
+          offset: ctx[:offset],
+          input_chunk: "#{JSON.generate(cancel_payload)}\n".b,
           eof: false,
-        };
-      }
-      return {
-        input: `${prompt}\n`,
-        eof: true,
-      };
-    default:
-      return {
-        input: `${prompt}\n`,
-        eof: true,
-      };
-  }
-}
+          timeout: 0.35
+        )
+      rescue StandardError
+        nil
+      end
+    end
 
-function isTurnComplete(harness, event) {
-  if (!event || typeof event !== 'object' || Array.isArray(event)) {
-    return false;
-  }
-  if (harness === 'agy' && event.event === 'result') {
-    return true;
-  }
-  const type = event.type;
-  if (typeof type !== 'string') {
-    return false;
-  }
-  switch (harness) {
-    case 'pi':
-      return type === 'agent_end' || type === 'invocation_complete';
-    case 'claude':
-      return type === 'result';
-    case 'codex':
-      return type === 'turn.completed' || type === 'turn.failed';
-    case 'agy':
-      return (
-        type === 'invocation_complete' ||
-        type === 'turn_complete' ||
-        type === 'done' ||
-        type === 'turn.completed' ||
-        type === 'turn.failed'
-      );
-    default:
-      return type === 'invocation_complete' || type === 'result' || type === 'agent_end' || type === 'turn.completed';
-  }
-}
+    exit!(exit_code)
+  end
 
-function exchangePane({ harnessId, token, paneSocket, paneUrl, offset, inputChunk, eof }) {
-  return new Promise((resolve, reject) => {
-    const path = `/v1/harnesses/${harnessId}/pane`;
-    const body = JSON.stringify({
-      offset,
-      input: inputChunk.toString('base64url'),
-      eof,
-    });
-    const headers = {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-      'Accept-Encoding': 'identity',
-      'Content-Length': Buffer.byteLength(body),
-      Connection: 'close',
-    };
+  def aborted?
+    @mutex.synchronize { @aborted }
+  end
 
-    let transport;
-    let options;
-    if (paneSocket) {
-      transport = http;
-      options = {
-        socketPath: paneSocket,
-        path,
-        method: 'POST',
-        headers,
-      };
-    } else {
-      const target = new URL(path, paneUrl);
-      transport = target.protocol === 'https:' ? https : http;
-      options = {
-        protocol: target.protocol,
-        hostname: target.hostname,
-        port: target.port || (target.protocol === 'https:' ? 443 : 80),
-        path: `${target.pathname}${target.search}`,
-        method: 'POST',
-        headers,
-      };
-    }
+  def set_active_context(ctx)
+    @mutex.synchronize { @active_pane_context = ctx }
+  end
 
-    let settled = false;
-    const finishResolve = value => {
-      if (settled) return;
-      settled = true;
-      activeRequest = null;
-      resolve(value);
-    };
-    const finishReject = error => {
-      if (settled) return;
-      settled = true;
-      activeRequest = null;
-      reject(error);
-    };
+  def update_active_offset(offset)
+    @mutex.synchronize do
+      @active_pane_context[:offset] = offset if @active_pane_context
+    end
+  end
 
-    const req = transport.request(options, res => {
-      const chunks = [];
-      res.on('error', error => finishReject(error));
-      res.on('data', chunk => chunks.push(chunk));
-      res.on('end', () => {
-        const raw = Buffer.concat(chunks).toString('utf8');
-        if (res.statusCode !== 200) {
-          const err = new Error(`Pane exchange failed with HTTP ${res.statusCode}${raw ? `: ${raw.slice(0, 200)}` : ''}`);
-          err.statusCode = res.statusCode;
-          finishReject(err);
-          return;
-        }
-        let frame;
-        try {
-          frame = JSON.parse(raw);
-        } catch (error) {
-          finishReject(new Error(`Invalid JSON from pane endpoint: ${error.message}`));
-          return;
-        }
-        if (
-          !frame ||
-          typeof frame !== 'object' ||
-          typeof frame.offset !== 'number' ||
-          typeof frame.data !== 'string' ||
-          typeof frame.closed !== 'boolean'
-        ) {
-          finishReject(new Error('Invalid pane frame structure'));
-          return;
-        }
-        finishResolve(frame);
-      });
-      res.on('close', () => {
-        if (!res.complete) {
-          finishReject(new Error('socket hang up'));
-        }
-      });
-    });
+  def normalize_pi_thinking_level(level)
+    return "" unless level.is_a?(String)
 
-    activeRequest = req;
-    req.setTimeout(REQUEST_TIMEOUT_MS, () => {
-      req.destroy(new Error('Pane exchange request timed out'));
-    });
-    req.on('error', error => {
-      finishReject(error);
-    });
-    req.end(body);
-  });
-}
+    trimmed = level.strip.downcase
+    return "" if trimmed.empty?
+    return "xhigh" if trimmed == "max"
 
-function resolveRetryWindowMs() {
-  const raw = process.env.AP_PANE_RETRY_WINDOW_MS;
-  if (raw !== undefined && raw.trim() !== '') {
-    const parsed = Number(raw);
-    if (Number.isFinite(parsed) && parsed >= 0) {
-      return parsed;
-    }
-  }
-  return DEFAULT_RETRY_WINDOW_MS;
-}
+    PI_THINKING_LEVELS.include?(trimmed) ? trimmed : ""
+  end
 
-function isRetryablePaneError(error) {
-  if (aborted || !error) {
-    return false;
-  }
-  if (typeof error.statusCode === 'number') {
-    return RETRYABLE_HTTP_STATUSES.has(error.statusCode);
-  }
-  const code = error.code || error.cause?.code;
-  if (typeof code === 'string' && RETRYABLE_ERROR_CODES.has(code)) {
-    return true;
-  }
-  const message = typeof error.message === 'string' ? error.message : '';
-  return RETRYABLE_ERROR_PATTERNS.some(pattern => message.includes(pattern));
-}
+  def extract_image_attachments(attachments)
+    return [] unless attachments.is_a?(Array) && !attachments.empty?
 
-function sleep(ms) {
-  if (ms <= 0 || aborted) {
-    return Promise.resolve();
-  }
-  return new Promise(resolve => {
-    activeSleepTimer = setTimeout(() => {
-      activeSleepTimer = null;
-      resolve();
-    }, ms);
-  });
-}
+    images = []
+    attachments.each do |att|
+      next unless att.is_a?(Hash)
 
-async function exchangePaneWithRetry(params) {
-  const retryWindowMs = resolveRetryWindowMs();
-  const deadline = Date.now() + retryWindowMs;
-  let delayMs = RETRY_BASE_DELAY_MS;
+      mime_type = (att["mime_type"] || att["mimeType"] || att["media_type"] || att["content_type"] || "").to_s.strip
+      is_image = mime_type.start_with?("image/") || att["type"] == "image"
+      next unless is_image
 
-  while (true) {
-    if (aborted) {
-      throw new Error('Pane exchange aborted');
-    }
-    try {
-      return await exchangePane(params);
-    } catch (error) {
-      if (aborted || !isRetryablePaneError(error)) {
-        throw error;
-      }
-      const remainingMs = deadline - Date.now();
-      if (remainingMs <= 0) {
-        throw error;
-      }
-      const waitMs = Math.min(delayMs, remainingMs);
-      await sleep(waitMs);
-      if (aborted) {
-        throw error;
-      }
-      delayMs = Math.min(Math.round(delayMs * 2), RETRY_MAX_DELAY_MS);
-    }
-  }
-}
+      data =
+        if att["data"].is_a?(String)
+          att["data"]
+        elsif att["base64"].is_a?(String)
+          att["base64"]
+        elsif att["content"].is_a?(String)
+          att["content"]
+        end
+      resolved_mime = mime_type.empty? ? "image/png" : mime_type
+      if data.nil? && att["url"].is_a?(String) && att["url"].start_with?("data:")
+        if (m = /\Adata:([^;]+);base64,(.+)\z/i.match(att["url"]))
+          resolved_mime = m[1]
+          data = m[2]
+        end
+      end
+      images << {data: data, mimeType: resolved_mime} if data
+    end
+    images
+  end
 
-async function writeStdout(text) {
-  if (!text) return;
-  const ok = process.stdout.write(text);
-  if (!ok) {
-    await new Promise(resolve => process.stdout.once('drain', resolve));
-  }
-}
+  def format_prompt(harness, iface, prompt, thinking_level = "", attachments: [], model: "", invocation_id: "")
+    images = extract_image_attachments(attachments)
+    trimmed_model = model.is_a?(String) ? model.strip : ""
+    trimmed_invocation_id = invocation_id.is_a?(String) ? invocation_id.strip : ""
 
-async function drainStalePaneHistory({ harnessId, token, paneSocket, paneUrl, offset, closed }) {
-  let currentOffset = offset;
-  let isClosed = closed;
-  for (let step = 0; step < MAX_STALE_HISTORY_DRAIN_STEPS && !isClosed && !aborted; step += 1) {
-    const frame = await exchangePaneWithRetry({
-      harnessId,
-      token,
-      paneSocket,
-      paneUrl,
-      offset: currentOffset,
-      inputChunk: Buffer.alloc(0),
-      eof: false,
-    });
-    currentOffset = frame.offset;
-    isClosed = frame.closed;
-    const chunkBytes = frame.data ? Buffer.from(frame.data, 'base64url').length : 0;
-    if (chunkBytes < MAX_INPUT_CHUNK_BYTES) {
-      break;
-    }
-  }
-  return { offset: currentOffset, closed: isClosed };
-}
+    case harness
+    when "pi"
+      lines = []
+      unless trimmed_model.empty?
+        lines << JSON.generate(type: "set_model", provider: "agent-plane", modelId: trimmed_model)
+      end
+      pi_level = normalize_pi_thinking_level(thinking_level)
+      unless pi_level.empty?
+        lines << JSON.generate(type: "set_thinking_level", level: pi_level)
+      end
+      prompt_cmd = {type: "prompt", message: prompt}
+      prompt_cmd[:ap_invocation_id] = trimmed_invocation_id unless trimmed_invocation_id.empty?
+      unless images.empty?
+        prompt_cmd[:images] = images.map { |img| {type: "image", data: img[:data], mimeType: img[:mimeType]} }
+      end
+      lines << JSON.generate(prompt_cmd)
+      {input: "#{lines.join("\n")}\n", eof: false}
+    when "claude"
+      lines = []
+      unless trimmed_model.empty?
+        lines << JSON.generate(
+          type: "control_request",
+          request_id: "ap-model-#{(Time.now.to_f * 1000).to_i}",
+          request: {subtype: "set_model", model: trimmed_model}
+        )
+      end
+      content =
+        if images.empty?
+          prompt
+        else
+          blocks = []
+          blocks << {type: "text", text: prompt} unless prompt.empty?
+          images.each do |img|
+            blocks << {type: "image", source: {type: "base64", media_type: img[:mimeType], data: img[:data]}}
+          end
+          blocks
+        end
+      user_msg = {type: "user", message: {role: "user", content: content}}
+      user_msg[:ap_invocation_id] = trimmed_invocation_id unless trimmed_invocation_id.empty?
+      lines << JSON.generate(user_msg)
+      {input: "#{lines.join("\n")}\n", eof: false}
+    when "codex"
+      trimmed_level = thinking_level.is_a?(String) ? thinking_level.strip : ""
+      msg = {type: "prompt", message: prompt}
+      msg[:ap_invocation_id] = trimmed_invocation_id unless trimmed_invocation_id.empty?
+      msg[:thinking_level] = trimmed_level unless trimmed_level.empty?
+      msg[:model] = trimmed_model unless trimmed_model.empty?
+      msg[:images] = images unless images.empty?
+      {input: "#{JSON.generate(msg)}\n", eof: false}
+    when "agy"
+      if iface == "rpc"
+        lines = []
+        lines << JSON.generate(type: "set_model", model: trimmed_model) unless trimmed_model.empty?
+        trimmed_level = thinking_level.is_a?(String) ? thinking_level.strip : ""
+        msg = {type: "user", message: {role: "user", content: prompt}}
+        msg[:ap_invocation_id] = trimmed_invocation_id unless trimmed_invocation_id.empty?
+        msg[:thinking_level] = trimmed_level unless trimmed_level.empty?
+        msg[:images] = images unless images.empty?
+        lines << JSON.generate(msg)
+        {input: "#{lines.join("\n")}\n", eof: false}
+      else
+        {input: "#{prompt}\n", eof: true}
+      end
+    else
+      {input: "#{prompt}\n", eof: true}
+    end
+  end
 
-async function main() {
-  const rawStdin = (await readStdin()).trim();
-  if (!rawStdin) {
-    throw new Error('Missing JSON prompt input on stdin');
-  }
-  const payload = JSON.parse(rawStdin);
-  const prompt = typeof payload.prompt === 'string' ? payload.prompt : '';
-  const attachments = Array.isArray(payload.attachments) ? payload.attachments : [];
-  const requestedModel = typeof payload.model === 'string' ? payload.model.trim() : '';
-  const sessionModel = (process.env.AP_SESSION_MODEL || '').trim();
-  const thinkingLevel = (typeof payload.thinking_level === 'string' ? payload.thinking_level : process.env.AP_THINKING_LEVEL || '').trim();
-  const invocationId = (typeof payload.invocation_id === 'string' ? payload.invocation_id : process.env.AP_INVOCATION_ID || '').trim();
-  const harness = (process.env.AP_HARNESS || payload.harness || '').trim();
-  const iface = (process.env.AP_INTERFACE || '').trim();
-  const harnessId = (process.env.AP_HARNESS_ID || '').trim();
-  const token = (process.env.AP_PANE_TOKEN || '').trim();
-  const paneSocket = (process.env.AP_PANE_SOCKET || '').trim();
-  const paneUrl = (process.env.AP_PANE_URL || '').trim();
-  const drainHistory = (process.env.AP_PANE_DRAIN || '').trim() === '1';
-  const switchedModel = requestedModel && (drainHistory || (sessionModel && requestedModel !== sessionModel))
-    ? requestedModel
-    : '';
+  def turn_complete?(harness, event)
+    return false unless event.is_a?(Hash)
+    return true if harness == "agy" && event["event"] == "result"
 
-  if (!harnessId) {
-    throw new Error('AP_HARNESS_ID is required');
-  }
-  if (!token) {
-    throw new Error('AP_PANE_TOKEN is required');
-  }
-  if (!paneSocket && !paneUrl) {
-    throw new Error('AP_PANE_SOCKET or AP_PANE_URL is required');
-  }
+    type = event["type"]
+    return false unless type.is_a?(String)
 
-  const { input, eof: sendEof } = formatPrompt(harness, iface, prompt, thinkingLevel, {
-    attachments,
-    model: switchedModel,
-    invocationId,
-  });
-  const inputBytes = Buffer.from(input, 'utf8');
-  const chunks = [];
-  for (let i = 0; i < inputBytes.length; i += MAX_INPUT_CHUNK_BYTES) {
-    chunks.push(inputBytes.subarray(i, i + MAX_INPUT_CHUNK_BYTES));
-  }
-  if (chunks.length === 0) {
-    chunks.push(Buffer.alloc(0));
-  }
+    case harness
+    when "pi"
+      %w[agent_end invocation_complete].include?(type)
+    when "claude"
+      type == "result"
+    when "codex"
+      %w[turn.completed turn.failed].include?(type)
+    when "agy"
+      %w[invocation_complete turn_complete done turn.completed turn.failed].include?(type)
+    else
+      %w[invocation_complete result agent_end turn.completed].include?(type)
+    end
+  end
 
-  const decoder = new StringDecoder('utf8');
-  let lineBuffer = '';
-  let offset = null;
-  let closed = false;
-  let done = false;
-  activePaneContext = { harnessId, token, paneSocket, paneUrl, offset: null, invocationId };
+  def exchange_pane(harness_id:, token:, pane_socket:, pane_url:, offset:, input_chunk:, eof:, timeout: REQUEST_TIMEOUT_SECONDS)
+    path = "/v1/harnesses/#{harness_id}/pane"
+    body = JSON.generate(
+      offset: offset,
+      input: Base64.urlsafe_encode64(input_chunk, padding: false),
+      eof: eof
+    )
 
-  async function emitFencedLine(rawLine, appendNewline = true) {
-    const trimmed = rawLine.trim();
-    let parsed = null;
-    if (trimmed) {
-      try {
-        parsed = JSON.parse(trimmed);
-      } catch {
-        parsed = null;
-      }
-    }
-    if (
-      invocationId &&
-      parsed &&
-      typeof parsed === 'object' &&
-      !Array.isArray(parsed) &&
-      typeof parsed.ap_invocation_id === 'string' &&
-      parsed.ap_invocation_id.trim() !== '' &&
-      parsed.ap_invocation_id.trim() !== invocationId
-    ) {
-      return;
-    }
-    await writeStdout(appendNewline ? `${rawLine}\n` : rawLine);
-    if (parsed && isTurnComplete(harness, parsed)) {
-      done = true;
-    }
-  }
+    http =
+      if !pane_socket.empty?
+        UnixNetHTTP.new(pane_socket)
+      else
+        target = URI.join(pane_url.end_with?("/") ? pane_url : "#{pane_url}/", path.delete_prefix("/"))
+        h = Net::HTTP.new(target.host, target.port)
+        h.use_ssl = target.scheme == "https"
+        path = target.request_uri
+        h
+      end
 
-  async function processData(base64Data) {
-    if (!base64Data) return;
-    const bytes = Buffer.from(base64Data, 'base64url');
-    if (bytes.length === 0) return;
+    http.open_timeout = timeout
+    http.read_timeout = timeout
+    http.write_timeout = timeout if http.respond_to?(:write_timeout=)
 
-    const text = decoder.write(bytes);
-    if (!text) return;
+    req = Net::HTTP::Post.new(path)
+    req["Authorization"] = "Bearer #{token}"
+    req["Content-Type"] = "application/json"
+    req["Accept"] = "application/json"
+    req["Accept-Encoding"] = "identity"
+    req["Connection"] = "close"
+    req.body = body
 
-    lineBuffer += text;
+    @mutex.synchronize { @active_http = http }
+    res = http.start { |conn| conn.request(req) }
+    code = res.code.to_i
+    raw = res.body.to_s
+    unless code == 200
+      suffix = raw.empty? ? "" : ": #{raw[0, 200]}"
+      raise PaneHttpError.new("Pane exchange failed with HTTP #{code}#{suffix}", status_code: code)
+    end
 
-    let newlineIndex = lineBuffer.indexOf('\n');
-    while (newlineIndex !== -1) {
-      const rawLine = lineBuffer.slice(0, newlineIndex);
-      lineBuffer = lineBuffer.slice(newlineIndex + 1);
-      await emitFencedLine(rawLine, true);
-      newlineIndex = lineBuffer.indexOf('\n');
-    }
-  }
+    begin
+      frame = JSON.parse(raw)
+    rescue JSON::ParserError => error
+      raise "Invalid JSON from pane endpoint: #{error.message}"
+    end
 
-  if (drainHistory) {
-    ({ offset, closed } = await drainStalePaneHistory({
-      harnessId,
-      token,
-      paneSocket,
-      paneUrl,
-      offset,
-      closed,
-    }));
-  }
+    unless frame.is_a?(Hash) &&
+        frame["offset"].is_a?(Numeric) &&
+        frame["data"].is_a?(String) &&
+        (frame["closed"] == true || frame["closed"] == false)
+      raise "Invalid pane frame structure"
+    end
 
-  for (let i = 0; i < chunks.length; i += 1) {
-    if (aborted) return;
-    const isLast = i === chunks.length - 1;
-    const frame = await exchangePaneWithRetry({
-      harnessId,
-      token,
-      paneSocket,
-      paneUrl,
-      offset,
-      inputChunk: chunks[i],
-      eof: isLast ? sendEof : false,
-    });
-    offset = frame.offset;
-    if (activePaneContext) activePaneContext.offset = offset;
-    closed = frame.closed;
-    await processData(frame.data);
-  }
+    frame
+  ensure
+    @mutex.synchronize { @active_http = nil if @active_http == http }
+  end
 
-  while (!done && !closed && !aborted) {
-    const frame = await exchangePaneWithRetry({
-      harnessId,
-      token,
-      paneSocket,
-      paneUrl,
-      offset,
-      inputChunk: Buffer.alloc(0),
-      eof: false,
-    });
-    offset = frame.offset;
-    if (activePaneContext) activePaneContext.offset = offset;
-    closed = frame.closed;
-    await processData(frame.data);
-  }
-  activePaneContext = null;
+  def resolve_retry_window_ms
+    raw = ENV["AP_PANE_RETRY_WINDOW_MS"]
+    if raw && !raw.strip.empty?
+      parsed = Float(raw, exception: false)
+      return parsed if parsed && parsed.finite? && parsed >= 0
+    end
+    DEFAULT_RETRY_WINDOW_MS
+  end
 
-  const trailing = lineBuffer + decoder.end();
-  lineBuffer = '';
-  if (trailing) {
-    await emitFencedLine(trailing, false);
-  }
-}
+  def retryable_pane_error?(error)
+    return false if aborted? || error.nil?
+    return RETRYABLE_HTTP_STATUSES.include?(error.status_code) if error.is_a?(PaneHttpError) && error.status_code
 
-main().catch(error => {
-  process.stderr.write(`ap-pane-bridge: ${error.message}\n`);
-  process.exit(1);
-});
+    RETRYABLE_EXCEPTIONS.any? { |klass| error.is_a?(klass) }
+  end
+
+  def exchange_pane_with_retry(**params)
+    retry_window_seconds = resolve_retry_window_ms / 1000.0
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + retry_window_seconds
+    delay = RETRY_BASE_DELAY_SECONDS
+
+    loop do
+      raise "Pane exchange aborted" if aborted?
+
+      begin
+        return exchange_pane(**params)
+      rescue StandardError => error
+        raise if aborted? || !retryable_pane_error?(error)
+
+        remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        raise if remaining <= 0
+
+        sleep([delay, remaining].min)
+        raise "Pane exchange aborted" if aborted?
+
+        delay = [delay * 2.0, RETRY_MAX_DELAY_SECONDS].min
+      end
+    end
+  end
+
+  def drain_stale_pane_history(harness_id:, token:, pane_socket:, pane_url:, offset:, closed:)
+    current_offset = offset
+    is_closed = closed
+    MAX_STALE_HISTORY_DRAIN_STEPS.times do
+      break if is_closed || aborted?
+
+      frame = exchange_pane_with_retry(
+        harness_id: harness_id,
+        token: token,
+        pane_socket: pane_socket,
+        pane_url: pane_url,
+        offset: current_offset,
+        input_chunk: "".b,
+        eof: false
+      )
+      current_offset = frame["offset"]
+      is_closed = frame["closed"]
+      chunk_bytes = frame["data"].empty? ? 0 : Base64.urlsafe_decode64(frame["data"]).bytesize
+      break if chunk_bytes < MAX_INPUT_CHUNK_BYTES
+    end
+    [current_offset, is_closed]
+  end
+end
+
+begin
+  PaneBridge.new.run
+rescue StandardError => error
+  warn "ap-pane-bridge: #{error.message}"
+  exit 1
+end

@@ -1,5 +1,6 @@
 #![allow(clippy::result_large_err)]
 
+pub mod harnesses;
 pub mod inspect;
 pub mod loader;
 pub mod network_policy;
@@ -327,6 +328,8 @@ fn dispatch(op: &str, params: &JsonValue) -> Result<JsonValue, CatalogError> {
             let norm = normalize_repository(raw)?;
             Ok(JsonValue::String(norm))
         }
+        "harnesses" => serde_json::to_value(harnesses::HARNESS_DESCRIPTORS)
+            .map_err(|e| CatalogError::invalid_catalog(e.to_string())),
         "inspect" => {
             let dir = req_str(params, "dir")?;
             let report = inspect_catalog(Path::new(dir))

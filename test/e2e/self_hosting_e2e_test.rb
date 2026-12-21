@@ -13,7 +13,6 @@ require "uri"
 
 class SelfHostingE2ETest < Minitest::Test
   ROOT = File.expand_path("../..", __dir__)
-  ADAPTER_BIN = File.join(ROOT, "harnesses", "adapter", "bin", "ap-adapter.mjs")
 
   def self.egress_binary
     @egress_binary ||= begin
@@ -150,8 +149,7 @@ class SelfHostingE2ETest < Minitest::Test
       "DISPATCHER_POLICY_REVISION" => @catalog_rev,
       "DISPATCHER_CATALOG_PATH" => @catalog_dir,
       "DISPATCHER_TRANSCRIPT_KEY" => @transcript_key,
-      "DISPATCHER_HARNESS_BRIDGE_CMD" => @bridge_script,
-      "DISPATCHER_ADAPTER_BIN" => ADAPTER_BIN
+      "DISPATCHER_HARNESS_BRIDGE_CMD" => @bridge_script
     })
   end
 

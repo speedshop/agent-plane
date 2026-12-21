@@ -9,7 +9,7 @@ class DispatcherConfiguration
   REPOSITORY = /\A[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*\/[A-Za-z0-9_.-]{1,100}\z/
 
   attr_reader :pane_socket, :pane_url, :broker_token, :broker_uri, :broker_socket, :operator_public_key, :catalog_path,
-    :harness_bridge_cmd, :adapter_bin, :harness_host, :sandbox_runtime, :compute_surface
+    :harness_bridge_cmd, :harness_host, :sandbox_runtime, :compute_surface
 
   def initialize(env)
     @operator_token = token(env, "DISPATCHER_OPERATOR_TOKEN")
@@ -57,7 +57,6 @@ class DispatcherConfiguration
       end
     }
     @harness_bridge_cmd = optional(env, "DISPATCHER_HARNESS_BRIDGE_CMD")
-    @adapter_bin = optional(env, "DISPATCHER_ADAPTER_BIN") || default_adapter_bin
     @harness_host = optional(env, "DISPATCHER_HARNESS_HOST") || optional(env, "DISPATCHER_HARNESS_SURFACE") || "hosted".freeze
     @sandbox_runtime = optional(env, "DISPATCHER_SANDBOX_RUNTIME") || "firecracker".freeze
     @compute_surface = optional(env, "DISPATCHER_COMPUTE_SURFACE") || "nomad".freeze
@@ -198,13 +197,6 @@ class DispatcherConfiguration
     uri.to_s.freeze
   rescue URI::InvalidURIError
     raise ArgumentError, "DISPATCHER_PANE_URL must be an HTTPS or loopback HTTP origin"
-  end
-
-  def default_adapter_bin
-    repo_adapter = File.expand_path("../../../harnesses/adapter/bin/ap-adapter.mjs", __dir__)
-    return repo_adapter.freeze if File.exist?(repo_adapter)
-
-    File.expand_path("adapter/bin/ap-adapter.mjs", __dir__).freeze
   end
 
   def read_operator_key(path)

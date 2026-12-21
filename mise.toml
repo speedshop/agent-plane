@@ -43,8 +43,8 @@ sources = [".rubocop.yml", "rubocop/**/*.rb", "apps/*/app/**/*.rb"]
 run = "bundle exec rubocop --format simple"
 
 [tasks."lint:structure"]
-description = "Verify vendored adapter sync and unique ActiveRecord migration prefixes"
-sources = ["script/lint_structure.rb", "apps/*/db/migrate/*.rb", "harnesses/adapter/**/*", "apps/dispatcher/lib/adapter/**/*"]
+description = "Verify unique ActiveRecord migration prefixes"
+sources = ["script/lint_structure.rb", "apps/*/db/migrate/*.rb"]
 run = "ruby script/lint_structure.rb"
 
 [tasks."lint:go"]

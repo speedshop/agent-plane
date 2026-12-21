@@ -1,7 +1,6 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SUPPORTED_HARNESSES } from './config_layout.mjs';
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
 const HARNESSES_ROOT = resolve(THIS_DIR, '..');
@@ -39,18 +38,33 @@ function validateManifest(name, manifest, harnessDir) {
 }
 
 export function loadHarnessRegistry(harnessesRoot = HARNESSES_ROOT) {
-  const registry = {};
-  for (const name of SUPPORTED_HARNESSES) {
-    const harnessDir = join(harnessesRoot, name);
+  const entries = readdirSync(harnessesRoot, { withFileTypes: true });
+  const manifests = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const harnessDir = join(harnessesRoot, entry.name);
     const manifestPath = join(harnessDir, 'adapter.json');
-    if (!existsSync(manifestPath)) {
-      throw new Error(`Missing adapter manifest for supported harness ${name}: ${manifestPath}`);
-    }
+    if (!existsSync(manifestPath)) continue;
     const parsed = JSON.parse(readFileSync(manifestPath, 'utf8'));
-    registry[name] = validateManifest(name, parsed, harnessDir);
+    manifests.push(validateManifest(entry.name, parsed, harnessDir));
+  }
+  if (manifests.length === 0) {
+    throw new Error(`No adapter.json manifests found under ${harnessesRoot}`);
+  }
+  manifests.sort((a, b) => {
+    const orderA = typeof a.order === 'number' ? a.order : Number.MAX_SAFE_INTEGER;
+    const orderB = typeof b.order === 'number' ? b.order : Number.MAX_SAFE_INTEGER;
+    if (orderA !== orderB) return orderA - orderB;
+    return a.harness.localeCompare(b.harness);
+  });
+  const registry = {};
+  for (const manifest of manifests) {
+    registry[manifest.harness] = manifest;
   }
   return Object.freeze(registry);
 }
+
+export const SUPPORTED_HARNESSES = Object.freeze(Object.keys(loadHarnessRegistry()));
 
 export function getHarnessAdapter(harness, harnessesRoot = HARNESSES_ROOT) {
   const registry = loadHarnessRegistry(harnessesRoot);

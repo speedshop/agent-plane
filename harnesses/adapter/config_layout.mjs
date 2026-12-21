@@ -1,7 +1,8 @@
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join, normalize, relative, resolve, sep } from 'node:path';
+import { SUPPORTED_HARNESSES } from './registry.mjs';
 
-export const SUPPORTED_HARNESSES = Object.freeze(['pi', 'claude', 'codex', 'agy']);
+export { SUPPORTED_HARNESSES };
 export const SANDBOX_TOOLS = Object.freeze(['bash', 'read', 'write', 'edit']);
 export const SANDBOX_CAPABILITY_TOOLS = Object.freeze([
   'create_sandbox',

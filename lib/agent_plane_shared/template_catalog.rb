@@ -3,7 +3,7 @@ require_relative "ap_catalog_client"
 class TemplateCatalog
   ALLOWED_SCOPES = %w[reusable project-pinned compartment-pinned].freeze
   ALLOWED_VISIBILITIES = %w[public private].freeze
-  SUPPORTED_HARNESSES = %w[pi claude codex agy].freeze
+  SUPPORTED_HARNESSES = ApCatalogClient.harnesses.map { |d| d.fetch("harness") }.freeze
   DEFAULT_THINKING_LEVELS = %w[low medium high xhigh].freeze
   DEFAULT_THINKING_LEVEL = "medium".freeze
   MAX_SCRIPT_BYTES = 65_536

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::starlark_policy::RuleSource;
 
-pub const SUPPORTED_HARNESSES: &[&str] = &["pi", "claude", "codex", "agy"];
+pub use crate::harnesses::SUPPORTED_HARNESSES;
 pub const ALLOWED_SCOPES: &[&str] = &["reusable", "project-pinned", "compartment-pinned"];
 pub const ALLOWED_VISIBILITIES: &[&str] = &["public", "private"];
 pub const DEFAULT_THINKING_LEVELS: &[&str] = &["low", "medium", "high", "xhigh"];
