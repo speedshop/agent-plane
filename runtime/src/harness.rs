@@ -492,8 +492,7 @@ async fn run(
     if job.join("suspend").try_exists()? {
         return Ok(Completion::suspended());
     }
-    if config.harness_pool
-        && config.docker.is_none()
+    if config.use_harness_pool()
         && let Some(slot) = pool::try_claim(&root, &grant.harness, &grant.interface, &grant.sub)
     {
         return run_pooled(job, config, grant, identity, &data, &session, slot).await;
