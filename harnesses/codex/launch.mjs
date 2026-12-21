@@ -166,6 +166,7 @@ if (mode === 'tui') {
       '--exclusive', '--nonblock', '--conflict-exit-code', '75', '--no-fork', '/data/.codex.lock',
       '/usr/local/bin/codex',
       '--no-daemon',
+      'resume', '--last', '--include-non-interactive',
       ...codexFlags,
     ],
     {
@@ -189,7 +190,6 @@ if (mode === 'tui') {
   let activeChild = null;
   let activeCancelled = false;
   let threadId = null;
-  let turnIndex = 0;
   let activeModel = session.modelId;
   let imageSeq = 0;
   let terminating = false;
@@ -283,21 +283,17 @@ if (mode === 'tui') {
       const turnFlags = baseFlags;
       const imagePaths = writeImagesToRuntime(images);
       const imageFlags = imagePaths.flatMap(p => ['--image', p]);
-      const isFirstTurn = turnIndex === 0;
-      const execArgs =
-        isFirstTurn
-          ? ['--no-daemon', 'exec', '--skip-git-repo-check', '--json', ...imageFlags, ...turnFlags, '-']
-          : [
-              '--no-daemon',
-              'exec',
-              'resume',
-              threadId || '--last',
-              '--skip-git-repo-check',
-              '--json',
-              ...imageFlags,
-              ...turnFlags,
-              '-',
-            ];
+      const execArgs = [
+        '--no-daemon',
+        'exec',
+        'resume',
+        threadId || '--last',
+        '--skip-git-repo-check',
+        '--json',
+        ...imageFlags,
+        ...turnFlags,
+        '-',
+      ];
 
       const child = spawn(
         '/usr/bin/flock',
@@ -314,7 +310,6 @@ if (mode === 'tui') {
       );
       activeChild = child;
       activeCancelled = false;
-      turnIndex += 1;
 
       let lineBuf = '';
       let stderrTail = '';
@@ -371,7 +366,6 @@ if (mode === 'tui') {
 
       child.on('error', error => {
         console.error(`Cannot start hosted Codex: ${error.message}`);
-        if (isFirstTurn && !threadId) turnIndex = 0;
         emitFailure(`Cannot start hosted Codex: ${error.message}`);
       });
 
@@ -382,9 +376,6 @@ if (mode === 'tui') {
         }
         if (code === 75) {
           console.error('Hosted Codex data directory already has an active writer');
-        }
-        if (isFirstTurn && !threadId && (code !== 0 || signal)) {
-          turnIndex = 0;
         }
         if (!terminating && !activeCancelled && !sawTerminalEvent && (code !== 0 || signal)) {
           const reason =

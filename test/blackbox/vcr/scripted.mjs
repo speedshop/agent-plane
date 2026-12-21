@@ -77,7 +77,7 @@ function extractTurnState(parsed) {
     }
   }
 
-  return { promptText, toolResults };
+  return { promptText, toolResults, items };
 }
 
 function findMatchingTool(parsed, suffixes, fallbackName) {
@@ -101,13 +101,18 @@ function findMatchingTool(parsed, suffixes, fallbackName) {
 
 export function hasScriptedDirective(parsed) {
   const { promptText } = extractTurnState(parsed);
-  return /(?:SCRIPT_REPLY:|SCRIPT_SANDBOX_BASH:|SCRIPT_HTML_PREVIEW:|SCRIPT_ECHO_MODEL|REAL_T3_E2E_OK)/.test(
+  return /(?:SCRIPT_REPLY:|SCRIPT_SANDBOX_BASH:|SCRIPT_HTML_PREVIEW:|SCRIPT_ECHO_MODEL|SCRIPT_RECALL_FIRST_REPLY|REAL_T3_E2E_OK)/.test(
     promptText
   );
 }
 
 export function resolveScriptedPlan(parsed, model, apiKind) {
-  const { promptText, toolResults } = extractTurnState(parsed);
+  const { promptText, toolResults, items } = extractTurnState(parsed);
+
+  if (promptText.includes("SCRIPT_RECALL_FIRST_REPLY")) {
+    const firstReply = items.find((item) => item?.role === "assistant" && flattenContent(item.content).trim());
+    return { kind: "text", chunks: [firstReply ? flattenContent(firstReply.content) : "NO_HISTORY"] };
+  }
 
   const bashMatch = /SCRIPT_SANDBOX_BASH:([^\r\n]+)/.exec(promptText);
   if (bashMatch) {

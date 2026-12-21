@@ -157,7 +157,7 @@ describe("16: Full-stack real-harness E2E (zero fake peers: real ap-runtime + sm
 
   for (const cfg of HARNESS_MATRIX) {
     test(
-      `real ${cfg.harness} harness: turn completion, usage tracking, on-demand smolvm sandbox bash, model switch, suspend (0 orphans), and wake`,
+      `real ${cfg.harness} harness: turn completion, usage tracking, on-demand smolvm sandbox bash, model switch, suspend (0 orphans), and recall after wake`,
       async (t) => {
         if (!realHarnessEnabled || (stagedSet.size > 0 && !stagedSet.has(cfg.harness))) {
           t.skip(`requires AP_E2E_KVM=1 AP_E2E_REAL_HARNESS=1 with staged ${cfg.harness}.tar`);
@@ -320,6 +320,18 @@ describe("16: Full-stack real-harness E2E (zero fake peers: real ap-runtime + sm
           assert.ok(
             turn4.text.includes(wakeMarker),
             `Turn 4 wake (${cfg.harness}) expected ${wakeMarker}, got text=${JSON.stringify(turn4.text)} errors=${JSON.stringify(turn4.errors)}`
+          );
+
+          const recall = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/invocations`, {
+            method: "POST",
+            headers: opHeaders,
+            body: { prompt: "SCRIPT_RECALL_FIRST_REPLY", model: cfg.switchedModel },
+          });
+          assert.equal(recall.status, 201, `Recall (${cfg.harness}) failed: ${recall.text}`);
+          const turn5 = await waitForInvocationComplete(target, sessionId, recall.json.invocation_id, { after: cursor });
+          assert.ok(
+            turn5.text.includes(turn1Marker),
+            `Recall (${cfg.harness}) expected ${turn1Marker}, got text=${JSON.stringify(turn5.text)} errors=${JSON.stringify(turn5.errors)}`
           );
         } finally {
           const cleanupSess = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}`, {
