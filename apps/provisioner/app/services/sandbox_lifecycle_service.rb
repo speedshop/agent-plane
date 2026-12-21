@@ -22,7 +22,11 @@ class SandboxLifecycleService
 
     SandboxMcpService.cancel_process(sandbox.sandbox_id)
     SandboxServiceManager.stop_services!(sandbox.sandbox_id)
-    clear_live_identity_files!(sandbox.workspace_dir)
+    if (plugin_surface = plugin_surface_for(sandbox))
+      ComputeSurfaceAdapter.new(plugin_surface).invoke!(operation: "suspend", params: {"sandbox_id" => sandbox.sandbox_id})
+    else
+      clear_live_identity_files!(sandbox.workspace_dir)
+    end
 
     sandbox.update!(
       status: ManagedSandbox::SUSPENDED,
@@ -36,7 +40,13 @@ class SandboxLifecycleService
     unless sandbox.suspended?
       raise InvalidState, "Cannot wake sandbox #{sandbox.sandbox_id} (status: #{sandbox.status})"
     end
-    unless sandbox.workspace_dir.present? && Dir.exist?(sandbox.workspace_dir)
+    plugin_surface = plugin_surface_for(sandbox)
+    if plugin_surface
+      ComputeSurfaceAdapter.new(plugin_surface).invoke!(
+        operation: "wake",
+        params: {"sandbox_id" => sandbox.sandbox_id, "identity" => SecureRandom.hex(16)}
+      )
+    elsif !sandbox.workspace_dir.present? || !Dir.exist?(sandbox.workspace_dir)
       raise WorkspaceMissing, "Workspace directory is unavailable for sandbox #{sandbox.sandbox_id}"
     end
 
@@ -49,18 +59,23 @@ class SandboxLifecycleService
       endpoint_url: fresh_endpoint
     )
 
-    SandboxServiceManager.start_services!(
-      sandbox_id: sandbox.sandbox_id,
-      workspace_dir: sandbox.workspace_dir,
-      declared_services: sandbox.services
-    )
-    run_resume_hook_if_present(sandbox.workspace_dir)
+    unless plugin_surface
+      SandboxServiceManager.start_services!(
+        sandbox_id: sandbox.sandbox_id,
+        workspace_dir: sandbox.workspace_dir,
+        declared_services: sandbox.services
+      )
+      run_resume_hook_if_present(sandbox.workspace_dir)
+    end
     sandbox
   end
 
   def self.archive!(sandbox, reason: "explicit", transcript_callback: nil)
     SandboxMcpService.cancel_process(sandbox.sandbox_id)
     SandboxServiceManager.stop_services!(sandbox.sandbox_id)
+    if (plugin_surface = plugin_surface_for(sandbox))
+      ComputeSurfaceAdapter.new(plugin_surface).invoke!(operation: "terminate", params: {"sandbox_id" => sandbox.sandbox_id})
+    end
 
     now = Time.current
     transcript_preserved_at = preserve_hosted_transcript!(
@@ -88,6 +103,13 @@ class SandboxLifecycleService
       transcript_preserved_at: transcript_preserved_at || sandbox.transcript_preserved_at
     )
     sandbox
+  end
+
+  def self.plugin_surface_for(sandbox)
+    return nil unless sandbox&.compute_surface.present?
+
+    surface = ComputeSurfaceRegistry.default.find(sandbox.compute_surface)
+    surface&.plugin? ? surface : nil
   end
 
   def self.reap_idle!(idle_threshold_seconds: nil, now: Time.current)

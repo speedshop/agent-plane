@@ -99,20 +99,57 @@ class SurfaceSandboxDispatcher
     last_error = nil
     candidates.each do |surface|
       adapter = ComputeSurfaceAdapter.new(surface)
+      runtime = surface.runtimes.first
+      snapshot_info = claims["snapshot"]
+      current_snap = if snapshot_info.is_a?(Hash) && surface.supports_operation?("snapshot")
+        SurfaceSnapshotService.current_for(
+          surface_id: surface.id,
+          project: snapshot_info["project"],
+          runtime: runtime
+        )
+      end
+
       create_params = {
         "sandbox_id" => sandbox_id,
         "identity" => sandbox_id,
-        "runtime" => surface.runtimes.first,
+        "runtime" => runtime,
         "resources" => {"cpus" => claims["cpus"], "memory_mib" => claims["memory_mib"]},
         "expires_at" => claims["exp"],
-        "repository" => claims["repository"]
+        "repository" => claims["repository"],
+        "snapshot_id" => current_snap&.snapshot_id
       }.compact
 
       adapter.invoke!(operation: "create", params: create_params)
       @selected_surface_id = surface.id
 
+      if claims["network"].is_a?(Hash) && claims["network"]["mode"] != "none" && surface.supports_operation?("egress_policy")
+        adapter.invoke!(operation: "egress_policy", params: {"sandbox_id" => sandbox_id, "network" => claims["network"]})
+      end
+
       run_optional_script!(adapter, sandbox_id, claims["setup_script"], claims["exp"]) unless claims["skip_setup"] == true
       run_optional_script!(adapter, sandbox_id, claims["resume_script"], claims["exp"])
+
+      if snapshot_info.is_a?(Hash) && snapshot_info["build"] == true
+        snap = SurfaceSnapshotService.new.seal_and_publish!(
+          surface: surface,
+          project: snapshot_info["project"],
+          compartment: snapshot_info["compartment"],
+          runtime: runtime,
+          build_sandbox_id: sandbox_id
+        )
+        begin
+          adapter.invoke!(operation: "terminate", params: {"sandbox_id" => sandbox_id})
+        rescue ComputeSurfaceContract::StructuredError
+          nil
+        end
+        body = JSON.generate(
+          "sandbox_id" => sandbox_id,
+          "status" => "exited",
+          "surface_id" => surface.id,
+          "snapshot_id" => snap.snapshot_id
+        )
+        return RuntimeClient::Response.new(200, body, "application/json")
+      end
 
       if claims["command"].present?
         exec_result = adapter.invoke!(

@@ -202,15 +202,16 @@ module ProvisionerSteps
         "A compute surface may be a local single-machine host (such as an Apple Silicon MacBook running `smolvm` with zero cluster, namespace, or node-pool configuration, enrolled locally or remotely), an existing external cluster scheduler (such as Nomad or Kubernetes) that also runs non-agent workloads, or an elastic cloud provider.",
         "A compute surface advertises which contract operations it implements—so a surface may serve sandboxes only, hosted harnesses only, or both—and a session's hosted harness and its sandboxes may be placed on different surfaces."
       ],
-      status: :todo,
+      status: :implemented,
       files: [
         "apps/provisioner/app/services/compute_surface.rb",
         "apps/provisioner/app/services/compute_surface_registry.rb",
         "apps/provisioner/app/services/surface_placement_service.rb",
+        "apps/provisioner/app/services/surface_sandbox_dispatcher.rb",
         "apps/provisioner/app/controllers/surfaces_controller.rb",
-        "apps/provisioner/test/integration/compute_surfaces_and_services_test.rb"
+        "apps/provisioner/test/integration/surface_live_dispatch_and_reconciliation_test.rb"
       ],
-      note: "ComputeSurface / ComputeSurfaceRegistry / SurfacePlacementService exist, but live sandbox/harness execution still bypasses ComputeSurfaceAdapter to RuntimeClient and assumes a single runtime_id."
+      note: "DB-backed ComputeSurfaceRegistry, operation-based ComputeSurface, SurfacePlacementService, and live dispatch through SurfaceSandboxDispatcher and SandboxMcpService."
     ),
     Rule.new(
       id: "PROV-HARNESS-SANDBOX-VM-SEPARATION",
@@ -268,15 +269,16 @@ module ProvisionerSteps
         "A template that requires specific compute surfaces or `tier: owned` keeps its sandboxes and hosted harnesses on them.",
         "To keep a compartment on its own hardware, an operator restricts every template the compartment allows to `tier: owned` or names that hardware's compute surfaces explicitly."
       ],
-      status: :todo,
+      status: :implemented,
       files: [
         "apps/provisioner/app/services/compute_surface.rb",
+        "apps/provisioner/app/services/compute_surface_contract.rb",
         "apps/provisioner/app/services/surface_placement_service.rb",
-        "apps/provisioner/app/services/hosted_harness_placement_service.rb",
-        "apps/provisioner/app/controllers/surfaces_controller.rb",
-        "apps/provisioner/test/integration/compute_surfaces_and_services_test.rb"
+        "apps/broker/app/services/surface_placement_authorizer.rb",
+        "crates/ap-catalog/src/starlark_policy.rs",
+        "apps/broker/test/integration/surface_placement_and_starlark_ranking_test.rb"
       ],
-      note: "Static capability filtering exists in SurfacePlacementService; dynamic per-request operation derivation, tier: owned filtering, and Broker-evaluated Starlark rank_surfaces policy are pending."
+      note: "Dynamic per-request operation derivation, tier: owned filtering, and Broker-evaluated Starlark rank_surfaces policy implemented and tested."
     ),
     Rule.new(
       id: "PROV-OVERFLOW-AND-QUEUEING",
@@ -298,17 +300,19 @@ module ProvisionerSteps
         "Each compute surface owns isolation, resource enforcement, independent lease-deadline enforcement (`expires_at`), provider credentials (never stored in or passed through the provisioner), and its advertised operations.",
         "Every compute surface reports failures as structured errors carrying a reason code, safe message, corrective action, and optional retry delay—never credentials, prompts, or raw upstream bodies."
       ],
-      status: :todo,
+      status: :implemented,
       files: [
         "apps/provisioner/app/services/compute_surface_contract.rb",
         "apps/provisioner/app/services/compute_surface.rb",
         "apps/provisioner/app/services/compute_surface_adapter.rb",
         "apps/provisioner/app/services/json_rpc_surface_plugin_driver.rb",
-        "apps/provisioner/app/services/surface_placement_service.rb",
-        "apps/provisioner/app/controllers/surfaces_controller.rb",
-        "apps/provisioner/test/integration/compute_surface_contract_and_plugin_test.rb"
+        "apps/provisioner/app/services/surface_sandbox_dispatcher.rb",
+        "apps/provisioner/app/services/surface_reconciler_service.rb",
+        "apps/provisioner/app/services/surface_snapshot_service.rb",
+        "apps/provisioner/test/integration/surface_live_dispatch_and_reconciliation_test.rb",
+        "apps/provisioner/test/integration/surface_snapshots_and_lifecycle_test.rb"
       ],
-      note: "JSON-RPC plugin driver and StructuredErrors exist for SurfacesController#operate; still need live SandboxesController/SandboxMcpService dispatch, RuntimeSurfaceDriver for smolvm/Nomad, per-op timeouts, durable surface mapping, orphan reconciliation, and Provisioner-side workspace prep."
+      note: "Full Provisioner compute surface contract wired for standalone MCP and signed leases, with per-op timeouts, orphan reconciliation, atomic snapshot publication/GC, and suspend/wake/egress."
     ),
     Rule.new(
       id: "PROV-SANDBOX-COMPUTE-TOOLS-API",
