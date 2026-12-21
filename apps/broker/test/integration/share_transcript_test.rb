@@ -10,6 +10,7 @@ require_relative "../support/placements_test_case"
 
 class ShareTranscriptTest < PlacementsTest
   setup do
+    Connection.delete_all
     @catalog_dir = Dir.mktmpdir("broker-share-transcript-catalog")
     @host_key_hex = SecureRandom.hex(32)
     @host_key_file = File.join(@catalog_dir, "host.key")
