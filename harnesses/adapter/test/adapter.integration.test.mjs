@@ -1018,3 +1018,56 @@ test('SWARM4-002: extractTranscriptThinking extracts new agy PLANNER_RESPONSE th
     ['Verifying count.'],
   );
 });
+
+test('CLI: drops empty text_delta and thinking_delta blocks across agy, pi, claude, and codex', () => {
+  const agyOut = runAdapterCli('agy', [
+    { type: 'thinking_delta', text: 'Thinking before answer.' },
+    { type: 'text_delta', text: '' },
+    { type: 'assistant_delta', delta: '' },
+    { type: 'content_delta', text: '' },
+    { event: 'step_update', step_update: { step_index: 1, state: 'RUNNING', text_delta: '' } },
+    { type: 'text_delta', text: 'Real answer.' },
+    { type: 'text_delta', text: '' },
+    { type: 'invocation_complete' },
+  ]);
+  assert.deepEqual(
+    agyOut.filter(e => e.type === 'text_delta'),
+    [{ type: 'text_delta', text: 'Real answer.' }],
+  );
+  assert.deepEqual(
+    agyOut.filter(e => e.type === 'thinking_delta'),
+    [{ type: 'thinking_delta', text: 'Thinking before answer.' }],
+  );
+
+  const piOut = runAdapterCli('pi', [
+    { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '' } },
+    { type: 'text_delta', text: '' },
+    { type: 'text_delta', text: 'Pi answer' },
+    { type: 'agent_end' },
+  ]);
+  assert.deepEqual(
+    piOut.filter(e => e.type === 'text_delta'),
+    [{ type: 'text_delta', text: 'Pi answer' }],
+  );
+
+  const claudeOut = runAdapterCli('claude', [
+    { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: '' } } },
+    { type: 'assistant', message: { content: [{ type: 'text', text: '' }, { type: 'text', text: 'Claude answer' }] } },
+    { type: 'result', is_error: false },
+  ]);
+  assert.deepEqual(
+    claudeOut.filter(e => e.type === 'text_delta'),
+    [{ type: 'text_delta', text: 'Claude answer' }],
+  );
+
+  const codexOut = runAdapterCli('codex', [
+    { type: 'item.delta', item_id: 'm1', delta: '' },
+    { type: 'item.completed', item: { id: 'm1', type: 'agent_message', text: '' } },
+    { type: 'item.completed', item: { id: 'm2', type: 'agent_message', text: 'Codex answer' } },
+    { type: 'turn.completed' },
+  ]);
+  assert.deepEqual(
+    codexOut.filter(e => e.type === 'text_delta'),
+    [{ type: 'text_delta', text: 'Codex answer' }],
+  );
+});

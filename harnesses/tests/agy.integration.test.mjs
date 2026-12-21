@@ -282,3 +282,356 @@ process.stdin.on('end', () => {
     }
   });
 });
+
+test('agy harness persists conversation ID and workDir across suspend -> wake without re-emitting prior thinking', async () => {
+  await withMockNetwork(async ({ networkContainer, modelUrl }) => {
+    const dirs = prepareConfigAndData({
+      session: {
+        session_id: crypto.randomUUID(),
+        sandbox: false,
+        model_id: 'gemini-4-neon',
+        model_url: modelUrl,
+      },
+    });
+
+    const stubAgyPath = path.join(dirs.root, 'stub-agy-persist');
+    const invocationsPath = path.join(dirs.dataDir, 'agy-persist-invocations.ndjson');
+    fs.writeFileSync(invocationsPath, '', { mode: 0o666 });
+    fs.chmodSync(invocationsPath, 0o666);
+
+    const stubScript = `#!/usr/bin/env node
+import { appendFileSync, chmodSync, mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const args = process.argv.slice(2);
+const convIdx = args.indexOf('--conversation');
+const resumedConv = convIdx >= 0 ? args[convIdx + 1] : null;
+const convId = resumedConv || 'conv-persist-123';
+
+appendFileSync('/data/agy-persist-invocations.ndjson', JSON.stringify({ cwd: process.cwd(), args, resumedConv }) + '\\n');
+try { chmodSync('/data/agy-persist-invocations.ndjson', 0o666); } catch {}
+
+const transcriptDir = join(process.env.HOME, '.gemini', 'antigravity-cli', 'brain', convId, '.system_generated', 'logs');
+mkdirSync(transcriptDir, { recursive: true });
+const transcriptPath = join(transcriptDir, 'transcript.jsonl');
+
+process.stdin.resume();
+let body = '';
+process.stdin.on('data', c => { body += c.toString('utf8'); });
+process.stdin.on('end', () => {
+  if (!resumedConv) {
+    writeFileSync(transcriptPath, JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', thinking: 'Turn 1 thought.' }) + '\\n');
+  } else {
+    appendFileSync(transcriptPath, JSON.stringify({ step_index: 2, type: 'PLANNER_RESPONSE', thinking: 'Turn 2 thought.' }) + '\\n');
+  }
+  process.stdout.write(JSON.stringify({
+    event: 'result',
+    result: { conversation_id: convId, response: resumedConv ? 'RESUMED_OK' : 'FIRST_OK' },
+  }) + '\\n');
+  process.exit(0);
+});
+`;
+    fs.writeFileSync(stubAgyPath, stubScript, { mode: 0o755 });
+
+    const proc1 = startHarnessSession({
+      image,
+      networkContainer,
+      mode: 'rpc',
+      configDir: dirs.configDir,
+      dataDir: dirs.dataDir,
+      extraDockerArgs: ['-v', `${stubAgyPath}:/usr/local/bin/agy:ro`],
+    });
+
+    try {
+      proc1.sendLine({ type: 'user', message: { role: 'user', content: 'Remember secret 42' } });
+      await proc1.waitFor(
+        events => events.some(e => e.type === 'invocation_complete'),
+        { timeoutMs: 20_000, label: 'agy turn 1 before suspend' },
+      );
+      proc1.endInput();
+      await proc1.waitForExit(10_000);
+    } finally {
+      await proc1.close();
+    }
+
+    const proc2 = startHarnessSession({
+      image,
+      networkContainer,
+      mode: 'rpc',
+      configDir: dirs.configDir,
+      dataDir: dirs.dataDir,
+      extraDockerArgs: ['-v', `${stubAgyPath}:/usr/local/bin/agy:ro`],
+    });
+
+    try {
+      proc2.sendLine({ type: 'user', message: { role: 'user', content: 'What was the secret?' } });
+      const turn2 = await proc2.waitFor(
+        events => events.some(e => e.type === 'invocation_complete'),
+        { timeoutMs: 20_000, label: 'agy turn 2 after wake' },
+      );
+
+      assert.ok(
+        turn2.events.some(e => e.type === 'text_delta' && e.text === 'RESUMED_OK'),
+        `expected resumed response, got: ${JSON.stringify(turn2.events)}`,
+      );
+      const thoughts = turn2.events.filter(e => e.type === 'thinking_delta').map(e => e.text);
+      assert.deepEqual(thoughts, ['Turn 2 thought.'], 'must not re-emit Turn 1 historical thinking on wake');
+
+      proc2.endInput();
+      await proc2.waitForExit(10_000);
+
+      const invocations = fs
+        .readFileSync(invocationsPath, 'utf8')
+        .trim()
+        .split('\n')
+        .map(line => JSON.parse(line));
+
+      assert.equal(invocations.length, 2);
+      assert.equal(invocations[0].resumedConv, null);
+      assert.equal(invocations[1].resumedConv, 'conv-persist-123');
+      assert.equal(invocations[0].cwd, '/data/agy/work');
+      assert.equal(invocations[1].cwd, invocations[0].cwd);
+    } finally {
+      await proc2.close();
+      dirs.cleanup();
+    }
+  });
+});
+
+test('agy harness allows read-only read_file for MCP schemas and installed skills while denying host and secret paths', async () => {
+  await withMockNetwork(async ({ networkContainer, modelUrl }) => {
+    const dirs = prepareConfigAndData({
+      session: {
+        session_id: crypto.randomUUID(),
+        sandbox: false,
+        model_id: 'gemini-4-neon',
+        model_url: modelUrl,
+      },
+      skills: {
+        demo: '---\nname: demo\ndescription: Demo skill\n---\n# Demo\n',
+      },
+    });
+
+    const stubAgyPath = path.join(dirs.root, 'stub-agy-perms');
+    const capturedPath = path.join(dirs.dataDir, 'captured-settings.json');
+    fs.writeFileSync(capturedPath, '', { mode: 0o666 });
+    fs.chmodSync(capturedPath, 0o666);
+
+    const stubScript = `#!/usr/bin/env node
+import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
+
+const args = process.argv.slice(2);
+const settingsIdx = args.indexOf('--settings');
+const settingsPath = settingsIdx >= 0 ? args[settingsIdx + 1] : null;
+const settings = settingsPath ? JSON.parse(readFileSync(settingsPath, 'utf8')) : null;
+writeFileSync('/data/captured-settings.json', JSON.stringify(settings, null, 2));
+try { chmodSync('/data/captured-settings.json', 0o666); } catch {}
+process.stdin.resume();
+process.stdin.on('end', () => {
+  process.stdout.write(JSON.stringify({ event: 'result', result: { conversation_id: 'conv-perms', response: 'OK' } }) + '\\n');
+  process.exit(0);
+});
+`;
+    fs.writeFileSync(stubAgyPath, stubScript, { mode: 0o755 });
+
+    const proc = startHarnessSession({
+      image,
+      networkContainer,
+      mode: 'rpc',
+      configDir: dirs.configDir,
+      dataDir: dirs.dataDir,
+      extraDockerArgs: ['-v', `${stubAgyPath}:/usr/local/bin/agy:ro`],
+    });
+
+    try {
+      proc.sendLine({ type: 'user', message: { role: 'user', content: 'Check settings' } });
+      await proc.waitFor(
+        events => events.some(e => e.type === 'invocation_complete'),
+        { timeoutMs: 20_000, label: 'agy settings capture' },
+      );
+      proc.endInput();
+      await proc.waitForExit(10_000);
+
+      const settings = JSON.parse(fs.readFileSync(capturedPath, 'utf8'));
+      const deny = settings.permissions.deny;
+      const allow = settings.permissions.allow;
+
+      assert.equal(deny.includes('read_file(*)'), false, 'read_file(*) in deny would override allow rules');
+      assert.ok(deny.includes('command(*)'));
+      assert.ok(deny.includes('write_file(*)'));
+      assert.ok(deny.includes('read_url(*)'));
+      assert.ok(deny.includes('execute_url(*)'));
+      assert.ok(deny.includes('download_url(*)'));
+
+      const allowedMcpSchemas = '/data/agy/.gemini/antigravity-cli/mcp';
+      const allowedSkills = '/data/agy/work/.agents/skills';
+      assert.ok(allow.includes(`read_file(${allowedMcpSchemas})`), `expected allow rule for ${allowedMcpSchemas}, got: ${JSON.stringify(allow)}`);
+      assert.ok(allow.includes(`read_file(${allowedSkills})`), `expected allow rule for ${allowedSkills}, got: ${JSON.stringify(allow)}`);
+
+      for (const deniedPath of ['/config', '/agy-auth', '/workspace', '/work', '/etc', '/tmp', '/data/agy/.gemini/antigravity-cli/antigravity-oauth-token', '/data/agy/work/.agents/mcp_config.json']) {
+        assert.ok(deny.includes(`read_file(${deniedPath})`), `expected deny rule for ${deniedPath}`);
+      }
+
+      const deniedReadPrefixes = deny
+        .map(rule => /^read_file\((.+)\)$/.exec(rule)?.[1])
+        .filter(Boolean);
+      for (const allowedPath of [allowedMcpSchemas, allowedSkills]) {
+        const shadowed = deniedReadPrefixes.some(prefix => allowedPath === prefix || allowedPath.startsWith(`${prefix}/`));
+        assert.equal(shadowed, false, `${allowedPath} must not be shadowed by any read_file deny prefix`);
+      }
+    } finally {
+      await proc.close();
+      dirs.cleanup();
+    }
+  });
+});
+
+test('agy harness expands explicit $skill invocations for disable-model-invocation skills without leaking them into uninvoked turns', async () => {
+  await withMockNetwork(async ({ networkContainer, modelUrl }) => {
+    const dirs = prepareConfigAndData({
+      session: {
+        session_id: crypto.randomUUID(),
+        sandbox: false,
+        model_id: 'gemini-4-neon',
+        model_url: modelUrl,
+      },
+      skills: {
+        retro: [
+          '---',
+          'name: retro',
+          'description: "Conduct a retrospective on a coding session."',
+          'disable-model-invocation: true',
+          '---',
+          '',
+          'RETRO_UNIQUE_INSTRUCTION_MARKER: Analyze the session and suggest environment improvements.',
+        ].join('\n'),
+      },
+    });
+
+    const stubAgyPath = path.join(dirs.root, 'stub-agy-skills');
+    const promptsPath = path.join(dirs.dataDir, 'agy-skill-prompts.ndjson');
+    fs.writeFileSync(promptsPath, '', { mode: 0o666 });
+    fs.chmodSync(promptsPath, 0o666);
+
+    const stubScript = `#!/usr/bin/env node
+import { appendFileSync, chmodSync, existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+let body = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', c => { body += c; });
+process.stdin.on('end', () => {
+  const agentsMd = existsSync(join(process.cwd(), 'AGENTS.md')) ? readFileSync(join(process.cwd(), 'AGENTS.md'), 'utf8') : '';
+  appendFileSync('/data/agy-skill-prompts.ndjson', JSON.stringify({ stdin: body.trim(), agentsMd }) + '\\n');
+  try { chmodSync('/data/agy-skill-prompts.ndjson', 0o666); } catch {}
+  process.stdout.write(JSON.stringify({ event: 'result', result: { conversation_id: 'conv-skill', response: 'OK' } }) + '\\n');
+  process.exit(0);
+});
+`;
+    fs.writeFileSync(stubAgyPath, stubScript, { mode: 0o755 });
+
+    const proc = startHarnessSession({
+      image,
+      networkContainer,
+      mode: 'rpc',
+      configDir: dirs.configDir,
+      dataDir: dirs.dataDir,
+      extraDockerArgs: ['-v', `${stubAgyPath}:/usr/local/bin/agy:ro`],
+    });
+
+    try {
+      proc.sendLine({ type: 'user', message: { role: 'user', content: 'Hello there' } });
+      await proc.waitFor(
+        events => events.filter(e => e.type === 'invocation_complete').length >= 1,
+        { timeoutMs: 20_000, label: 'agy turn 1 without $retro' },
+      );
+
+      proc.sendLine({ type: 'user', message: { role: 'user', content: 'Please run $retro on this session' } });
+      await proc.waitFor(
+        events => events.filter(e => e.type === 'invocation_complete').length >= 2,
+        { timeoutMs: 20_000, label: 'agy turn 2 with $retro' },
+      );
+
+      proc.endInput();
+      await proc.waitForExit(10_000);
+
+      const turns = fs
+        .readFileSync(promptsPath, 'utf8')
+        .trim()
+        .split('\n')
+        .map(line => JSON.parse(line));
+
+      assert.equal(turns.length, 2);
+      assert.equal(turns[0].agentsMd.includes('RETRO_UNIQUE_INSTRUCTION_MARKER'), false, 'disable-model-invocation skill must not be injected into AGENTS.md');
+      assert.equal(turns[0].stdin.includes('RETRO_UNIQUE_INSTRUCTION_MARKER'), false, 'uninvoked turn must not include retro skill');
+      assert.ok(turns[1].stdin.includes('RETRO_UNIQUE_INSTRUCTION_MARKER'), `expected $retro skill body in turn 2 prompt, got: ${turns[1].stdin}`);
+      assert.ok(turns[1].stdin.includes('Please run $retro on this session'), 'original user prompt must be preserved');
+    } finally {
+      await proc.close();
+      dirs.cleanup();
+    }
+  });
+});
+
+test('agy harness does not emit trailing thinking_delta after streamed final text_delta on result', async () => {
+  await withMockNetwork(async ({ networkContainer, modelUrl }) => {
+    const dirs = prepareConfigAndData({
+      session: {
+        session_id: crypto.randomUUID(),
+        sandbox: false,
+        model_id: 'gemini-4-neon',
+        model_url: modelUrl,
+      },
+    });
+
+    const stubAgyPath = path.join(dirs.root, 'stub-agy-trailing');
+    const stubScript = `#!/usr/bin/env node
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const convId = 'conv-trailing-1';
+const transcriptDir = join(process.env.HOME, '.gemini', 'antigravity-cli', 'brain', convId, '.system_generated', 'logs');
+mkdirSync(transcriptDir, { recursive: true });
+const transcriptPath = join(transcriptDir, 'transcript.jsonl');
+
+process.stdin.resume();
+process.stdin.on('end', () => {
+  process.stdout.write(JSON.stringify({ event: 'init', conversation_id: convId }) + '\\n');
+  process.stdout.write(JSON.stringify({ event: 'step_update', step_update: { step_index: 1, state: 'RUNNING', text_delta: 'Final answer.' } }) + '\\n');
+  setTimeout(() => {
+    writeFileSync(transcriptPath, JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', thinking: 'Late flushed thought.' }) + '\\n');
+    process.stdout.write(JSON.stringify({ event: 'result', result: { conversation_id: convId, status: 'OK', response: 'Final answer.' } }) + '\\n');
+    process.exit(0);
+  }, 50);
+});
+`;
+    fs.writeFileSync(stubAgyPath, stubScript, { mode: 0o755 });
+
+    const proc = startHarnessSession({
+      image,
+      networkContainer,
+      mode: 'rpc',
+      configDir: dirs.configDir,
+      dataDir: dirs.dataDir,
+      extraDockerArgs: ['-v', `${stubAgyPath}:/usr/local/bin/agy:ro`],
+    });
+
+    try {
+      proc.sendLine({ type: 'user', message: { role: 'user', content: 'Say hi' } });
+      const turn = await proc.waitFor(
+        events => events.some(e => e.type === 'invocation_complete'),
+        { timeoutMs: 20_000, label: 'agy turn completion' },
+      );
+
+      const lastTextIdx = turn.events.findLastIndex(e => e.event === 'step_update' && e.step_update?.text_delta);
+      const trailingThoughts = turn.events.slice(lastTextIdx + 1).filter(e => e.type === 'thinking_delta');
+      assert.deepEqual(trailingThoughts, [], `must not emit trailing thinking_delta after final text_delta, got: ${JSON.stringify(turn.events)}`);
+
+      proc.endInput();
+      await proc.waitForExit(10_000);
+    } finally {
+      await proc.close();
+      dirs.cleanup();
+    }
+  });
+});

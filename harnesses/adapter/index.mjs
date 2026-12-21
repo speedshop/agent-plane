@@ -450,6 +450,22 @@ export function createAdapter(harness) {
     };
   }
 
+  function pushTextDelta(events, text) {
+    if (typeof text === 'string' && text.length > 0) {
+      events.push({ type: 'text_delta', text });
+      return true;
+    }
+    return false;
+  }
+
+  function pushThinkingDelta(events, text) {
+    if (typeof text === 'string' && text.length > 0) {
+      events.push({ type: 'thinking_delta', text });
+      return true;
+    }
+    return false;
+  }
+
   function handlePiEvent(ev) {
     const events = [];
     switch (ev.type) {
@@ -470,8 +486,8 @@ export function createAdapter(harness) {
         const msg = ev.message && typeof ev.message === 'object' ? ev.message : ev;
         if (!sawPiThinkingDelta && Array.isArray(msg.content)) {
           for (const block of msg.content) {
-            if (block?.type === 'thinking' && typeof block.thinking === 'string' && block.thinking.length > 0) {
-              events.push({ type: 'thinking_delta', text: block.thinking });
+            if (block?.type === 'thinking') {
+              pushThinkingDelta(events, block.thinking);
             }
           }
         }
@@ -482,16 +498,11 @@ export function createAdapter(harness) {
 
       case 'message_update': {
         const sub = ev.assistantMessageEvent ?? ev.delta ?? ev;
-        if (sub?.type === 'text_delta' && typeof (sub.delta ?? sub.text) === 'string') {
-          events.push({ type: 'text_delta', text: sub.delta ?? sub.text });
-        } else if (
-          (sub?.type === 'thinking_delta' || sub?.type === 'thought_delta')
-          && typeof (sub.delta ?? sub.thinking ?? sub.text) === 'string'
-        ) {
-          const text = sub.delta ?? sub.thinking ?? sub.text;
-          if (text.length > 0) {
+        if (sub?.type === 'text_delta') {
+          pushTextDelta(events, sub.delta ?? sub.text);
+        } else if (sub?.type === 'thinking_delta' || sub?.type === 'thought_delta') {
+          if (pushThinkingDelta(events, sub.delta ?? sub.thinking ?? sub.text)) {
             sawPiThinkingDelta = true;
-            events.push({ type: 'thinking_delta', text });
           }
         }
         break;
@@ -499,17 +510,13 @@ export function createAdapter(harness) {
 
       case 'text_delta':
       case 'content_delta':
-        if (typeof (ev.text ?? ev.delta) === 'string') {
-          events.push({ type: 'text_delta', text: ev.text ?? ev.delta });
-        }
+        pushTextDelta(events, ev.text ?? ev.delta);
         break;
 
       case 'thinking_delta':
       case 'thought_delta': {
-        const text = ev.text ?? ev.thinking ?? ev.delta;
-        if (typeof text === 'string' && text.length > 0) {
+        if (pushThinkingDelta(events, ev.text ?? ev.thinking ?? ev.delta)) {
           sawPiThinkingDelta = true;
-          events.push({ type: 'thinking_delta', text });
         }
         break;
       }
@@ -598,17 +605,13 @@ export function createAdapter(harness) {
 
       case 'stream_event': {
         const inner = ev.event;
-        if (inner?.type === 'content_block_delta' && inner.delta?.type === 'text_delta' && typeof inner.delta.text === 'string') {
-          sawClaudeStreamDelta = true;
-          events.push({ type: 'text_delta', text: inner.delta.text });
-        } else if (
-          inner?.type === 'content_block_delta'
-          && inner.delta?.type === 'thinking_delta'
-          && typeof inner.delta.thinking === 'string'
-        ) {
-          if (inner.delta.thinking.length > 0) {
+        if (inner?.type === 'content_block_delta' && inner.delta?.type === 'text_delta') {
+          if (pushTextDelta(events, inner.delta.text)) {
+            sawClaudeStreamDelta = true;
+          }
+        } else if (inner?.type === 'content_block_delta' && inner.delta?.type === 'thinking_delta') {
+          if (pushThinkingDelta(events, inner.delta.thinking)) {
             sawClaudeThinkingDelta = true;
-            events.push({ type: 'thinking_delta', text: inner.delta.thinking });
           }
         } else if (inner?.type === 'message_stop') {
           sawClaudeStreamDelta = false;
@@ -620,13 +623,13 @@ export function createAdapter(harness) {
       case 'assistant': {
         const blocks = Array.isArray(ev.message?.content) ? ev.message.content : [];
         for (const block of blocks) {
-          if (block?.type === 'thinking' && typeof block.thinking === 'string' && block.thinking.length > 0) {
+          if (block?.type === 'thinking') {
             if (!sawClaudeThinkingDelta) {
-              events.push({ type: 'thinking_delta', text: block.thinking });
+              pushThinkingDelta(events, block.thinking);
             }
-          } else if (block?.type === 'text' && typeof block.text === 'string') {
+          } else if (block?.type === 'text') {
             if (!sawClaudeStreamDelta) {
-              events.push({ type: 'text_delta', text: block.text });
+              pushTextDelta(events, block.text);
             }
           } else if (block?.type === 'tool_use') {
             events.push(recordToolCall({
@@ -713,12 +716,10 @@ export function createAdapter(harness) {
       case 'item.delta':
       case 'response.output_text.delta':
       case 'agent_message_delta': {
-        const text = ev.delta ?? ev.text;
-        if (typeof text === 'string') {
+        if (pushTextDelta(events, ev.delta ?? ev.text)) {
           if (typeof ev.item_id === 'string') {
             streamedItemIds.add(ev.item_id);
           }
-          events.push({ type: 'text_delta', text });
         }
         break;
       }
@@ -728,12 +729,10 @@ export function createAdapter(harness) {
       case 'item.reasoning.delta':
       case 'response.reasoning_text.delta':
       case 'response.reasoning_summary_text.delta': {
-        const text = ev.delta ?? ev.text ?? ev.thinking;
-        if (typeof text === 'string' && text.length > 0) {
+        if (pushThinkingDelta(events, ev.delta ?? ev.text ?? ev.thinking)) {
           if (typeof ev.item_id === 'string') {
             streamedReasoningIds.add(ev.item_id);
           }
-          events.push({ type: 'thinking_delta', text });
         }
         break;
       }
@@ -777,8 +776,8 @@ export function createAdapter(harness) {
       case 'item.completed': {
         const item = ev.item ?? {};
         if (item.type === 'agent_message') {
-          if (typeof item.text === 'string' && !streamedItemIds.has(item.id)) {
-            events.push({ type: 'text_delta', text: item.text });
+          if (!streamedItemIds.has(item.id)) {
+            pushTextDelta(events, item.text);
           }
           streamedItemIds.delete(item.id);
         } else if (item.type === 'reasoning') {
@@ -904,12 +903,9 @@ export function createAdapter(harness) {
     if (ev.event === 'step_update' && ev.step_update && typeof ev.step_update === 'object') {
       const su = ev.step_update;
       const thought = su.thinking_delta ?? su.thought_delta;
-      if (typeof thought === 'string' && thought.length > 0) {
-        events.push({ type: 'thinking_delta', text: thought });
-      }
-      if (typeof su.text_delta === 'string' && su.text_delta.length > 0) {
+      pushThinkingDelta(events, thought);
+      if (pushTextDelta(events, su.text_delta)) {
         sawAgyTextDelta = true;
-        events.push({ type: 'text_delta', text: su.text_delta });
       }
       const toolInfo = su.tool_info && typeof su.tool_info === 'object' ? su.tool_info : null;
       const rawTool = toolInfo?.name ?? su.tool_name;
@@ -974,8 +970,8 @@ export function createAdapter(harness) {
         });
         events.push({ type: 'state_change', state: 'failed' });
       } else {
-        if (!alreadyStreamed && typeof res.response === 'string' && res.response.length > 0) {
-          events.push({ type: 'text_delta', text: res.response });
+        if (!alreadyStreamed) {
+          pushTextDelta(events, res.response);
         }
         const usage = normalizeUsage(res.usage);
         events.push({
@@ -996,10 +992,7 @@ export function createAdapter(harness) {
       case 'text_delta':
       case 'assistant_delta':
       case 'content_delta': {
-        const text = ev.text ?? ev.delta;
-        if (typeof text === 'string') {
-          events.push({ type: 'text_delta', text });
-        }
+        pushTextDelta(events, ev.text ?? ev.delta);
         break;
       }
 
@@ -1007,10 +1000,7 @@ export function createAdapter(harness) {
       case 'thought_delta':
       case 'reasoning_delta':
       case 'agent_thought_chunk': {
-        const text = ev.text ?? ev.delta ?? ev.thinking ?? ev.content?.text;
-        if (typeof text === 'string' && text.length > 0) {
-          events.push({ type: 'thinking_delta', text });
-        }
+        pushThinkingDelta(events, ev.text ?? ev.delta ?? ev.thinking ?? ev.content?.text);
         break;
       }
 

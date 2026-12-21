@@ -1,8 +1,40 @@
 import { spawn } from 'node:child_process';
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { MODEL_ID_RE, extractTranscriptThinking, isCancelCommand, parseLaunchMode, readSession, signalExitCode } from '../shared/launch.mjs';
+import { MCP_SLUG_RE, MODEL_ID_RE, extractTranscriptThinking, isCancelCommand, parseLaunchMode, readSession, signalExitCode } from '../shared/launch.mjs';
+
+const CONVERSATION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
+const DOLLAR_SKILL_RE = /(?:^|[\s(])\$([A-Za-z0-9][A-Za-z0-9._-]{0,127})(?=$|[\s),.:;!?])/g;
+const LEADING_SLASH_SKILL_RE = /^\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})(?=$|\s)/;
+const DENIED_HOST_READ_DIRS = [
+  '/app',
+  '/agy-auth',
+  '/bin',
+  '/boot',
+  '/boot-ap',
+  '/config',
+  '/dev',
+  '/etc',
+  '/home',
+  '/lib',
+  '/lib64',
+  '/media',
+  '/mnt',
+  '/opt',
+  '/proc',
+  '/root',
+  '/run',
+  '/sbin',
+  '/shared',
+  '/srv',
+  '/sys',
+  '/tmp',
+  '/usr',
+  '/var',
+  '/work',
+  '/workspace',
+];
 
 const mode = parseLaunchMode('agy');
 
@@ -14,9 +46,101 @@ const agyHome = '/data/agy';
 mkdirSync(agyHome, { recursive: true, mode: 0o700 });
 
 const runtime = mkdtempSync('/tmp/hosted-agy-');
-const workDir = join(runtime, 'work');
+const workDir = join(agyHome, 'work');
 const agentsDir = join(workDir, '.agents');
+const skillsDir = join(agentsDir, 'skills');
 mkdirSync(agentsDir, { recursive: true, mode: 0o700 });
+
+const conversationIdPath = join(agyHome, 'conversation-id');
+let persistedConversationId = loadPersistedConversationId();
+
+function loadPersistedConversationId() {
+  if (!existsSync(conversationIdPath)) return null;
+  try {
+    const value = readFileSync(conversationIdPath, 'utf8').trim();
+    return CONVERSATION_ID_RE.test(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function persistConversationId(id) {
+  if (typeof id !== 'string' || !CONVERSATION_ID_RE.test(id)) return;
+  if (id === persistedConversationId) return;
+  const tmpPath = `${conversationIdPath}.tmp.${process.pid}`;
+  writeFileSync(tmpPath, `${id}\n`, { mode: 0o600 });
+  renameSync(tmpPath, conversationIdPath);
+  persistedConversationId = id;
+}
+
+function expandExplicitSkillInvocations(text, installedSkillsDir) {
+  if (typeof text !== 'string' || text.length === 0 || !existsSync(installedSkillsDir)) {
+    return text;
+  }
+  const names = [];
+  const seen = new Set();
+  const slashMatch = LEADING_SLASH_SKILL_RE.exec(text.trimStart());
+  if (slashMatch?.[1] && MCP_SLUG_RE.test(slashMatch[1])) {
+    seen.add(slashMatch[1]);
+    names.push(slashMatch[1]);
+  }
+  DOLLAR_SKILL_RE.lastIndex = 0;
+  let match;
+  while ((match = DOLLAR_SKILL_RE.exec(text)) !== null) {
+    const name = match[1];
+    if (MCP_SLUG_RE.test(name) && !seen.has(name)) {
+      seen.add(name);
+      names.push(name);
+    }
+  }
+  if (names.length === 0) return text;
+
+  const blocks = [];
+  for (const name of names) {
+    const skillPath = join(installedSkillsDir, name, 'SKILL.md');
+    if (!existsSync(skillPath)) continue;
+    try {
+      const content = readFileSync(skillPath, 'utf8').trim();
+      if (content.length > 0) {
+        blocks.push(`<invoked_skill name="${name}" path="${skillPath}">\n${content}\n</invoked_skill>`);
+      }
+    } catch {}
+  }
+  if (blocks.length === 0) return text;
+  return `${blocks.join('\n\n')}\n\n${text}`;
+}
+
+function expandTurnSkills(rawLine, parsed, installedSkillsDir) {
+  if (parsed && typeof parsed === 'object') {
+    const message = parsed.message;
+    if (message && typeof message === 'object') {
+      if (typeof message.content === 'string') {
+        const expanded = expandExplicitSkillInvocations(message.content, installedSkillsDir);
+        const eventObj = parsed.event
+          ? { ...parsed, message: { ...message, content: expanded } }
+          : { event: 'user', message: { ...message, content: expanded } };
+        return JSON.stringify(eventObj);
+      }
+      if (Array.isArray(message.content)) {
+        const nextContent = message.content.map(block => {
+          if (block && block.type === 'text' && typeof block.text === 'string') {
+            return { ...block, text: expandExplicitSkillInvocations(block.text, installedSkillsDir) };
+          }
+          return block;
+        });
+        const eventObj = parsed.event
+          ? { ...parsed, message: { ...message, content: nextContent } }
+          : { event: 'user', message: { ...message, content: nextContent } };
+        return JSON.stringify(eventObj);
+      }
+    }
+    if (!parsed.event && parsed.type === 'user' && parsed.message) {
+      return JSON.stringify({ event: 'user', message: parsed.message });
+    }
+    return rawLine;
+  }
+  return expandExplicitSkillInvocations(rawLine, installedSkillsDir);
+}
 
 const agyAuthRoot = '/agy-auth';
 const agyCliDir = join(agyHome, '.gemini', 'antigravity-cli');
@@ -58,11 +182,16 @@ if (existsSync('/config/AGENTS.md')) {
   const agentsMd = readFileSync('/config/AGENTS.md', 'utf8').trim();
   if (agentsMd) agyAgentsParts.push(agentsMd);
 }
+const agentsMdPath = join(workDir, 'AGENTS.md');
 if (agyAgentsParts.length > 0) {
-  writeFileSync(join(workDir, 'AGENTS.md'), `${agyAgentsParts.join('\n\n')}\n`, { mode: 0o600 });
+  writeFileSync(agentsMdPath, `${agyAgentsParts.join('\n\n')}\n`, { mode: 0o600 });
+} else {
+  rmSync(agentsMdPath, { force: true });
 }
+rmSync(skillsDir, { recursive: true, force: true });
+mkdirSync(skillsDir, { recursive: true, mode: 0o700 });
 if (existsSync('/config/skills') && readdirSync('/config/skills').length > 0) {
-  cpSync('/config/skills', join(agentsDir, 'skills'), { recursive: true });
+  cpSync('/config/skills', skillsDir, { recursive: true });
 }
 
 const mcpServers = {};
@@ -86,26 +215,46 @@ if (session.mcpUrl) {
     allowedMcp.push('mcp(agent-plane/*)');
   }
 }
+const mcpConfigPath = join(agentsDir, 'mcp_config.json');
 if (Object.keys(mcpServers).length > 0) {
   const mcpConfig = { mcpServers };
-  writeFileSync(join(agentsDir, 'mcp_config.json'), `${JSON.stringify(mcpConfig, null, 2)}\n`, {
+  writeFileSync(mcpConfigPath, `${JSON.stringify(mcpConfig, null, 2)}\n`, {
     mode: 0o600,
   });
+} else {
+  rmSync(mcpConfigPath, { force: true });
 }
 
+const mcpSchemasDir = join(agyCliDir, 'mcp');
 const settings = {
   toolPermission: 'always-proceed',
   trustedWorkspaces: [workDir],
   permissions: {
     deny: [
       'command(*)',
-      'read_file(*)',
       'write_file(*)',
       'read_url(*)',
       'execute_url(*)',
       'download_url(*)',
+      ...DENIED_HOST_READ_DIRS.map(dir => `read_file(${dir})`),
+      'read_file(/data/.agy.lock)',
+      `read_file(${conversationIdPath})`,
+      `read_file(${join(agyCliDir, 'antigravity-oauth-token')})`,
+      `read_file(${join(agyCliDir, 'installation_id')})`,
+      `read_file(${join(agyCliDir, 'settings.json')})`,
+      `read_file(${join(agyCliDir, 'mcp_oauth_tokens.json')})`,
+      `read_file(${join(agyCliDir, 'brain')})`,
+      `read_file(${join(agyCliDir, 'conversations')})`,
+      `read_file(${join(agyCliDir, 'daemon')})`,
+      `read_file(${join(agyCliDir, 'log')})`,
+      `read_file(${join(agyCliDir, 'history.jsonl')})`,
+      `read_file(${mcpConfigPath})`,
     ],
-    allow: allowedMcp,
+    allow: [
+      ...allowedMcp,
+      `read_file(${mcpSchemasDir})`,
+      `read_file(${skillsDir})`,
+    ],
   },
 };
 const settingsPath = join(runtime, 'settings.json');
@@ -137,6 +286,9 @@ if (mode === 'tui') {
   if (session.thinkingLevel && ['none', 'low', 'medium', 'high', 'xhigh', 'max'].includes(session.thinkingLevel)) {
     agyArgs.push('--effort', session.thinkingLevel);
   }
+  if (persistedConversationId) {
+    agyArgs.push('--conversation', persistedConversationId);
+  }
   const child = spawn(
     '/usr/bin/flock',
     [
@@ -167,11 +319,23 @@ if (mode === 'tui') {
   const modelsWithoutEffort = new Set();
   let activeChild = null;
   let activeCancelled = false;
-  let conversationId = null;
+  let conversationId = persistedConversationId;
   const emittedThinkingKeys = new Set();
   let activeModel = session.modelId;
   let activeThinking = session.thinkingLevel;
   let terminating = false;
+
+  function seedEmittedThinkingKeys(convId) {
+    if (!convId) return;
+    const transcriptPath = join(agyCliDir, 'brain', convId, '.system_generated', 'logs', 'transcript.jsonl');
+    if (!existsSync(transcriptPath)) return;
+    try {
+      const raw = readFileSync(transcriptPath, 'utf8');
+      extractTranscriptThinking(raw, convId, emittedThinkingKeys);
+    } catch {}
+  }
+
+  seedEmittedThinkingKeys(conversationId);
 
   function flushTranscriptThinking(writeEvent) {
     if (!conversationId) return;
@@ -295,9 +459,9 @@ if (mode === 'tui') {
       const handleUpdate = update => {
         if (!update || typeof update !== 'object') return;
         const kind = update.sessionUpdate;
-        if (kind === 'agent_message_chunk' && typeof update.content?.text === 'string') {
+        if (kind === 'agent_message_chunk' && typeof update.content?.text === 'string' && update.content.text.length > 0) {
           writeEvent({ type: 'text_delta', text: update.content.text });
-        } else if (kind === 'agent_thought_chunk' && typeof update.content?.text === 'string') {
+        } else if (kind === 'agent_thought_chunk' && typeof update.content?.text === 'string' && update.content.text.length > 0) {
           writeEvent({ type: 'thinking_delta', text: update.content.text });
         } else if (kind === 'agent_thought' && Array.isArray(update.content)) {
           for (const block of update.content) {
@@ -420,6 +584,7 @@ if (mode === 'tui') {
           }
           if (acpSessionId) {
             conversationId = acpSessionId;
+            persistConversationId(conversationId);
           }
 
           if (acpSessionId && activeModel) {
@@ -490,7 +655,8 @@ if (mode === 'tui') {
     const invocationId = parsed && typeof parsed === 'object' ? (parsed.ap_invocation_id ?? parsed.invocation_id ?? null) : null;
     const images = extractImages(parsed);
     if (images.length > 0) {
-      return runAcpTurn(extractPromptText(parsed, rawLine), images, invocationId);
+      const expandedPrompt = expandExplicitSkillInvocations(extractPromptText(parsed, rawLine), skillsDir);
+      return runAcpTurn(expandedPrompt, images, invocationId);
     }
 
     function runSubprocess(retriedWithoutEffort) {
@@ -539,6 +705,7 @@ if (mode === 'tui') {
         let sawTerminalEvent = false;
         let sawErrorEvent = false;
         let sawTextDelta = false;
+        let lastEventWasText = false;
         let sawNativeThinkingDelta = false;
         let unsupportedEffortDetected = false;
 
@@ -551,7 +718,7 @@ if (mode === 'tui') {
         };
 
         const thinkingPollTimer = setInterval(() => {
-          if (activeCancelled || sawNativeThinkingDelta) return;
+          if (activeCancelled || sawNativeThinkingDelta || lastEventWasText) return;
           flushTranscriptThinking(writeEvent);
         }, 400);
         thinkingPollTimer.unref?.();
@@ -582,19 +749,24 @@ if (mode === 'tui') {
               const convId = event?.result?.conversation_id ?? event?.conversation_id;
               if (typeof convId === 'string' && convId.length > 0) {
                 conversationId = convId;
+                persistConversationId(conversationId);
               }
               if (event?.event === 'step_update') {
                 const su = event?.step_update;
+                if (su?.tool_name || su?.tool_info) {
+                  lastEventWasText = false;
+                }
                 if (
                   (typeof su?.thinking_delta === 'string' && su.thinking_delta.length > 0) ||
                   (typeof su?.thought_delta === 'string' && su.thought_delta.length > 0)
                 ) {
                   sawNativeThinkingDelta = true;
-                } else if (!sawNativeThinkingDelta) {
+                } else if (!sawNativeThinkingDelta && !lastEventWasText) {
                   flushTranscriptThinking(writeEvent);
                 }
                 if (typeof su?.text_delta === 'string' && su.text_delta.length > 0) {
                   sawTextDelta = true;
+                  lastEventWasText = true;
                 }
               }
               if (event?.event === 'error') {
@@ -620,7 +792,7 @@ if (mode === 'tui') {
                     emitFailure(errMsg);
                   }
                 } else {
-                  if (!sawNativeThinkingDelta) {
+                  if (!sawNativeThinkingDelta && !sawTextDelta) {
                     flushTranscriptThinking(writeEvent);
                   }
                   if (!sawTextDelta && typeof res.response === 'string' && res.response.length > 0) {
@@ -693,10 +865,7 @@ if (mode === 'tui') {
         });
 
         child.stdin.on('error', () => {});
-        let wireLine = rawLine;
-        if (parsed && typeof parsed === 'object' && !parsed.event && parsed.type === 'user' && parsed.message) {
-          wireLine = JSON.stringify({ event: 'user', message: parsed.message });
-        }
+        const wireLine = expandTurnSkills(rawLine, parsed, skillsDir);
         child.stdin.end(`${wireLine}\n`);
       });
     }
