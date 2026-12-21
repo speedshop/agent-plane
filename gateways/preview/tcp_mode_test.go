@@ -1,4 +1,4 @@
-package main_test
+package preview_test
 
 import (
 	"crypto/ecdsa"
@@ -84,8 +84,8 @@ func freeTCPAddr(t *testing.T) string {
 }
 
 func TestPreviewGatewayTCPAndHTTPBrokerMode(t *testing.T) {
-	bin := filepath.Join(t.TempDir(), "preview-gateway")
-	build := exec.Command("go", "build", "-o", bin, ".")
+	bin := filepath.Join(t.TempDir(), "ap-gateway")
+	build := exec.Command("go", "build", "-o", bin, "../cmd/ap-gateway")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build failed: %v\n%s", err, out)
 	}
@@ -121,6 +121,7 @@ func TestPreviewGatewayTCPAndHTTPBrokerMode(t *testing.T) {
 	var stderr strings.Builder
 	cmd := exec.Command(
 		bin,
+		"preview",
 		"-config", cfgDir,
 		"-sockets", sockDir,
 		"-browser-addr", browserAddr,

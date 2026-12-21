@@ -82,7 +82,7 @@ module HarnessSteps
       ],
       status: :implemented,
       files: [
-        "gateways/model/main.go",
+        "gateways/model/model.go",
         "harnesses/guest/src/main.rs",
         "apps/broker/app/controllers/inference_controller.rb",
         "harnesses/adapter/test/spec_contradictions.integration.test.mjs"

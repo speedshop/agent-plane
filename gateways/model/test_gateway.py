@@ -128,7 +128,7 @@ if __name__ == "__main__":
                 os.environ["AP_SMOLVM"], "machine", "run", "--image", os.environ["MODEL_IMAGE"],
                 "--cpus", "1", "--mem", "768", "--storage", "2", "--overlay", "2", "--timeout", "95s",
                 "--volume", str(config) + ":/config:ro", "--mount-socket", root + "/broker.sock:/tmp/broker.sock",
-                "--expose-socket", "/tmp/gateway.sock:" + root + "/gateway.sock", "--", "/app/gateway",
+                "--expose-socket", "/tmp/gateway.sock:" + root + "/gateway.sock", "--", "/ap-gateway", "model",
             ],
             env={"HOME": root, "PATH": "/usr/bin:/bin"},
         )

@@ -1,7 +1,7 @@
 variable "image" {
   type        = string
-  default     = "docker.io/maximhq/bifrost:v2.9.0"
-  description = "Pinned Maxim Bifrost container image"
+  default     = "ghcr.io/example/agent-plane/ap-gateway:latest"
+  description = "Unified Agent Plane gateway container image (pin to @sha256 digest in production)"
 }
 
 job "mcp-gateway" {
@@ -55,21 +55,12 @@ job "mcp-gateway" {
 
       config {
         image = var.image
+        args  = ["mcp"]
         ports = ["http"]
-
-        mount {
-          type     = "bind"
-          source   = "local/config.json"
-          target   = "/app/data/config.json"
-          readonly = true
-        }
       }
 
       env {
-        APP_HOST  = "0.0.0.0"
-        APP_PORT  = "8082"
-        LOG_LEVEL = "info"
-        LOG_STYLE = "json"
+        MCP_LISTEN_ADDR = "0.0.0.0:8082"
       }
 
       template {
@@ -77,36 +68,12 @@ job "mcp-gateway" {
         env         = true
         change_mode = "restart"
         data        = <<-EOF
-{{- if nomadVarExists "nomad/jobs/mcp-gateway" }}
+{{- range nomadService "broker" }}
+MCP_BROKER_URL=http://{{ .Address }}:{{ .Port }}
+{{- end }}
 {{- with nomadVar "nomad/jobs/mcp-gateway" }}
-{{- if .discovery_token }}
-BIFROST_DISCOVERY_TOKEN={{ .discovery_token }}
+MCP_BROKER_TOKEN={{ .broker_token }}
 {{- end }}
-{{- if .admin_password }}
-BIFROST_ADMIN_USERNAME={{ .admin_username }}
-BIFROST_ADMIN_PASSWORD={{ .admin_password }}
-{{- end }}
-{{- end }}
-{{- end }}
-EOF
-      }
-
-      template {
-        destination = "local/config.json"
-        change_mode = "restart"
-        data        = <<-EOF
-{
-  "source_of_truth": "config.json",
-  "client": {
-    "allow_direct_keys": true,
-    "enable_logging": true,
-    "disable_content_logging": true,
-    "log_retention_days": 7
-  },
-  "mcp": {
-    "client_configs": []
-  }
-}
 EOF
       }
 

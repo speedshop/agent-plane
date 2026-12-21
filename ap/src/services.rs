@@ -623,10 +623,11 @@ impl Services {
                     json!("1000:0"),
                     json!("--unprivileged"),
                     json!("--"),
-                    json!("/gateway"),
+                    json!("/ap-gateway"),
+                    json!("preview"),
                 ]);
             } else if model {
-                args.extend(["--", "/app/gateway"].map(Value::from));
+                args.extend(["--", "/ap-gateway", "model"].map(Value::from));
             } else {
                 args.extend(["--", "ruby", "-e", BOOT].map(Value::from));
             }

@@ -725,7 +725,7 @@ module CapabilitiesSteps
       ],
       status: :implemented,
       files: [
-        "gateways/model/main.go",
+        "gateways/model/model.go",
         "gateways/model/routing/routing.go",
         "apps/broker/app/controllers/inference_controller.rb",
         "apps/broker/app/services/model_route_resolver.rb",
@@ -746,7 +746,7 @@ module CapabilitiesSteps
         "**Multi-harness subscription routes (such as ChatGPT):** permitted for the harnesses listed in `allowed_harnesses` (such as `pi` and `codex`) through the model gateway, with the access broker injecting the OAuth credential on egress."
       ],
       status: :implemented,
-      files: ["apps/broker/app/models/model_route.rb", "apps/broker/app/services/model_route_resolver.rb", "apps/broker/app/controllers/model_routes_controller.rb", "gateways/model/main.go"],
+      files: ["apps/broker/app/models/model_route.rb", "apps/broker/app/services/model_route_resolver.rb", "apps/broker/app/controllers/model_routes_controller.rb", "gateways/model/model.go"],
       tags: [:every_harness],
       note: "ModelRoute supports api_key and subscription billings with allowed_harnesses enforcement; ModelRouteResolver selects by harness and model_id."
     ),

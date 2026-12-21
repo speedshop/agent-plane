@@ -192,7 +192,7 @@ fn preview_is_an_isolated_optional_service_and_upgrade_preserves_identities() {
         );
         assert_eq!(flag_values(&config, "--user"), ["1000:0"]);
         let args = config["args"].as_array().unwrap();
-        assert_eq!(&args[args.len() - 2..], &["--", "/gateway"]);
+        assert_eq!(&args[args.len() - 3..], &["--", "/ap-gateway", "preview"]);
         assert!(args.contains(&json!("--no-workspace")));
         for forbidden in [
             "--net",

@@ -38,7 +38,8 @@ target "dispatcher" {
 
 target "model-gateway" {
   context    = "gateways"
-  dockerfile = "model/Dockerfile"
+  dockerfile = "Dockerfile"
+  target     = "model"
   tags       = ["ap-blackbox-model-gateway:ci"]
   cache-from = ["type=gha,scope=blackbox-model-gateway"]
   cache-to   = CACHE_TO_MODE != "" ? ["type=gha,mode=${CACHE_TO_MODE},scope=blackbox-model-gateway"] : []
@@ -46,7 +47,8 @@ target "model-gateway" {
 
 target "mcp-gateway" {
   context    = "gateways"
-  dockerfile = "mcp/Dockerfile"
+  dockerfile = "Dockerfile"
+  target     = "mcp"
   tags       = ["ap-blackbox-mcp-gateway:ci"]
   cache-from = ["type=gha,scope=blackbox-mcp-gateway"]
   cache-to   = CACHE_TO_MODE != "" ? ["type=gha,mode=${CACHE_TO_MODE},scope=blackbox-mcp-gateway"] : []

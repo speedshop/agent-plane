@@ -279,7 +279,7 @@ module SandboxSteps
       ],
       status: :implemented,
       files: [
-        "gateways/preview/main.go",
+        "gateways/preview/preview.go",
         "apps/broker/app/controllers/previews_controller.rb",
         "runtime/src/preview.rs",
         "ap/src/client/preview.rs"

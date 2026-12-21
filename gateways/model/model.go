@@ -1,4 +1,4 @@
-package main
+package model
 
 import (
 	"bytes"
@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -553,8 +554,14 @@ func publish(ctx context.Context, client *http.Client, next, path string, done <
 	}
 }
 
-func main() {
-	if err := run(); err != nil {
-		log.Fatal(err)
+// Run starts the model gateway process until interrupted or a component exits.
+func Run(args []string) error {
+	fs := flag.NewFlagSet("model", flag.ContinueOnError)
+	if err := fs.Parse(args); err != nil {
+		return err
 	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected arguments: %s", strings.Join(fs.Args(), " "))
+	}
+	return run()
 }

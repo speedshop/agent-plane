@@ -14,9 +14,9 @@ class McpGatewayAndCutoverE2ETest < Minitest::Test
 
   def self.mcp_binary
     @mcp_binary ||= begin
-      bin = File.join(Dir.tmpdir, "ap-mcp-e2e-#{Process.pid}")
-      ok = system("go", "build", "-o", bin, "./cmd/mcp", chdir: File.join(ROOT, "gateways", "mcp"))
-      raise "failed to build gateways/mcp binary" unless ok
+      bin = File.join(Dir.tmpdir, "ap-gateway-mcp-e2e-#{Process.pid}")
+      ok = system("go", "build", "-o", bin, "./cmd/ap-gateway", chdir: File.join(ROOT, "gateways"))
+      raise "failed to build ap-gateway binary" unless ok
       at_exit { FileUtils.rm_f(bin) }
       bin
     end
@@ -231,7 +231,7 @@ class McpGatewayAndCutoverE2ETest < Minitest::Test
       "MCP_LISTEN_ADDR" => "unix://#{@mcp_sock}",
       "MCP_BROKER_URL" => "unix://#{@broker_sock}",
       "MCP_BROKER_TOKEN" => @mcp_service_token
-    }, self.class.mcp_binary, out: log_path, err: log_path)
+    }, self.class.mcp_binary, "mcp", out: log_path, err: log_path)
     @pids << pid
     ready = wait_until(10) { File.socket?(@mcp_sock) }
     raise "mcp gateway did not bind:\n#{File.read(log_path)}" unless ready

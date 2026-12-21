@@ -627,7 +627,8 @@ fn inference_isolates_gateway_mounts_credentials_and_broker_egress_across_reload
                 dir.display()
             )]
         );
-        assert_eq!(flag_values(&config, "--"), ["/app/gateway"]);
+        let args = config["args"].as_array().unwrap();
+        assert_eq!(&args[args.len() - 3..], &["--", "/ap-gateway", "model"]);
         assert!(
             flag_values(&job_config(&services, "dispatcher"), "--mount-socket")
                 .contains(&format!("{}/broker.sock:/tmp/broker.sock", dir.display()).as_str())

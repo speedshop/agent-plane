@@ -102,13 +102,24 @@ class NomadDeployValidationTest < Minitest::Test
     end
   end
 
-  def test_egress_dockerfile_exists_and_builds_egress_binary
-    dockerfile = File.join(REPO_ROOT, "gateways/egress/Dockerfile")
-    assert File.file?(dockerfile), "gateways/egress/Dockerfile must exist"
+  def test_unified_gateway_dockerfile_and_nomad_subcommands
+    dockerfile = File.join(REPO_ROOT, "gateways/Dockerfile")
+    assert File.file?(dockerfile), "gateways/Dockerfile must exist"
     content = File.read(dockerfile)
     assert_match(%r{FROM mirror\.gcr\.io/library/golang:}, content)
-    assert_match(%r{/app/egress}, content)
-    assert_match(%r{ENTRYPOINT \["/app/egress"\]}, content)
+    assert_match(%r{go build .*-o /ap-gateway \./cmd/ap-gateway}, content)
+    assert_match(%r{ENTRYPOINT \["/ap-gateway"\]}, content)
+
+    {
+      "model-gateway.nomad.hcl" => "model",
+      "mcp-gateway.nomad.hcl" => "mcp",
+      "egress-gateway.nomad.hcl" => "egress",
+      "preview-gateway.nomad.hcl" => "preview"
+    }.each do |filename, subcmd|
+      job = File.read(File.join(NOMAD_DIR, filename))
+      assert_match(/ap-gateway:latest/, job, "#{filename} must default to the unified ap-gateway image")
+      assert_match(/args\s*=\s*\["#{subcmd}"/, job, "#{filename} must pass the #{subcmd} subcommand")
+    end
   end
 
   def test_deploy_all_is_executable_and_supports_dry_run_in_dependency_order

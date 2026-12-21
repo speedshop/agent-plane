@@ -1,4 +1,4 @@
-package main
+package preview
 
 import (
 	"bytes"
@@ -10,8 +10,8 @@ import (
 	"encoding/pem"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
-	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -39,22 +39,27 @@ type runConfig struct {
 	brokerURL   string
 }
 
-func main() {
-	config := flag.String("config", "/config", "preview configuration directory")
-	dir := flag.String("sockets", "/tmp", "private socket directory")
-	tunnelAddr := flag.String("tunnel-addr", os.Getenv("PREVIEW_TUNNEL_ADDR"), "optional TCP listen address for runtime mTLS tunnels (defaults to unix preview.sock)")
-	browserAddr := flag.String("browser-addr", os.Getenv("PREVIEW_BROWSER_ADDR"), "optional TCP listen address for browser HTTP ingress (defaults to unix browser.sock)")
-	brokerURL := flag.String("broker-url", os.Getenv("PREVIEW_BROKER_URL"), "optional HTTP(S) base URL for broker pulse (defaults to unix broker.sock)")
-	flag.Parse()
-	if err := runWithConfig(runConfig{
+// Run parses preview gateway flags and runs the preview gateway until shutdown.
+func Run(args []string) error {
+	fs := flag.NewFlagSet("preview", flag.ContinueOnError)
+	config := fs.String("config", "/config", "preview configuration directory")
+	dir := fs.String("sockets", "/tmp", "private socket directory")
+	tunnelAddr := fs.String("tunnel-addr", os.Getenv("PREVIEW_TUNNEL_ADDR"), "optional TCP listen address for runtime mTLS tunnels (defaults to unix preview.sock)")
+	browserAddr := fs.String("browser-addr", os.Getenv("PREVIEW_BROWSER_ADDR"), "optional TCP listen address for browser HTTP ingress (defaults to unix browser.sock)")
+	brokerURL := fs.String("broker-url", os.Getenv("PREVIEW_BROKER_URL"), "optional HTTP(S) base URL for broker pulse (defaults to unix broker.sock)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected arguments: %s", strings.Join(fs.Args(), " "))
+	}
+	return runWithConfig(runConfig{
 		configDir:   *config,
 		socketDir:   *dir,
 		tunnelAddr:  strings.TrimSpace(*tunnelAddr),
 		browserAddr: strings.TrimSpace(*browserAddr),
 		brokerURL:   strings.TrimSpace(*brokerURL),
-	}); err != nil {
-		log.Fatal(err)
-	}
+	})
 }
 
 func run(config, dir string) error {

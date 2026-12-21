@@ -1,7 +1,7 @@
 variable "image" {
   type        = string
-  default     = "ghcr.io/example/agent-plane/model-gateway:latest"
-  description = "Model Gateway container image (pin to @sha256 digest in production)"
+  default     = "ghcr.io/example/agent-plane/ap-gateway:latest"
+  description = "Unified Agent Plane gateway container image (pin to @sha256 digest in production)"
 }
 
 job "model-gateway" {
@@ -55,6 +55,7 @@ job "model-gateway" {
 
       config {
         image = var.image
+        args  = ["model"]
         ports = ["http"]
 
         mount {

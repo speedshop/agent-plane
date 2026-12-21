@@ -194,7 +194,7 @@ module OperationSteps
       status: :implemented,
       files: [
         "ap/src/daemon.rs",
-        "gateways/preview/main.go"
+        "gateways/preview/preview.go"
       ],
       note: "`ap daemon` supervises the local preview gateway on loopback when preview tunnels are enabled."
     ),

@@ -17,9 +17,9 @@ class SelfHostingE2ETest < Minitest::Test
 
   def self.egress_binary
     @egress_binary ||= begin
-      bin = File.join(Dir.tmpdir, "ap-egress-e2e-#{Process.pid}")
-      ok = system("go", "build", "-o", bin, "./cmd/egress", chdir: File.join(ROOT, "gateways", "egress"))
-      raise "failed to build gateways/egress binary" unless ok
+      bin = File.join(Dir.tmpdir, "ap-gateway-egress-e2e-#{Process.pid}")
+      ok = system("go", "build", "-o", bin, "./cmd/ap-gateway", chdir: File.join(ROOT, "gateways"))
+      raise "failed to build ap-gateway binary" unless ok
       at_exit { FileUtils.rm_f(bin) }
       bin
     end
@@ -389,7 +389,7 @@ class SelfHostingE2ETest < Minitest::Test
       "EGRESS_BROKER_TOKEN" => @egress_token,
       "EGRESS_UPSTREAM_URL" => "http://127.0.0.1:#{@github_port}"
     }
-    pid = Process.spawn(env, self.class.egress_binary, out: log_path, err: log_path)
+    pid = Process.spawn(env, self.class.egress_binary, "egress", out: log_path, err: log_path)
     @pids << pid
     ready = wait_until(10) { File.socket?(@egress_sock) }
     raise "egress proxy did not bind #{@egress_sock}:\n#{File.read(log_path)}" unless ready

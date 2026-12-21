@@ -28,9 +28,9 @@ class UnifiedSandboxCapabilityE2ETest < Minitest::Test
 
   def self.mcp_binary
     @mcp_binary ||= begin
-      bin = File.join(Dir.tmpdir, "ap-mcp-unified-e2e-#{Process.pid}")
-      ok = system("go", "build", "-o", bin, "./cmd/mcp", chdir: File.join(ROOT, "gateways", "mcp"))
-      raise "failed to build gateways/mcp binary" unless ok
+      bin = File.join(Dir.tmpdir, "ap-gateway-unified-e2e-#{Process.pid}")
+      ok = system("go", "build", "-o", bin, "./cmd/ap-gateway", chdir: File.join(ROOT, "gateways"))
+      raise "failed to build ap-gateway binary" unless ok
       at_exit { FileUtils.rm_f(bin) }
       bin
     end
@@ -390,6 +390,7 @@ class UnifiedSandboxCapabilityE2ETest < Minitest::Test
         "MCP_BROKER_TOKEN" => @mcp_service_token
       },
       self.class.mcp_binary,
+      "mcp",
       out: log_path,
       err: log_path
     )
