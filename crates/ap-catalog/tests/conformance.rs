@@ -207,7 +207,6 @@ fn template_and_project_files_validate_and_reject_escapes() {
         "projects/app/note.txt"
     );
 
-    // Invalid destination path and catalog-root escape must fail both load and inspect.
     write(
         "templates/dev.yml",
         "name: dev\nscope: reusable\nharnesses: [pi]\nfiles:\n  ../escape.mjs: templates/dev/custom.mjs\n  extensions/bad.mjs: ../../etc/passwd\ngrants:\n  inference:\n    policy: unrestricted\n    routes: [openai]\n    models: [gpt-6.3-astra]\n    default:\n      model: gpt-6.3-astra\n",
