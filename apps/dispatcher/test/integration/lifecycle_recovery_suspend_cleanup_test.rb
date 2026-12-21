@@ -484,6 +484,14 @@ class LifecycleRecoverySuspendCleanupTest < ActionDispatch::IntegrationTest
     with_broker do
       placement = create_running_session
       inv = SessionInvocation.submit!(placement: placement, prompt: "sleep 90")
+      TranscriptEntry.append!(
+        owner: placement.owner, broker_id: placement.broker_id, session_id: placement.session_id,
+        kind: "user_prompt", payload: {"invocation_id" => inv.invocation_id, "prompt" => inv.prompt}
+      )
+      SessionEvent.append!(
+        placement: placement, invocation_id: inv.invocation_id, event_type: "text_delta",
+        payload: {"text" => "Work before interruption"}
+      )
       SessionState.record!(
         owner: placement.owner,
         broker_id: placement.broker_id,
@@ -502,6 +510,19 @@ class LifecycleRecoverySuspendCleanupTest < ActionDispatch::IntegrationTest
       err_event = events.find { |e| e["type"] == "error" && e["invocation_id"] == inv.invocation_id }
       assert err_event, "expected terminal error event for orphaned invocation"
       assert_includes err_event.dig("payload", "message"), "Dispatcher restarted"
+
+      get "/v1/sessions/#{SESSION_ID}/transcript", headers: AUTH
+      assert_response :ok
+      entries = response.parsed_body.fetch("entries")
+      assert_equal %w[user_prompt assistant_message], entries.pluck("kind")
+      assert_equal "Work before interruption", entries.last.dig("payload", "text")
+
+      get "/v1/sessions/#{SESSION_ID}/transcript/export", headers: AUTH
+      assert_response :ok
+      turns = response.parsed_body.fetch("entries").select { |entry| entry["kind"] == "assistant_turn" }
+      assert_equal 1, turns.size
+      assert_equal %w[text error], turns.first.fetch("blocks").pluck("type")
+      assert_includes turns.first.dig("blocks", 1, "message"), "Dispatcher restarted"
 
       get "/v1/sessions/#{SESSION_ID}/state", headers: AUTH
       assert_response :ok

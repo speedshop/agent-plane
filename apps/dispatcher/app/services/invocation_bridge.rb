@@ -414,10 +414,7 @@ class InvocationBridge
         end
       end
 
-      accumulated_text = +""
-      accumulated_tool_calls = []
-      accumulated_tool_results = []
-      accumulated_blocks = []
+      turn = TranscriptTurn.new
       saw_completion = false
 
       adapter_out_r.each_line do |raw_line|
@@ -449,49 +446,7 @@ class InvocationBridge
           if event_type == "error" && payload["message"].is_a?(String)
             payload = payload.merge("message" => ErrorPresenter.sanitize(payload["message"]))
           end
-          case event_type
-          when "text_delta"
-            if payload["text"].is_a?(String) && !payload["text"].empty?
-              accumulated_text << payload["text"]
-              if accumulated_blocks.last && accumulated_blocks.last["type"] == "text"
-                accumulated_blocks.last["text"] << payload["text"]
-              else
-                accumulated_blocks << {"type" => "text", "text" => payload["text"].dup}
-              end
-            end
-          when "thinking_delta"
-            if payload["text"].is_a?(String) && !payload["text"].empty?
-              if accumulated_blocks.last && accumulated_blocks.last["type"] == "thinking"
-                accumulated_blocks.last["text"] << payload["text"]
-              else
-                accumulated_blocks << {"type" => "thinking", "text" => payload["text"].dup}
-              end
-            end
-          when "tool_call"
-            accumulated_tool_calls << payload
-            accumulated_blocks << {
-              "type" => "tool_call",
-              "call_id" => payload["call_id"],
-              "tool" => payload["tool"],
-              "toolkit" => payload["toolkit"],
-              "args" => payload["args"]
-            }.compact
-          when "tool_result"
-            accumulated_tool_results << payload
-            accumulated_blocks << {
-              "type" => "tool_result",
-              "call_id" => payload["call_id"],
-              "tool" => payload["tool"],
-              "toolkit" => payload["toolkit"],
-              "output" => payload["output"],
-              "is_error" => payload["is_error"]
-            }.compact
-          when "error"
-            accumulated_blocks << {
-              "type" => "error",
-              "message" => payload["message"]
-            }.compact
-          end
+          turn.append(event_type, payload)
           with_db_connection do
             SessionEvent.append!(
               placement: placement,
@@ -536,28 +491,11 @@ class InvocationBridge
               end
             end
 
-            TranscriptEntry.append!(
-              owner: placement.owner,
-              broker_id: placement.broker_id,
-              session_id: placement.session_id,
-              kind: "assistant_message",
-              payload: {
-                "invocation_id" => invocation.invocation_id,
-                "role" => "assistant",
-                "text" => accumulated_text,
-                "tool_calls" => accumulated_tool_calls,
-                "tool_results" => accumulated_tool_results,
-                "blocks" => accumulated_blocks,
-                "usage" => (payload["usage"].is_a?(Hash) && payload["usage"].any? ? payload["usage"] : nil),
-                "model" => invocation.model,
-                "harness" => placement.harness
-              }.compact
-            )
-
+            text = turn.persist!(placement: placement, invocation: invocation, usage: payload["usage"])
             SessionTranscript.append!(
               placement: placement,
               role: "assistant",
-              content: accumulated_text,
+              content: text,
               invocation_id: invocation.invocation_id,
               harness: placement.harness
             )
@@ -760,6 +698,12 @@ class InvocationBridge
           invocation_id: invocation.invocation_id,
           payload: {"message" => safe_reason, "exit_status" => exit_status}.compact
         )
+
+        events = SessionEvent.where(
+          owner: placement.owner, broker_id: placement.broker_id,
+          session_id: placement.session_id, invocation_id: invocation.invocation_id
+        ).order(:sequence)
+        TranscriptTurn.from_events(events).persist!(placement: placement, invocation: invocation)
 
         SessionTranscript.append!(
           placement: placement,

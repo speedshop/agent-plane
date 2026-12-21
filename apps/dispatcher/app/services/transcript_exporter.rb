@@ -20,7 +20,7 @@ class TranscriptExporter
     events = SessionEvent.where(owner: @owner, broker_id: @broker_id, session_id: @session_id).order(:sequence).to_a
     events_by_invocation = events.group_by(&:invocation_id)
 
-    raw_entries = load_raw_entries
+    raw_entries = recover_interrupted_turns(load_raw_entries, events_by_invocation)
     title = extract_title(events)
     exported_entries = build_entries(raw_entries, events_by_invocation)
     unless exported_entries.any? { |e| e["kind"] == "system_context" }
@@ -52,6 +52,33 @@ class TranscriptExporter
     return entries.map(&:as_api_json) if entries.any?
 
     SessionTranscript.where(owner: @owner, broker_id: @broker_id, session_id: @session_id).order(:sequence).map(&:as_api_json)
+  end
+
+  def recover_interrupted_turns(entries, events_by_invocation)
+    missing = events_by_invocation.select do |id, events|
+      id && events.any? { |e| e.event_type == "state_change" && parse_event_payload(e)["state"] == "failed" }
+    end
+    return entries if missing.empty?
+
+    entries.each do |entry|
+      missing.delete(entry.dig("payload", "invocation_id")) if entry["kind"] == "assistant_message" && entry["payload"].is_a?(Hash)
+    end
+    offset = 0
+    entries.flat_map do |entry|
+      entry = entry.merge("sequence" => entry["sequence"] + offset) if offset.positive?
+      next [entry] unless entry["kind"] == "user_prompt" && entry["payload"].is_a?(Hash)
+
+      prompt = entry["payload"]
+      events = missing.delete(prompt["invocation_id"])
+      next [entry] unless events
+
+      offset += 1
+      [entry, {
+        "sequence" => entry["sequence"] + 1, "kind" => "assistant_message",
+        "created_at" => events.last.created_at.utc.iso8601(6),
+        "payload" => prompt.slice("invocation_id", "model").merge("harness" => events.last.harness)
+      }]
+    end
   end
 
   def extract_title(events)
@@ -142,7 +169,7 @@ class TranscriptExporter
       return payload["blocks"]
     end
 
-    reconstructed = reconstruct_blocks_from_events(inv_events)
+    reconstructed = TranscriptTurn.from_events(inv_events).blocks
     return reconstructed if reconstructed.any?
 
     fallback = []
@@ -162,52 +189,6 @@ class TranscriptExporter
       end
     end
     fallback
-  end
-
-  def reconstruct_blocks_from_events(events)
-    blocks = []
-    events.each do |event|
-      payload = parse_event_payload(event)
-      case event.event_type
-      when "thinking_delta"
-        append_text_block(blocks, "thinking", payload["text"])
-      when "text_delta"
-        append_text_block(blocks, "text", payload["text"])
-      when "tool_call"
-        blocks << {
-          "type" => "tool_call",
-          "call_id" => payload["call_id"],
-          "tool" => payload["tool"],
-          "toolkit" => payload["toolkit"],
-          "args" => payload["args"]
-        }.compact
-      when "tool_result"
-        blocks << {
-          "type" => "tool_result",
-          "call_id" => payload["call_id"],
-          "tool" => payload["tool"],
-          "toolkit" => payload["toolkit"],
-          "output" => payload["output"],
-          "is_error" => payload["is_error"]
-        }.compact
-      when "error"
-        blocks << {
-          "type" => "error",
-          "message" => payload["message"]
-        }.compact
-      end
-    end
-    blocks
-  end
-
-  def append_text_block(blocks, type, chunk)
-    return unless chunk.is_a?(String) && !chunk.empty?
-
-    if blocks.last && blocks.last["type"] == type
-      blocks.last["text"] = +"#{blocks.last["text"]}#{chunk}"
-    else
-      blocks << {"type" => type, "text" => chunk.dup}
-    end
   end
 
   def extract_turn_usage(events)

@@ -5,10 +5,10 @@ class SessionTranscriptsApiTest < ActionDispatch::IntegrationTest
 
   self.use_transactional_tests = false
   setup do
-    [SessionTranscript, TranscriptEntry, HostedPlacement, SandboxOperation].each(&:delete_all)
+    [SessionUsage, SessionEvent, SessionTranscript, TranscriptEntry, HostedPlacement, SandboxOperation].each(&:delete_all)
   end
   teardown do
-    [SessionTranscript, TranscriptEntry, HostedPlacement, SandboxOperation].each(&:delete_all)
+    [SessionUsage, SessionEvent, SessionTranscript, TranscriptEntry, HostedPlacement, SandboxOperation].each(&:delete_all)
   end
 
   AUTH = {"Authorization" => "Bearer #{OPERATOR_TOKEN}"}.freeze
@@ -249,10 +249,28 @@ class SessionTranscriptsApiTest < ActionDispatch::IntegrationTest
       assert_equal "updated app.rb", turn2_blocks[1]["output"]
       assert_equal "Done!", turn2_blocks[2]["text"]
 
+      interrupted = "3" * 32
+      TranscriptEntry.append!(
+        owner: "operator", broker_id: "test-broker", session_id: SESSION_ID,
+        kind: "user_prompt", payload: {"invocation_id" => interrupted, "prompt" => "Check CI"}
+      )
+      SessionEvent.append_batch!(
+        placement: placement,
+        entries: [
+          {event_type: "tool_call", invocation_id: interrupted, payload: {"tool" => "bash", "args" => {"command" => "gh run list"}}},
+          {event_type: "error", invocation_id: interrupted, payload: {"message" => "Dispatcher restarted"}},
+          {event_type: "state_change", invocation_id: interrupted, payload: {"state" => "failed"}}
+        ]
+      )
+
       HostedPlacement.where(session_id: SESSION_ID).delete_all
       get export_path, headers: AUTH
       assert_response :ok
-      assert_equal 4, response.parsed_body["entries"].size
+      archived = response.parsed_body.fetch("entries")
+      assert_equal 6, archived.size
+      assert_equal interrupted, archived.last["invocation_id"]
+      assert_equal %w[tool_call error], archived.last.fetch("blocks").pluck("type")
+      assert_equal "Dispatcher restarted", archived.last.dig("blocks", 1, "message")
     end
   end
 
