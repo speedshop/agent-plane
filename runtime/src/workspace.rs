@@ -494,9 +494,9 @@ impl Guest {
         ));
         args.extend([
             "--storage".to_owned(),
-            "2".to_owned(),
+            machine::STORAGE_GIB.to_string(),
             "--overlay".to_owned(),
-            "2".to_owned(),
+            machine::OVERLAY_GIB.to_string(),
             "--cpus".to_owned(),
             lease.cpus.to_string(),
             "--mem".to_owned(),
@@ -1607,9 +1607,9 @@ pub async fn build_base(job: &Path, config: &crate::Config, digest: &str, exp: u
                     "--image",
                     &format!("local:{digest}"),
                     "--storage",
-                    "2",
+                    &machine::STORAGE_GIB.to_string(),
                     "--overlay",
-                    "2",
+                    &machine::OVERLAY_GIB.to_string(),
                     "--cpus",
                     "1",
                     "--mem",

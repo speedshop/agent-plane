@@ -14,6 +14,8 @@ use tokio::{
 
 pub const IMAGE: &str =
     "buildpack-deps@sha256:c1074fbc2283024832adb97a9dab3f7717bbbb49e606cd00ccbfcdcb4ca92c8d";
+pub const STORAGE_GIB: u64 = 12;
+pub const OVERLAY_GIB: u64 = 2;
 const LIMIT: usize = 256 * 1024;
 pub const START: &str = r#"cat >/tmp/ap-command
 test "$(wc -c </tmp/ap-command)" = "$2"
@@ -142,9 +144,9 @@ pub async fn run(job: &Path, config: &crate::Config, lease: Lease) -> Result<Out
     }
     args.extend([
         "--storage".to_owned(),
-        "2".to_owned(),
+        STORAGE_GIB.to_string(),
         "--overlay".to_owned(),
-        "2".to_owned(),
+        OVERLAY_GIB.to_string(),
         "--cpus".to_owned(),
         lease.cpus.to_string(),
         "--mem".to_owned(),

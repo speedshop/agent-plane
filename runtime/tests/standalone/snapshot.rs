@@ -69,7 +69,9 @@ case "$1:$2" in
       *)
         if ! test -e snapshot-pin; then
           for disk in storage overlay; do
-            dd if=/dev/null of="$d/$disk.raw" bs=1048576 seek=2048 2>/dev/null || exit 1
+            size=2048
+            if test "$disk" = storage; then size=12288; fi
+            dd if=/dev/null of="$d/$disk.raw" bs=1048576 seek="$size" 2>/dev/null || exit 1
             printf 1 >"$d/$disk.formatted"
           done
         fi;;
@@ -121,7 +123,8 @@ fn prepared_server(vm: PathBuf) -> (Server, PathBuf) {
     for disk in ["storage", "overlay"] {
         let path = base.join(format!("{disk}.raw"));
         let file = fs::File::create(&path).unwrap();
-        file.set_len(2 << 30).unwrap();
+        file.set_len(if disk == "storage" { 12 << 30 } else { 2 << 30 })
+            .unwrap();
         file.write_all_at(b"B", 0).unwrap();
         file.write_all_at(&[0x53, 0xef], 1080).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o400)).unwrap();

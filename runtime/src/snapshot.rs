@@ -1,7 +1,7 @@
 use crate::{
     engine::{self, State},
     lease::{Lease, valid_id},
-    machine::Output,
+    machine::{OVERLAY_GIB, Output, STORAGE_GIB},
     reservations::{durable, ending},
 };
 use anyhow::{Context, Result, ensure};
@@ -18,7 +18,6 @@ use std::{
 use tempfile::NamedTempFile;
 
 pub(crate) const DISKS: [&str; 2] = ["storage", "overlay"];
-const SIZE: u64 = 2 << 30;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -39,6 +38,8 @@ pub fn scope(lease: &Lease, key: &VerifyingKey, image: &str) -> Result<Option<St
     };
     let binding = serde_json::to_vec(&(
         "ap-snapshot-v1",
+        STORAGE_GIB,
+        OVERLAY_GIB,
         key.as_bytes(),
         &lease.aud,
         project,
@@ -106,8 +107,13 @@ pub(crate) fn disk(dir: &Path, name: &str) -> Result<File> {
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(dir.join(format!("{name}.raw")))?;
     let meta = f.metadata()?;
+    let gib = match name {
+        "storage" => STORAGE_GIB,
+        "overlay" => OVERLAY_GIB,
+        _ => anyhow::bail!("unknown snapshot disk"),
+    };
     ensure!(
-        meta.is_file() && meta.len() == SIZE,
+        meta.is_file() && meta.len() == gib << 30,
         "invalid snapshot disk"
     );
     Ok(f)
@@ -277,8 +283,9 @@ fn clone_disk(mut source: File, out: &Path) -> Result<()> {
         ),
         "cannot clone snapshot: {err}"
     );
+    let size = source.metadata()?.len();
     let mut offset = 0;
-    while offset < SIZE {
+    while offset < size {
         let start = match seek(&source, SeekFrom::Data(offset)) {
             Ok(value) => value,
             Err(rustix::io::Errno::NXIO) => break,
@@ -286,7 +293,7 @@ fn clone_disk(mut source: File, out: &Path) -> Result<()> {
         };
         let end = seek(&source, SeekFrom::Hole(start))?;
         ensure!(
-            start >= offset && start < end && end <= SIZE,
+            start >= offset && start < end && end <= size,
             "invalid snapshot extent"
         );
         seek(&source, SeekFrom::Start(start))?;
@@ -295,7 +302,7 @@ fn clone_disk(mut source: File, out: &Path) -> Result<()> {
         ensure!(bytes == end - start, "short snapshot disk");
         offset = end;
     }
-    dest.set_len(SIZE)?;
+    dest.set_len(size)?;
     Ok(())
 }
 
