@@ -26,6 +26,11 @@ class SurfacePlacementAuthorizer
     required_tier = nil if required_tier.nil? || required_tier.empty?
 
     candidates = available_surfaces(compartment)
+    if workload.to_s == "harness"
+      candidates = candidates.select do |s|
+        Array(s["optional_operations"]).include?("place_harness") || Array(s["workloads"]).include?("harness")
+      end
+    end
     candidates = candidates.select { |s| allowed_surfaces.include?(s["id"]) } if allowed_surfaces.any?
     candidates = candidates.select { |s| s["tier"] == required_tier } if required_tier
 

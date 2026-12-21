@@ -1,4 +1,5 @@
 mod container;
+mod remote;
 mod sandbox_mcp;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -255,16 +256,26 @@ fn main() -> Result<ExitCode> {
     if let Some((&"sandbox-mcp", rest)) = args.split_first() {
         return sandbox_mcp::run(rest);
     }
-    let (deadline, pooled, harness, interface) = match args.as_slice() {
+    let (deadline, pooled, remote_mode, harness, interface) = match args.as_slice() {
+        ["remote", harness, interface, expires] => {
+            let deadline = UNIX_EPOCH
+                .checked_add(Duration::from_secs(expires.parse()?))
+                .context("invalid lease expiry")?;
+            (Some(deadline), false, true, *harness, *interface)
+        }
         ["container", harness, interface, expires] => {
             let deadline = UNIX_EPOCH
                 .checked_add(Duration::from_secs(expires.parse()?))
                 .context("invalid lease expiry")?;
-            (Some(deadline), false, *harness, *interface)
+            (Some(deadline), false, false, *harness, *interface)
         }
-        ["pool", harness, interface] => (None, true, *harness, *interface),
-        ["vm", harness, interface] | [harness, interface] => (None, false, *harness, *interface),
-        _ => bail!("expected [vm|pool] harness interface or container harness interface expiry"),
+        ["pool", harness, interface] => (None, true, false, *harness, *interface),
+        ["vm", harness, interface] | [harness, interface] => {
+            (None, false, false, *harness, *interface)
+        }
+        _ => bail!(
+            "expected [vm|pool] harness interface or [container|remote] harness interface expiry"
+        ),
     };
     let (vm_uid, binary, argv): (_, _, &[&str]) = match (harness, interface) {
         ("pi", "tui" | "rpc") => (1000, "/usr/local/bin/node", &["/app/launch.mjs"]),
@@ -281,6 +292,16 @@ fn main() -> Result<ExitCode> {
         }
         _ => bail!("unsupported hosted harness interface"),
     };
+    if remote_mode {
+        let remote_config = remote::RemoteConfig::from_env()?;
+        let mut command = Command::new(binary);
+        command.args(argv).arg(interface);
+        let exp = deadline.context("remote mode requires lease expiry")?;
+        return tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(remote::serve_remote(command, remote_config, exp));
+    }
     let mut command = Command::new(binary);
     if deadline.is_some() {
         container::check().context("validating hosted harness container")?;

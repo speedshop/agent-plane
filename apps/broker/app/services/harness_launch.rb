@@ -195,10 +195,24 @@ class HarnessLaunch
         end
       end
       previous = check_session!(claims, now, pinned: pinned)
+      surface_auth = if template || (ActiveRecord::Base.connection.data_source_exists?("enrolled_surfaces") &&
+          EnrolledSurface.active.for_compartment(claims["compartment"]).exists?)
+        SurfacePlacementAuthorizer.authorize(
+          settings: @settings,
+          compartment: claims["compartment"],
+          project: claims["project"],
+          repository: claims["repository"],
+          template: template,
+          workload: "harness",
+          cpus: CPU,
+          memory_mib: MEMORY
+        )
+      end
+      selected_runtime_id = (surface_auth && surface_auth[:surfaces].any?) ? surface_auth[:runtime_id] : @settings.runtime_id
       lease = HarnessLease.new(claims.slice("project", "compartment", "repository", "policy_revision", "template",
         "harness", "interface", "session_id", "model_id", "sandbox_id", "workspace_seconds", "git_ref"))
       lease.assign_attributes(operation_id: claims.fetch("jti"), harness_id: SecureRandom.hex(16),
-        launch_digest: digest, runtime_id: @settings.runtime_id, provisioner_url: @settings.provisioner_uri.to_s,
+        launch_digest: digest, runtime_id: selected_runtime_id, provisioner_url: @settings.provisioner_uri.to_s,
         status: "reserved", cpus: CPU, memory_mib: MEMORY, expires_at: now + claims.fetch("lease_seconds"))
       if ActiveRecord::Base.connection.data_source_exists?("pinned_session_policies")
         pinned ||= PinnedSessionPolicy.pin!(

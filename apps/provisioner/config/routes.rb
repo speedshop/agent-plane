@@ -16,6 +16,9 @@ Rails.application.routes.draw do
     resources :sandboxes, only: %i[create show], constraints: {id: /[0-9a-f]{32}/}
     post "harnesses/:id/suspend", to: "harnesses#suspend", constraints: {id: /[0-9a-f]{32}/}
     post "harnesses/:id/pane", to: "harnesses#pane", constraints: {id: /[0-9a-f]{32}/}
+    post "harnesses/:id/guest/ready", to: "harnesses#guest_ready", constraints: {id: /[0-9a-f]{32}/}
+    post "harnesses/:id/guest/exchange", to: "harnesses#guest_exchange", constraints: {id: /[0-9a-f]{32}/}
+    post "harnesses/:id/guest/exit", to: "harnesses#guest_exit", constraints: {id: /[0-9a-f]{32}/}
     resources :harnesses, only: %i[create show], constraints: {id: /[0-9a-f]{32}/}
     post "previews", to: "previews#create"
     post "sessions/:session_id/revoke", to: "sessions#revoke", constraints: {session_id: /[^\/]+/}
