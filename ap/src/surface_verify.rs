@@ -98,7 +98,6 @@ pub fn run_verify(opts: VerifyOptions) -> Result<ExitCode> {
     let mut checks: Vec<CheckResult> = Vec::new();
     let mut advertised_ops: Vec<String> = Vec::new();
 
-    // 1. Binary & optional SHA-256 check
     match check_binary(&opts.plugin, opts.sha256.as_deref()) {
         Ok(detail) => checks.push(pass("binary_executable", detail)),
         Err((detail, hint)) => {
@@ -107,7 +106,6 @@ pub fn run_verify(opts: VerifyOptions) -> Result<ExitCode> {
         }
     }
 
-    // 2. surface.capabilities (clean env + JSON-RPC 2.0 framing)
     match check_capabilities(&opts.plugin, &opts.surface_id, timeout) {
         Ok((ops, detail)) => {
             advertised_ops = ops;
@@ -124,17 +122,14 @@ pub fn run_verify(opts: VerifyOptions) -> Result<ExitCode> {
         }
     }
 
-    // 3. Unknown method returns structured JSON-RPC error
     checks.push(check_unknown_method(&opts.plugin, &opts.surface_id, timeout));
 
-    // 4. state on nonexistent sandbox returns "missing"
     if has_op(&advertised_ops, "state") {
         checks.push(check_state_missing(&opts.plugin, &opts.surface_id, timeout));
     } else {
         checks.push(skip("state_missing_id", "operation 'state' not advertised"));
     }
 
-    // 5. terminate on nonexistent sandbox succeeds idempotently
     if has_op(&advertised_ops, "terminate") {
         checks.push(check_terminate_missing(
             &opts.plugin,
@@ -148,7 +143,6 @@ pub fn run_verify(opts: VerifyOptions) -> Result<ExitCode> {
         ));
     }
 
-    // 6. Secret redaction probe
     if has_op(&advertised_ops, "state") || has_op(&advertised_ops, "terminate") {
         let op = if has_op(&advertised_ops, "state") {
             "state"
@@ -168,7 +162,6 @@ pub fn run_verify(opts: VerifyOptions) -> Result<ExitCode> {
         ));
     }
 
-    // 7. Optional live lifecycle suite
     if opts.live {
         run_live_sandbox_suite(&opts.plugin, &opts.surface_id, &advertised_ops, timeout, &mut checks);
         run_live_harness_suite(&opts.plugin, &opts.surface_id, &advertised_ops, timeout, &mut checks);
@@ -557,7 +550,6 @@ fn run_live_sandbox_suite(
     let sandbox_id = format!("ap-verify-sbx-{}", Uuid::new_v4().simple());
     let expires_at = now_unix() + 300;
 
-    // create
     let created = match invoke_rpc(
         plugin,
         surface_id,
@@ -605,7 +597,6 @@ fn run_live_sandbox_suite(
         return;
     }
 
-    // state == running
     match invoke_rpc(
         plugin,
         surface_id,
@@ -648,7 +639,6 @@ fn run_live_sandbox_suite(
         )),
     }
 
-    // exec_bounded basic
     match invoke_rpc(
         plugin,
         surface_id,
@@ -702,7 +692,6 @@ fn run_live_sandbox_suite(
         )),
     }
 
-    // exec_bounded truncation
     match invoke_rpc(
         plugin,
         surface_id,
@@ -757,7 +746,6 @@ fn run_live_sandbox_suite(
         )),
     }
 
-    // exec_bounded timeout
     match invoke_rpc(
         plugin,
         surface_id,
@@ -803,7 +791,6 @@ fn run_live_sandbox_suite(
         )),
     }
 
-    // read_file / write_file
     if has_op(ops, "read_file") && has_op(ops, "write_file") {
         let probe_content = "ap-verify-workspace-roundtrip\n";
         let write_res = invoke_rpc(
@@ -886,7 +873,6 @@ fn run_live_sandbox_suite(
         }
     }
 
-    // suspend / wake
     if has_op(ops, "suspend") && has_op(ops, "wake") {
         let mut ok = true;
         if let RpcOutcome::Error { error, stderr, .. } = invoke_rpc(
@@ -971,7 +957,6 @@ fn run_live_sandbox_suite(
         }
     }
 
-    // Always clean up with terminate -> state == missing -> second terminate
     let term1 = invoke_rpc(
         plugin,
         surface_id,

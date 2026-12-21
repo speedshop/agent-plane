@@ -198,7 +198,6 @@ else:
 fn verify_catches_stdout_pollution_secret_leak_and_bad_state() {
     let tmp = tempfile::tempdir().unwrap();
 
-    // 1. Polluted stdout
     let noisy = tmp.path().join("noisy.py");
     write_executable(
         &noisy,
@@ -216,7 +215,6 @@ print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {"operations": ["
     assert_eq!(rep_noisy["checks"][1]["name"], "capabilities_protocol");
     assert_eq!(rep_noisy["checks"][1]["status"], "fail");
 
-    // 2. Bad state + secret leak
     let leaky = tmp.path().join("leaky.py");
     write_executable(
         &leaky,
