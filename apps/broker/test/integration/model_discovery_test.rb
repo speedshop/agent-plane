@@ -363,7 +363,7 @@ class ModelDiscoveryTest < PlacementsTest
         "BROKER_CATALOG_REVISION" => "local",
         "BROKER_OPENAI_API_KEY" => "sk-test-openai",
         "BROKER_OPENAI_MODELS_URL" => openai_url,
-        "BROKER_ROUTE_CHATGPT_OAUTH_TOKEN" => "oauth-test-chatgpt",
+        "BROKER_ROUTE_CHATGPT_OAUTH_TOKEN" => JSON.generate("access_token" => "oauth-test-chatgpt", "refresh_token" => "refresh-test-chatgpt"),
         "BROKER_ROUTE_CHATGPT_MODELS_URL" => "#{codex_url}/backend-api/codex/models?client_version=0.177.4"
       )
       settings = BrokerSettings.new(env)

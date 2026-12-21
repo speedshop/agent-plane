@@ -224,7 +224,7 @@ class ModelDiscovery
     when "api_key"
       !resolve_api_key(name, provider).nil?
     when "oauth_egress"
-      !resolve_oauth_token(name, provider).nil?
+      !read_oauth_secret(name, provider).nil?
     else
       false
     end
@@ -283,7 +283,8 @@ class ModelDiscovery
         models_url = resolve_codex_models_url(name, route)
         next unless models_url
 
-        credential = resolve_oauth_token(name, provider)
+        raw = read_oauth_secret(name, provider)
+        credential = ChatgptOauthAuth.resolve_bearer_token(raw, route_name: name, env: @env)
         next unless credential
       else
         next
@@ -774,7 +775,7 @@ class ModelDiscovery
     CODEX_MODELS_URL
   end
 
-  def resolve_oauth_token(name, provider)
+  def read_oauth_secret(name, provider)
     provider_keys = [provider, *Array(PROVIDER_ENV_ALIASES[provider])].compact
     file_keys = ["BROKER_ROUTE_#{env_slug(name)}_OAUTH_TOKEN_FILE"] +
       provider_keys.map { |candidate| "BROKER_#{env_slug(candidate)}_OAUTH_TOKEN_FILE" }
