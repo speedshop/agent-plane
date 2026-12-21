@@ -13,8 +13,8 @@ group "default" {
 }
 
 target "provisioner" {
-  context    = "apps/provisioner"
-  dockerfile = "Dockerfile"
+  context    = "."
+  dockerfile = "apps/provisioner/Dockerfile"
   tags       = ["ap-blackbox-provisioner:ci"]
   cache-from = ["type=gha,scope=blackbox-provisioner"]
   cache-to   = CACHE_TO_MODE != "" ? ["type=gha,mode=${CACHE_TO_MODE},scope=blackbox-provisioner"] : []
