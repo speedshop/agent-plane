@@ -270,6 +270,9 @@ test('claude harness injects AGENTS.md, template skills, and registers declared 
         project: 'gtd',
       },
       agentsMd: 'GTD_AGENTS_CANARY_ALPHA',
+      files: {
+        'runtime-env.md': '<runtime_environment>\nRUNTIME_BRIEF_CANARY_421\n</runtime_environment>\n',
+      },
       skills: {
         'gtd-review': '---\nname: gtd-review\ndescription: GTD_SKILL_CANARY_BETA\n---\n# GTD Review\n',
       },
@@ -302,6 +305,7 @@ test('claude harness injects AGENTS.md, template skills, and registers declared 
       const body = JSON.parse(modelReqs[0].body);
       const systemText = JSON.stringify(body.system || '');
       assert.ok(systemText.includes('GTD_AGENTS_CANARY_ALPHA'), `expected AGENTS.md in system prompt, got: ${systemText.slice(0, 500)}`);
+      assert.ok(systemText.includes('RUNTIME_BRIEF_CANARY_421'), `expected runtime-env.md in system prompt, got: ${systemText.slice(0, 500)}`);
       assert.ok(
         JSON.stringify(body).includes('GTD_SKILL_CANARY_BETA'),
         'expected template skill content/description in upstream model request',

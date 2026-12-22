@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 
 export const MODES = new Set(['tui', 'rpc', 'stream-json']);
 export const MODEL_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,199}$/;
@@ -88,6 +88,21 @@ export function isCancelCommand(parsed) {
 
 export function signalExitCode(signal) {
   return signal === 'SIGINT' ? 130 : signal === 'SIGTERM' ? 143 : 1;
+}
+
+export function loadRuntimeBrief({ sandbox, harness = null, configDir = '/config' } = {}) {
+  const briefPath = `${configDir}/runtime-env.md`;
+  if (existsSync(briefPath)) {
+    const text = readFileSync(briefPath, 'utf8').trim();
+    if (text) return text;
+  }
+  if (!sandbox) {
+    return 'You are running a hosted Agent Plane session. This session has no shell or filesystem tools.';
+  }
+  if (harness === 'agy') {
+    return 'You are running a hosted Agent Plane session. Local shell and file tools (run_command, read_file, write_file) are disabled on this harness host. Always use the sandbox MCP server tools (sandbox/*) to run commands and inspect or edit files in /workspace/repo.';
+  }
+  return 'You are running a hosted Agent Plane session. Use only the sandbox MCP tools for shell and filesystem operations. Repository files live under /workspace/repo in the remote sandbox, not in the harness working directory.';
 }
 
 export function extractTranscriptThinking(rawJsonl, conversationId, emittedKeys) {

@@ -257,6 +257,9 @@ test('pi harness injects AGENTS.md, template skills, and registers declared MCP 
         project: 'gtd',
       },
       agentsMd: 'GTD_AGENTS_CANARY_ALPHA',
+      files: {
+        'runtime-env.md': '<runtime_environment>\nRUNTIME_BRIEF_CANARY_421\n</runtime_environment>\n',
+      },
       skills: {
         'gtd-review': '---\nname: gtd-review\ndescription: GTD_SKILL_CANARY_BETA\n---\n# GTD Review\n',
       },
@@ -286,6 +289,7 @@ test('pi harness injects AGENTS.md, template skills, and registers declared MCP 
       const body = JSON.parse(modelReqs[0].body);
       const serialized = JSON.stringify(body);
       assert.ok(serialized.includes('GTD_AGENTS_CANARY_ALPHA'), 'expected AGENTS.md in upstream request');
+      assert.ok(serialized.includes('RUNTIME_BRIEF_CANARY_421'), 'expected runtime-env.md in upstream request');
       assert.ok(serialized.includes('GTD_SKILL_CANARY_BETA'), 'expected template skill in upstream request');
       const toolNames = (body.tools || []).map(t => t.function?.name || t.name);
       assert.ok(

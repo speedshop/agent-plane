@@ -93,10 +93,14 @@ try {
     retry: { enabled: false },
   }));
   const promptPath = `${process.env.PI_CODING_AGENT_DIR}/hosted-prompt`;
+  const runtimeBriefPath = '/config/runtime-env.md';
+  const runtimeBrief = existsSync(runtimeBriefPath)
+    ? readFileSync(runtimeBriefPath, 'utf8').trim()
+    : '';
   const promptParts = [
-    config.sandbox
+    runtimeBrief || (config.sandbox
       ? 'You are a hosted Agent Plane assistant. Use the provided tools for work in the remote sandbox. File paths are relative to the repository root (/workspace/repo), not the local harness working directory.'
-      : 'You are a hosted Agent Plane assistant. This session has no shell or workspace tools.',
+      : 'You are a hosted Agent Plane assistant. This session has no shell or workspace tools.'),
   ];
   if (config.project || config.repository) {
     const ctx = ['<workspace_context>'];

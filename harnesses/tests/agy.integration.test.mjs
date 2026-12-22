@@ -292,6 +292,9 @@ test('agy harness persists conversation ID and workDir across suspend -> wake wi
         model_id: 'gemini-4-neon',
         model_url: modelUrl,
       },
+      files: {
+        'runtime-env.md': '<runtime_environment>\nRUNTIME_BRIEF_CANARY_421\n</runtime_environment>\n',
+      },
       skills: { demo: '# Demo\n' },
     });
     const skillDir = path.join(dirs.configDir, 'skills', 'demo');
@@ -411,6 +414,9 @@ test('agy harness allows read-only read_file for MCP schemas and installed skill
         model_id: 'gemini-4-neon',
         model_url: modelUrl,
       },
+      files: {
+        'runtime-env.md': '<runtime_environment>\nRUNTIME_BRIEF_CANARY_421\n</runtime_environment>\n',
+      },
       skills: {
         demo: '---\nname: demo\ndescription: Demo skill\n---\n# Demo\n',
       },
@@ -499,6 +505,9 @@ test('agy harness expands explicit $skill invocations for disable-model-invocati
         model_id: 'gemini-4-neon',
         model_url: modelUrl,
       },
+      files: {
+        'runtime-env.md': '<runtime_environment>\nRUNTIME_BRIEF_CANARY_421\n</runtime_environment>\n',
+      },
       skills: {
         retro: [
           '---',
@@ -566,6 +575,7 @@ process.stdin.on('end', () => {
         .map(line => JSON.parse(line));
 
       assert.equal(turns.length, 2);
+      assert.ok(turns[0].agentsMd.includes('RUNTIME_BRIEF_CANARY_421'), `expected runtime-env.md in agy AGENTS.md, got: ${turns[0].agentsMd}`);
       assert.equal(turns[0].agentsMd.includes('RETRO_UNIQUE_INSTRUCTION_MARKER'), false, 'disable-model-invocation skill must not be injected into AGENTS.md');
       assert.equal(turns[0].stdin.includes('RETRO_UNIQUE_INSTRUCTION_MARKER'), false, 'uninvoked turn must not include retro skill');
       assert.ok(turns[1].stdin.includes('RETRO_UNIQUE_INSTRUCTION_MARKER'), `expected $retro skill body in turn 2 prompt, got: ${turns[1].stdin}`);

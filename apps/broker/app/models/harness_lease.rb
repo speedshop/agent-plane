@@ -47,6 +47,7 @@ class HarnessLease < ActiveRecord::Base
   def sealed_tokens(settings, template: nil, pinned_policy: nil, context: nil, thinking_level: nil)
     generation = HarnessLease.where(session_id: session_id).count + 1
     tokens = {generation: generation, pane_token: token(settings, "pane"), model_token: token(settings, "model")}
+    sandbox = nil
     if sandbox_id || workspace_seconds
       tokens[:tool_token] = token(settings, "session-tools")
       tokens[:handoff_key] = settings.handoff_key(session_id, harness_id)
@@ -82,7 +83,15 @@ class HarnessLease < ActiveRecord::Base
       compartment: compartment,
       repository: repository
     )
-    tokens[:files] = context[:files] if context[:files].is_a?(Hash) && !context[:files].empty?
+    files = context[:files].is_a?(Hash) ? context[:files].dup : {}
+    files[RuntimeEnvironmentBrief::FILE_PATH] = build_runtime_environment_brief(
+      settings: settings,
+      template: template,
+      pinned_policy: pinned_policy,
+      sandbox: sandbox,
+      mcp_tokens: mcp_tokens
+    )
+    tokens[:files] = files
     cipher = OpenSSL::Cipher.new("aes-256-gcm").encrypt
     cipher.key = settings.host_key
     nonce = cipher.random_iv
@@ -268,5 +277,46 @@ class HarnessLease < ActiveRecord::Base
 
     catalog_granted = grants.dig("catalog", "granted")
     catalog_granted.is_a?(Array) && catalog_granted.include?("propose_catalog_change")
+  end
+
+  def html_tools_granted?(mcp_tokens, grants)
+    return false unless mcp_tokens.key?(McpToken::CLIENT_TOOLKIT)
+
+    client_granted = grants.dig("mcp", McpToken::CLIENT_TOOLKIT, "granted")
+    return true unless client_granted.is_a?(Array)
+
+    client_granted.any? { |tool| %w[* html_render html_preview].include?(tool.to_s) }
+  end
+
+  def build_runtime_environment_brief(settings:, template:, pinned_policy:, sandbox:, mcp_tokens:)
+    sandbox_enabled = sandbox_id.present? || workspace_seconds.present?
+    grants = pinned_policy ? pinned_policy.resolved_grants : (template&.grants || {})
+    grants = {} unless grants.is_a?(Hash)
+
+    cpus, memory_mib = if sandbox
+      [sandbox.cpus, sandbox.memory_mib]
+    elsif sandbox_enabled
+      SandboxLaunch.profile_for(template)
+    else
+      [nil, nil]
+    end
+
+    previews = sandbox_enabled && settings.preview_token.present? && grants["previews"] != false
+    html_tools = sandbox_enabled && html_tools_granted?(mcp_tokens, grants)
+    stand_ins = sandbox_enabled && grants["env"].is_a?(Hash) && grants["env"].any?
+    net_policy = pinned_policy&.sandbox_network_policy || template&.sandbox_network_policy || SandboxNetworkPolicy.default
+    egress_restricted = sandbox_enabled && (stand_ins || net_policy["mode"] != "public")
+    catalog_proposals = mcp_tokens.key?(McpToken::CATALOG_TOOLKIT) && propose_catalog_change_granted?(grants)
+
+    RuntimeEnvironmentBrief.render(
+      sandbox: sandbox_enabled,
+      cpus: cpus,
+      memory_mib: memory_mib,
+      previews: previews,
+      html_tools: html_tools,
+      stand_ins: stand_ins,
+      egress_restricted: egress_restricted,
+      propose_catalog_change: catalog_proposals
+    )
   end
 end

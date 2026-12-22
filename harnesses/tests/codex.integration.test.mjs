@@ -266,6 +266,9 @@ test('codex harness injects AGENTS.md, template skills, and discovers declared M
         project: 'gtd',
       },
       agentsMd: 'GTD_AGENTS_CANARY_ALPHA',
+      files: {
+        'runtime-env.md': '<runtime_environment>\nRUNTIME_BRIEF_CANARY_421\n</runtime_environment>\n',
+      },
       skills: {
         'gtd-review': '---\nname: gtd-review\ndescription: GTD_SKILL_CANARY_BETA\n---\n# GTD Review\n',
       },
@@ -294,6 +297,7 @@ test('codex harness injects AGENTS.md, template skills, and discovers declared M
       assert.ok(modelReqs.length >= 1, 'expected at least 1 /v1/responses call');
       const serialized = modelReqs[0].body;
       assert.ok(serialized.includes('GTD_AGENTS_CANARY_ALPHA'), 'expected AGENTS.md in upstream request');
+      assert.ok(serialized.includes('RUNTIME_BRIEF_CANARY_421'), 'expected runtime-env.md in upstream request');
       assert.ok(serialized.includes('GTD_SKILL_CANARY_BETA'), 'expected template skill in upstream request');
     } finally {
       await proc.close();

@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { MODEL_ID_RE, isCancelCommand, parseLaunchMode, readSession, signalExitCode } from '../shared/launch.mjs';
+import { MODEL_ID_RE, isCancelCommand, loadRuntimeBrief, parseLaunchMode, readSession, signalExitCode } from '../shared/launch.mjs';
 
 const TOML_BARE_KEY_RE = /^[A-Za-z0-9_-]+$/;
 const REASONING_EFFORT_RE = /^[a-z][a-z0-9_-]{0,31}$/;
@@ -89,12 +89,9 @@ writeFileSync(
   { mode: 0o600 },
 );
 
-const agentsParts = [];
-if (session.sandbox) {
-  agentsParts.push(
-    'You are running a hosted Agent Plane session. Use the sandbox MCP tools (mcp__sandbox) for shell and filesystem operations. Repository files live under /workspace/repo in the remote sandbox, not in /work.',
-  );
-}
+const agentsParts = [
+  loadRuntimeBrief({ sandbox: session.sandbox, harness: 'codex' }),
+];
 if (session.project || session.repository) {
   const ctx = ['<workspace_context>'];
   if (session.project) ctx.push(`Project: ${session.project}`);

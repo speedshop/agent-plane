@@ -11,7 +11,7 @@ class HarnessContextResolver
   MAX_AGENTS_MD_BYTES = 48 * 1024
   MAX_CONFIG_FILES_BYTES = 512 * 1024
   MAX_CONFIG_FILE_PATH_BYTES = 256
-  RESERVED_CONFIG_PATHS = %w[session.json session.token].freeze
+  RESERVED_CONFIG_PATHS = %w[session.json session.token runtime-env.md].freeze
   GIT_REFRESH_TTL_SECONDS = 900
   REPO_AGENTS_TTL_SECONDS = 600
 

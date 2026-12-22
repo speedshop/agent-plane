@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 import {
   LOOPBACK_URL_RE,
   isCancelCommand,
+  loadRuntimeBrief,
   readSession,
   signalExitCode,
 } from '../shared/launch.mjs';
@@ -644,10 +645,7 @@ async function main() {
   }
 
   const promptParts = [
-    'You are running a hosted Agent Plane session. ' +
-      (session.sandbox
-        ? 'Use only the sandbox MCP tools for shell and filesystem operations. Repository files live under /workspace/repo in the remote sandbox, not in the harness working directory.'
-        : 'This session has no shell or filesystem tools.'),
+    loadRuntimeBrief({ sandbox: session.sandbox, harness: 'claude', configDir: CONFIG }),
   ];
 
   if (session.project || session.repository) {
