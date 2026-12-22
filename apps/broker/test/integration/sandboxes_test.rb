@@ -379,10 +379,16 @@ class SandboxesTest < PlacementsTest
     assert_error 403, "launch_not_authorized"
     @env["BROKER_RUNTIME_ID"] = "lab-runtime"
     configure
+    alternative = EnrolledSurface.create!(
+      name: "other-runtime", compartment: "lab", kind: "plugin", provider: "exedev",
+      tier: "elastic", workloads: ["sandbox"], runtimes: ["exedev"]
+    )
     submit(workspace_launch(session, id))
     assert_response :ok
     wake = CompactJws.verify(@provider.requests.pop(true).body.fetch("lease"), @runtime_key)
     refute_equal id, wake.fetch("sub")
+    assert_equal lease.fetch("aud"), wake.fetch("aud")
+    refute_includes Array(wake["surfaces"]), alternative.name
     assert_equal [id, session, id], wake["workspace"].values_at("id", "session_id", "resume_from")
     refute_equal lease["workspace"]["token_sha256"], wake["workspace"]["token_sha256"]
     lifecycle(id, "archive", session)
@@ -391,6 +397,8 @@ class SandboxesTest < PlacementsTest
     assert_response :ok
     assert_equal "suspended", response.parsed_body.fetch("status")
     assert @provider.requests.empty?
+  ensure
+    alternative&.destroy!
   end
 
   test "positive placement evidence arriving at expiry survives a later missing response" do

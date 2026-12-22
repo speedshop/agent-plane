@@ -133,7 +133,7 @@ class SandboxLaunch
         bound_harness_id = harness&.harness_id
       end
       net_policy = launch.pinned_policy ? launch.pinned_policy.sandbox_network_policy : template&.sandbox_network_policy
-      surface_auth = if template || EnrolledSurface.active.for_compartment(effective_compartment).exists?
+      surface_auth = if !prior && (template || EnrolledSurface.active.for_compartment(effective_compartment).exists?)
         SurfacePlacementAuthorizer.authorize(
           settings: @settings,
           compartment: effective_compartment,
@@ -146,7 +146,7 @@ class SandboxLaunch
           network: net_policy
         )
       end
-      selected_runtime_id = (surface_auth && surface_auth[:surfaces].any?) ? surface_auth[:runtime_id] : @settings.runtime_id
+      selected_runtime_id = prior&.runtime_id || surface_auth&.fetch(:runtime_id) || @settings.runtime_id
       SandboxLease.new(
         bound_harness_id: bound_harness_id,
         session_id: launch.session_id, workspace_id: workspace_id, resume_from: launch.resume_from,
