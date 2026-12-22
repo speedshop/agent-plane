@@ -151,6 +151,29 @@ fn sandbox_tool_handles_write_read_edit_bash_and_guards() {
 }
 
 #[test]
+fn sandbox_tool_bash_executes_real_bash_with_shell_env() {
+    let ws = temp_workspace("bash-shell");
+    let script = r#"
+set -o pipefail
+! (false | true)
+test -n "$BASH_VERSION"
+printf '%s|%s|%s' "$SHELL" "$(echo {a,b})" "$(cat <(printf ok))"
+"#;
+    let out = run_sandbox_tool(
+        &ws,
+        &json!({"tool": "bash", "arguments": {"command": script}}),
+    );
+    let _ = fs::remove_dir_all(&ws);
+    assert!(
+        out.status.success(),
+        "expected bash command to succeed, stdout={:?}, stderr={:?}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "/bin/bash|a b|ok");
+}
+
+#[test]
 fn sandbox_tool_worker_streams_multiple_operations_and_isolates_errors() {
     let ws = temp_workspace("worker");
     let mut child = Command::new(guest_bin())

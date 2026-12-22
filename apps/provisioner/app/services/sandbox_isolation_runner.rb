@@ -28,6 +28,9 @@ class SandboxIsolationRunner
 
   LINUX_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
   DARWIN_PATH = "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+  BASH_PATH = "/bin/bash"
+  SH_PATH = "/bin/sh"
+  SHELL_EXEC_WRAPPER = 'if [ -x /bin/bash ]; then SHELL=/bin/bash exec /bin/bash -c "$1"; else exec /bin/sh -c "$1"; fi'
 
   PROBE_MUTEX = Mutex.new
 
@@ -48,16 +51,24 @@ class SandboxIsolationRunner
       end
     end
 
+    def shell_command_argv(command, env: {})
+      argv = [SH_PATH, "-c", SHELL_EXEC_WRAPPER, "sh", command.to_s]
+      return argv if env.nil? || env.empty?
+
+      ["/usr/bin/env", *env.map { |k, v| "#{k}=#{v}" }, *argv]
+    end
+
     def exec(workspace_dir:, command:, working_dir: nil, extra_env: {}, stdin_data: nil, timeout: DEFAULT_TIMEOUT)
       real_ws, real_wd = resolve_workspace_dirs!(workspace_dir, working_dir)
       sanitized_env = sanitize_extra_env!(extra_env)
+      guest_argv, shell_env = agent_shell_invocation(command, sanitized_env)
 
       with_sandbox_tmp do |tmp_dir|
         spawn_env, argv, spawn_opts = build_invocation(
           workspace_dir: real_ws,
           working_dir: real_wd,
-          guest_argv: ["/bin/sh", "-c", command.to_s],
-          extra_env: sanitized_env,
+          guest_argv: guest_argv,
+          extra_env: shell_env,
           tmp_dir: tmp_dir
         )
 
@@ -199,13 +210,14 @@ class SandboxIsolationRunner
     def stream_exec(workspace_dir:, command:, working_dir: nil, extra_env: {}, on_start: nil, on_chunk: nil)
       real_ws, real_wd = resolve_workspace_dirs!(workspace_dir, working_dir)
       sanitized_env = sanitize_extra_env!(extra_env)
+      guest_argv, shell_env = agent_shell_invocation(command, sanitized_env)
 
       with_sandbox_tmp do |tmp_dir|
         spawn_env, argv, spawn_opts = build_invocation(
           workspace_dir: real_ws,
           working_dir: real_wd,
-          guest_argv: ["/bin/sh", "-c", command.to_s],
-          extra_env: sanitized_env,
+          guest_argv: guest_argv,
+          extra_env: shell_env,
           tmp_dir: tmp_dir
         )
 
@@ -233,6 +245,7 @@ class SandboxIsolationRunner
     def spawn_background(workspace_dir:, working_dir: nil, command:, extra_env: {}, log_path:)
       real_ws, real_wd = resolve_workspace_dirs!(workspace_dir, working_dir)
       sanitized_env = sanitize_extra_env!(extra_env)
+      guest_argv, shell_env = agent_shell_invocation(command, sanitized_env)
 
       tmp_dir = File.join(real_ws, ".ap-services", "tmp")
       FileUtils.mkdir_p(tmp_dir)
@@ -240,8 +253,8 @@ class SandboxIsolationRunner
       spawn_env, argv, spawn_opts = build_invocation(
         workspace_dir: real_ws,
         working_dir: real_wd,
-        guest_argv: ["/bin/sh", "-c", command.to_s],
-        extra_env: sanitized_env,
+        guest_argv: guest_argv,
+        extra_env: shell_env,
         tmp_dir: tmp_dir
       )
 
@@ -259,6 +272,18 @@ class SandboxIsolationRunner
     end
 
     private
+
+    def agent_shell_invocation(command, sanitized_env)
+      if backend == :docker
+        return [shell_command_argv(command), sanitized_env]
+      end
+
+      if File.executable?(BASH_PATH)
+        [[BASH_PATH, "-c", command.to_s], {"SHELL" => BASH_PATH}.merge(sanitized_env)]
+      else
+        [[SH_PATH, "-c", command.to_s], sanitized_env]
+      end
+    end
 
     def resolve_explicit_backend(name)
       case name

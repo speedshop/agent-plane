@@ -54,6 +54,9 @@ for hook in "$3" .agents/resume; do
         }
     fi
 done
+if [ -x /bin/bash ]; then
+    SHELL=/bin/bash exec /bin/bash /tmp/ap-command </dev/null
+fi
 exec /bin/sh /tmp/ap-command </dev/null"#;
 
 #[derive(Deserialize, Serialize)]

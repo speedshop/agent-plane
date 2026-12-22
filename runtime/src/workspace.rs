@@ -309,9 +309,7 @@ pub async fn standalone(
                             &[
                                 "/bin/sh",
                                 "-ec",
-                                r#"cat >/tmp/ap-command
-test "$(wc -c </tmp/ap-command)" = "$1"
-exec /bin/sh /tmp/ap-command </dev/null"#,
+                                crate::scripts::guest_exec_command_script(),
                                 "sh",
                                 &command.len().to_string(),
                             ],

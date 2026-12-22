@@ -397,4 +397,34 @@ class SandboxMcpTest < ActionDispatch::IntegrationTest
     assert_equal 0, res2["exit_code"]
     assert_equal "claude|claude-opus-4-6", res2["stdout"]
   end
+
+  test "interactive exec and oneshot commands run real bash with SHELL=/bin/bash" do
+    token = issue_token("session_id" => "sess-bash")
+    sb = call_tool("create_sandbox", {"name" => "bash-box"}, token: token)["structuredContent"]
+
+    bash_probe = <<~'SH'
+      set -o pipefail
+      ! (false | true)
+      test -n "$BASH_VERSION"
+      printf '%s|%s|%s' "$SHELL" "$(echo {a,b})" "$(cat <(printf ok))"
+    SH
+
+    exec_res = call_tool(
+      "exec",
+      {"sandbox_id" => sb["sandbox_id"], "command" => bash_probe},
+      token: token
+    )["structuredContent"]
+    assert_equal 0, exec_res["exit_code"], "stderr: #{exec_res["stderr"]}"
+    assert_equal "/bin/bash|a b|ok", exec_res["stdout"]
+
+    oneshot = call_tool(
+      "create_sandbox",
+      {"name" => "bash-oneshot", "command" => bash_probe, "wait_seconds" => 10},
+      token: token
+    )["structuredContent"]
+    assert_equal "finished", oneshot["status"]
+    assert_equal 0, oneshot["exit_code"]
+    logs = call_tool("sandbox_logs", {"sandbox_id" => oneshot["sandbox_id"]}, token: token)["structuredContent"]
+    assert_equal "/bin/bash|a b|ok", logs["output"]
+  end
 end

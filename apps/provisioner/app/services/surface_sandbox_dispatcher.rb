@@ -179,7 +179,7 @@ class SurfaceSandboxDispatcher
           operation: "exec_bounded",
           params: {
             "sandbox_id" => sandbox_id,
-            "command" => ["/bin/sh", "-c", claims["command"]],
+            "command" => SandboxIsolationRunner.shell_command_argv(claims["command"]),
             "timeout_ms" => [remaining_ms(claims["exp"]), 8_000].min,
             "max_output_bytes" => 65_536
           },

@@ -577,11 +577,7 @@ class SandboxMcpService
     sandbox = resolve_interactive_sandbox!(args["sandbox_id"])
 
     if (plugin_surface = plugin_surface_for(sandbox))
-      plugin_argv = if env.empty?
-        ["/bin/sh", "-c", command]
-      else
-        ["/usr/bin/env", *env.map { |k, v| "#{k}=#{v}" }, "/bin/sh", "-c", command]
-      end
+      plugin_argv = SandboxIsolationRunner.shell_command_argv(command, env: env)
       result = invoke_plugin_surface!(
         plugin_surface,
         operation: "exec_bounded",
@@ -1342,7 +1338,7 @@ class SandboxMcpService
           operation: "exec_bounded",
           params: {
             "sandbox_id" => sandbox_id,
-            "command" => ["/bin/sh", "-c", command],
+            "command" => SandboxIsolationRunner.shell_command_argv(command),
             "timeout_ms" => MAX_TIMEOUT_SECONDS * 1000,
             "max_output_bytes" => 256 * 1024
           }

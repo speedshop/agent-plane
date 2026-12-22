@@ -257,6 +257,62 @@ class SurfaceLiveDispatchAndReconciliationTest < ActionDispatch::IntegrationTest
     refute Dir.exist?(File.join(@state_dir, expired_id))
   end
 
+  test "plugin surface exec and oneshot dispatch run real bash with SHELL=/bin/bash" do
+    ComputeSurfaceRegistry.configure!([ComputeSurface.from_h(exedev_surface_descriptor)])
+
+    bash_probe = <<~'SH'
+      set -o pipefail
+      ! (false | true)
+      test -n "$BASH_VERSION"
+      printf '%s|%s|%s' "$SHELL" "$(echo {a,b})" "$(cat <(printf ok))"
+    SH
+
+    grant = {
+      "session_id" => "sess-plugin-bash",
+      "compartment" => "personal",
+      "project" => "demo",
+      "repository" => "acme/demo",
+      "compute_surfaces" => ["exedev"],
+      "runtime" => "exedev",
+      "network" => "none",
+      "max_cpus" => 4,
+      "max_memory_mib" => 4096
+    }
+    service = SandboxMcpService.new(grant)
+
+    created = service.call_tool("create_sandbox", {"name" => "bash-dev", "resources" => {"cpus" => 1, "memory_mib" => 1024}})
+    exec_res = service.call_tool("exec", {"sandbox_id" => created.fetch("sandbox_id"), "command" => bash_probe})
+    assert_equal 0, exec_res["exit_code"], "stderr: #{exec_res["stderr"]}"
+    assert_equal "/bin/bash|a b|ok", exec_res["stdout"]
+
+    oneshot = service.call_tool(
+      "create_sandbox",
+      {"name" => "bash-oneshot", "command" => bash_probe, "wait_seconds" => 10}
+    )
+    assert_equal "finished", oneshot["status"]
+    assert_equal 0, oneshot["exit_code"]
+    logs = service.call_tool("sandbox_logs", {"sandbox_id" => oneshot.fetch("sandbox_id")})
+    assert_equal "/bin/bash|a b|ok", logs["output"]
+
+    dispatcher = SurfaceSandboxDispatcher.new(configuration: Rails.application.config.x.provisioner)
+    now = Time.now.to_i
+    resp = dispatcher.create(
+      "unused-lease",
+      claims: {
+        "aud" => "exedev",
+        "cpus" => 1,
+        "memory_mib" => 1024,
+        "exp" => now + 60,
+        "command" => bash_probe
+      },
+      sandbox_id: SecureRandom.hex(16)
+    )
+    assert_equal 200, resp.status
+    body = JSON.parse(resp.body)
+    assert_equal 0, body["exit_code"], "stderr: #{body["stderr"]}"
+    assert_equal "/bin/bash|a b|ok", body["stdout"]
+  end
+
   private
 
   def exedev_surface_descriptor

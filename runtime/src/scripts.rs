@@ -12,6 +12,15 @@ pub fn should_rerun_setup(snapshot_commit: Option<&str>, target_commit: Option<&
     !matches!((snapshot_commit, target_commit), (Some(snap), Some(target)) if !snap.is_empty() && snap == target)
 }
 
+pub fn guest_exec_command_script() -> &'static str {
+    r#"cat >/tmp/ap-command
+test "$(wc -c </tmp/ap-command)" -eq "$1"
+if [ -x /bin/bash ]; then
+    SHELL=/bin/bash exec /bin/bash /tmp/ap-command </dev/null
+fi
+exec /bin/sh /tmp/ap-command </dev/null"#
+}
+
 /// POSIX shell snippet executed inside the guest sandbox with cwd `/workspace/repo`,
 /// positional `$1` set to the repo-relative hook path (e.g. `.agents/setup` or `.agents/resume`),
 /// and the catalog fallback script body piped on stdin.

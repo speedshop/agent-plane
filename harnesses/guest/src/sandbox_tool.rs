@@ -5,7 +5,10 @@ use std::{
     env,
     fs::{self, File, OpenOptions},
     io::{self, BufRead, BufReader, Read, Write},
-    os::unix::{fs::OpenOptionsExt, process::ExitStatusExt},
+    os::unix::{
+        fs::{OpenOptionsExt, PermissionsExt},
+        process::ExitStatusExt,
+    },
     path::{Component, Path, PathBuf},
     process::{Command, ExitCode, Stdio},
     sync::mpsc,
@@ -1254,17 +1257,33 @@ fn spawn_pipe_reader<R: Read + Send + 'static>(
     })
 }
 
+fn preferred_shell() -> &'static str {
+    let bash = Path::new("/bin/bash");
+    if fs::metadata(bash)
+        .map(|meta| meta.is_file() && (meta.permissions().mode() & 0o111 != 0))
+        .unwrap_or(false)
+    {
+        "/bin/bash"
+    } else {
+        "/bin/sh"
+    }
+}
+
 fn run_bash(req: &ToolRequest) -> Result<ExitCode> {
     let command = req
         .arguments
         .get("command")
         .and_then(Value::as_str)
         .context("missing command")?;
-    let mut cmd = Command::new("/bin/sh");
+    let shell = preferred_shell();
+    let mut cmd = Command::new(shell);
     cmd.args(["-c", command])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if shell == "/bin/bash" {
+        cmd.env("SHELL", shell);
+    }
     if let Some(env_map) = req.arguments.get("env").and_then(Value::as_object) {
         for (key, value) in env_map {
             if !key.is_empty()
