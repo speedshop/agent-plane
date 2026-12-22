@@ -744,8 +744,8 @@ class SandboxesApiTest < ActionDispatch::IntegrationTest
   end
 
   test "workspace discovery replaces provisional expiry with confirmed cleanup and ignores stale expiry" do
-    with_broker do
-      [[OPERATION_ID, SANDBOX_ID, %w[suspended archived]], [NEXT_OPERATION_ID, NEXT_SANDBOX_ID, %w[exited]]].each do |jti, id, cleanup|
+    [[OPERATION_ID, SANDBOX_ID, %w[suspended archived]], [NEXT_OPERATION_ID, NEXT_SANDBOX_ID, %w[exited]]].each do |jti, id, cleanup|
+      with_broker do
         claims = workspace_claims.merge("jti" => jti, "workspace" => {"session_id" => jti, "resume_from" => nil})
         token = sign(claims)
         reply 200, {"sandbox_id" => id, "status" => "running"}
@@ -771,7 +771,11 @@ class SandboxesApiTest < ActionDispatch::IntegrationTest
         assert_response :ok
         assert_equal final_state, response.parsed_body
 
-        reply 200, {"sandbox_id" => id, "status" => "running"}
+        if cleanup.last == "archived"
+          reply 502, {"error" => "provisioner_unconfirmed"}
+        else
+          reply 200, {"sandbox_id" => id, "status" => "running"}
+        end
         get "#{PATH}/#{id}", headers: AUTH
         assert_response :ok
         final_state.merge!(output) if cleanup.last == "exited"

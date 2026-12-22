@@ -61,6 +61,7 @@ class SandboxesController < OperatorController
   def show
     operation = find_sandbox
     return render_error("unknown_sandbox", 404) unless operation
+    return render json: operation.snapshot if operation.status == "archived"
 
     result = broker.show(operation.sandbox_id, workspace: operation.workspace?)
     recovery = result["recover_from"]
