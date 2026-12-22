@@ -39,8 +39,11 @@ run = "ruby script/lint_test_hygiene.rb"
 
 [tasks."lint:ruby"]
 description = "Run RuboCop custom architectural cops across control-plane Rails apps"
-sources = [".rubocop.yml", "rubocop/**/*.rb", "apps/*/app/**/*.rb"]
-run = "bundle exec rubocop --format simple"
+sources = [".rubocop.yml", "rubocop/**/*.rb", "script/test_rubocop_cops.rb", "apps/*/app/**/*.rb"]
+run = [
+  "bundle exec rubocop --format simple",
+  "ruby script/test_rubocop_cops.rb",
+]
 
 [tasks."lint:structure"]
 description = "Verify unique ActiveRecord migration prefixes and deploy/images.json build manifest"

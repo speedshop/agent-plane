@@ -2,7 +2,6 @@
 
 require "test_helper"
 require "json"
-require "open3"
 require "socket"
 require "tmpdir"
 
@@ -163,45 +162,6 @@ class HttpClientAndCopTest < ActiveSupport::TestCase
     end
   end
 
-  test "AgentPlane/NoRawNetHttpInClients RuboCop cop flags raw Net::HTTP and HTTPX in *_client.rb" do
-    repo_root = File.expand_path("../../../..", __dir__)
-
-    bad_source = <<~RUBY
-      require "net/http"
-      require "httpx"
-
-      class BadClient
-        def fetch(uri)
-          req = Net::HTTP::Post.new(uri)
-          Net::HTTP.start(uri.host, uri.port) { |http| http.request(req) }
-          Net::HTTP.new(uri.host, uri.port)
-          HTTPX.with(timeout: {connect_timeout: 2}).get(uri)
-        end
-      end
-    RUBY
-
-    good_source = <<~RUBY
-      class GoodClient
-        def initialize(url, token)
-          @http = AgentPlaneShared::HttpClient.new(base_url: url, auth_header: "Bearer \#{token}")
-        end
-
-        def fetch
-          @http.json_request(:get, "/v1/health", idempotent: true)
-        end
-      end
-    RUBY
-
-    bad_report = run_rubocop_cop(repo_root, "apps/broker/app/services/example_client.rb", bad_source)
-    bad_offenses = bad_report.fetch("files").flat_map { |f| f.fetch("offenses") }
-    assert_equal 4, bad_offenses.size
-    assert bad_offenses.all? { |o| o.fetch("cop_name") == "AgentPlane/NoRawNetHttpInClients" }
-
-    good_report = run_rubocop_cop(repo_root, "apps/broker/app/services/example_client.rb", good_source)
-    good_offenses = good_report.fetch("files").flat_map { |f| f.fetch("offenses") }
-    assert_empty good_offenses
-  end
-
   private
 
   def read_http_request(socket)
@@ -227,20 +187,5 @@ class HttpClientAndCopTest < ActiveSupport::TestCase
       "Connection: close\r\n\r\n" \
       "#{body}"
     )
-  end
-
-  def run_rubocop_cop(repo_root, virtual_path, source)
-    out, err, _status = Bundler.with_unbundled_env do
-      Open3.capture3(
-        "bundle", "exec", "rubocop",
-        "--only", "AgentPlane/NoRawNetHttpInClients",
-        "--format", "json",
-        "--stdin", virtual_path,
-        stdin_data: source,
-        chdir: repo_root
-      )
-    end
-    assert_not_empty out, "rubocop produced no JSON output (stderr: #{err})"
-    JSON.parse(out)
   end
 end
