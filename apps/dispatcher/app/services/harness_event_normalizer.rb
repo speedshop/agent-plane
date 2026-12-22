@@ -127,6 +127,28 @@ class HarnessEventNormalizer
     end
   end
 
+  def self.direct_message(harness, event)
+    return unless harness == "pi" && event["type"] == "message_end"
+
+    message = event["message"]
+    return unless message.is_a?(Hash)
+
+    content = message["content"]
+    text = if content.is_a?(Array)
+      content.filter_map { |block| block["text"] if block.is_a?(Hash) && block["type"] == "text" }.join
+    else
+      content
+    end
+    return unless text.is_a?(String) && !text.empty?
+
+    case message["role"]
+    when "user"
+      {kind: "user_prompt", payload: {"role" => "user", "prompt" => text}}
+    when "assistant"
+      {kind: "assistant_message", payload: {"role" => "assistant", "text" => text, "harness" => harness, "model" => message["model"]}.compact}
+    end
+  end
+
   def self.unwrap_tool_call(raw_tool, raw_args = {}, explicit_server = nil)
     args_obj = parse_args_object(raw_args)
     tool_name = raw_tool.is_a?(String) ? raw_tool.strip : ""

@@ -226,9 +226,28 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
           interface: "rpc",
           model_id: "openai/gpt-5.4"
         )
+        history = [
+          {type: "message_end", ap_invocation_id: "a" * 32, message: {role: "user", content: "Already recorded"}},
+          {type: "message_end", message: {role: "user", content: [{type: "text", text: "First prompt"}]}},
+          {type: "message_update", assistantMessageEvent: {type: "text_delta", delta: "First reply"}},
+          {type: "message_end", message: {role: "assistant", content: [{type: "text", text: "First reply"}]}},
+          {type: "agent_end"}
+        ].map { |event| "#{JSON.generate(event)}\n" }.join
+        split = history.rindex("First reply") + 3
+        [[0, split], [split, history.bytesize], [0, history.bytesize]].each do |start, finish|
+          reply 200, {"harness_id" => harness_id, "status" => "running", "pane_token" => PANE_TOKEN}
+          data = Base64.urlsafe_encode64(history.byteslice(start...finish), padding: false)
+          pane_replies << [200, {"offset" => finish, "data" => data, "closed" => false}]
+          post "/v1/sessions/#{session_id}/pane",
+            params: {harness_id: harness_id, input: "", offset: start, eof: false}, headers: AUTH, as: :json
+          assert_response :ok
+          pane_requests.pop(true)
+        end
+
+        pane_replies << [200, {"offset" => history.bytesize, "data" => Base64.urlsafe_encode64(history, padding: false), "closed" => false}]
         reply 200, {"harness_id" => harness_id, "status" => "running", "pane_token" => PANE_TOKEN}
         out = "#{JSON.generate(type: "message_update", assistantMessageEvent: {type: "text_delta", delta: "Unix ok"})}\n#{JSON.generate(type: "agent_end")}\n"
-        pane_replies << [200, {"offset" => out.bytesize, "data" => Base64.urlsafe_encode64(out, padding: false), "closed" => false}]
+        pane_replies << [200, {"offset" => history.bytesize + out.bytesize, "data" => Base64.urlsafe_encode64(out, padding: false), "closed" => false}]
 
         post "/v1/sessions/#{session_id}/invocations",
           params: {prompt: "Over unix socket"},
@@ -240,8 +259,13 @@ class PaneBridgeTest < ActionDispatch::IntegrationTest
           get "/v1/sessions/#{session_id}/state", headers: AUTH
           response.parsed_body.dig("current", "state") == "finished"
         end
-        assert_equal 1, pane_requests.size
-        pane_requests.pop(true)
+        get "/v1/sessions/#{session_id}/transcript", headers: AUTH
+        assert_response :ok
+        assert_equal ["First prompt", "First reply", "Over unix socket", "Unix ok"],
+          response.parsed_body["entries"].map { |entry| entry["payload"]["prompt"] || entry["payload"]["text"] }
+        assert_equal 2, pane_requests.size
+        assert_empty JSON.parse(pane_requests.pop(true)[:body])["input"]
+        assert_equal history.bytesize, JSON.parse(pane_requests.pop(true)[:body])["offset"]
 
         fail_session_id = "4" * 32
         fail_harness_id = "5" * 32

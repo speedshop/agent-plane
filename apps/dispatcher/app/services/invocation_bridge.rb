@@ -385,7 +385,7 @@ class InvocationBridge
       env["AP_PANE_TOKEN"] = pane_token.to_s if pane_token
       env["AP_PANE_URL"] = configuration.pane_url.to_s if configuration&.pane_url
       env["AP_PANE_SOCKET"] = configuration.pane_socket.to_s if configuration&.pane_socket
-      env["AP_PANE_DRAIN"] = "1" if subsequent_turn
+      env["AP_PANE_DRAIN"] = "1" if subsequent_turn || placement.pane_output_offset.to_i.positive?
 
       effective_prompt = preserve_superseded_rapid_steer_prompts(placement: placement, invocation: invocation, prompt: invocation.prompt)
       stdin_json = JSON.generate(
