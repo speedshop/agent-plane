@@ -746,11 +746,18 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
 fn read_ok_object<T: DeserializeOwned>(
     response: reqwest::Result<Response>,
 ) -> std::result::Result<T, DispatcherError> {
+    read_ok_object_with_limit(response, SMALL_OBJECT_BYTES)
+}
+
+fn read_ok_object_with_limit<T: DeserializeOwned>(
+    response: reqwest::Result<Response>,
+    limit: u64,
+) -> std::result::Result<T, DispatcherError> {
     let response = response.map_err(DispatcherError::Request)?;
     if response.status() != StatusCode::OK {
         return Err(status_error(response));
     }
-    read_json(response, SMALL_OBJECT_BYTES).map(|Object(value)| value)
+    read_json(response, limit).map(|Object(value)| value)
 }
 
 fn read_json<T: DeserializeOwned>(
@@ -889,27 +896,32 @@ enum StandaloneLaunch<'a> {
     },
 }
 
-fn resolve_repository_bindings(
+enum ProjectSelector<'a> {
+    Repository(&'a str),
+    Project(&'a str),
+}
+
+fn resolve_project(
     dispatcher: &Dispatcher,
-    config: &ClientConfig,
-    repository: &str,
-) -> Result<(LaunchBindings, bool)> {
-    if repository == config.repository {
-        return Ok((config.launch_bindings(), false));
-    }
-    let response = dispatcher.post(
-        PROJECTS_RESOLVE,
-        json!({ "repository": repository }).to_string(),
-    );
-    let resolved: ResolvedProjectPayload = match read_ok_object(response) {
+    selector: ProjectSelector<'_>,
+) -> Result<ResolvedProjectPayload> {
+    let (field, value, argument) = match selector {
+        ProjectSelector::Repository(repository) => ("repository", repository, "--github"),
+        ProjectSelector::Project(project) => ("project", project, "PROJECT"),
+    };
+    let response = dispatcher.post(PROJECTS_RESOLVE, json!({ (field): value }).to_string());
+    let resolved: ResolvedProjectPayload = match read_ok_object_with_limit(
+        response,
+        MAX_RESPONSE_BYTES,
+    ) {
         Ok(payload) => payload,
         Err(DispatcherError::Status(StatusCode::SERVICE_UNAVAILABLE, _)) => {
             bail!(
-                "--github must match the repository in client.json (dispatcher has no project catalog configured)"
+                "{argument} must match the {field} in client.json (dispatcher has no project catalog configured)"
             );
         }
         Err(DispatcherError::Status(StatusCode::FORBIDDEN, _)) => {
-            bail!("repository {repository} is not allowed by the project catalog");
+            bail!("{field} {value} is not allowed by the project catalog");
         }
         Err(error) => return Err(error.for_operation("project resolution")),
     };
@@ -919,6 +931,18 @@ fn resolve_repository_bindings(
             && !resolved.policy_revision.trim().is_empty(),
         "Dispatcher project resolution returned blank launch bindings"
     );
+    Ok(resolved)
+}
+
+fn resolve_repository_bindings(
+    dispatcher: &Dispatcher,
+    config: &ClientConfig,
+    repository: &str,
+) -> Result<(LaunchBindings, bool)> {
+    if repository == config.repository {
+        return Ok((config.launch_bindings(), false));
+    }
+    let resolved = resolve_project(dispatcher, ProjectSelector::Repository(repository))?;
     Ok((
         LaunchBindings {
             broker_id: config.broker_id.clone(),
@@ -964,26 +988,7 @@ fn launch_standalone(
         }
         StandaloneLaunch::Snapshot { project } => {
             if project != config.project {
-                let response =
-                    dispatcher.post(PROJECTS_RESOLVE, json!({ "project": project }).to_string());
-                let resolved: ResolvedProjectPayload = match read_ok_object(response) {
-                    Ok(payload) => payload,
-                    Err(DispatcherError::Status(StatusCode::SERVICE_UNAVAILABLE, _)) => {
-                        bail!(
-                            "PROJECT must match the project in client.json (dispatcher has no project catalog configured)"
-                        );
-                    }
-                    Err(DispatcherError::Status(StatusCode::FORBIDDEN, _)) => {
-                        bail!("project {project} is not allowed by the project catalog");
-                    }
-                    Err(error) => return Err(error.for_operation("project resolution")),
-                };
-                ensure!(
-                    !resolved.project.name.trim().is_empty()
-                        && !resolved.project.compartment.trim().is_empty()
-                        && !resolved.policy_revision.trim().is_empty(),
-                    "Dispatcher project resolution returned blank launch bindings"
-                );
+                let resolved = resolve_project(&dispatcher, ProjectSelector::Project(project))?;
                 let repo = resolved
                     .project
                     .repositories

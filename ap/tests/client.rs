@@ -603,7 +603,8 @@ fn snapshot_rejects_blank_or_padded_project_and_resolves_other_projects_via_cata
             "project": {
                 "name": "puma/puma",
                 "compartment": "personal",
-                "repositories": ["puma/puma"]
+                "repositories": ["puma/puma"],
+                "setup_script": "echo setup\n".repeat(512)
             },
             "template": "puma",
             "policy_revision": "rev-42"
@@ -3866,7 +3867,12 @@ fn new_resolves_catalog_repository_and_supports_all_harnesses() {
             "200 OK",
             "",
             json!({
-                "project": {"name": "puma", "compartment": "oss", "repositories": ["puma/puma"]},
+                "project": {
+                    "name": "puma",
+                    "compartment": "oss",
+                    "repositories": ["puma/puma"],
+                    "resume_script": "echo resume\n".repeat(512)
+                },
                 "policy_revision": "rev-puma"
             }),
         );
