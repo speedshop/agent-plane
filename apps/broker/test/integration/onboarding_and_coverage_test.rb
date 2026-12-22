@@ -8,6 +8,8 @@ require "socket"
 
 class OnboardingAndCoverageTest < PlacementsTest
   setup do
+    @previous_encryption_key = ENV["BROKER_ENCRYPTION_KEY"]
+    ENV["BROKER_ENCRYPTION_KEY"] = SecureRandom.hex(32)
     CatalogProposal.delete_all
     Connection.delete_all
     McpToken.delete_all
@@ -28,6 +30,7 @@ class OnboardingAndCoverageTest < PlacementsTest
   end
 
   teardown do
+    ENV["BROKER_ENCRYPTION_KEY"] = @previous_encryption_key
     FileUtils.rm_rf(@catalog_dir) if @catalog_dir
     @host_key_file&.close!
   end
@@ -41,7 +44,7 @@ class OnboardingAndCoverageTest < PlacementsTest
         compartment: "personal",
         kind: "github_app",
         service: "github",
-        secret_value: JSON.generate(
+        secret: JSON.generate(
           app_id: "12345",
           installation_id: "999",
           private_key_pem: rsa_key,
@@ -262,7 +265,7 @@ class OnboardingAndCoverageTest < PlacementsTest
       compartment: "personal",
       kind: "static_token",
       service: "github",
-      secret_value: "github_pat_fake_123",
+      secret: "github_pat_fake_123",
       metadata_json: JSON.generate(repo: "puma/puma")
     )
 

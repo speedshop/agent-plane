@@ -106,7 +106,9 @@ class GithubAppMinter
   end
 
   def mint!(repository: nil, permissions: nil, now: Time.now.to_i)
-    config = extract_config
+    config = app_config
+    raise MintError, "missing installation_id" if config[:installation_id].to_s.strip.empty?
+
     jwt = self.class.build_jwt(
       app_id: config.fetch(:app_id),
       private_key_pem: config.fetch(:private_key_pem),
@@ -158,9 +160,7 @@ class GithubAppMinter
     raise MintError, "github access_tokens network error: #{e.class}"
   end
 
-  private
-
-  def extract_config
+  def app_config
     meta = @connection.metadata.dup
     raw_secret = @connection.secret
 
@@ -178,12 +178,11 @@ class GithubAppMinter
 
     app_id = secret_hash["app_id"] || meta["app_id"]
     installation_id = secret_hash["installation_id"] || meta["installation_id"]
-    private_key_pem = secret_hash["private_key_pem"] || pem_from_secret || meta["private_key_pem"]
+    private_key_pem = secret_hash["private_key_pem"] || pem_from_secret || meta["private_key_pem"] || secret_hash["private_key"]
     api_base_url = secret_hash["api_base_url"] || meta["api_base_url"] || DEFAULT_API_BASE_URL
     permissions = secret_hash["permissions"] || meta["permissions"]
 
     raise MintError, "missing app_id" if app_id.nil? || app_id.to_s.strip.empty?
-    raise MintError, "missing installation_id" if installation_id.nil? || installation_id.to_s.strip.empty?
     raise MintError, "missing private_key_pem" unless private_key_pem.is_a?(String) && !private_key_pem.strip.empty?
 
     {
@@ -196,6 +195,8 @@ class GithubAppMinter
   rescue JSON::ParserError
     raise MintError, "invalid connection secret JSON"
   end
+
+  private
 
   def resolve_permissions(override, configured)
     chosen = override || configured || DEFAULT_PERMISSIONS

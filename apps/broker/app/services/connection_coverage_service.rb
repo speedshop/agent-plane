@@ -98,22 +98,15 @@ class ConnectionCoverageService
     else
       {covered: false, reason: "unsupported_connection_kind", priority: 1}
     end
+  rescue Connection::DecryptionError
+    {covered: false, reason: "connection_misconfigured", detail: "cannot decrypt connection", priority: 2}
   end
 
   def evaluate_github_app(conn, repository:, requested_permissions:)
-    secret = parse_json_object(conn.secret_value)
-    meta = conn.metadata || {}
-    app_id = meta["app_id"] || secret["app_id"]
-    private_key_pem = secret["private_key_pem"] || secret["private_key"]
-    pinned_installation_id = (meta["installation_id"] || secret["installation_id"])&.to_s
-    api_base_url = meta["api_base_url"].presence || secret["api_base_url"].presence || GithubAppMinter::DEFAULT_API_BASE_URL
-
-    if app_id.nil? || app_id.to_s.strip.empty? || private_key_pem.nil? || private_key_pem.to_s.strip.empty?
-      return {covered: false, reason: "connection_misconfigured", detail: "missing app_id or private_key_pem", priority: 2}
-    end
-
-    jwt = GithubAppMinter.build_jwt(app_id: app_id, private_key_pem: private_key_pem)
-    uri = GithubAppMinter.send(:build_uri, api_base_url, "/repos/#{repository}/installation")
+    config = GithubAppMinter.new(conn).app_config
+    pinned_installation_id = config[:installation_id]&.to_s
+    jwt = GithubAppMinter.build_jwt(app_id: config.fetch(:app_id), private_key_pem: config.fetch(:private_key_pem))
+    uri = GithubAppMinter.send(:build_uri, config.fetch(:api_base_url), "/repos/#{repository}/installation")
     request = Net::HTTP::Get.new(uri)
     GithubAppMinter.send(:apply_github_headers, request, jwt)
 
@@ -168,7 +161,7 @@ class ConnectionCoverageService
       return {covered: false, reason: "repository_not_covered", priority: 4}
     end
 
-    token = conn.secret_value
+    token = conn.secret
     return {covered: false, reason: "connection_misconfigured", detail: "missing token", priority: 2} if token.blank?
 
     api_base_url = meta["api_base_url"].presence
