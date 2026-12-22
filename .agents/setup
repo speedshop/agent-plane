@@ -3,7 +3,7 @@ set -eu
 
 missing_tools() {
   _missing=""
-  for tool in mise cargo bundle go node; do
+  for tool in mise cargo bundle go node gh; do
     if ! command -v "$tool" >/dev/null 2>&1; then
       _missing="$_missing $tool"
     fi
@@ -18,11 +18,18 @@ free_root_mib() {
 missing="$(missing_tools)"
 min_free_mib="${AP_SETUP_MIN_FREE_MIB:-4096}"
 avail_mib="$(free_root_mib || true)"
+full_toolchain=false
+if [ -n "$avail_mib" ] && [ "$avail_mib" -ge "$min_free_mib" ] 2>/dev/null; then
+  full_toolchain=true
+fi
 
 if [ -n "$missing" ] && [ "$(id -u)" -eq 0 ] && command -v apt-get >/dev/null 2>&1; then
-  if [ -n "$avail_mib" ] && [ "$avail_mib" -ge "$min_free_mib" ] 2>/dev/null; then
-    export DEBIAN_FRONTEND=noninteractive
-    set --
+  export DEBIAN_FRONTEND=noninteractive
+  set --
+  if ! command -v gh >/dev/null 2>&1; then
+    set -- gh
+  fi
+  if "$full_toolchain"; then
     for tool in $missing; do
       case "$tool" in
         cargo)  set -- "$@" cargo ;;
@@ -31,17 +38,18 @@ if [ -n "$missing" ] && [ "$(id -u)" -eq 0 ] && command -v apt-get >/dev/null 2>
         node)   set -- "$@" nodejs npm ;;
       esac
     done
-    if [ "$#" -gt 0 ]; then
-      apt-get update -qq
-      apt-get install -y -qq --no-install-recommends "$@" >/dev/null
-      apt-get clean
-      rm -rf /var/lib/apt/lists/*
-    fi
-    if ! command -v mise >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
-      MISE_INSTALL_PATH=/usr/local/bin/mise curl -fsSL https://mise.run | sh >/dev/null
-    fi
-    missing="$(missing_tools)"
   fi
+  if [ "$#" -gt 0 ]; then
+    apt-get update -qq
+    apt-get install -y -qq --no-install-recommends "$@" >/dev/null
+    apt-get clean
+    rm -rf /var/lib/apt/lists/*
+  fi
+  if "$full_toolchain" &&
+    ! command -v mise >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
+    MISE_INSTALL_PATH=/usr/local/bin/mise curl -fsSL https://mise.run | sh >/dev/null
+  fi
+  missing="$(missing_tools)"
 fi
 
 if [ -n "$missing" ]; then
@@ -58,3 +66,4 @@ cargo --version >/dev/null
 bundle --version >/dev/null
 go version >/dev/null
 node --version >/dev/null
+gh --version >/dev/null
