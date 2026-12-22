@@ -24,6 +24,20 @@ class WorkspaceDemand
   end
 
   def call
+    reconcile_candidate = SandboxLease.transaction do
+      now = Time.now.to_i
+      authorize!(now)
+      SandboxLease.expire_due!(now)
+      next nil if WorkspaceReceipt.where("expires_at >= ?", now).exists?(proof_digest: @digest)
+
+      current = SandboxLease.current_workspace(@harness.session_id)
+      next nil unless current && @after == current.sandbox_id && current.status == "running" && !current.absent_at
+
+      check_scope!(current)
+      current
+    end
+    reconcile_candidate&.inspect_placement!(@settings)
+
     lease = SandboxLease.transaction do
       SandboxLease.with_connection(&:materialize_transactions)
       now = Time.now.to_i

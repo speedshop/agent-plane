@@ -1139,11 +1139,33 @@ class SandboxMcpService
     config = Rails.application.config.x.provisioner
     resp = RuntimeClient.new(config).sandbox_tool(sandbox_id, body: JSON.generate(payload), timeout: timeout)
     unless resp.status == 200
+      if resp.status == 409
+        detail = extract_runtime_error_detail(resp.body)
+        suffix = detail ? " (#{detail})" : ""
+        raise ToolError.new(
+          "sandbox_unavailable",
+          "Interactive sandbox #{sandbox_id} is no longer running#{suffix}. It may have crashed, OOMed, or been suspended; call create_sandbox to start a fresh sandbox or retry."
+        )
+      end
       raise ToolError.new("runtime_error", "Runtime sandbox tool call returned HTTP #{resp.status}")
     end
     JSON.parse(resp.body)
   rescue JSON::ParserError
     raise ToolError.new("runtime_error", "Invalid JSON response from runtime sandbox tool endpoint")
+  end
+
+  def extract_runtime_error_detail(raw_body)
+    return nil if raw_body.nil? || raw_body.strip.empty?
+
+    parsed = JSON.parse(raw_body)
+    return nil unless parsed.is_a?(Hash)
+
+    parts = [parsed["error"], parsed["detail"]].filter_map do |value|
+      value.is_a?(String) && !value.strip.empty? ? value.strip : nil
+    end
+    parts.empty? ? nil : parts.join(": ")
+  rescue JSON::ParserError
+    nil
   end
 
   def resolve_interactive_sandbox!(sandbox_id)

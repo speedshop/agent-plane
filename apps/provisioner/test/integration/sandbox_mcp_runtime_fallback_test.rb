@@ -10,6 +10,7 @@ class SandboxMcpRuntimeFallbackTest < ActionDispatch::IntegrationTest
   setup do
     @data_dir = Dir.mktmpdir("provisioner-mcp-runtime-test-")
     @received_calls = []
+    @next_status = 200
     @tcp_server = TCPServer.new("127.0.0.1", 0)
     port = @tcp_server.addr[1]
 
@@ -29,6 +30,14 @@ class SandboxMcpRuntimeFallbackTest < ActionDispatch::IntegrationTest
         raw_body = len > 0 ? client.read(len) : ""
         body = JSON.parse(raw_body)
         @received_calls << {path: path, auth: headers["authorization"], body: body}
+        if @next_status != 200
+          status = @next_status
+          reason = (status == 409) ? "Conflict" : "Service Unavailable"
+          json = JSON.generate("error" => "sandbox_exited")
+          client.write("HTTP/1.1 #{status} #{reason}\r\nContent-Type: application/json\r\nContent-Length: #{json.bytesize}\r\nConnection: close\r\n\r\n#{json}")
+          client.close
+          next
+        end
         tool = body["tool"]
         args = body["arguments"] || {}
         reply = case tool
@@ -130,5 +139,23 @@ class SandboxMcpRuntimeFallbackTest < ActionDispatch::IntegrationTest
     assert_equal({"tool" => "write", "arguments" => {"path" => "hello.txt", "content" => "hi"}}, @received_calls[1][:body])
     assert_equal({"tool" => "edit", "arguments" => {"path" => "hello.txt", "oldText" => "hi", "newText" => "yo"}}, @received_calls[2][:body])
     assert_equal({"tool" => "bash", "arguments" => {"command" => "git status --short"}}, @received_calls[3][:body])
+  end
+
+  test "surfaces actionable sandbox_unavailable error when runtime sandbox has crashed or exited (HTTP 409)" do
+    session_id = SecureRandom.hex(16)
+    sandbox_id = SecureRandom.hex(16)
+    SandboxOperation.create!(
+      operation_id: sandbox_id,
+      sandbox_id: sandbox_id,
+      runtime_id: sandbox_id,
+      lease_digest: Digest::SHA256.hexdigest("test-#{sandbox_id}")
+    )
+
+    @next_status = 409
+    exec_res = call_mcp("exec", {"command" => "git status --short"}, sandbox_id: sandbox_id, session_id: session_id)
+    assert_equal true, exec_res["isError"]
+    text = exec_res.dig("content", 0, "text").to_s
+    assert_includes text, "sandbox_unavailable"
+    assert_includes text, "create_sandbox"
   end
 end

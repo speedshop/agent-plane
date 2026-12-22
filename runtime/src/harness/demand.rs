@@ -43,7 +43,7 @@ impl std::fmt::Display for StartupFailure {
 impl std::error::Error for StartupFailure {}
 
 #[derive(Debug)]
-struct TerminalError(String);
+pub(super) struct TerminalError(pub String);
 
 impl std::fmt::Display for TerminalError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

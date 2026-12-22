@@ -410,6 +410,19 @@ async fn forward<'a>(
                     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
                 return Ok(response);
             }
+            if let Some(terminal) = error.downcast_ref::<super::demand::TerminalError>() {
+                let payload = serde_json::json!({
+                    "error": "workspace_unavailable",
+                    "detail": terminal.0,
+                });
+                let response = Response::builder()
+                    .status(StatusCode::CONFLICT)
+                    .header(CONTENT_TYPE, "application/json")
+                    .header("Cache-Control", "no-store")
+                    .body(Body::from(payload.to_string()))
+                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                return Ok(response);
+            }
             return Err(StatusCode::SERVICE_UNAVAILABLE);
         }
     };

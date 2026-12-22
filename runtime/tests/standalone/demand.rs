@@ -266,3 +266,147 @@ fn hosted_tools_fail_fast_on_terminal_422_workspace_demand_without_retrying() {
     vmm.kill().unwrap();
     vmm.wait().unwrap();
 }
+
+#[test]
+fn hosted_tools_recover_after_unexpected_sandbox_crash_reusing_workspace_disk() {
+    let (_dir, vm) = fake_harness();
+    let server = harness_server(vm.clone(), 2);
+    let dispatcher = UnixListener::bind(server.events.join("dispatcher.sock")).unwrap();
+    dispatcher.set_nonblocking(true).unwrap();
+    let harness = format!("{:032x}", 4);
+    let job = job(&server).with_file_name(&harness);
+    server.http(
+        "runtime.sock",
+        TOKEN,
+        "POST",
+        "/v1/harnesses",
+        &hosted_body(&server, 4, None, true),
+        200,
+    );
+    wait_for_pids(&server.events.join("clis"), 1);
+    let mut vmm = boot_fake_harness(&job, &vm);
+    let control = fs::read_to_string(server.events.join(format!("control-{harness}"))).unwrap();
+    let control = Path::new(control.trim_end());
+    let socket = control.with_file_name("sandbox");
+    let socket = socket.to_str().unwrap();
+    let mut guest = UnixStream::connect(control).unwrap();
+    guest.write_all(&[1]).unwrap();
+    wait_for_file(&job.join("ready"));
+    let body = json!({"tool":"read","arguments":{"path":"README"}}).to_string();
+    let token = URL_SAFE_NO_PAD.encode([3; 64]);
+    let read = || {
+        assert_eq!(
+            server.http(socket, &token, "POST", "/v1/tools", &body, 200)["exit_code"],
+            0
+        )
+    };
+    thread::scope(|scope| {
+        let init = scope.spawn(read);
+        reply(&dispatcher, &harness, "new", ID, "starting");
+        place(&server, ID, None);
+        reply(&dispatcher, &harness, "new", ID, "running");
+        init.join().unwrap();
+    });
+
+    let disk = workspace_disk(&server).join("storage.raw");
+    fs::write(&disk, "persistent before crash").unwrap();
+
+    assert_eq!(send_signal(workspace_vmm(&server), libc::SIGKILL), 0);
+    let crashed = workspace_result(&server, ID);
+    assert_eq!(crashed["status"], "exited");
+    assert_eq!(crashed["workspace_ready"], true);
+
+    thread::scope(|scope| {
+        let turn = scope.spawn(read);
+        reply(&dispatcher, &harness, "new", ID, "running");
+        place(&server, WAKE, Some(ID));
+        reply(&dispatcher, &harness, ID, WAKE, "running");
+        turn.join().unwrap();
+    });
+    assert_eq!(fs::read_to_string(disk).unwrap(), "persistent before crash");
+    suspend(&server, WAKE);
+    harness_suspend(&server, &harness, "ap-harness-suspend+jwt", &[200, 503]);
+    let mut byte = [1];
+    guest.read_exact(&mut byte).unwrap();
+    assert_eq!(byte, [0]);
+    vmm.kill().unwrap();
+    vmm.wait().unwrap();
+}
+
+#[test]
+fn hosted_tools_fail_fast_with_actionable_409_on_terminal_409_workspace_demand() {
+    let (_dir, vm) = fake_harness();
+    let server = harness_server(vm.clone(), 2);
+    let dispatcher = UnixListener::bind(server.events.join("dispatcher.sock")).unwrap();
+    dispatcher.set_nonblocking(true).unwrap();
+    let harness = format!("{:032x}", 4);
+    let job = job(&server).with_file_name(&harness);
+    server.http(
+        "runtime.sock",
+        TOKEN,
+        "POST",
+        "/v1/harnesses",
+        &hosted_body(&server, 4, None, true),
+        200,
+    );
+    wait_for_pids(&server.events.join("clis"), 1);
+    let mut vmm = boot_fake_harness(&job, &vm);
+    let control = fs::read_to_string(server.events.join(format!("control-{harness}"))).unwrap();
+    let control = Path::new(control.trim_end());
+    let socket = control.with_file_name("sandbox");
+    let socket = socket.to_str().unwrap();
+    let mut guest = UnixStream::connect(control).unwrap();
+    guest.write_all(&[1]).unwrap();
+    wait_for_file(&job.join("ready"));
+
+    let body = json!({"tool":"read","arguments":{"path":"README"}}).to_string();
+    let token = URL_SAFE_NO_PAD.encode([3; 64]);
+    let request_count = std::sync::atomic::AtomicUsize::new(0);
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    thread::scope(|scope| {
+        let responder = scope.spawn(|| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !stop.load(std::sync::atomic::Ordering::Acquire) && Instant::now() < deadline {
+                match dispatcher.accept() {
+                    Ok((mut peer, _)) => {
+                        request_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                        let mut buf = [0u8; 1024];
+                        let _ = peer.read(&mut buf);
+                        let err_body = json!({"error":"operation_conflict"}).to_string();
+                        let response = format!(
+                            "HTTP/1.1 409 Conflict\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{err_body}",
+                            err_body.len()
+                        );
+                        let _ = peer.write_all(response.as_bytes());
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        sleep(Duration::from_millis(10));
+                    }
+                    Err(e) => panic!("{e}"),
+                }
+            }
+        });
+        let (status, raw_reply) = server.http_response(socket, &token, "POST", "/v1/tools", &body);
+        stop.store(true, std::sync::atomic::Ordering::Release);
+        responder.join().unwrap();
+        assert_eq!(status, 409, "POST /v1/tools: {raw_reply}");
+        let reply: Value = serde_json::from_str(&raw_reply).unwrap();
+        assert_eq!(request_count.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(reply["error"], "workspace_unavailable");
+        assert!(
+            reply["detail"]
+                .as_str()
+                .unwrap_or("")
+                .contains("409"),
+            "expected actionable detail in 409 reply: {reply}"
+        );
+    });
+
+    harness_suspend(&server, &harness, "ap-harness-suspend+jwt", &[200, 503]);
+    let mut byte = [1];
+    guest.read_exact(&mut byte).unwrap();
+    assert_eq!(byte, [0]);
+    vmm.kill().unwrap();
+    vmm.wait().unwrap();
+}

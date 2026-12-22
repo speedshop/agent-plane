@@ -153,6 +153,113 @@ class HarnessesTest < PlacementsTest
     assert_equal 2, SandboxLease.count
   end
 
+  test "workspace demand reconciles crashed running sandbox on after=sandbox_id and resumes intact disk" do
+    @env.merge!("BROKER_MAX_MEMORY_MIB" => "4096", "BROKER_MAX_CPUS" => "4")
+    configure
+    provider_status("running")
+    place(hosted("workspace_seconds" => 300))
+    assert_response :ok
+    harness = HarnessLease.sole
+    key = decrypt(payload(@provider.requests.pop(true).body.fetch("lease"))).fetch("demand_key")
+
+    demand(harness, key)
+    assert_response :ok
+    first_id = response.parsed_body.fetch("sandbox_id")
+    assert_equal "running", response.parsed_body.fetch("status")
+    @provider.requests.pop(true)
+
+    @provider.replies << lambda do |request|
+      assert_equal "GET", request.method
+      assert_equal "/v1/sandboxes/#{first_id}", request.path
+      ["200 OK", JSON.generate(
+        sandbox_id: first_id,
+        status: "exited",
+        workspace_ready: true,
+        exit_code: 1,
+        stdout: "",
+        stderr: "workspace VM stopped unexpectedly"
+      )]
+    end
+    @provider.replies << lambda do |request|
+      assert_equal "POST", request.method
+      claims = payload(request.body.fetch("lease"))
+      assert_equal first_id, claims.dig("workspace", "resume_from")
+      ["200 OK", JSON.generate(sandbox_id: claims.fetch("sub"), status: "running")]
+    end
+
+    demand(harness, key, after: first_id)
+    assert_response :ok
+    recovered = response.parsed_body
+    refute_equal first_id, recovered.fetch("sandbox_id")
+    assert_equal first_id, recovered.fetch("resume_from")
+    assert_equal "running", recovered.fetch("status")
+
+    first = SandboxLease.find_by!(sandbox_id: first_id)
+    second = SandboxLease.find_by!(sandbox_id: recovered.fetch("sandbox_id"))
+    assert_equal "exited", first.status
+    assert_equal true, first.workspace_ready
+    assert_equal first.workspace_id, second.workspace_id
+    assert_equal 2, SandboxLease.count
+  end
+
+  test "workspace demand with after=sandbox_id does not duplicate when sandbox is still running" do
+    provider_status("running")
+    place(hosted("workspace_seconds" => 300))
+    assert_response :ok
+    harness = HarnessLease.sole
+    key = decrypt(payload(@provider.requests.pop(true).body.fetch("lease"))).fetch("demand_key")
+
+    demand(harness, key)
+    assert_response :ok
+    first_id = response.parsed_body.fetch("sandbox_id")
+    @provider.requests.pop(true)
+
+    @provider.replies << lambda do |request|
+      assert_equal "GET", request.method
+      assert_equal "/v1/sandboxes/#{first_id}", request.path
+      ["200 OK", JSON.generate(sandbox_id: first_id, status: "running")]
+    end
+
+    demand(harness, key, after: first_id)
+    assert_response :ok
+    assert_equal first_id, response.parsed_body.fetch("sandbox_id")
+    assert_equal "running", response.parsed_body.fetch("status")
+    assert_equal 1, SandboxLease.count
+  end
+
+  test "workspace demand with after=sandbox_id returns 409 when crashed sandbox has workspace_ready false" do
+    provider_status("running")
+    place(hosted("workspace_seconds" => 300))
+    assert_response :ok
+    harness = HarnessLease.sole
+    key = decrypt(payload(@provider.requests.pop(true).body.fetch("lease"))).fetch("demand_key")
+
+    demand(harness, key)
+    assert_response :ok
+    first_id = response.parsed_body.fetch("sandbox_id")
+    @provider.requests.pop(true)
+
+    @provider.replies << lambda do |request|
+      assert_equal "GET", request.method
+      assert_equal "/v1/sandboxes/#{first_id}", request.path
+      ["200 OK", JSON.generate(
+        sandbox_id: first_id,
+        status: "exited",
+        workspace_ready: false,
+        exit_code: 1,
+        stdout: "",
+        stderr: "workspace disk lost"
+      )]
+    end
+
+    demand(harness, key, after: first_id)
+    assert_error 409, "operation_conflict"
+    first = SandboxLease.find_by!(sandbox_id: first_id)
+    assert_equal "exited", first.status
+    assert_equal false, first.workspace_ready
+    assert_equal 1, SandboxLease.count
+  end
+
   test "workspace demand trips circuit breaker after repeated startup failures and returns failure_detail" do
     @env.merge!("BROKER_MAX_MEMORY_MIB" => "4096", "BROKER_MAX_CPUS" => "4")
     configure
@@ -321,8 +428,10 @@ class HarnessesTest < PlacementsTest
     id = response.parsed_body.fetch("sandbox_id")
     @provider.requests.pop(true)
     issued = Time.now.to_i
+    @provider.replies << ->(_) { reply(id, "running") }
     demand(harness, key, after: id, issued: issued)
     assert_response :ok
+    @provider.requests.pop(true)
     @provider.replies << ->(_) { reply(id, "suspended") }
     lifecycle(id, "suspend", @session_id)
     assert_response :ok
