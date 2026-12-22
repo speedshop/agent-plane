@@ -106,21 +106,40 @@ impl SignedSession {
         placement: &Placement,
         id: &str,
         config: &ClientConfig,
+        dispatcher: &Dispatcher,
         catalog_resolved: bool,
     ) -> Result<()> {
-        placement.validate(id)?;
+        placement.validate_launch(id)?;
         ensure!(
             self.placement == *placement,
             "pending harness launch does not match its signed placement"
         );
-        if catalog_resolved {
-            self.bindings.require_broker(config)?;
-        } else {
+        let replacement = placement.resume_from.is_some() && placement.workspace_seconds.is_some();
+        if !catalog_resolved && !replacement {
             self.bindings.require_configured(config)?;
+            return placement
+                .selection
+                .require_configured_for_stage(config, false);
+        }
+        self.bindings.require_broker(config)?;
+        if replacement && self.bindings != config.launch_bindings() {
+            let current = lookup_pending_session(dispatcher, placement, PendingLookup::Scope)?
+                .context("cannot confirm pending replacement session")?;
+            ensure!(
+                self.bindings.policy_revision == config.policy_revision
+                    && current.project.as_ref() == Some(&self.bindings.project)
+                    && current.compartment.as_ref() == Some(&self.bindings.compartment)
+                    && current
+                        .repositories
+                        .as_deref()
+                        .and_then(|repos| repos.first())
+                        == Some(&self.bindings.repository),
+                "pending launch does not match current session bindings"
+            );
         }
         placement
             .selection
-            .require_configured_for_stage(config, catalog_resolved)
+            .require_configured_for_stage(config, true)
     }
 }
 
@@ -204,7 +223,7 @@ pub(super) fn discard(home: &ClientHome, config: &ClientConfig, id: &str) -> Res
 
 enum PendingLookup {
     Reconcile,
-    Abandon,
+    Scope,
 }
 
 fn lookup_pending_session(
@@ -235,9 +254,10 @@ fn lookup_pending_session(
     ensure!(
         current.placement.selection.harness == placement.selection.harness
             && current.placement.selection.model_id == placement.selection.model_id
-            && current.placement.sandbox_id.is_some() == placement.sandbox_id.is_some()
+            && current.placement.launch_sandbox_id().is_some()
+                == placement.launch_sandbox_id().is_some()
             && current.placement.workspace_seconds == placement.workspace_seconds
-            && (matches!(purpose, PendingLookup::Abandon)
+            && (matches!(purpose, PendingLookup::Scope)
                 || current.placement.selection.interface == placement.selection.interface),
         "scoped current session does not match the pending harness selection or workspace type"
     );
@@ -266,7 +286,7 @@ pub(super) fn abandon(
         bail!("no pending harness launch");
     };
     let claims = SignedSession::read(&body, Some(home))?;
-    claims.require_placement(&placement, id, config, catalog_resolved)?;
+    claims.require_placement(&placement, id, config, dispatcher, catalog_resolved)?;
     let until = claims
         .exp
         .checked_add(claims.lease_seconds)
@@ -275,7 +295,7 @@ pub(super) fn abandon(
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() >= until,
         "cannot abandon pending harness launch before Unix time {until}"
     );
-    let current = lookup_pending_session(dispatcher, &placement, PendingLookup::Abandon)?;
+    let current = lookup_pending_session(dispatcher, &placement, PendingLookup::Scope)?;
     if let Some(current) = current {
         current.report()?;
     }
@@ -330,7 +350,7 @@ pub(super) fn submit_pending(
             if let Some(current) = current
                 && Some(current.harness_id.as_str()) != placement.resume_from.as_deref()
             {
-                if current.placement == placement {
+                if current.placement.same_launch(&placement) {
                     clear_pending(home, &file)?;
                 } else {
                     writeln!(
@@ -380,7 +400,7 @@ pub(super) fn submit_pending(
             read_response(Ok(response)).map_err(|error| error.for_operation("harness launch"))?;
         receipt.validate(id)?;
         ensure!(
-            receipt.placement == placement,
+            receipt.placement.same_launch(&placement),
             "Dispatcher returned mismatched signed harness placement"
         );
         Ok::<_, anyhow::Error>(receipt)

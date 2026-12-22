@@ -213,6 +213,20 @@ pub(super) struct Placement {
 }
 
 impl Placement {
+    pub(super) fn launch_sandbox_id(&self) -> Option<&str> {
+        self.sandbox_id
+            .as_deref()
+            .filter(|_| self.workspace_seconds.is_none())
+    }
+
+    pub(super) fn same_launch(&self, other: &Self) -> bool {
+        self.session_id == other.session_id
+            && self.selection == other.selection
+            && self.launch_sandbox_id() == other.launch_sandbox_id()
+            && self.workspace_seconds == other.workspace_seconds
+            && self.resume_from == other.resume_from
+    }
+
     pub(super) fn validate(&self, session: &str) -> Result<()> {
         ensure!(
             self.session_id == session
@@ -290,7 +304,7 @@ impl HostedSession {
 
     pub(super) fn same_harness(&self, prior: &Self) -> Result<()> {
         ensure!(
-            self.harness_id == prior.harness_id && self.placement == prior.placement,
+            self.harness_id == prior.harness_id && self.placement.same_launch(&prior.placement),
             "Dispatcher returned a different harness placement; run ap resume {} again",
             prior.placement.session_id
         );

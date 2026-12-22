@@ -343,6 +343,7 @@ pub(super) fn resume(
                     placement,
                     id,
                     config,
+                    dispatcher,
                     catalog_resolved,
                 )?;
                 placement.selection.terminal()?;
@@ -393,19 +394,16 @@ pub(super) fn resume(
             .map_err(|error| error.for_operation("session lookup"))?;
         current.validate(id)?;
     }
-    let mut selection = current.placement.selection;
+    let mut selection = current.placement.selection.clone();
     if let Some(iface) = target_interface {
         selection.interface = iface;
     }
     selection.validate()?;
-    let sandbox_id = if current.placement.workspace_seconds.is_some() {
-        None
-    } else {
-        match current.placement.sandbox_id.as_deref() {
-            Some(prior) => Some(hosted_workspace(home, config, dispatcher, id, Some(prior))?),
-            None => None,
-        }
-    };
+    let sandbox_id = current
+        .placement
+        .launch_sandbox_id()
+        .map(|prior| hosted_workspace(home, config, dispatcher, id, Some(prior)))
+        .transpose()?;
     let extras = LaunchExtras {
         project: current
             .project
@@ -447,11 +445,12 @@ fn build_prompt_resume_launch(
     id: &str,
     current: &HostedSession,
 ) -> Result<String> {
+    let sandbox_id = current.placement.launch_sandbox_id();
     let placement = Placement {
         session_id: id.to_owned(),
         selection: current.placement.selection.clone(),
-        sandbox_id: current.placement.sandbox_id.clone(),
-        workspace_seconds: if current.placement.sandbox_id.is_some() {
+        sandbox_id: sandbox_id.map(str::to_owned),
+        workspace_seconds: if sandbox_id.is_some() {
             None
         } else {
             current.placement.workspace_seconds.or(Some(LEASE_SECONDS))
