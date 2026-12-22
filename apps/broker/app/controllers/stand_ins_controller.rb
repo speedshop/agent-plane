@@ -6,8 +6,10 @@ class StandInsController < ApplicationController
   MAX_BODY_BYTES = 32_768
   MAX_PROXY_BODY_BYTES = 16 * 1024 * 1024
   CREATE_KEYS = %w[sandbox_id session_id compartment env_var connection_name repository ttl_seconds].freeze
-  EGRESS_KEYS = %w[repository stand_in_token host sandbox_attestation identity_check].freeze
+  EGRESS_KEYS = %w[repository stand_in_token host sandbox_attestation identity_check graphql_upstream_scoped].freeze
   ALLOWED_PROXY_METHODS = %w[GET POST PUT PATCH DELETE HEAD OPTIONS].freeze
+  GRAPHQL_PATHS = %w[/graphql /api/graphql].freeze
+  GRAPHQL_INLINE_REPO_RE = /repository\s*\(\s*owner\s*:\s*"([^"]+)"\s*,\s*name\s*:\s*"([^"]+)"/
 
   before_action :set_no_store
   before_action :authenticate_dispatcher, only: %i[create revoke]
@@ -87,6 +89,9 @@ class StandInsController < ApplicationController
     if payload.key?("identity_check") && ![true, false, nil].include?(payload["identity_check"])
       return refuse("invalid_request", 400)
     end
+    if payload.key?("graphql_upstream_scoped") && ![true, false, nil].include?(payload["graphql_upstream_scoped"])
+      return refuse("invalid_request", 400)
+    end
 
     stand_in_candidate = egress_proxy ? (payload["stand_in_token"] || request.headers["X-Stand-In-Token"]) : candidate
     return unless authenticate_stand_in_token(stand_in_candidate)
@@ -97,11 +102,22 @@ class StandInsController < ApplicationController
     end
 
     identity_check = payload["identity_check"] == true && payload["repository"].blank?
-    unless identity_check || @stand_in.repository_allowed?(payload["repository"])
+    graphql_upstream_scoped =
+      egress_proxy &&
+      !identity_check &&
+      payload["graphql_upstream_scoped"] == true &&
+      payload["repository"].blank? &&
+      @stand_in.repository.present?
+
+    unless identity_check || @stand_in.repository_allowed?(payload["repository"]) || graphql_upstream_scoped
       return refuse("repository_not_authorized", 403)
     end
 
     connection = @stand_in.resolve_connection!
+    if graphql_upstream_scoped && connection.kind != "github_app"
+      return refuse("repository_not_authorized", 403)
+    end
+
     target_repository = @stand_in.repository || payload["repository"]
 
     response_payload = {
@@ -121,6 +137,9 @@ class StandInsController < ApplicationController
 
     if egress_proxy
       credential = resolve_egress_credential!(connection, repository: target_repository)
+      if graphql_upstream_scoped && !GithubAppMinter.strictly_single_repo_scoped?(credential, @stand_in.repository)
+        return refuse("repository_not_authorized", 403)
+      end
       response_payload[:credential_configured] = true
       response_payload[:expires_at] = credential[:expires_at]
       response_payload[:repositories] = credential[:repositories] if credential.key?(:repositories)
@@ -168,13 +187,6 @@ class StandInsController < ApplicationController
     attestation = request.headers["X-Agent-Plane-Sandbox-Attestation"].to_s.strip
     return unless verify_sandbox_attestation(attestation)
 
-    target_repository = request.headers["X-Agent-Plane-Repository"].to_s.strip.presence
-    identity_check = request.headers["X-Agent-Plane-Identity-Check"].to_s.strip == "true" && target_repository.blank?
-    unless identity_check || @stand_in.repository_allowed?(target_repository)
-      return refuse("repository_not_authorized", 403)
-    end
-    effective_repository = @stand_in.repository || target_repository
-
     target_method = request.headers["X-Agent-Plane-Target-Method"].to_s.strip.upcase
     return refuse("invalid_request", 400) unless ALLOWED_PROXY_METHODS.include?(target_method)
 
@@ -189,8 +201,30 @@ class StandInsController < ApplicationController
       return refuse("invalid_request", 413)
     end
 
+    target_repository = request.headers["X-Agent-Plane-Repository"].to_s.strip.presence
+    identity_check = request.headers["X-Agent-Plane-Identity-Check"].to_s.strip == "true" && target_repository.blank?
+    graphql_upstream_scoped =
+      !identity_check &&
+      target_repository.blank? &&
+      @stand_in.repository.present? &&
+      target_method == "POST" &&
+      GRAPHQL_PATHS.include?(uri.path) &&
+      eligible_upstream_scoped_graphql_body?(raw_body)
+
+    unless identity_check || @stand_in.repository_allowed?(target_repository) || graphql_upstream_scoped
+      return refuse("repository_not_authorized", 403)
+    end
+    effective_repository = @stand_in.repository || target_repository
+
     connection = @stand_in.resolve_connection!
+    if graphql_upstream_scoped && connection.kind != "github_app"
+      return refuse("repository_not_authorized", 403)
+    end
+
     credential = resolve_egress_credential!(connection, repository: effective_repository)
+    if graphql_upstream_scoped && !GithubAppMinter.strictly_single_repo_scoped?(credential, @stand_in.repository)
+      return refuse("repository_not_authorized", 403)
+    end
     sealed_auth = credential.fetch(:sealed_authorization)
     auth_mode = request.headers["X-Agent-Plane-Auth-Mode"].to_s.strip.downcase
 
@@ -370,6 +404,8 @@ class StandInsController < ApplicationController
         sealed_authorization: SealedSecret.new("Bearer #{minted.fetch(:token)}"),
         expires_at: minted[:expires_at],
         repositories: minted[:repositories],
+        granted_repositories: minted[:granted_repositories],
+        repository_selection: minted[:repository_selection],
         permissions: minted[:permissions]
       }
     else
@@ -381,5 +417,46 @@ class StandInsController < ApplicationController
         expires_at: @stand_in.expires_at.utc.iso8601
       }
     end
+  end
+
+  def eligible_upstream_scoped_graphql_body?(raw_body)
+    return false unless raw_body.is_a?(String) && !raw_body.empty?
+
+    parsed = JSON.parse(raw_body)
+    return false unless parsed.is_a?(Hash)
+
+    query = parsed["query"]
+    return false unless query.is_a?(String) && !query.strip.empty?
+
+    lower_query = query.downcase
+    return false if %w[search( search\ ( organization( organization\ (].any? { |tok| lower_query.include?(tok) }
+
+    explicit_repos = extract_explicit_graphql_repositories(query, parsed["variables"])
+    explicit_repos.all? { |repo| @stand_in.repository_allowed?(repo) }
+  rescue JSON::ParserError
+    false
+  end
+
+  def extract_explicit_graphql_repositories(query, variables)
+    repos = []
+    if variables.is_a?(Hash)
+      owner = variables["owner"]
+      repo_name = variables["repo"].presence || variables["name"]
+      if owner.is_a?(String) && !owner.strip.empty? && repo_name.is_a?(String) && !repo_name.strip.empty?
+        repos << "#{owner}/#{repo_name}"
+      end
+      variables.each do |k, v|
+        next unless k.is_a?(String) && k.start_with?("repo_") && k.end_with?("_owner") && v.is_a?(String) && !v.strip.empty?
+
+        name_key = "#{k.delete_suffix("_owner")}_name"
+        indexed_name = variables[name_key]
+        repos << "#{v}/#{indexed_name}" if indexed_name.is_a?(String) && !indexed_name.strip.empty?
+      end
+    end
+
+    query.scan(GRAPHQL_INLINE_REPO_RE) do |owner, repo_name|
+      repos << "#{owner}/#{repo_name}"
+    end
+    repos
   end
 end

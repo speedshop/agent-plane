@@ -140,7 +140,12 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	repo, identityCheck := extractRepositoryOrIdentity(r, targetURL.Path)
+	target := extractTarget(r, targetURL.Path)
+	if target.conflict {
+		h.logger.Printf("egress denied method=%s host=%s reason=conflicting_repositories", r.Method, targetHost)
+		writeError(w, r, http.StatusForbidden, "forbidden")
+		return
+	}
 
 	upstreamReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, h.brokerProxyEndpoint, r.Body)
 	if err != nil {
@@ -155,6 +160,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	upstreamReq.Header.Del("Proxy-Authorization")
 	upstreamReq.Header.Del("X-Agent-Plane-Repository")
 	upstreamReq.Header.Del("X-Agent-Plane-Identity-Check")
+	upstreamReq.Header.Del("X-Agent-Plane-GraphQL-Upstream-Scoped")
 	upstreamReq.Header.Del(sandboxAttestationHeader)
 	upstreamReq.Header.Set("Authorization", "Bearer "+h.brokerToken)
 	upstreamReq.Header.Set("X-Agent-Plane-Target-URL", targetURL.String())
@@ -162,11 +168,14 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	upstreamReq.Header.Set("X-Agent-Plane-Auth-Mode", auth.mode)
 	upstreamReq.Header.Set("X-Agent-Plane-Stand-In-Token", auth.token)
 	upstreamReq.Header.Set(sandboxAttestationHeader, attestation)
-	if repo != "" {
-		upstreamReq.Header.Set("X-Agent-Plane-Repository", repo)
+	if target.repo != "" {
+		upstreamReq.Header.Set("X-Agent-Plane-Repository", target.repo)
 	}
-	if identityCheck {
+	if target.identityCheck {
 		upstreamReq.Header.Set("X-Agent-Plane-Identity-Check", "true")
+	}
+	if target.graphqlUpstreamScoped {
+		upstreamReq.Header.Set("X-Agent-Plane-GraphQL-Upstream-Scoped", "true")
 	}
 
 	resp, err := h.brokerClient.Do(upstreamReq)
@@ -289,19 +298,26 @@ func (h *handler) resolveTarget(r *http.Request) (*url.URL, string, error) {
 	return nil, r.Host, errors.New("missing upstream target")
 }
 
-func extractRepositoryOrIdentity(r *http.Request, reqPath string) (string, bool) {
+type egressTarget struct {
+	repo                  string
+	identityCheck         bool
+	graphqlUpstreamScoped bool
+	conflict              bool
+}
+
+func extractTarget(r *http.Request, reqPath string) egressTarget {
 	if explicit := strings.TrimSpace(r.Header.Get("X-Agent-Plane-Repository")); explicit != "" {
-		return explicit, false
+		return egressTarget{repo: explicit}
 	}
 
 	trimmed := strings.TrimPrefix(reqPath, "/")
 	segments := strings.Split(trimmed, "/")
 
 	if len(segments) >= 3 && segments[0] == "repos" && segments[1] != "" && segments[2] != "" {
-		return segments[1] + "/" + segments[2], false
+		return egressTarget{repo: segments[1] + "/" + segments[2]}
 	}
 	if len(segments) >= 5 && segments[0] == "api" && segments[1] == "v3" && segments[2] == "repos" && segments[3] != "" && segments[4] != "" {
-		return segments[3] + "/" + segments[4], false
+		return egressTarget{repo: segments[3] + "/" + segments[4]}
 	}
 
 	if len(segments) >= 2 && segments[0] != "" && segments[1] != "" {
@@ -310,11 +326,11 @@ func extractRepositoryOrIdentity(r *http.Request, reqPath string) (string, bool)
 		if strings.HasSuffix(repo, ".git") {
 			repo = strings.TrimSuffix(repo, ".git")
 			if repo != "" {
-				return owner + "/" + repo, false
+				return egressTarget{repo: owner + "/" + repo}
 			}
 		}
 		if len(segments) >= 3 && (segments[2] == "info" || segments[2] == "git-receive-pack" || segments[2] == "git-upload-pack") {
-			return owner + "/" + repo, false
+			return egressTarget{repo: owner + "/" + repo}
 		}
 	}
 
@@ -323,13 +339,13 @@ func extractRepositoryOrIdentity(r *http.Request, reqPath string) (string, bool)
 		apiPath = strings.Trim(apiPath, "/")
 		switch apiPath {
 		case "", "user", "meta", "rate_limit":
-			return "", true
+			return egressTarget{identityCheck: true}
 		}
 		if strings.HasPrefix(apiPath, "search/") {
 			if searchRepo := extractSearchQueryRepo(r.URL.Query().Get("q")); searchRepo != "" {
-				return searchRepo, false
+				return egressTarget{repo: searchRepo}
 			}
-			return "", false
+			return egressTarget{}
 		}
 	}
 
@@ -338,59 +354,98 @@ func extractRepositoryOrIdentity(r *http.Request, reqPath string) (string, bool)
 		peek, err := io.ReadAll(io.LimitReader(r.Body, maxGraphQLPeek))
 		r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(peek), r.Body))
 		if err == nil && len(peek) > 0 {
-			var gql struct {
-				Query     string         `json:"query"`
-				Variables map[string]any `json:"variables"`
+			return extractGraphQLTarget(peek)
+		}
+	}
+
+	return egressTarget{}
+}
+
+func extractGraphQLTarget(body []byte) egressTarget {
+	var gql struct {
+		Query     string         `json:"query"`
+		Variables map[string]any `json:"variables"`
+	}
+	if json.Unmarshal(body, &gql) != nil || strings.TrimSpace(gql.Query) == "" {
+		return egressTarget{}
+	}
+
+	resolved := ""
+	addCandidate := func(candidate string) bool {
+		if candidate == "" {
+			return true
+		}
+		if resolved != "" && !strings.EqualFold(resolved, candidate) {
+			return false
+		}
+		resolved = candidate
+		return true
+	}
+
+	if gql.Variables != nil {
+		owner, _ := gql.Variables["owner"].(string)
+		repoName, _ := gql.Variables["repo"].(string)
+		if repoName == "" {
+			repoName, _ = gql.Variables["name"].(string)
+		}
+		if validRepoPart(owner) && validRepoPart(repoName) {
+			if !addCandidate(owner + "/" + repoName) {
+				return egressTarget{conflict: true}
 			}
-			if json.Unmarshal(peek, &gql) == nil {
-				if gql.Variables != nil {
-					owner, _ := gql.Variables["owner"].(string)
-					repoName, _ := gql.Variables["repo"].(string)
-					if repoName == "" {
-						repoName, _ = gql.Variables["name"].(string)
-					}
-					if validRepoPart(owner) && validRepoPart(repoName) {
-						return owner + "/" + repoName, false
-					}
-					if indexedRepo := extractIndexedGraphQLRepo(gql.Variables); indexedRepo != "" {
-						return indexedRepo, false
-					}
-					if isSafeGraphQLSearchQuery(gql.Query) {
-						for _, varKey := range []string{"q", "query"} {
-							if searchQuery, ok := gql.Variables[varKey].(string); ok {
-								if searchRepo := extractSearchQueryRepo(searchQuery); searchRepo != "" {
-									return searchRepo, false
-								}
-							}
+		}
+
+		indexedRepo, indexedConflict := extractIndexedGraphQLRepo(gql.Variables)
+		if indexedConflict || !addCandidate(indexedRepo) {
+			return egressTarget{conflict: true}
+		}
+
+		if isSafeGraphQLSearchQuery(gql.Query) {
+			for _, varKey := range []string{"q", "query"} {
+				if searchQuery, ok := gql.Variables[varKey].(string); ok {
+					if searchRepo := extractSearchQueryRepo(searchQuery); searchRepo != "" {
+						if !addCandidate(searchRepo) {
+							return egressTarget{conflict: true}
 						}
 					}
-				}
-				if isSafeGraphQLSearchQuery(gql.Query) {
-					if m := graphqlInlineSearchQueryRe.FindStringSubmatch(gql.Query); len(m) == 2 {
-						var inlineQuery string
-						if json.Unmarshal([]byte(`"`+m[1]+`"`), &inlineQuery) == nil {
-							if searchRepo := extractSearchQueryRepo(inlineQuery); searchRepo != "" {
-								return searchRepo, false
-							}
-						}
-					}
-				}
-				if m := graphqlInlineRepoRe.FindStringSubmatch(gql.Query); len(m) == 3 {
-					if validRepoPart(m[1]) && validRepoPart(m[2]) {
-						return m[1] + "/" + m[2], false
-					}
-				}
-				if isReadOnlyMetadataGraphQL(gql.Query) {
-					return "", true
 				}
 			}
 		}
 	}
 
-	return "", false
+	if isSafeGraphQLSearchQuery(gql.Query) {
+		if m := graphqlInlineSearchQueryRe.FindStringSubmatch(gql.Query); len(m) == 2 {
+			var inlineQuery string
+			if json.Unmarshal([]byte(`"`+m[1]+`"`), &inlineQuery) == nil {
+				if searchRepo := extractSearchQueryRepo(inlineQuery); searchRepo != "" {
+					if !addCandidate(searchRepo) {
+						return egressTarget{conflict: true}
+					}
+				}
+			}
+		}
+	}
+
+	for _, m := range graphqlInlineRepoRe.FindAllStringSubmatch(gql.Query, -1) {
+		if len(m) == 3 && validRepoPart(m[1]) && validRepoPart(m[2]) {
+			if !addCandidate(m[1] + "/" + m[2]) {
+				return egressTarget{conflict: true}
+			}
+		}
+	}
+
+	if resolved != "" {
+		return egressTarget{repo: resolved}
+	}
+	if isReadOnlyMetadataGraphQL(gql.Query) {
+		return egressTarget{identityCheck: true}
+	}
+	if containsGraphQLSearchOrOrg(gql.Query) {
+		return egressTarget{}
+	}
+	return egressTarget{graphqlUpstreamScoped: true}
 }
 
-func extractIndexedGraphQLRepo(vars map[string]any) string {
+func extractIndexedGraphQLRepo(vars map[string]any) (string, bool) {
 	resolved := ""
 	for k, v := range vars {
 		if !strings.HasPrefix(k, "repo_") || !strings.HasSuffix(k, "_owner") {
@@ -403,12 +458,22 @@ func extractIndexedGraphQLRepo(vars map[string]any) string {
 			continue
 		}
 		candidate := owner + "/" + repoName
-		if resolved != "" && resolved != candidate {
-			return ""
+		if resolved != "" && !strings.EqualFold(resolved, candidate) {
+			return "", true
 		}
 		resolved = candidate
 	}
-	return resolved
+	return resolved, false
+}
+
+func containsGraphQLSearchOrOrg(query string) bool {
+	lower := strings.ToLower(query)
+	for _, token := range []string{"search(", "search (", "organization(", "organization ("} {
+		if strings.Contains(lower, token) {
+			return true
+		}
+	}
+	return false
 }
 
 func extractSearchQueryRepo(query string) string {

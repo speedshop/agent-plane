@@ -756,3 +756,135 @@ func TestEgressReturnsJSONErrorsForAPIEndpoints(t *testing.T) {
 		t.Fatalf("expected non-empty message field in JSON error body, got %v", parsed)
 	}
 }
+
+func TestGraphQLUpstreamScopedMutationsAndConflictFailClosed(t *testing.T) {
+	const standInToken = "ap_si_graphql_mutation_0123456789abcdef"
+
+	var lastRepo string
+	var lastUpstreamScoped string
+	var lastBody string
+	var brokerHits atomic.Int32
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		brokerHits.Add(1)
+		lastRepo = r.Header.Get("X-Agent-Plane-Repository")
+		lastUpstreamScoped = r.Header.Get("X-Agent-Plane-GraphQL-Upstream-Scoped")
+		b, _ := io.ReadAll(r.Body)
+		lastBody = string(b)
+		if lastRepo == "" && lastUpstreamScoped != "true" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":"repository_not_authorized"}`))
+			return
+		}
+		if lastRepo != "" && lastRepo != "acme/web-app" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":"repository_not_authorized"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":{"createPullRequest":{"pullRequest":{"url":"https://github.com/acme/web-app/pull/1"}}}}`))
+	}))
+	defer broker.Close()
+
+	h, err := egress.NewHandler(egress.Config{
+		BrokerURL:   broker.URL,
+		BrokerToken: "broker-egress-service-token-0123456789abcdef",
+		UpstreamURL: "https://github.com",
+		Logger:      log.New(io.Discard, "", 0),
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	proxy := httptest.NewServer(h)
+	defer proxy.Close()
+
+	doReq := func(method, path, body string, extraHeaders map[string]string) *http.Response {
+		t.Helper()
+		lastRepo = ""
+		lastUpstreamScoped = ""
+		lastBody = ""
+		var rdr io.Reader
+		if body != "" {
+			rdr = strings.NewReader(body)
+		}
+		req, err := http.NewRequest(method, proxy.URL+path, rdr)
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		req.Header.Set("Authorization", "token "+standInToken)
+		req.Header.Set("X-Agent-Plane-Sandbox-Attestation", "test-attestation-gql-mutation")
+		for k, v := range extraHeaders {
+			req.Header.Set(k, v)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("Do %s %s: %v", method, path, err)
+		}
+		return resp
+	}
+
+	prCreateBody := `{"query":"mutation PullRequestCreate($input:CreatePullRequestInput!){createPullRequest(input:$input){pullRequest{url}}}","variables":{"input":{"repositoryId":"R_kgDO123456","baseRefName":"main","headRefName":"feat/test","title":"Test PR"}}}`
+	for _, path := range []string{"/api/graphql", "/graphql"} {
+		resp := doReq(http.MethodPost, path, prCreateBody, nil)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200 for PullRequestCreate on %s, got %d", path, resp.StatusCode)
+		}
+		if lastRepo != "" {
+			t.Fatalf("expected empty X-Agent-Plane-Repository for node-ID mutation on %s, got %q", path, lastRepo)
+		}
+		if lastUpstreamScoped != "true" {
+			t.Fatalf("expected X-Agent-Plane-GraphQL-Upstream-Scoped=true on %s, got %q", path, lastUpstreamScoped)
+		}
+		if lastBody != prCreateBody {
+			t.Fatalf("expected request body preserved on %s, got %q", path, lastBody)
+		}
+	}
+
+	resp := doReq(http.MethodGet, "/api/v3/search/issues?q=is:open", "", map[string]string{
+		"X-Agent-Plane-GraphQL-Upstream-Scoped": "true",
+	})
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for spoofed upstream-scoped header on non-GraphQL path, got %d", resp.StatusCode)
+	}
+	if lastUpstreamScoped != "" {
+		t.Fatalf("expected spoofed X-Agent-Plane-GraphQL-Upstream-Scoped to be stripped, got %q", lastUpstreamScoped)
+	}
+
+	crossRepoBody := `{"query":"mutation($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){id}}","variables":{"owner":"acme","repo":"other-repo"}}`
+	resp = doReq(http.MethodPost, "/api/graphql", crossRepoBody, nil)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden || lastRepo != "acme/other-repo" || lastUpstreamScoped != "" {
+		t.Fatalf("expected explicit cross-repo GraphQL to extract acme/other-repo and return 403, got status=%d repo=%q upstreamScoped=%q", resp.StatusCode, lastRepo, lastUpstreamScoped)
+	}
+
+	hitsBeforeConflict := brokerHits.Load()
+	conflictIndexedBody := `{"query":"query($repo_0_owner:String!,$repo_0_name:String!,$repo_1_owner:String!,$repo_1_name:String!){a:repository(owner:$repo_0_owner,name:$repo_0_name){id} b:repository(owner:$repo_1_owner,name:$repo_1_name){id}}","variables":{"repo_0_owner":"acme","repo_0_name":"web-app","repo_1_owner":"acme","repo_1_name":"other-repo"}}`
+	resp = doReq(http.MethodPost, "/api/graphql", conflictIndexedBody, nil)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for multi-repo indexed GraphQL query, got %d", resp.StatusCode)
+	}
+	if brokerHits.Load() != hitsBeforeConflict {
+		t.Fatalf("expected conflicting multi-repo GraphQL query to be rejected before broker")
+	}
+
+	conflictInlineBody := `{"query":"query { a: repository(owner: \"acme\", name: \"web-app\") { id } b: repository(owner: \"acme\", name: \"other-repo\") { id } }"}`
+	resp = doReq(http.MethodPost, "/api/graphql", conflictInlineBody, nil)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for multi-repo inline GraphQL query, got %d", resp.StatusCode)
+	}
+	if brokerHits.Load() != hitsBeforeConflict {
+		t.Fatalf("expected conflicting inline multi-repo GraphQL query to be rejected before broker")
+	}
+
+	unsafeSearchBody := `{"query":"query PullRequestSearch($q:String!){search(type:ISSUE,query:$q,first:5){issueCount}}","variables":{"q":"org:acme is:pr"}}`
+	resp = doReq(http.MethodPost, "/api/graphql", unsafeSearchBody, nil)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden || lastUpstreamScoped != "" {
+		t.Fatalf("expected unsafe GraphQL search to be rejected without upstream-scoped flag, got status=%d upstreamScoped=%q", resp.StatusCode, lastUpstreamScoped)
+	}
+}
