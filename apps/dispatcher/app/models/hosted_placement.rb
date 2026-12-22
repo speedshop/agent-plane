@@ -60,6 +60,23 @@ class HostedPlacement < ActiveRecord::Base
     end
   end
 
+  def suspend!(broker, launch_token)
+    previous_status = with_lock do
+      raise Conflict unless latest_confirmed == self
+      return if TERMINAL_STATUSES.include?(status) || archived? || ended?
+
+      prior = status
+      update!(status: "stopping")
+      prior
+    end
+
+    record_result!(broker.suspend_harness(harness_id, launch_token))
+  rescue BrokerClient::Unconfirmed, BrokerClient::RequestRejected
+    self.class.where(id: id, status: "stopping", updated_at: updated_at)
+      .update_all(status: previous_status, updated_at: Time.current)
+    raise
+  end
+
   def record_result!(result)
     with_lock do
       latest = latest_confirmed

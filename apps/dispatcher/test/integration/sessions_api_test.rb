@@ -310,10 +310,15 @@ class SessionsApiTest < ActionDispatch::IntegrationTest
       end
       assert @broker_requests.empty?
 
+      client = open_session
+      pending = Thread.new { client.post("#{PATH}/#{SESSION_ID}/suspend", params: {launch: stop}, headers: AUTH, as: :json) }
+      request = Timeout.timeout(5) { @broker_requests.pop }
+      pending_status = HostedPlacement.uncached { HostedPlacement.sole.status }
       reply 200, receipt("suspended", id: NEXT_HARNESS_ID)
-      suspend(stop)
-      assert_response :bad_gateway
-      assert_forwarded("POST", "#{BROKER_PATH}/#{HARNESS_ID}/suspend", stop)
+      pending.value
+      assert_equal 502, client.response.status
+      assert_forwarded("POST", "#{BROKER_PATH}/#{HARNESS_ID}/suspend", stop, request: request)
+      assert_equal "stopping", pending_status
       assert_equal "running", HostedPlacement.sole.status
 
       reply 200, receipt("stopping")
@@ -361,6 +366,9 @@ class SessionsApiTest < ActionDispatch::IntegrationTest
       get PATH, headers: AUTH
       assert_equal({"sessions" => [latest], "next_after" => nil}, response.parsed_body)
       assert_equal "suspended", HostedPlacement.find_by!(harness_id: HARNESS_ID).status
+    ensure
+      pending&.kill
+      pending&.join
     end
   end
 
@@ -656,8 +664,8 @@ class SessionsApiTest < ActionDispatch::IntegrationTest
     )
   end
 
-  def assert_forwarded(method, path, token = nil)
-    actual_method, actual_path, headers, body = @broker_requests.pop(true)
+  def assert_forwarded(method, path, token = nil, request: @broker_requests.pop(true))
+    actual_method, actual_path, headers, body = request
     assert_equal [method, path], [actual_method, actual_path]
     assert_equal "Bearer #{BROKER_TOKEN}", headers.fetch("authorization")
     assert_equal({"launch" => token}, JSON.parse(body)) if token

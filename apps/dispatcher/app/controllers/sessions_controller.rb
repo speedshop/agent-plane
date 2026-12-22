@@ -110,11 +110,9 @@ class SessionsController < OperatorController
 
   def suspend
     HostedLaunch.verify_suspend!(@launch_token, configuration, @placement)
-    if HostedPlacement::TERMINAL_STATUSES.include?(@placement.status) || @placement.archived? || @placement.ended?
-      return render json: @placement.metadata
-    end
+    result = @placement.suspend!(broker, @launch_token)
+    return render json: @placement.metadata unless result
 
-    result = @placement.record_result!(broker.suspend_harness(@placement.harness_id, @launch_token))
     SessionLifecycleService.close_all_session_sandboxes!(
       placement: @placement,
       broker: broker,
