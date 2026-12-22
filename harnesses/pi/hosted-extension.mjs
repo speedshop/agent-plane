@@ -1,6 +1,22 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { createConnection } from 'node:net';
+import { resolve, sep } from 'node:path';
 import { createSandboxClient, sandboxToolFields, sandboxToolOptionalIntFields, shellOutput } from './sandbox.mjs';
+
+const SKILLS_ROOT = '/config/skills';
+
+function readConfigSkillFile(rawPath) {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) {
+    throw new Error('Skill path is required');
+  }
+  const resolvedRoot = realpathSync(SKILLS_ROOT);
+  const candidate = resolve(SKILLS_ROOT, rawPath);
+  const realTarget = realpathSync(candidate);
+  if (realTarget !== resolvedRoot && !realTarget.startsWith(`${resolvedRoot}${sep}`)) {
+    throw new Error('Path must be inside /config/skills');
+  }
+  return readFileSync(realTarget, 'utf8');
+}
 
 const tuiCommands = new Set([
   '/compact', '/copy', '/hotkeys', '/name', '/quit', '/session', '/tree',
@@ -18,7 +34,7 @@ const optionalIntDescriptions = {
   limit: 'Maximum number of lines to read',
 };
 
-export function hostedExtension(config, token, CustomEditor, { mcpClient, mcpTools = [] } = {}) {
+export function hostedExtension(config, token, CustomEditor, { mcpClient, mcpTools = [], hasSkills = false } = {}) {
   const callSandbox = config.sandbox ? createSandboxClient(token) : undefined;
   return pi => {
     const fetch = globalThis.fetch;
@@ -224,6 +240,12 @@ export function hostedExtension(config, token, CustomEditor, { mcpClient, mcpToo
           },
           executionMode: 'parallel',
           async execute(_id, args, signal) {
+            if (tool === 'read' && hasSkills && typeof args?.path === 'string' && args.path.startsWith(`${SKILLS_ROOT}/`)) {
+              return {
+                content: [{ type: 'text', text: readConfigSkillFile(args.path) }],
+                details: {},
+              };
+            }
             const result = await callSandbox(tool, args, signal);
             if (result.exit_code !== 0) {
               throw new Error(`Sandbox ${tool} exited with code ${result.exit_code}\n${shellOutput(result)}`);
@@ -235,6 +257,27 @@ export function hostedExtension(config, token, CustomEditor, { mcpClient, mcpToo
           },
         });
       }
+    } else if (hasSkills && typeof pi.registerTool === 'function') {
+      pi.registerTool({
+        name: 'read_skill',
+        label: 'Read skill',
+        description: 'Read a skill file under /config/skills when a task matches a skill in <available_skills>.',
+        parameters: {
+          type: 'object',
+          properties: {
+            path: { type: 'string', description: 'Absolute path under /config/skills (e.g. /config/skills/<name>/SKILL.md).' },
+          },
+          required: ['path'],
+          additionalProperties: false,
+        },
+        executionMode: 'parallel',
+        async execute(_id, args) {
+          return {
+            content: [{ type: 'text', text: readConfigSkillFile(args?.path) }],
+            details: {},
+          };
+        },
+      });
     }
 
     if (mcpClient) {

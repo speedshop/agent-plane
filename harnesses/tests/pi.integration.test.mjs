@@ -261,7 +261,7 @@ test('pi harness injects AGENTS.md, template skills, and registers declared MCP 
         'runtime-env.md': '<runtime_environment>\nRUNTIME_BRIEF_CANARY_421\n</runtime_environment>\n',
       },
       skills: {
-        'gtd-review': '---\nname: gtd-review\ndescription: GTD_SKILL_CANARY_BETA\n---\n# GTD Review\n',
+        'gtd-review': '---\nname: gtd-review\ndescription: GTD_SKILL_CANARY_BETA\n---\n# GTD Review\n\nGTD_SKILL_BODY_CANARY_GAMMA\n',
       },
     });
 
@@ -290,11 +290,37 @@ test('pi harness injects AGENTS.md, template skills, and registers declared MCP 
       const serialized = JSON.stringify(body);
       assert.ok(serialized.includes('GTD_AGENTS_CANARY_ALPHA'), 'expected AGENTS.md in upstream request');
       assert.ok(serialized.includes('RUNTIME_BRIEF_CANARY_421'), 'expected runtime-env.md in upstream request');
-      assert.ok(serialized.includes('GTD_SKILL_CANARY_BETA'), 'expected template skill in upstream request');
+      assert.equal(
+        serialized.includes('<template_skills>'),
+        false,
+        'initial request must not dump redundant <template_skills> block',
+      );
+      assert.equal(
+        serialized.includes('GTD_SKILL_BODY_CANARY_GAMMA'),
+        false,
+        'initial request must not inject full SKILL.md body before invocation',
+      );
+      assert.ok(
+        serialized.includes('GTD_SKILL_CANARY_BETA'),
+        'expected native skill name/description discovery in initial upstream model request',
+      );
       const toolNames = (body.tools || []).map(t => t.function?.name || t.name);
       assert.ok(
         toolNames.includes('catalog_ping'),
         `expected catalog_ping in tools, got: ${JSON.stringify(toolNames)}`,
+      );
+
+      proc.sendLine({ id: 'ctx-2', type: 'prompt', message: '/skill:gtd-review' });
+      await proc.waitFor(
+        events => events.filter(e => e.type === 'agent_end').length >= 2,
+        { timeoutMs: 30_000, label: 'pi skill invocation turn agent_end' },
+      );
+
+      const afterSkillReqs = readRequests().filter(r => r.server === 'model');
+      assert.ok(afterSkillReqs.length >= 2, `expected at least 2 model calls, got ${afterSkillReqs.length}`);
+      assert.ok(
+        afterSkillReqs[afterSkillReqs.length - 1].body.includes('GTD_SKILL_BODY_CANARY_GAMMA'),
+        'expected /skill:gtd-review invocation to load full SKILL.md body on demand',
       );
     } finally {
       await proc.close();

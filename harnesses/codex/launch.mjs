@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { MODEL_ID_RE, isCancelCommand, loadRuntimeBrief, parseLaunchMode, readSession, signalExitCode } from '../shared/launch.mjs';
@@ -16,16 +16,13 @@ function normalizeReasoningEffort(raw) {
 
 const mode = parseLaunchMode('Codex');
 
-function buildConfigToml(modelUrl, enableSandboxMcp, mcpUrl, mcpServers, hasSkills) {
+function buildConfigToml(modelUrl, enableSandboxMcp, mcpUrl, mcpServers) {
   const lines = [
     'approval_policy = "never"',
     'sandbox_mode = "danger-full-access"',
     'model_provider = "agent_plane"',
     'web_search = "disabled"',
   ];
-  if (hasSkills) {
-    lines.push('skills_dir = "/config/skills"');
-  }
   lines.push(
     '',
     '[features]',
@@ -82,10 +79,27 @@ const hasSandboxToken = session.sandbox && existsSync('/config/session.token');
 const codexStateDir = '/data/codex';
 mkdirSync(codexStateDir, { recursive: true, mode: 0o700 });
 const runtime = mkdtempSync('/tmp/hosted-codex-');
-const hasSkills = existsSync('/config/skills') && readdirSync('/config/skills').length > 0;
+const codexSkillsDir = join(codexStateDir, 'skills');
+mkdirSync(codexSkillsDir, { recursive: true, mode: 0o700 });
+for (const entry of readdirSync(codexSkillsDir)) {
+  if (entry === '.system') continue;
+  const entryPath = join(codexSkillsDir, entry);
+  if (lstatSync(entryPath, { throwIfNoEntry: false })?.isDirectory()) {
+    chmodSync(entryPath, 0o700);
+    for (const sub of readdirSync(entryPath, { recursive: true, withFileTypes: true })) {
+      if (sub.isDirectory()) chmodSync(join(sub.parentPath, sub.name), 0o700);
+    }
+  }
+  rmSync(entryPath, { recursive: true, force: true });
+}
+if (existsSync('/config/skills') && readdirSync('/config/skills').length > 0) {
+  for (const entry of readdirSync('/config/skills').sort()) {
+    cpSync(join('/config/skills', entry), join(codexSkillsDir, entry), { recursive: true });
+  }
+}
 writeFileSync(
   join(codexStateDir, 'config.toml'),
-  buildConfigToml(session.modelUrl, hasSandboxToken, session.mcpUrl, session.mcpServers, hasSkills),
+  buildConfigToml(session.modelUrl, hasSandboxToken, session.mcpUrl, session.mcpServers),
   { mode: 0o600 },
 );
 
@@ -102,21 +116,6 @@ if (session.project || session.repository) {
 if (existsSync('/config/AGENTS.md')) {
   const agentsMd = readFileSync('/config/AGENTS.md', 'utf8').trim();
   if (agentsMd) agentsParts.push(agentsMd);
-}
-if (hasSkills) {
-  const skillBlocks = [];
-  for (const name of readdirSync('/config/skills').sort()) {
-    const skillPath = join('/config/skills', name, 'SKILL.md');
-    if (existsSync(skillPath)) {
-      const content = readFileSync(skillPath, 'utf8').trim();
-      if (content) {
-        skillBlocks.push(`<skill name="${name}">\n${content}\n</skill>`);
-      }
-    }
-  }
-  if (skillBlocks.length > 0) {
-    agentsParts.push(`<template_skills>\n${skillBlocks.join('\n\n')}\n</template_skills>`);
-  }
 }
 if (agentsParts.length > 0) {
   writeFileSync(join(codexStateDir, 'AGENTS.md'), `${agentsParts.join('\n\n')}\n`, { mode: 0o600 });

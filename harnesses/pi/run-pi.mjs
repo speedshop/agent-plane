@@ -114,27 +114,23 @@ try {
     if (agentsMd) promptParts.push(agentsMd);
   }
   const skillArgs = [];
+  let hasSkills = false;
   if (existsSync('/config/skills')) {
     try {
       const skillEntries = readdirSync('/config/skills').sort();
       if (skillEntries.length > 0) {
+        hasSkills = true;
         skillArgs.push('--skill', '/config/skills');
-        const skillBlocks = [];
-        for (const name of skillEntries) {
-          const skillPath = `/config/skills/${name}/SKILL.md`;
-          if (existsSync(skillPath)) {
-            const content = readFileSync(skillPath, 'utf8').trim();
-            if (content) {
-              skillBlocks.push(`<skill name="${name}">\n${content}\n</skill>`);
-            }
-          }
-        }
-        if (skillBlocks.length > 0) {
-          promptParts.push(`<template_skills>\n${skillBlocks.join('\n\n')}\n</template_skills>`);
-        }
       }
     } catch {
     }
+  }
+  const { CustomEditor, VERSION, formatSkillsForPrompt, loadSkillsFromDir, main } = await import('@earendil-works/pi-coding-agent');
+  if (VERSION !== '1.10.0') throw new Error('Unexpected Pi version');
+  if (hasSkills && !config.sandbox) {
+    const loaded = loadSkillsFromDir({ dir: '/config/skills', source: 'user' });
+    const skillsPrompt = formatSkillsForPrompt(loaded.skills, 'read_skill').trim();
+    if (skillsPrompt) promptParts.push(skillsPrompt);
   }
   writeFileSync(promptPath, promptParts.join('\n\n'));
   const mcpClient = config.mcpUrl
@@ -155,8 +151,6 @@ try {
     } catch {
     }
   }
-  const { CustomEditor, VERSION, main } = await import('@earendil-works/pi-coding-agent');
-  if (VERSION !== '1.10.0') throw new Error('Unexpected Pi version');
   await main([
     '--offline', '--no-approve', '--no-builtin-tools', '--no-extensions',
     '--extension', 'builtin:codemode', ...extensionArgs, '--tools', '+codemode', '--no-mcp',
@@ -166,7 +160,7 @@ try {
     '--session-dir', `/data/${config.sessionId}`, '--session-id', config.sessionId,
     '--provider', 'agent-plane', '--model', config.modelId, '--thinking', config.thinkingLevel,
     ...(mode === 'rpc' ? ['--mode', 'rpc'] : []),
-  ], { extensionFactories: [hostedExtension(config, token, CustomEditor, { mcpClient, mcpTools })] });
+  ], { extensionFactories: [hostedExtension(config, token, CustomEditor, { mcpClient, mcpTools, hasSkills })] });
 } catch (error) {
   console.error(`Hosted Pi: ${error.message}`);
   process.exitCode = 1;

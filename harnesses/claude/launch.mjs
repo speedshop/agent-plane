@@ -1,8 +1,10 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
+  chmodSync,
   closeSync,
   constants as fsConstants,
+  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -12,6 +14,7 @@ import {
   readSync,
   realpathSync,
   renameSync,
+  rmSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -229,11 +232,10 @@ export function prepareState(dataDir, sessionId) {
   return '--resume';
 }
 
-export function buildClaudeEnv(home, tmp, modelUrl) {
-  return {
+export function buildClaudeEnv(home, tmp, modelUrl, { enableSkills = false } = {}) {
+  const env = {
     ANTHROPIC_API_KEY: LOCAL_API_PLACEHOLDER,
     ANTHROPIC_BASE_URL: modelUrl,
-    CLAUDE_CODE_DISABLE_ATTACHMENTS: '1',
     CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1',
     CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1',
     CLAUDE_CODE_DISABLE_FILE_CHECKPOINTING: '1',
@@ -258,6 +260,10 @@ export function buildClaudeEnv(home, tmp, modelUrl) {
     TERM: 'xterm-256color',
     TMPDIR: String(tmp),
   };
+  if (!enableSkills) {
+    env.CLAUDE_CODE_DISABLE_ATTACHMENTS = '1';
+  }
+  return env;
 }
 
 function startBridge() {
@@ -665,24 +671,25 @@ async function main() {
   const skillsDir = join(CONFIG, 'skills');
   const skillEntries = existsSync(skillsDir) ? readdirSync(skillsDir).sort() : [];
   const hasTemplateSkills = skillEntries.length > 0;
-  if (hasTemplateSkills) {
-    const targetSkills = join(home, 'skills');
-    mkdirSync(targetSkills, { recursive: true, mode: 0o700 });
-    const skillBlocks = [];
-    for (const entry of skillEntries) {
-      const skillFile = join(skillsDir, entry, 'SKILL.md');
-      if (existsSync(skillFile)) {
-        const skillText = readFileSync(skillFile, 'utf8').trim();
-        const dest = join(targetSkills, entry);
-        mkdirSync(dest, { recursive: true, mode: 0o700 });
-        writeFileSync(join(dest, 'SKILL.md'), `${skillText}\n`, 'utf8');
-        if (skillText) {
-          skillBlocks.push(`<skill name="${entry}">\n${skillText}\n</skill>`);
-        }
-      }
+  const builtinTools = [...SAFE_BUILTIN_TOOLS];
+  const pluginDir = join(home, 'template-skills-plugin');
+  if (lstatSync(pluginDir, { throwIfNoEntry: false })?.isDirectory()) {
+    chmodSync(pluginDir, 0o700);
+    for (const sub of readdirSync(pluginDir, { recursive: true, withFileTypes: true })) {
+      if (sub.isDirectory()) chmodSync(join(sub.parentPath, sub.name), 0o700);
     }
-    if (skillBlocks.length > 0) {
-      promptParts.push(`<template_skills>\n${skillBlocks.join('\n\n')}\n</template_skills>`);
+  }
+  rmSync(pluginDir, { recursive: true, force: true });
+  if (hasTemplateSkills) {
+    builtinTools.push('Skill');
+    allowedTools.push('Skill');
+    const pluginMetaDir = join(pluginDir, '.claude-plugin');
+    const targetSkills = join(pluginDir, 'skills');
+    mkdirSync(pluginMetaDir, { recursive: true, mode: 0o700 });
+    mkdirSync(targetSkills, { recursive: true, mode: 0o700 });
+    writeFileSync(join(pluginMetaDir, 'plugin.json'), '{"name":"ap"}\n', { mode: 0o600 });
+    for (const entry of skillEntries) {
+      cpSync(join(skillsDir, entry), join(targetSkills, entry), { recursive: true });
     }
   }
 
@@ -690,14 +697,16 @@ async function main() {
   const claudeArgs = [
     '--restricted',
     '--tools',
-    SAFE_BUILTIN_TOOLS.join(','),
+    builtinTools.join(','),
     '--strict-mcp-config',
     '--mcp-config',
     JSON.stringify(mcp),
     '--setting-sources',
-    hasTemplateSkills ? 'user' : '',
+    '',
   ];
-  if (!hasTemplateSkills) {
+  if (hasTemplateSkills) {
+    claudeArgs.push('--plugin-dir', pluginDir);
+  } else {
     claudeArgs.push('--disable-slash-commands');
   }
   claudeArgs.push(
@@ -727,7 +736,7 @@ async function main() {
     );
   }
 
-  const env = buildClaudeEnv(home, tmp, session.modelUrl);
+  const env = buildClaudeEnv(home, tmp, session.modelUrl, { enableSkills: hasTemplateSkills });
   if (mode === 'stream-json') {
     runStreamJsonSupervisor(claudeArgs, env, ports, bridgeProc);
     return;

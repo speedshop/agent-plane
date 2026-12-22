@@ -274,7 +274,7 @@ test('claude harness injects AGENTS.md, template skills, and registers declared 
         'runtime-env.md': '<runtime_environment>\nRUNTIME_BRIEF_CANARY_421\n</runtime_environment>\n',
       },
       skills: {
-        'gtd-review': '---\nname: gtd-review\ndescription: GTD_SKILL_CANARY_BETA\n---\n# GTD Review\n',
+        'gtd-review': '---\nname: gtd-review\ndescription: GTD_SKILL_CANARY_BETA\n---\n# GTD Review\n\nGTD_SKILL_BODY_CANARY_GAMMA\n',
       },
     });
 
@@ -304,16 +304,45 @@ test('claude harness injects AGENTS.md, template skills, and registers declared 
       assert.ok(modelReqs.length >= 1, 'expected at least 1 /v1/messages call');
       const body = JSON.parse(modelReqs[0].body);
       const systemText = JSON.stringify(body.system || '');
+      const fullTurn1 = JSON.stringify(body);
       assert.ok(systemText.includes('GTD_AGENTS_CANARY_ALPHA'), `expected AGENTS.md in system prompt, got: ${systemText.slice(0, 500)}`);
       assert.ok(systemText.includes('RUNTIME_BRIEF_CANARY_421'), `expected runtime-env.md in system prompt, got: ${systemText.slice(0, 500)}`);
+      assert.equal(
+        fullTurn1.includes('<template_skills>'),
+        false,
+        'initial request must not dump redundant <template_skills> block',
+      );
+      assert.equal(
+        fullTurn1.includes('GTD_SKILL_BODY_CANARY_GAMMA'),
+        false,
+        'initial request must not inject full SKILL.md body before invocation',
+      );
       assert.ok(
-        JSON.stringify(body).includes('GTD_SKILL_CANARY_BETA'),
-        'expected template skill content/description in upstream model request',
+        fullTurn1.includes('GTD_SKILL_CANARY_BETA'),
+        'expected native skill name/description discovery in initial upstream model request',
       );
       const toolNames = (body.tools || []).map(t => t.name);
       assert.ok(
         toolNames.includes('mcp__catalog__catalog_ping'),
         `expected mcp__catalog__catalog_ping in tools, got: ${JSON.stringify(toolNames)}`,
+      );
+
+      proc.sendLine({
+        type: 'user',
+        message: { role: 'user', content: '/ap:gtd-review' },
+      });
+      await proc.waitFor(
+        events => events.filter(e => e.type === 'result').length >= 2,
+        { timeoutMs: 30_000, label: 'claude skill invocation turn result' },
+      );
+
+      const afterSkillReqs = readRequests().filter(
+        r => r.server === 'model' && r.url.split('?')[0].endsWith('/messages'),
+      );
+      assert.ok(afterSkillReqs.length >= 2, `expected at least 2 /v1/messages calls, got ${afterSkillReqs.length}`);
+      assert.ok(
+        afterSkillReqs[afterSkillReqs.length - 1].body.includes('GTD_SKILL_BODY_CANARY_GAMMA'),
+        'expected /ap:gtd-review invocation to load full SKILL.md body on demand',
       );
     } finally {
       await proc.close();
