@@ -1,5 +1,4 @@
 require "cgi"
-require "httpx"
 
 class ProvisionerClient
   MAX_OUTPUT_BYTES = 4 * 1024 * 1024
@@ -22,15 +21,22 @@ class ProvisionerClient
     @nomad = settings.nomad_dispatch
     uri = settings.provisioner_uri
     if uri.scheme == "unix"
-      @transport = {transport: "unix", addresses: [uri.path]}
+      @socket = uri.path
       @endpoint = "http://localhost/v1/sandboxes"
     else
-      @transport = {}
+      @socket = nil
       @endpoint = uri.to_s
     end
     @previews = @endpoint.delete_suffix("/sandboxes") + "/previews"
     @harnesses = @endpoint.delete_suffix("/sandboxes") + "/harnesses"
     @token = settings.provisioner_token
+    @http = AgentPlaneShared::HttpClient.new(
+      socket: @socket,
+      auth_header: "Bearer #{@token}",
+      connect_timeout: 3,
+      total_timeout: 20,
+      max_response_bytes: MAX_OUTPUT_BYTES
+    )
   end
 
   def disk_usage_percent
@@ -92,33 +98,30 @@ class ProvisionerClient
 
   def revoke_session(session_id)
     url = @endpoint.delete_suffix("/sandboxes") + "/sessions/#{session_id}/revoke"
-    headers = {"Authorization" => "Bearer #{@token}"}
-    session = HTTPX.with(**@transport, debug_redact: true, http1_class: BoundedHttp1,
-      ssl: {alpn_protocols: ["http/1.1"]}, decompress_response_body: false,
-      timeout: {connect_timeout: 2, total_request_timeout: 5}, max_response_body_size: 4096,
-      headers: {"Accept" => "application/json", "Accept-Encoding" => "identity", "Connection" => "close"})
-    reply = session.request(:post, url, headers: headers, json: {session_id: session_id})
-    !reply.is_a?(HTTPX::ErrorResponse) && reply.status.between?(200, 299)
-  rescue StandardError
+    reply = @http.json_request(
+      :post,
+      url,
+      body: {session_id: session_id},
+      timeout: {connect_timeout: 2, total_request_timeout: 5},
+      max_response_bytes: 4096
+    )
+    reply.success?
+  rescue AgentPlaneShared::HttpClient::Error, StandardError
     false
-  ensure
-    reply&.close
-    session&.close
   end
 
   def upload_scratch_snapshot(session_id, bundle_bytes, branch: nil)
     url = @endpoint.delete_suffix("/sandboxes") + "/sessions/#{CGI.escape(session_id.to_s)}/scratch_snapshot"
-    headers = {
-      "Authorization" => "Bearer #{@token}",
-      "Content-Type" => "application/octet-stream"
-    }
+    headers = {"Content-Type" => "application/octet-stream"}
     headers["X-Agent-Plane-Scratch-Branch"] = branch if branch.is_a?(String) && !branch.strip.empty?
-    session = HTTPX.with(**@transport, debug_redact: true, http1_class: BoundedHttp1,
-      ssl: {alpn_protocols: ["http/1.1"]}, decompress_response_body: false,
-      timeout: {connect_timeout: 3, total_request_timeout: 30}, max_response_body_size: 16_384,
-      headers: {"Accept" => "application/json", "Accept-Encoding" => "identity", "Connection" => "close"})
-    reply = session.request(:post, url, headers: headers, body: bundle_bytes)
-    raise Unconfirmed if reply.is_a?(HTTPX::ErrorResponse)
+    reply = @http.raw_request(
+      :post,
+      url,
+      body: bundle_bytes,
+      headers: headers,
+      timeout: {connect_timeout: 3, total_request_timeout: 30},
+      max_response_bytes: 16_384
+    )
 
     unless [200, 201].include?(reply.status)
       error_code = extract_error_code(reply.to_s)
@@ -133,11 +136,8 @@ class ProvisionerClient
       raise Unconfirmed
     end
     result
-  rescue JSON::ParserError
+  rescue AgentPlaneShared::HttpClient::Error, JSON::ParserError
     raise Unconfirmed, cause: nil
-  ensure
-    reply&.close
-    session&.close
   end
 
   private
@@ -196,18 +196,15 @@ class ProvisionerClient
     {id_field => id, "status" => "starting"}
   end
 
-  def perform(method, url, lease, limit, strict_receipt: false, nomad_create: false, **options)
-    headers = {"Authorization" => "Bearer #{@token}"}
-    session = if @nomad
-      NomadHttp.session(limit, **@transport)
-    else
-      HTTPX.with(**@transport, debug_redact: true, http1_class: BoundedHttp1,
-        ssl: {alpn_protocols: ["http/1.1"]}, decompress_response_body: false,
-        timeout: {connect_timeout: 3, total_request_timeout: 20}, max_response_body_size: limit,
-        headers: {"Accept" => "application/json", "Accept-Encoding" => "identity", "Connection" => "close"})
-    end
-    reply = session.request(method, url, headers: headers, **options)
-    raise Unconfirmed if reply.is_a?(HTTPX::ErrorResponse)
+  def perform(method, url, lease, limit, strict_receipt: false, nomad_create: false, json: nil)
+    nomad_opts = @nomad ? {disable_proxy: true, resolver_class: :native, response_class: NomadHttp::Response} : {}
+    reply = @http.json_request(
+      method,
+      url,
+      body: json,
+      max_response_bytes: limit,
+      **nomad_opts
+    )
     if @nomad && reply.status == 202 && (nomad_create || method == :get)
       return queued_placement(reply, lease, dispatch: nomad_create)
     end
@@ -250,11 +247,8 @@ class ProvisionerClient
       raise Unconfirmed
     end
     result
-  rescue JSON::ParserError
+  rescue AgentPlaneShared::HttpClient::Error, JSON::ParserError
     raise Unconfirmed, cause: nil
-  ensure
-    reply&.close
-    session&.close
   end
 
   def extract_error_code(raw)

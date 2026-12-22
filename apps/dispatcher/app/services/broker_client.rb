@@ -1,5 +1,4 @@
 require "cgi"
-require "httpx"
 require "json"
 
 class BrokerClient
@@ -54,6 +53,15 @@ class BrokerClient
     @harness_uri = @uri.merge("/v1/harnesses")
     @token = configuration.broker_token
     @socket = configuration.broker_socket
+    @http = AgentPlaneShared::HttpClient.new(
+      base_url: @uri,
+      socket: @socket,
+      auth_header: "Bearer #{@token}",
+      connect_timeout: 3,
+      total_timeout: 25,
+      max_response_bytes: MAX_REPLY_BYTES,
+      debug_level: 1
+    )
   end
 
   def launch(token, workspace:)
@@ -78,7 +86,7 @@ class BrokerClient
   end
 
   def show(sandbox_id, workspace:)
-    status, body = exchange(:get, "#{@uri}/#{sandbox_id}")
+    status, body = exchange(:get, "#{@uri}/#{sandbox_id}", idempotent: false)
     raise NotFound.new(body["error"] || "unknown_sandbox") if status == 404
     raise Unconfirmed.new(body["error"], retryable: false, http_status: status) unless status == 200 && body["sandbox_id"] == sandbox_id
 
@@ -188,7 +196,7 @@ class BrokerClient
   end
 
   def demand_workspace(harness_id, proof)
-    status, body = submit_launch("#{@harness_uri}/#{harness_id}/workspace", proof)
+    status, body = submit_launch("#{@harness_uri}/#{harness_id}/workspace", proof, idempotent: true, retry_statuses: [])
     raise RequestRejected.new("unknown_harness", 404) if status == 404 && body["error"] == "unknown_harness"
     if status == 422 && body["error"] == "workspace_startup_failed"
       detail = body["detail"].is_a?(String) ? body["detail"] : nil
@@ -305,8 +313,8 @@ class BrokerClient
     sandbox_result(body, allowed_statuses)
   end
 
-  def submit_launch(uri, token, extra_headers: {})
-    status, body = exchange(:post, uri, json: {launch: token}, extra_headers: extra_headers)
+  def submit_launch(uri, token, extra_headers: {}, idempotent: false, retry_statuses: AgentPlaneShared::HttpClient::RETRYABLE_STATUSES)
+    status, body = exchange(:post, uri, json: {launch: token}, extra_headers: extra_headers, idempotent: idempotent, retry_statuses: retry_statuses)
     error = body["error"]
     raise RequestRejected.new(error, status) if POST_ERRORS.fetch(status, []).include?(error)
 
@@ -320,50 +328,37 @@ class BrokerClient
     body.slice("sandbox_id", "status")
   end
 
-  CONNECT_RETRY_DELAYS = [0.2, 0.4, 0.8, 1.2].freeze
-
-  def exchange(method, uri, max_nesting: 4, timeout: nil, extra_headers: {}, **options)
-    attempt = 0
-    begin
-      response = nil
-      session = nil
-      transport = @socket ? {transport: "unix", addresses: [@socket]} : {}
-      session = HTTPX.plugin(:stream).with(
-        **transport, debug_level: 1, debug_redact: true, decompress_response_body: false,
-        http1_class: BoundedHttp1, max_response_body_size: MAX_REPLY_BYTES, ssl: {alpn_protocols: ["http/1.1"]},
-        timeout: timeout || {connect_timeout: 3, total_request_timeout: 25},
-        headers: {"Authorization" => "Bearer #{@token}", "Accept" => "application/json", "Accept-Encoding" => "identity", "Connection" => "close"}.merge(extra_headers)
+  def exchange(method, uri, max_nesting: 4, timeout: nil, extra_headers: {}, body: nil, json: nil, idempotent: nil, retry_statuses: AgentPlaneShared::HttpClient::RETRYABLE_STATUSES)
+    retry_enabled = idempotent.nil? ? (method == :get) : idempotent
+    response = if !body.nil?
+      @http.raw_request(
+        method,
+        uri,
+        body: body,
+        headers: extra_headers,
+        idempotent: retry_enabled,
+        retry_statuses: retry_statuses,
+        timeout: timeout,
+        stream: true
       )
-      stream = session.request(method, uri, stream: true, **options)
-      bytes = +"".b
-      begin
-        stream.each do |chunk|
-          raise Unconfirmed if bytes.bytesize + chunk.bytesize > MAX_REPLY_BYTES
-          bytes << chunk
-        end
-        response = stream.request.response
-      rescue HTTPX::HTTPError => error
-        response = error.response
-      end
-      raise Unconfirmed unless bytes.force_encoding(Encoding::UTF_8).valid_encoding?
-      body = JSON.parse(bytes, allow_comments: false, allow_duplicate_key: false, max_nesting: max_nesting)
-      raise Unconfirmed unless body.is_a?(Hash)
-
-      [response.status, body]
-    rescue HTTPX::ConnectionError, Errno::ECONNREFUSED, Errno::ENOENT
-      response&.close
-      session&.close
-      delay = CONNECT_RETRY_DELAYS[attempt]
-      raise Unconfirmed unless delay
-
-      attempt += 1
-      sleep(delay)
-      retry
-    rescue HTTPX::Error, SocketError, SystemCallError, IOError, OpenSSL::SSL::SSLError, JSON::ParserError
-      raise Unconfirmed
-    ensure
-      response&.close
-      session&.close
+    else
+      @http.json_request(
+        method,
+        uri,
+        body: json,
+        headers: extra_headers,
+        idempotent: retry_enabled,
+        retry_statuses: retry_statuses,
+        timeout: timeout,
+        stream: true
+      )
     end
+
+    parsed = response.json(allow_comments: false, allow_duplicate_key: false, max_nesting: max_nesting)
+    raise Unconfirmed unless parsed.is_a?(Hash)
+
+    [response.status, parsed]
+  rescue AgentPlaneShared::HttpClient::Error
+    raise Unconfirmed
   end
 end

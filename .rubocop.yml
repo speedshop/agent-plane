@@ -2,6 +2,7 @@ require:
   - ./rubocop/cop/agent_plane/no_hardcoded_secret_fallback
   - ./rubocop/cop/agent_plane/no_control_plane_shell_exec
   - ./rubocop/cop/agent_plane/no_dispatcher_provisioner_bypass
+  - ./rubocop/cop/agent_plane/no_raw_net_http_in_clients
 
 AllCops:
   TargetRubyVersion: 4.0
@@ -34,3 +35,8 @@ AgentPlane/NoDispatcherProvisionerBypass:
     - "apps/dispatcher/app/**/*.rb"
   Exclude:
     - "apps/dispatcher/app/controllers/project_snapshots_controller.rb"
+
+AgentPlane/NoRawNetHttpInClients:
+  Enabled: true
+  Include:
+    - "apps/*/app/services/*_client.rb"

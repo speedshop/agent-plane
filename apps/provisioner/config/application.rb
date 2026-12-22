@@ -25,6 +25,7 @@ module Provisioner
       $LOAD_PATH.unshift(shared_lib) unless $LOAD_PATH.include?(shared_lib)
       config.autoload_paths << shared_lib
       config.eager_load_paths << shared_lib
+      require "http_client"
     end
   end
 end
