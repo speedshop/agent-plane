@@ -20,10 +20,16 @@ export function ensureHarnessImage(name) {
     return builtImages.get(name);
   }
   const tag = `ap-harness-integration-${name}:test`;
-  const useHarnessesContext = name === 'agy' || name === 'codex' || name === 'claude';
-  const buildArgs = useHarnessesContext
-    ? ['build', '-t', tag, '-f', path.join(repoRoot, 'harnesses', name, 'Dockerfile'), path.join(repoRoot, 'harnesses')]
-    : ['build', '-t', tag, path.join(repoRoot, 'harnesses', name)];
+  const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, 'deploy', 'images.json'), 'utf8'));
+  const entry = manifest.images?.[`harness-${name}`];
+  if (!entry) {
+    throw new Error(`Missing harness-${name} entry in deploy/images.json`);
+  }
+  const buildArgs = ['build', '-t', tag, '-f', path.join(repoRoot, entry.dockerfile)];
+  if (entry.target) {
+    buildArgs.push('--target', entry.target);
+  }
+  buildArgs.push(path.join(repoRoot, entry.context));
   execFileSync('docker', buildArgs, {
     stdio: ['ignore', 'pipe', 'inherit'],
   });

@@ -1,0 +1,182 @@
+{
+  "version": 1,
+  "images": {
+    "broker": {
+      "image": "agent-plane/broker",
+      "kind": "service",
+      "host": "work-vm",
+      "dockerfile": "apps/broker/Dockerfile",
+      "context": ".",
+      "watch_paths": [
+        "apps/broker",
+        "crates/ap-catalog",
+        "lib/agent_plane_shared",
+        "harnesses/agy/adapter.json",
+        "harnesses/claude/adapter.json",
+        "harnesses/codex/adapter.json",
+        "harnesses/pi/adapter.json"
+      ]
+    },
+    "dispatcher": {
+      "image": "agent-plane/dispatcher",
+      "kind": "service",
+      "host": "work-vm",
+      "dockerfile": "apps/dispatcher/Dockerfile",
+      "context": ".",
+      "watch_paths": [
+        "apps/dispatcher",
+        "crates/ap-catalog",
+        "lib/agent_plane_shared",
+        "harnesses/agy/adapter.json",
+        "harnesses/claude/adapter.json",
+        "harnesses/codex/adapter.json",
+        "harnesses/pi/adapter.json"
+      ]
+    },
+    "provisioner": {
+      "image": "agent-plane/provisioner",
+      "kind": "service",
+      "host": "sfactory",
+      "dockerfile": "apps/provisioner/Dockerfile",
+      "context": ".",
+      "watch_paths": [
+        "apps/provisioner",
+        "lib/agent_plane_shared"
+      ]
+    },
+    "ap-catalog": {
+      "image": "agent-plane/ap-catalog",
+      "kind": "helper",
+      "dockerfile": "crates/ap-catalog/Dockerfile",
+      "context": ".",
+      "watch_paths": [
+        "crates/ap-catalog",
+        "harnesses/agy/adapter.json",
+        "harnesses/claude/adapter.json",
+        "harnesses/codex/adapter.json",
+        "harnesses/pi/adapter.json"
+      ]
+    },
+    "mcp-gateway": {
+      "image": "agent-plane/mcp-gateway",
+      "kind": "service",
+      "host": "work-vm",
+      "dockerfile": "gateways/Dockerfile",
+      "context": "gateways",
+      "target": "mcp",
+      "watch_paths": [
+        "gateways/mcp",
+        "gateways/internal",
+        "gateways/cmd",
+        "gateways/Dockerfile",
+        "gateways/go.mod",
+        "gateways/go.sum"
+      ]
+    },
+    "egress-gateway": {
+      "image": "agent-plane/egress-gateway",
+      "kind": "service",
+      "host": "work-vm",
+      "dockerfile": "gateways/Dockerfile",
+      "context": "gateways",
+      "target": "egress",
+      "watch_paths": [
+        "gateways/egress",
+        "gateways/internal",
+        "gateways/cmd",
+        "gateways/Dockerfile",
+        "gateways/go.mod",
+        "gateways/go.sum"
+      ]
+    },
+    "preview-gateway": {
+      "image": "agent-plane/preview-gateway",
+      "kind": "service",
+      "host": "work-vm",
+      "dockerfile": "gateways/Dockerfile",
+      "context": "gateways",
+      "target": "preview",
+      "watch_paths": [
+        "gateways/preview",
+        "gateways/internal",
+        "gateways/cmd",
+        "gateways/Dockerfile",
+        "gateways/go.mod",
+        "gateways/go.sum"
+      ]
+    },
+    "model-gateway": {
+      "image": "agent-plane/model-gateway",
+      "kind": "service",
+      "host": "sfactory",
+      "dockerfile": "gateways/Dockerfile",
+      "context": "gateways",
+      "target": "model",
+      "watch_paths": [
+        "gateways/model",
+        "gateways/internal",
+        "gateways/cmd",
+        "gateways/Dockerfile",
+        "gateways/go.mod",
+        "gateways/go.sum"
+      ]
+    },
+    "ap-gateway": {
+      "image": "agent-plane/ap-gateway",
+      "kind": "helper",
+      "dockerfile": "gateways/Dockerfile",
+      "context": "gateways",
+      "target": "ap-gateway",
+      "watch_paths": [
+        "gateways"
+      ]
+    },
+    "harness-pi": {
+      "image": "agent-plane/pi-harness",
+      "kind": "harness",
+      "host": "sfactory",
+      "harness": "pi",
+      "dockerfile": "harnesses/pi/Dockerfile",
+      "context": "harnesses/pi",
+      "watch_paths": [
+        "harnesses/pi"
+      ]
+    },
+    "harness-claude": {
+      "image": "agent-plane/claude-harness",
+      "kind": "harness",
+      "host": "sfactory",
+      "harness": "claude",
+      "dockerfile": "harnesses/claude/Dockerfile",
+      "context": "harnesses",
+      "watch_paths": [
+        "harnesses/claude",
+        "harnesses/shared"
+      ]
+    },
+    "harness-codex": {
+      "image": "agent-plane/codex-harness",
+      "kind": "harness",
+      "host": "sfactory",
+      "harness": "codex",
+      "dockerfile": "harnesses/codex/Dockerfile",
+      "context": "harnesses",
+      "watch_paths": [
+        "harnesses/codex",
+        "harnesses/shared"
+      ]
+    },
+    "harness-agy": {
+      "image": "agent-plane/agy-harness",
+      "kind": "harness",
+      "host": "sfactory",
+      "harness": "agy",
+      "dockerfile": "harnesses/agy/Dockerfile",
+      "context": "harnesses",
+      "watch_paths": [
+        "harnesses/agy",
+        "harnesses/shared"
+      ]
+    }
+  }
+}

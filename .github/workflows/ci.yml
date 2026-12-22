@@ -191,11 +191,13 @@ jobs:
                 h_agy=true
                 blackbox_e2e=true
                 ;;
-              harnesses/tests/*)
+              harnesses/tests/*|deploy/images.json)
                 h_codex=true
                 h_claude=true
                 h_pi=true
                 h_agy=true
+                blackbox_e2e=true
+                blackbox_kvm=true
                 ;;
               test/e2e/*)
                 e2e=true
@@ -468,11 +470,19 @@ jobs:
         with:
           node-version: "22"
       - uses: ./.github/actions/setup-docker
+      - name: Read harness build parameters from deploy/images.json
+        id: build-spec
+        run: |
+          spec="$(jq -er --arg key "harness-${{ matrix.harness }}" '.images[$key]' deploy/images.json)"
+          echo "context=$(printf '%s' "$spec" | jq -er '.context')" >> "$GITHUB_OUTPUT"
+          echo "dockerfile=$(printf '%s' "$spec" | jq -er '.dockerfile')" >> "$GITHUB_OUTPUT"
+          echo "target=$(printf '%s' "$spec" | jq -r '.target // empty')" >> "$GITHUB_OUTPUT"
       - name: Build ${{ matrix.harness }} harness image
         uses: docker/build-push-action@v6
         with:
-          context: ${{ (matrix.harness == 'codex' || matrix.harness == 'agy' || matrix.harness == 'claude') && 'harnesses' || format('harnesses/{0}', matrix.harness) }}
-          file: harnesses/${{ matrix.harness }}/Dockerfile
+          context: ${{ steps.build-spec.outputs.context }}
+          file: ${{ steps.build-spec.outputs.dockerfile }}
+          target: ${{ steps.build-spec.outputs.target }}
           load: true
           tags: ap-harness-integration-${{ matrix.harness }}:ci
           cache-from: type=gha,scope=harness-${{ matrix.harness }}
@@ -673,10 +683,13 @@ jobs:
         if: steps.cache-harness-tars.outputs.cache-hit != 'true'
         run: |
           mkdir -p "$HOME/.cache/ap-kvm/harnesses"
-          docker build -t "ap-kvm-harness-pi:ci" "harnesses/pi"
-          docker save "ap-kvm-harness-pi:ci" -o "$HOME/.cache/ap-kvm/harnesses/pi.tar"
-          for h in claude codex; do
-            docker build -t "ap-kvm-harness-${h}:ci" -f "harnesses/${h}/Dockerfile" harnesses
+          for h in pi claude codex; do
+            dockerfile="$(jq -er --arg key "harness-${h}" '.images[$key].dockerfile' deploy/images.json)"
+            context="$(jq -er --arg key "harness-${h}" '.images[$key].context' deploy/images.json)"
+            target="$(jq -r --arg key "harness-${h}" '.images[$key].target // empty' deploy/images.json)"
+            args=(-t "ap-kvm-harness-${h}:ci" -f "${dockerfile}")
+            [ -n "${target}" ] && args+=(--target "${target}")
+            docker build "${args[@]}" "${context}"
             docker save "ap-kvm-harness-${h}:ci" -o "$HOME/.cache/ap-kvm/harnesses/${h}.tar"
           done
       - name: Build black-box Compose images

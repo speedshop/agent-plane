@@ -43,8 +43,8 @@ sources = [".rubocop.yml", "rubocop/**/*.rb", "apps/*/app/**/*.rb"]
 run = "bundle exec rubocop --format simple"
 
 [tasks."lint:structure"]
-description = "Verify unique ActiveRecord migration prefixes"
-sources = ["script/lint_structure.rb", "apps/*/db/migrate/*.rb"]
+description = "Verify unique ActiveRecord migration prefixes and deploy/images.json build manifest"
+sources = ["script/lint_structure.rb", "apps/*/db/migrate/*.rb", "deploy/images.json", "**/Dockerfile"]
 run = "ruby script/lint_structure.rb"
 
 [tasks."lint:go"]
