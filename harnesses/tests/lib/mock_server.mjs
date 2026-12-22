@@ -104,6 +104,28 @@ function resolveReplyPlan(parsed, nextSeq, apiKind) {
       ],
     };
   }
+  if (promptText.includes('CONFORMANCE_TOOL_ERROR_TEST')) {
+    if (hasToolResults(parsed)) {
+      return { kind: 'text', chunks: ['CONFORMANCE_TOOL_ERROR_HANDLED'], delayMs: 0 };
+    }
+    const fallbackName = apiKind === 'chat' ? 'catalog_ping' : 'mcp__catalog__catalog_ping';
+    const tool = resolveCatalogPingTool(parsed, fallbackName);
+    const idPrefix = apiKind === 'anthropic' ? 'toolu_err' : 'call_err';
+    return {
+      kind: 'tool_calls',
+      calls: [
+        { id: `${idPrefix}_1`, name: tool.name, namespace: tool.namespace, arguments: { id: 'fail_502' } },
+      ],
+    };
+  }
+  if (promptText.includes('CONFORMANCE_THINKING_TEST')) {
+    return {
+      kind: 'text',
+      thinking: 'CONFORMANCE_REASONING_BLOCK',
+      chunks: ['CONFORMANCE_THINKING_OK'],
+      delayMs: 0,
+    };
+  }
   if (promptText.includes('SLOW_STREAM')) {
     const chunks = [];
     for (let i = 1; i <= defaultSlowChunks; i += 1) {
@@ -262,16 +284,68 @@ async function writeOpenAIResponsesSse(res, model, plan) {
     role: 'assistant',
     content: [{ type: 'output_text', text: fullText, annotations: [] }],
   };
+  const completedOutput = [];
+  let msgOutputIndex = 0;
+
+  if (plan.thinking) {
+    const reasoningId = `rs_test_${seq}`;
+    const reasoningItem = {
+      id: reasoningId,
+      type: 'reasoning',
+      status: 'completed',
+      summary: [{ type: 'summary_text', text: plan.thinking }],
+    };
+    send('response.output_item.added', {
+      type: 'response.output_item.added',
+      output_index: 0,
+      item: { id: reasoningId, type: 'reasoning', status: 'in_progress', summary: [] },
+    });
+    send('response.reasoning_summary_part.added', {
+      type: 'response.reasoning_summary_part.added',
+      item_id: reasoningId,
+      output_index: 0,
+      summary_index: 0,
+      part: { type: 'summary_text', text: '' },
+    });
+    send('response.reasoning_summary_text.delta', {
+      type: 'response.reasoning_summary_text.delta',
+      item_id: reasoningId,
+      output_index: 0,
+      summary_index: 0,
+      delta: plan.thinking,
+    });
+    send('response.reasoning_summary_text.done', {
+      type: 'response.reasoning_summary_text.done',
+      item_id: reasoningId,
+      output_index: 0,
+      summary_index: 0,
+      text: plan.thinking,
+    });
+    send('response.reasoning_summary_part.done', {
+      type: 'response.reasoning_summary_part.done',
+      item_id: reasoningId,
+      output_index: 0,
+      summary_index: 0,
+      part: { type: 'summary_text', text: plan.thinking },
+    });
+    send('response.output_item.done', {
+      type: 'response.output_item.done',
+      output_index: 0,
+      item: reasoningItem,
+    });
+    completedOutput.push(reasoningItem);
+    msgOutputIndex = 1;
+  }
 
   send('response.output_item.added', {
     type: 'response.output_item.added',
-    output_index: 0,
+    output_index: msgOutputIndex,
     item: { id: itemId, type: 'message', status: 'in_progress', role: 'assistant', content: [] },
   });
   send('response.content_part.added', {
     type: 'response.content_part.added',
     item_id: itemId,
-    output_index: 0,
+    output_index: msgOutputIndex,
     content_index: 0,
     part: { type: 'output_text', text: '', annotations: [] },
   });
@@ -280,7 +354,7 @@ async function writeOpenAIResponsesSse(res, model, plan) {
     send('response.output_text.delta', {
       type: 'response.output_text.delta',
       item_id: itemId,
-      output_index: 0,
+      output_index: msgOutputIndex,
       content_index: 0,
       delta: plan.chunks[i],
     });
@@ -292,33 +366,34 @@ async function writeOpenAIResponsesSse(res, model, plan) {
   send('response.output_text.done', {
     type: 'response.output_text.done',
     item_id: itemId,
-    output_index: 0,
+    output_index: msgOutputIndex,
     content_index: 0,
     text: fullText,
   });
   send('response.content_part.done', {
     type: 'response.content_part.done',
     item_id: itemId,
-    output_index: 0,
+    output_index: msgOutputIndex,
     content_index: 0,
     part: { type: 'output_text', text: fullText, annotations: [] },
   });
   send('response.output_item.done', {
     type: 'response.output_item.done',
-    output_index: 0,
+    output_index: msgOutputIndex,
     item: messageItem,
   });
+  completedOutput.push(messageItem);
   send('response.completed', {
     type: 'response.completed',
     response: {
       ...responseBase,
       status: 'completed',
-      output: [messageItem],
+      output: completedOutput,
       usage: {
         input_tokens: 12,
         input_tokens_details: { cached_tokens: 0 },
         output_tokens: 6,
-        output_tokens_details: { reasoning_tokens: 0 },
+        output_tokens_details: { reasoning_tokens: plan.thinking ? 4 : 0 },
         total_tokens: 18,
       },
     },
@@ -378,6 +453,21 @@ async function writeOpenAIChatSse(res, model, plan) {
     return;
   }
 
+  if (plan.thinking) {
+    const thinkingChunk = {
+      id,
+      object: 'chat.completion.chunk',
+      created,
+      model: model || 'gpt-6.3-astra',
+      choices: [{
+        index: 0,
+        delta: { role: 'assistant', reasoning_content: plan.thinking },
+        finish_reason: null,
+      }],
+    };
+    res.write(`data: ${JSON.stringify(thinkingChunk)}\n\n`);
+  }
+
   for (let i = 0; i < plan.chunks.length; i += 1) {
     if (closed) return;
     const chunk = {
@@ -387,7 +477,7 @@ async function writeOpenAIChatSse(res, model, plan) {
       model: model || 'gpt-6.3-astra',
       choices: [{
         index: 0,
-        delta: i === 0 ? { role: 'assistant', content: plan.chunks[i] } : { content: plan.chunks[i] },
+        delta: i === 0 && !plan.thinking ? { role: 'assistant', content: plan.chunks[i] } : { content: plan.chunks[i] },
         finish_reason: null,
       }],
     };
@@ -469,16 +559,40 @@ async function writeAnthropicMessagesSse(res, model, plan) {
     return;
   }
 
+  let textBlockIndex = 0;
+  if (plan.thinking) {
+    send('content_block_start', {
+      type: 'content_block_start',
+      index: 0,
+      content_block: { type: 'thinking', thinking: '' },
+    });
+    send('content_block_delta', {
+      type: 'content_block_delta',
+      index: 0,
+      delta: { type: 'thinking_delta', thinking: plan.thinking },
+    });
+    send('content_block_delta', {
+      type: 'content_block_delta',
+      index: 0,
+      delta: { type: 'signature_delta', signature: 'sig_conformance_test' },
+    });
+    send('content_block_stop', {
+      type: 'content_block_stop',
+      index: 0,
+    });
+    textBlockIndex = 1;
+  }
+
   send('content_block_start', {
     type: 'content_block_start',
-    index: 0,
+    index: textBlockIndex,
     content_block: { type: 'text', text: '' },
   });
   for (let i = 0; i < plan.chunks.length; i += 1) {
     if (closed) return;
     send('content_block_delta', {
       type: 'content_block_delta',
-      index: 0,
+      index: textBlockIndex,
       delta: { type: 'text_delta', text: plan.chunks[i] },
     });
     if (plan.delayMs > 0 && i < plan.chunks.length - 1) {
@@ -488,7 +602,7 @@ async function writeAnthropicMessagesSse(res, model, plan) {
   if (closed) return;
   send('content_block_stop', {
     type: 'content_block_stop',
-    index: 0,
+    index: textBlockIndex,
   });
   send('message_delta', {
     type: 'message_delta',
@@ -528,6 +642,21 @@ const modelServer = http.createServer(async (req, res) => {
   }
   if (req.method === 'POST' && urlPath.endsWith('/messages')) {
     const plan = resolveReplyPlan(parsed, seq + 1, 'anthropic');
+    if (parsed.stream !== true) {
+      seq += 1;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        id: `msg_test_${seq}`,
+        type: 'message',
+        role: 'assistant',
+        model: model || 'claude-sonnet-4-5',
+        content: [{ type: 'text', text: plan.chunks ? plan.chunks.join('') : replyText }],
+        stop_reason: 'end_turn',
+        stop_sequence: null,
+        usage: { input_tokens: 12, output_tokens: 6 },
+      }));
+      return;
+    }
     await writeAnthropicMessagesSse(res, model, plan);
     return;
   }
@@ -613,6 +742,13 @@ const mcpServer = http.createServer(async (req, res) => {
       started_at_ms: startedAtMs,
       finished_at_ms: finishedAtMs,
     });
+    if (parsed.params?.arguments?.id === 'fail_502') {
+      res.writeHead(502, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        error: 'MCP_NON_200_DETAIL_502: upstream gateway bad gateway',
+      }));
+      return;
+    }
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({
       jsonrpc: '2.0',

@@ -327,8 +327,8 @@ function extractTextOutput(value) {
 
 function normalizeUsage(raw) {
   if (!raw || typeof raw !== 'object') return undefined;
-  const inputTokens = raw.input_tokens ?? raw.inputTokens ?? raw.prompt_tokens;
-  const outputTokens = raw.output_tokens ?? raw.outputTokens ?? raw.completion_tokens;
+  const inputTokens = raw.input_tokens ?? raw.inputTokens ?? raw.prompt_tokens ?? raw.input;
+  const outputTokens = raw.output_tokens ?? raw.outputTokens ?? raw.completion_tokens ?? raw.output;
   const totalTokens = raw.total_tokens ?? raw.totalTokens;
   const cachedTokens = raw.cache_read_input_tokens ?? raw.cached_input_tokens ?? raw.cacheRead;
 
@@ -345,6 +345,26 @@ function normalizeUsage(raw) {
   return Object.keys(usage).length > 0 ? usage : undefined;
 }
 
+function addUsageTotals(acc, usage) {
+  if (!usage) return acc;
+  const next = acc ? { ...acc } : {};
+  if (typeof usage.input_tokens === 'number') {
+    next.input_tokens = (next.input_tokens ?? 0) + usage.input_tokens;
+  }
+  if (typeof usage.output_tokens === 'number') {
+    next.output_tokens = (next.output_tokens ?? 0) + usage.output_tokens;
+  }
+  if (typeof usage.total_tokens === 'number') {
+    next.total_tokens = (next.total_tokens ?? 0) + usage.total_tokens;
+  } else if (typeof next.input_tokens === 'number' && typeof next.output_tokens === 'number') {
+    next.total_tokens = next.input_tokens + next.output_tokens;
+  }
+  if (typeof usage.cached_input_tokens === 'number') {
+    next.cached_input_tokens = (next.cached_input_tokens ?? 0) + usage.cached_input_tokens;
+  }
+  return Object.keys(next).length > 0 ? next : undefined;
+}
+
 /**
  * Creates a stateful harness adapter for `pi`, `claude`, `codex`, or `agy`.
  */
@@ -358,6 +378,7 @@ export function createAdapter(harness) {
   const streamedReasoningIds = new Set();
   const emittedPiErrors = new Set();
   const agySteps = new Map();
+  let piTurnUsage = undefined;
   let sawPiThinkingDelta = false;
   let sawClaudeStreamDelta = false;
   let sawClaudeThinkingDelta = false;
@@ -468,6 +489,7 @@ export function createAdapter(harness) {
     switch (ev.type) {
       case 'agent_start':
         emittedPiErrors.clear();
+        piTurnUsage = undefined;
         events.push({ type: 'state_change', state: 'running' });
         break;
 
@@ -481,6 +503,9 @@ export function createAdapter(harness) {
 
       case 'message_end': {
         const msg = ev.message && typeof ev.message === 'object' ? ev.message : ev;
+        if (msg.role === 'assistant' && msg.usage) {
+          piTurnUsage = addUsageTotals(piTurnUsage, normalizeUsage(msg.usage));
+        }
         if (!sawPiThinkingDelta && Array.isArray(msg.content)) {
           for (const block of msg.content) {
             if (block?.type === 'thinking') {
@@ -566,7 +591,15 @@ export function createAdapter(harness) {
         events.push(...extractPiMessageErrors(candidateMessages));
         emittedPiErrors.clear();
 
-        const usage = normalizeUsage(ev.usage);
+        let usage = normalizeUsage(ev.usage) ?? piTurnUsage;
+        if (!usage && Array.isArray(ev.messages)) {
+          for (const msg of ev.messages) {
+            if (msg?.role === 'assistant' && msg.usage) {
+              usage = addUsageTotals(usage, normalizeUsage(msg.usage));
+            }
+          }
+        }
+        piTurnUsage = undefined;
         events.push({
           type: 'invocation_complete',
           ...(usage ? { usage } : {}),
@@ -854,7 +887,15 @@ export function createAdapter(harness) {
       }
 
       case 'turn.completed': {
-        const usage = normalizeUsage(ev.usage);
+        let usage = normalizeUsage(ev.usage) ?? piTurnUsage;
+        if (!usage && Array.isArray(ev.messages)) {
+          for (const msg of ev.messages) {
+            if (msg?.role === 'assistant' && msg.usage) {
+              usage = addUsageTotals(usage, normalizeUsage(msg.usage));
+            }
+          }
+        }
+        piTurnUsage = undefined;
         events.push({
           type: 'invocation_complete',
           ...(usage ? { usage } : {}),
@@ -1044,7 +1085,15 @@ export function createAdapter(harness) {
       case 'invocation_complete':
       case 'turn_complete':
       case 'done': {
-        const usage = normalizeUsage(ev.usage);
+        let usage = normalizeUsage(ev.usage) ?? piTurnUsage;
+        if (!usage && Array.isArray(ev.messages)) {
+          for (const msg of ev.messages) {
+            if (msg?.role === 'assistant' && msg.usage) {
+              usage = addUsageTotals(usage, normalizeUsage(msg.usage));
+            }
+          }
+        }
+        piTurnUsage = undefined;
         events.push({
           type: 'invocation_complete',
           ...(usage ? { usage } : {}),
@@ -1095,6 +1144,7 @@ export function createAdapter(harness) {
     pendingCalls.clear();
     streamedItemIds.clear();
     streamedReasoningIds.clear();
+    piTurnUsage = undefined;
     sawPiThinkingDelta = false;
     sawClaudeStreamDelta = false;
     sawClaudeThinkingDelta = false;

@@ -1093,3 +1093,24 @@ test('ejects hardcoded GUI_TOOLS and unwraps arbitrary attached client MCP tools
     { toolkit: 'agent_plane', tool: 'html_render', args: { html: '<p>x</p>' } },
   );
 });
+
+test('CLI: Pi RPC aggregates assistant message usage ({ input, output, cacheRead, totalTokens }) onto invocation_complete', () => {
+  const events = runAdapterCli('pi', [
+    { type: 'agent_start' },
+    {
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'text', text: 'Done' }],
+        usage: { input: 10, output: 5, cacheRead: 2, totalTokens: 15 },
+      },
+    },
+    { type: 'agent_end', messages: [] },
+  ]);
+
+  const complete = events.find(e => e.type === 'invocation_complete');
+  assert.deepEqual(complete, {
+    type: 'invocation_complete',
+    usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15, cached_input_tokens: 2 },
+  });
+});

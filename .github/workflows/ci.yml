@@ -166,6 +166,10 @@ jobs:
                 ;;
               harnesses/adapter/*)
                 adapter=true
+                h_codex=true
+                h_claude=true
+                h_pi=true
+                h_agy=true
                 rails_dispatcher=true
                 e2e=true
                 blackbox_e2e=true
@@ -487,6 +491,14 @@ jobs:
           AP_HARNESS_IMAGE_PI: ap-harness-integration-pi:ci
           AP_HARNESS_IMAGE_AGY: ap-harness-integration-agy:ci
         run: node --test harnesses/tests/${{ matrix.harness }}*.integration.test.mjs
+      - name: Run ${{ matrix.harness }} conformance contract suite
+        env:
+          AP_HARNESS_IMAGE_CODEX: ap-harness-integration-codex:ci
+          AP_HARNESS_IMAGE_CLAUDE: ap-harness-integration-claude:ci
+          AP_HARNESS_IMAGE_PI: ap-harness-integration-pi:ci
+          AP_HARNESS_IMAGE_AGY: ap-harness-integration-agy:ci
+          AP_CONFORMANCE_HARNESS: ${{ matrix.harness }}
+        run: node --test harnesses/tests/conformance.contract.test.mjs
       - name: Run ${{ matrix.harness }} parallel tool-calling conformance test
         if: matrix.harness == 'claude' || matrix.harness == 'codex' || matrix.harness == 'pi'
         env:

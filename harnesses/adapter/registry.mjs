@@ -34,7 +34,10 @@ function validateManifest(name, manifest, harnessDir) {
       throw new Error(`Harness ${name} ${relField} does not exist: ${full}`);
     }
   }
-  return Object.freeze({ ...manifest, directory: harnessDir });
+  if (manifest.host_auth_only !== undefined && typeof manifest.host_auth_only !== 'boolean') {
+    throw new Error(`Harness ${name} host_auth_only must be boolean when provided`);
+  }
+  return Object.freeze({ ...manifest, host_auth_only: Boolean(manifest.host_auth_only), directory: harnessDir });
 }
 
 export function loadHarnessRegistry(harnessesRoot = HARNESSES_ROOT) {
