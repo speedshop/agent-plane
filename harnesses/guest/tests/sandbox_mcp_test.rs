@@ -90,6 +90,28 @@ fn start_mock_sandbox(socket_path: PathBuf, token: &'static str) {
                             "Service Unavailable",
                             json!({"error": token.as_str()}),
                         ),
+                        ("bash", "big_output") => (
+                            200,
+                            "OK",
+                            json!({
+                                "stdout": format!("{}SECRET={token}END", "A".repeat(40 * 1024)),
+                                "stderr": "",
+                                "exit_code": 0
+                            }),
+                        ),
+                        ("read", "paged.txt") => (
+                            200,
+                            "OK",
+                            json!({
+                                "stdout": format!(
+                                    "offset={} limit={}",
+                                    parsed["arguments"].get("offset").and_then(Value::as_u64).unwrap_or(0),
+                                    parsed["arguments"].get("limit").and_then(Value::as_u64).unwrap_or(0)
+                                ),
+                                "stderr": "",
+                                "exit_code": 0
+                            }),
+                        ),
                         ("bash", slow_cmd) if slow_cmd.starts_with("slow:") => {
                             let started = SystemTime::now()
                                 .duration_since(UNIX_EPOCH)
@@ -541,5 +563,77 @@ fn stdio_cancelled_notification_aborts_inflight_tool_call() {
         "expected cancelled request id 99 to be aborted with no stale reply, got {replies:?}"
     );
 
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sandbox_mcp_preserves_output_over_16kib_with_redaction_and_forwards_read_offset_limit() {
+    let dir = temp_dir("stdio-no-16k-cap");
+    let sock = dir.join("sandbox.sock");
+    let token_path = dir.join("session.token");
+    fs::write(&token_path, format!("{TEST_TOKEN}\n")).unwrap();
+    start_mock_sandbox(sock.clone(), TEST_TOKEN);
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ap-harness-guest"))
+        .args([
+            "sandbox-mcp",
+            "--socket",
+            sock.to_str().unwrap(),
+            "--token-path",
+            token_path.to_str().unwrap(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut rpc = |msg: Value| -> Value {
+        writeln!(stdin, "{msg}").unwrap();
+        stdin.flush().unwrap();
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    };
+
+    let list = rpc(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }));
+    let read_tool = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "read")
+        .unwrap();
+    assert!(read_tool["inputSchema"]["properties"].get("offset").is_some());
+    assert!(read_tool["inputSchema"]["properties"].get("limit").is_some());
+
+    let big = rpc(json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": { "name": "bash", "arguments": { "command": "big_output" } }
+    }));
+    assert_eq!(big["result"]["isError"], false);
+    let payload: Value = serde_json::from_str(big["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let big_stdout = payload["stdout"].as_str().unwrap();
+    assert!(big_stdout.len() > 40 * 1024, "expected >40 KiB without 16 KiB truncation, got {} bytes", big_stdout.len());
+    assert!(!big_stdout.contains("[output truncated]"));
+    assert!(big_stdout.ends_with("SECRET=[redacted]END"));
+    assert!(!big_stdout.contains(TEST_TOKEN));
+
+    let paged = rpc(json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": { "name": "read", "arguments": { "path": "paged.txt", "offset": 25, "limit": 50 } }
+    }));
+    assert_eq!(paged["result"]["isError"], false, "got: {paged}");
+    let paged_payload: Value = serde_json::from_str(paged["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(paged_payload["stdout"], "offset=25 limit=50");
+
+    drop(stdin);
+    let status = child.wait().unwrap();
+    assert!(status.success());
     let _ = fs::remove_dir_all(&dir);
 }

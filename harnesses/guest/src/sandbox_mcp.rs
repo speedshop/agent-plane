@@ -20,7 +20,6 @@ const DEFAULT_SANDBOX_SOCKET: &str = "/run/agent-plane/sandbox.sock";
 const DEFAULT_TOKEN_PATH: &str = "/config/session.token";
 const MAX_TOKEN_BYTES: usize = 8192;
 const MAX_MESSAGE_BYTES: usize = 128 * 1024;
-const MAX_OUTPUT_BYTES: usize = 16 * 1024;
 const MAX_ERROR_BODY_BYTES: usize = 4096;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
 
@@ -36,43 +35,89 @@ struct Config {
     token: String,
 }
 
-fn tool_fields(name: &str) -> Option<&'static [&'static str]> {
+struct ToolSpec {
+    required_strings: &'static [&'static str],
+    optional_positive_ints: &'static [&'static str],
+}
+
+fn tool_spec(name: &str) -> Option<ToolSpec> {
     match name {
-        "bash" => Some(&["command"]),
-        "read" => Some(&["path"]),
-        "write" => Some(&["path", "content"]),
-        "edit" => Some(&["path", "oldText", "newText"]),
+        "bash" => Some(ToolSpec {
+            required_strings: &["command"],
+            optional_positive_ints: &[],
+        }),
+        "read" => Some(ToolSpec {
+            required_strings: &["path"],
+            optional_positive_ints: &["offset", "limit"],
+        }),
+        "write" => Some(ToolSpec {
+            required_strings: &["path", "content"],
+            optional_positive_ints: &[],
+        }),
+        "edit" => Some(ToolSpec {
+            required_strings: &["path", "oldText", "newText"],
+            optional_positive_ints: &[],
+        }),
         _ => None,
     }
 }
 
 fn tools_schema() -> Value {
-    let defs: &[(&str, &[&str])] = &[
-        ("bash", &["command"]),
-        ("read", &["path"]),
-        ("write", &["path", "content"]),
-        ("edit", &["path", "oldText", "newText"]),
-    ];
-    let tools: Vec<Value> = defs
-        .iter()
-        .map(|(name, keys)| {
-            let mut props = Map::new();
-            for key in *keys {
-                props.insert((*key).to_string(), json!({ "type": "string" }));
+    let tools = vec![
+        json!({
+            "name": "bash",
+            "description": "Execute a shell command in the remote sandbox, never on the harness host. Output is tail-truncated to the last 2000 lines or 50KB (full output saved to a /tmp file when truncated).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "command": { "type": "string", "description": "Shell command to execute" }
+                },
+                "required": ["command"],
+                "additionalProperties": false
             }
-            let title = format!("{}{}", name[..1].to_ascii_uppercase(), &name[1..]);
-            json!({
-                "name": name,
-                "description": format!("{title} in the remote sandbox, never on the harness host."),
-                "inputSchema": {
-                    "type": "object",
-                    "properties": props,
-                    "required": keys,
-                    "additionalProperties": false
-                }
-            })
-        })
-        .collect();
+        }),
+        json!({
+            "name": "read",
+            "description": "Read a text file in the remote sandbox, never on the harness host. Output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit to paginate large files.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Path to the file to read" },
+                    "offset": { "type": "integer", "minimum": 1, "description": "Line number to start reading from (1-indexed)" },
+                    "limit": { "type": "integer", "minimum": 1, "description": "Maximum number of lines to read" }
+                },
+                "required": ["path"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "write",
+            "description": "Write a file in the remote sandbox, never on the harness host.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "content": { "type": "string" }
+                },
+                "required": ["path", "content"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "edit",
+            "description": "Edit a file in the remote sandbox using exact (or fuzzy whitespace/punctuation fallback) text replacement and return a unified diff.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "oldText": { "type": "string" },
+                    "newText": { "type": "string" }
+                },
+                "required": ["path", "oldText", "newText"],
+                "additionalProperties": false
+            }
+        }),
+    ];
     json!({ "tools": tools })
 }
 
@@ -97,18 +142,6 @@ fn redact(text: &str, token: &str) -> String {
     } else {
         text.replace(token, "[redacted]")
     }
-}
-
-fn cap_output(text: &str, token: &str) -> String {
-    let redacted = redact(text, token);
-    if redacted.len() <= MAX_OUTPUT_BYTES {
-        return redacted;
-    }
-    let mut end = MAX_OUTPUT_BYTES;
-    while end > 0 && !redacted.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}\n[output truncated]", &redacted[..end])
 }
 
 fn tool_result(text: &str, is_error: bool) -> Value {
@@ -329,8 +362,8 @@ async fn post_sandbox_tool(
                 .ok_or_else(|| "Invalid sandbox response".to_string())?;
 
             return Ok(json!({
-                "stdout": cap_output(stdout, &config.token),
-                "stderr": cap_output(stderr, &config.token),
+                "stdout": redact(stdout, &config.token),
+                "stderr": redact(stderr, &config.token),
                 "exit_code": exit_code
             }));
         }
@@ -351,26 +384,36 @@ async fn call_tool(config: &Config, params: Option<&Value>) -> Value {
     let (Some(name), Some(args)) = (name, args) else {
         return tool_result("Invalid sandbox tool or arguments", true);
     };
-    let Some(fields) = tool_fields(name) else {
+    let Some(spec) = tool_spec(name) else {
         return tool_result("Invalid sandbox tool or arguments", true);
     };
-    if args.len() != fields.len()
-        || !fields
-            .iter()
-            .all(|k| args.get(*k).and_then(Value::as_str).is_some())
-    {
-        return tool_result("Invalid sandbox tool or arguments", true);
+    for key in args.keys() {
+        if !spec.required_strings.contains(&key.as_str())
+            && !spec.optional_positive_ints.contains(&key.as_str())
+        {
+            return tool_result("Invalid sandbox tool or arguments", true);
+        }
     }
-    if fields
-        .iter()
-        .any(|k| args[*k].as_str().unwrap_or("").contains(&config.token))
-    {
-        return tool_result("Sandbox tool arguments contain session authentication", true);
-    }
-
     let mut clean_args = Map::new();
-    for k in fields {
-        clean_args.insert((*k).to_string(), args[*k].clone());
+    for &k in spec.required_strings {
+        let Some(val) = args.get(k).and_then(Value::as_str) else {
+            return tool_result("Invalid sandbox tool or arguments", true);
+        };
+        if val.contains(&config.token) {
+            return tool_result("Sandbox tool arguments contain session authentication", true);
+        }
+        clean_args.insert(k.to_string(), Value::String(val.to_string()));
+    }
+    for &k in spec.optional_positive_ints {
+        match args.get(k) {
+            None | Some(Value::Null) => {}
+            Some(v) => {
+                let Some(n) = v.as_u64().filter(|&n| n >= 1) else {
+                    return tool_result("Invalid sandbox tool or arguments", true);
+                };
+                clean_args.insert(k.to_string(), Value::from(n));
+            }
+        }
     }
 
     match post_sandbox_tool(config, name, &clean_args).await {

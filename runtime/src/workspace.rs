@@ -113,6 +113,10 @@ pub(crate) enum Tool {
     },
     Read {
         path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u64>,
     },
     Write {
         path: String,

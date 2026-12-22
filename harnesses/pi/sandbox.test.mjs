@@ -328,3 +328,25 @@ test('P3-BUG-013: slow initial cold-start 503 exceeding retryWindowMs still retr
   });
   assert.equal(calls.length, 2);
 });
+
+test('sandbox forwards optional read offset and limit in Unix socket and unified MCP modes', async t => {
+  const { call, calls } = await fixture(t, res => res.end(JSON.stringify(result)));
+  assert.deepEqual(await call('read', { path: 'big.txt', offset: 10, limit: 50 }), result);
+  assert.equal(calls[0].body, JSON.stringify({ tool: 'read', arguments: { path: 'big.txt', offset: 10, limit: 50 } }));
+  await assert.rejects(call('read', { path: 'big.txt', offset: 0 }), /Invalid sandbox tool arguments/);
+  await assert.rejects(call('read', { path: 'big.txt', limit: '50' }), /Invalid sandbox tool arguments/);
+
+  const mcp = await mcpFixture(t, (res, req) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      jsonrpc: '2.0',
+      id: req.body.id,
+      result: { content: [{ type: 'text', text: JSON.stringify(result) }] },
+    }));
+  });
+  assert.deepEqual(await mcp.call('read', { path: 'big.txt', offset: 10, limit: 50 }), result);
+  assert.deepEqual(mcp.calls[0].body.params, {
+    name: 'read_file',
+    arguments: { sandbox_id: 'sbx-default-42', path: 'big.txt', offset: 10, limit: 50 },
+  });
+});

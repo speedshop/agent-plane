@@ -49,3 +49,19 @@ test('registers pure in-session update_steps checklist tool even without a sandb
   assert.equal(result.content[0].text, 'OK');
   assert.deepEqual(result.details.steps, steps);
 });
+
+test('registers sandbox read tool with optional offset and limit parameters', t => {
+  const fetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = fetch; });
+  const tools = new Map();
+  hostedExtension({ modelId: 'local', modelUrl: 'http://127.0.0.1:8000/v1', sandbox: true }, 'tok')({
+    registerProvider() {},
+    registerTool(tool) { tools.set(tool.name, tool); },
+    on() {},
+  });
+  const readTool = tools.get('read');
+  assert.ok(readTool, 'expected read tool to be registered');
+  assert.deepEqual(readTool.parameters.required, ['path']);
+  assert.equal(readTool.parameters.properties.offset?.type, 'integer');
+  assert.equal(readTool.parameters.properties.limit?.type, 'integer');
+});

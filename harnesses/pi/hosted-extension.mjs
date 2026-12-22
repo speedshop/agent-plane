@@ -1,16 +1,21 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { createConnection } from 'node:net';
-import { createSandboxClient, sandboxToolFields, shellOutput } from './sandbox.mjs';
+import { createSandboxClient, sandboxToolFields, sandboxToolOptionalIntFields, shellOutput } from './sandbox.mjs';
 
 const tuiCommands = new Set([
   '/compact', '/copy', '/hotkeys', '/name', '/quit', '/session', '/tree',
 ]);
 
 const toolDescriptions = {
-  read: 'Read a text file in the remote sandbox.',
+  read: 'Read a text file in the remote sandbox. Output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit to paginate large files.',
   write: 'Write text to a file in the remote sandbox.',
-  edit: 'Replace exact text in a file in the remote sandbox.',
-  bash: 'Run a shell command in the remote sandbox.',
+  edit: 'Replace exact (or fuzzy whitespace/punctuation fallback) text in a file in the remote sandbox and return a unified diff.',
+  bash: 'Run a shell command in the remote sandbox. Output is tail-truncated to the last 2000 lines or 50KB (full output saved to a /tmp file when truncated).',
+};
+
+const optionalIntDescriptions = {
+  offset: 'Line number to start reading from (1-indexed)',
+  limit: 'Maximum number of lines to read',
 };
 
 export function hostedExtension(config, token, CustomEditor, { mcpClient, mcpTools = [] } = {}) {
@@ -196,13 +201,24 @@ export function hostedExtension(config, token, CustomEditor, { mcpClient, mcpToo
 
     if (callSandbox) {
       for (const [tool, fields] of Object.entries(sandboxToolFields)) {
+        const optionalInts = Object.hasOwn(sandboxToolOptionalIntFields, tool)
+          ? sandboxToolOptionalIntFields[tool]
+          : [];
+        const properties = {
+          ...Object.fromEntries(fields.map(field => [field, { type: 'string' }])),
+          ...Object.fromEntries(optionalInts.map(field => [field, {
+            type: 'integer',
+            minimum: 1,
+            description: optionalIntDescriptions[field],
+          }])),
+        };
         pi.registerTool({
           name: tool,
           label: `Sandbox ${tool}`,
           description: toolDescriptions[tool],
           parameters: {
             type: 'object',
-            properties: Object.fromEntries(fields.map(field => [field, { type: 'string' }])),
+            properties,
             required: fields,
             additionalProperties: false,
           },

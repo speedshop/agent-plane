@@ -626,27 +626,19 @@ class SandboxMcpService
     raise ToolError.new("invalid_arguments", "path is required") unless path
 
     if (runtime_sandbox_id = resolve_runtime_sandbox_id(args["sandbox_id"]))
-      output = call_runtime_tool!(runtime_sandbox_id, {"tool" => "read", "arguments" => {"path" => path}})
+      tool_args = {"path" => path}
+      tool_args["offset"] = args["offset"].to_i if !args["offset"].nil? && args["offset"].to_i > 0
+      tool_args["limit"] = args["limit"].to_i if !args["limit"].nil? && args["limit"].to_i > 0
+      output = call_runtime_tool!(runtime_sandbox_id, {"tool" => "read", "arguments" => tool_args})
       if output["exit_code"].to_i != 0
         raise ToolError.new("read_failed", output["stderr"].presence || "Failed to read #{path}")
       end
       content = output["stdout"].to_s
-      size_bytes = content.bytesize
-      if !args["offset"].nil? || !args["limit"].nil?
-        lines = content.lines
-        start_idx = args["offset"] ? [args["offset"].to_i - 1, 0].max : 0
-        slice = if args["limit"] && args["limit"].to_i > 0
-          lines[start_idx, args["limit"].to_i] || []
-        else
-          lines[start_idx..] || []
-        end
-        content = slice.join
-      end
       return {
         "sandbox_id" => runtime_sandbox_id,
         "path" => path,
         "content" => content,
-        "size_bytes" => size_bytes
+        "size_bytes" => content.bytesize
       }
     end
 

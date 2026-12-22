@@ -8,6 +8,10 @@ export const sandboxToolFields = {
   bash: ['command'],
 };
 
+export const sandboxToolOptionalIntFields = {
+  read: ['offset', 'limit'],
+};
+
 const maxRequestBytes = 1024 * 1024;
 const maxResponseBytes = 128 * 1024;
 const defaultRetryWindowMs = 30_000;
@@ -95,7 +99,15 @@ function translateToMcpToolCall(tool, args, defaultSandboxId) {
     case 'bash':
       return { name: 'exec', arguments: { ...sandboxTarget, command: args.command } };
     case 'read':
-      return { name: 'read_file', arguments: { ...sandboxTarget, path: args.path } };
+      return {
+        name: 'read_file',
+        arguments: {
+          ...sandboxTarget,
+          path: args.path,
+          ...(args.offset !== undefined ? { offset: args.offset } : {}),
+          ...(args.limit !== undefined ? { limit: args.limit } : {}),
+        },
+      };
     case 'write':
       return { name: 'write_file', arguments: { ...sandboxTarget, path: args.path, content: args.content } };
     case 'edit':
@@ -176,11 +188,31 @@ export function createSandboxClient(token, options = {}) {
 
   return async function callSandbox(tool, args, signal) {
     const fields = Object.hasOwn(sandboxToolFields, tool) && sandboxToolFields[tool];
-    if (!fields || !args || Object.keys(args).length !== fields.length ||
-        !fields.every(field => Object.hasOwn(args, field) && typeof args[field] === 'string')) {
+    const optionalInts = Object.hasOwn(sandboxToolOptionalIntFields, tool) ? sandboxToolOptionalIntFields[tool] : [];
+    if (!fields || !args || typeof args !== 'object' || Array.isArray(args)) {
       throw new Error('Invalid sandbox tool arguments');
     }
-    const sanitizedArgs = Object.fromEntries(fields.map(field => [field, args[field]]));
+    const allowedKeys = new Set([...fields, ...optionalInts]);
+    for (const key of Object.keys(args)) {
+      if (!allowedKeys.has(key)) {
+        throw new Error('Invalid sandbox tool arguments');
+      }
+    }
+    const sanitizedArgs = {};
+    for (const field of fields) {
+      if (!Object.hasOwn(args, field) || typeof args[field] !== 'string') {
+        throw new Error('Invalid sandbox tool arguments');
+      }
+      sanitizedArgs[field] = args[field];
+    }
+    for (const field of optionalInts) {
+      const value = args[field];
+      if (value === undefined || value === null) continue;
+      if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) {
+        throw new Error('Invalid sandbox tool arguments');
+      }
+      sanitizedArgs[field] = value;
+    }
     const useMcp = typeof resolvedMcpUrl === 'string' && resolvedMcpUrl.trim().length > 0;
     const body = useMcp
       ? JSON.stringify({
