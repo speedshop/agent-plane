@@ -230,11 +230,12 @@ describe("16: Full-stack real-harness E2E (zero fake peers: real ap-runtime + sm
             `Expected non-zero usage tokens for ${cfg.harness}, got: ${usageRes.text}`
           );
 
-          const sbxMarker = `REAL_SBX_${cfg.harness.toUpperCase()}_OK`;
+          const sbxMarker = `REAL_SBX_${cfg.harness.toUpperCase()}_${sessionId}`;
+          const sentinel = `.ap-wake-${sessionId}`;
           const inv2Res = await httpRequest(`${target.urls.dispatcher}/v1/sessions/${sessionId}/invocations`, {
             method: "POST",
             headers: opHeaders,
-            body: { prompt: `SCRIPT_SANDBOX_BASH:echo ${sbxMarker}` },
+            body: { prompt: `SCRIPT_SANDBOX_BASH:echo ${sbxMarker} > ${sentinel} && cat ${sentinel}` },
           });
           assert.equal(inv2Res.status, 201, `Turn 2 (${cfg.harness}) failed: ${inv2Res.text}`);
           const turn2 = await waitForInvocationComplete(target, sessionId, inv2Res.json.invocation_id, {
@@ -300,7 +301,7 @@ describe("16: Full-stack real-harness E2E (zero fake peers: real ap-runtime + sm
             method: "POST",
             headers: opHeaders,
             body: {
-              prompt: `SCRIPT_SANDBOX_BASH:echo ${wakeMarker}`,
+              prompt: `SCRIPT_SANDBOX_BASH:cat ${sentinel} && rm ${sentinel} && echo ${wakeMarker}`,
               model: cfg.switchedModel,
               resume_launch: resumeLaunch,
             },
@@ -318,7 +319,7 @@ describe("16: Full-stack real-harness E2E (zero fake peers: real ap-runtime + sm
           });
           cursor = turn4.cursor;
           assert.ok(
-            turn4.text.includes(wakeMarker),
+            turn4.text.includes(sbxMarker) && turn4.text.includes(wakeMarker),
             `Turn 4 wake (${cfg.harness}) expected ${wakeMarker}, got text=${JSON.stringify(turn4.text)} errors=${JSON.stringify(turn4.errors)}`
           );
 

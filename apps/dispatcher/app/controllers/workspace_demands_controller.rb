@@ -6,11 +6,6 @@ class WorkspaceDemandsController < ActionController::API
     render_error(error.message, error.status, detail: error.detail)
   end
 
-  rescue_from BrokerClient::Unconfirmed do
-    Rails.logger.warn("Broker did not confirm workspace demand")
-    render_error("broker_unconfirmed", 502)
-  end
-
   rescue_from HostedPlacement::Conflict do
     render_error("operation_conflict", 409)
   end
@@ -46,15 +41,38 @@ class WorkspaceDemandsController < ActionController::API
     return render_error("launch_not_authorized", 403) unless placement&.workspace_demand_allowed?(bindings)
 
     active_invocation = active_invocation_for(placement)
-    emitted_boot = emit_sandbox_boot_started(placement, active_invocation)
+    active_invocation&.with_lock do
+      last_phase = last_sandbox_phase_for(placement, active_invocation)
+      unless %w[starting_sandbox waking_sandbox sandbox_failed].include?(last_phase)
+        emit_sandbox_boot_started(placement, active_invocation)
+      end
+    end
     begin
       result = BrokerClient.new(configuration).demand_workspace(harness_id, proof)
       recorded = placement.record_workspace_demand!(result, bindings)
-    rescue BrokerClient::RequestRejected, BrokerClient::Unconfirmed, HostedPlacement::Conflict
-      emit_sandbox_boot_failed(placement, active_invocation) if emitted_boot
+    rescue BrokerClient::Unconfirmed => error
+      repeated = record_boot_failure(placement, active_invocation)
+      phase = result ? "record_receipt" : "request_workspace"
+      Rails.logger.warn("Broker did not confirm workspace demand session_id=#{placement.session_id} " \
+        "harness_id=#{harness_id} phase=#{phase} operation_id=#{result&.dig("operation_id")} " \
+        "repeated=#{repeated} retryable=#{error.retryable}")
+      if active_invocation && !error.retryable
+        return render_error("workspace_startup_failed", 422, detail: "Workspace identity did not match this session.")
+      end
+      return startup_failure("Broker could not confirm the workspace") if repeated
+
+      return render_error("broker_unconfirmed", 502)
+    rescue BrokerClient::RequestRejected => error
+      repeated = record_boot_failure(placement, active_invocation)
+      if repeated && error.status >= 500
+        return startup_failure("Broker rejected the workspace request (#{error.message})")
+      end
+      raise
+    rescue HostedPlacement::Conflict
+      record_boot_failure(placement, active_invocation)
       raise
     end
-    emit_sandbox_boot_ready(placement, active_invocation, recorded)
+    active_invocation&.with_lock { emit_sandbox_boot_ready(placement, active_invocation, recorded) }
     render json: recorded
   end
 
@@ -88,10 +106,7 @@ class WorkspaceDemandsController < ActionController::API
   end
 
   def emit_sandbox_boot_started(placement, invocation)
-    return false unless invocation
-
-    last_phase = last_sandbox_phase_for(placement, invocation)
-    return false if last_phase == "starting_sandbox" || last_phase == "waking_sandbox"
+    return unless invocation
 
     resuming = placement.sandbox_id.present?
     SessionEvent.append!(
@@ -104,12 +119,13 @@ class WorkspaceDemandsController < ActionController::API
         "message" => resuming ? "Waking sandbox…" : "Booting sandbox…"
       }
     )
-    true
   end
 
   def emit_sandbox_boot_ready(placement, invocation, recorded)
     return unless invocation && recorded["status"] == "running"
-    return if last_sandbox_phase_for(placement, invocation) == "sandbox_ready"
+    last_phase = last_sandbox_phase_for(placement, invocation)
+    return if last_phase == "sandbox_ready"
+    emit_sandbox_boot_started(placement, invocation) if last_phase == "sandbox_failed"
 
     SessionEvent.append!(
       placement: placement,
@@ -124,9 +140,22 @@ class WorkspaceDemandsController < ActionController::API
     )
   end
 
-  def emit_sandbox_boot_failed(placement, invocation)
-    return unless invocation
+  def startup_failure(reason)
+    render_error("workspace_startup_failed", 422, detail: "#{reason} after a retry. No command ran.")
+  end
 
+  def record_boot_failure(placement, invocation)
+    return false unless invocation
+
+    invocation.with_lock do
+      return true if last_sandbox_phase_for(placement, invocation) == "sandbox_failed"
+
+      emit_sandbox_boot_failed(placement, invocation)
+      false
+    end
+  end
+
+  def emit_sandbox_boot_failed(placement, invocation)
     SessionEvent.append!(
       placement: placement,
       event_type: "state_change",

@@ -26,8 +26,8 @@ class SandboxOperation < ActiveRecord::Base
       "started_by_id" => bindings.fetch("session_id")
     }
     operation = candidates.first || create!(lineage.merge(registry, identity, launch_digest: "workspace_demand"))
-    unless operation.slice(*lineage.keys) == lineage && !operation.snapshot_build?
-      raise BrokerClient::Unconfirmed
+    unless operation.matches_workspace_demand?(lineage, result.fetch("sandbox_id"))
+      raise BrokerClient::Unconfirmed.new("workspace_lineage_mismatch", retryable: false)
     end
 
     snapshot = operation.record_result!(result)
@@ -36,6 +36,28 @@ class SandboxOperation < ActiveRecord::Base
     payload = snapshot.slice("sandbox_id", "status")
     payload["failure_detail"] = result["failure_detail"] if result["failure_detail"].present?
     payload
+  end
+
+  def matches_workspace_demand?(lineage, returned_id)
+    return false if snapshot_build?
+    return true if slice(*lineage.keys) == lineage
+    return false unless sandbox_id == returned_id && resume_from == lineage.fetch("resume_from")
+
+    scope = lineage.except("policy_revision", "resume_from")
+    return false unless slice(*scope.keys) == scope && resume_from.present?
+
+    ancestors = self.class.confirmed.where(scope).where(snapshot_build: false)
+      .select(:id, :sandbox_id, :resume_from, :policy_revision, :role, :launch_digest).index_by(&:sandbox_id)
+    current = self
+    until current.policy_revision == lineage.fetch("policy_revision")
+      return false unless current.role == "primary" && current.launch_digest.match?(/\A[0-9a-f]{64}\z/)
+
+      parent = ancestors[current.resume_from]
+      return false unless parent && parent.id < current.id
+
+      current = parent
+    end
+    true
   end
 
   def record_result!(result)
