@@ -174,6 +174,14 @@ class SurfaceLiveDispatchAndReconciliationTest < ActionDispatch::IntegrationTest
     assert_equal "exedev", SandboxOperation.find_by!(sandbox_id: sandbox_id).surface_id
     assert_equal 0, response.parsed_body["exit_code"]
     assert_equal "signed-plugin-ok\n", response.parsed_body["stdout"]
+    create = JSON.parse(File.read(File.join(@state_dir, "#{sandbox_id}.create.json")))
+    exec = JSON.parse(File.read(File.join(@state_dir, "#{sandbox_id}.exec_bounded.json")))
+    assert_equal "acme/demo", create.fetch("repository")
+    assert_equal now + 300, create.fetch("expires_at")
+    assert_equal create.fetch("expires_at"), exec.fetch("expires_at")
+    assert_operator exec.fetch("timeout_ms"), :>, 8_000
+    assert_operator exec.fetch("timeout_ms"), :<=, 300_000
+    assert_equal 256 * 1024, exec.fetch("max_output_bytes")
 
     ws_id = SecureRandom.hex(16)
     ws_lease = sign({
@@ -355,6 +363,9 @@ class SurfaceLiveDispatchAndReconciliationTest < ActionDispatch::IntegrationTest
       params = req["params"] || {}
       sb_id = params["sandbox_id"].to_s
       sb_dir = File.join(STATE_DIR, sb_id)
+      if %w[create exec_bounded].include?(method)
+        File.write("\#{sb_dir}.\#{method}.json", JSON.generate(params.slice("repository", "expires_at", "timeout_ms", "max_output_bytes")))
+      end
 
       result = case method
       when "capabilities"
