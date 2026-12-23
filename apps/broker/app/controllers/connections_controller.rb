@@ -36,14 +36,26 @@ class ConnectionsController < ApplicationController
       return refuse("invalid_request", 400) if payload.key?(field) && !payload[field].is_a?(String)
     end
 
-    connection = Connection.new(
-      name: payload["name"],
-      compartment: compartment,
-      kind: payload["kind"],
-      service: payload["service"]
-    )
-    connection.metadata = payload["metadata"] if payload.key?("metadata")
-    connection.secret = payload["secret"] if payload.key?("secret")
+    existing = Connection.for_compartment(compartment).find_by(name: payload["name"])
+    if existing&.revoked?
+      connection = existing
+      connection.assign_attributes(
+        kind: payload["kind"],
+        service: payload["service"],
+        revoked_at: nil
+      )
+      connection.metadata = payload.key?("metadata") ? payload["metadata"] : nil
+      connection.secret = payload.key?("secret") ? payload["secret"] : nil
+    else
+      connection = Connection.new(
+        name: payload["name"],
+        compartment: compartment,
+        kind: payload["kind"],
+        service: payload["service"]
+      )
+      connection.metadata = payload["metadata"] if payload.key?("metadata")
+      connection.secret = payload["secret"] if payload.key?("secret")
+    end
 
     if connection.save
       Rails.logger.info("connection created name=#{connection.name} compartment=#{connection.compartment} kind=#{connection.kind} service=#{connection.service}")
