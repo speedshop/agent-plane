@@ -223,6 +223,20 @@ class TemplateCatalog
     @git
   end
 
+  def effective_setup_scripts
+    projects.transform_values do |project|
+      [project.default_template, project.snapshot_template || project.default_template].map do |name|
+        project.setup_script || @snapshot.dig("templates", name, "setup_script")
+      end
+    end.reject { |_, scripts| scripts.all?(&:nil?) }
+  end
+
+  def setup_changed_projects(previous)
+    before = previous&.effective_setup_scripts || {}
+    after = effective_setup_scripts
+    (before.keys | after.keys).select { |name| before[name] != after[name] }.sort
+  end
+
   def accepted_revisions
     [@revision, @resolved_revision].uniq.freeze
   end

@@ -123,7 +123,7 @@ class SandboxLaunch
       effective_repository = prior&.repository || launch.repository
       effective_cpus = prior&.cpus || launch.cpus
       effective_memory_mib = prior&.memory_mib || launch.memory_mib
-      template = sandbox_template(launch)
+      template = launch.resolved&.template
       if !prior && template
         effective_cpus, effective_memory_mib = self.class.profile_for(template, fallback: [launch.cpus, launch.memory_mib])
       end
@@ -173,16 +173,5 @@ class SandboxLaunch
     return nil unless launch.pinned_policy
 
     @settings.catalog&.projects&.[](launch.project)&.public_send(field)
-  end
-
-  def sandbox_template(launch)
-    resolved = launch.resolved
-    return nil unless resolved
-
-    if launch.snapshot_build? && launch.template.nil? && resolved.snapshot_template
-      @settings.catalog&.templates&.[](resolved.snapshot_template) || resolved.template
-    else
-      resolved.template
-    end
   end
 end

@@ -72,6 +72,15 @@ class LaunchAuthorization
         repository: repository,
         template: template
       )
+      if snapshot_build? && template.nil? && @resolved&.snapshot_template
+        @resolved = settings.authorize_catalog_binding!(
+          project: project,
+          compartment: compartment,
+          policy_revision: policy_revision,
+          repository: repository,
+          template: @resolved.snapshot_template
+        )
+      end
     end
 
     if @claims.key?("workspace")
