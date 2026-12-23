@@ -253,6 +253,14 @@ class HarnessLease < ActiveRecord::Base
         next unless allowed_tools.is_a?(Array) && !allowed_tools.empty?
 
         forbidden_tools = entry["forbidden"] if entry["forbidden"].is_a?(Array)
+        token_metadata = {}
+        if entry["exposure"].is_a?(String) && !entry["exposure"].strip.empty?
+          token_metadata["exposure"] = entry["exposure"].strip.downcase
+        elsif entry["direct"] == true
+          token_metadata["exposure"] = "direct"
+        elsif entry["direct"] == false
+          token_metadata["exposure"] = "progressive"
+        end
         _record, raw_token = McpToken.issue!(
           session_id: session_id,
           compartment: compartment,
@@ -261,6 +269,7 @@ class HarnessLease < ActiveRecord::Base
           upstream_url: upstream_url,
           allowed_tools: allowed_tools,
           forbidden_tools: forbidden_tools,
+          metadata: token_metadata.empty? ? nil : token_metadata,
           ttl_seconds: ttl,
           max_ttl_seconds: McpToken::MAX_TTL_SECONDS
         )

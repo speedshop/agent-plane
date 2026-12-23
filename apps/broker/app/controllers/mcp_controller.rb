@@ -416,6 +416,8 @@ class McpController < ApplicationController
     response.headers["Mcp-Session-Id"] = upstream_resp["mcp-session-id"] if upstream_resp["mcp-session-id"].present?
     response.headers["X-Agent-Plane-Allowed-Tools"] = JSON.generate(Array(decision["allowed_tools"]))
     response.headers["X-Agent-Plane-Forbidden-Tools"] = JSON.generate(Array(decision["forbidden_tools"]))
+    response.headers["X-Agent-Plane-Mcp-Exposure"] = decision["exposure"] if decision["exposure"].present?
+    response.headers["X-Agent-Plane-Session-Id"] = decision["session_id"] if decision["session_id"].present?
     content_type = upstream_resp["content-type"].presence || "application/json"
     render body: resp_body, status: upstream_resp.code.to_i, content_type: content_type
   rescue McpGatewayAuthorizationService::ApprovalRequired => e

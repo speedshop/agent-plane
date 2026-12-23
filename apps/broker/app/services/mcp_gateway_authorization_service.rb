@@ -145,6 +145,8 @@ class McpGatewayAuthorizationService
       }.compact
     )
 
+    exposure = resolve_exposure(server: server, mcp_token: mcp_token, mcp_grant: mcp_grant)
+
     result = {
       "authorized" => true,
       "session_id" => session_id,
@@ -152,6 +154,7 @@ class McpGatewayAuthorizationService
       "server" => server,
       "toolkit" => server,
       "tool" => tool,
+      "exposure" => exposure,
       "allowed_tools" => allowed_tools,
       "forbidden_tools" => forbidden_tools,
       "credential_configured" => authorization.present? || !secret_headers.empty?
@@ -262,6 +265,29 @@ class McpGatewayAuthorizationService
     if mcp_token.tool_forbidden?(tool) || !mcp_token.tool_allowed?(tool)
       refuse!("grant_denied", http_status: 403, session_id: session_id, actor: gateway_id, server: server, tool: tool)
     end
+  end
+
+  def resolve_exposure(server:, mcp_token:, mcp_grant:)
+    explicit = normalize_exposure(mcp_grant["exposure"], mcp_grant["direct"])
+    explicit ||= normalize_exposure(mcp_token&.metadata&.dig("exposure"), mcp_token&.metadata&.dig("direct"))
+    return explicit if explicit
+
+    if mcp_token&.plane_provided? || McpToken::PLANE_TOOLKITS.include?(server)
+      "direct"
+    else
+      "progressive"
+    end
+  end
+
+  def normalize_exposure(exposure_val, direct_val)
+    if exposure_val.is_a?(String)
+      normalized = exposure_val.strip.downcase
+      return normalized if %w[direct progressive].include?(normalized)
+    end
+    return "direct" if direct_val == true
+    return "progressive" if direct_val == false
+
+    nil
   end
 
   def matches_any?(patterns, tool_name)

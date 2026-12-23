@@ -256,3 +256,67 @@ fn inspect_rejects_connection_slugs_invalid_for_broker() {
     assert!(errs.contains("procurement_express-heroku"), "errors: {errs}");
     assert!(errs.contains("bad--slug-"), "errors: {errs}");
 }
+
+#[test]
+fn mcp_grant_exposure_validates_and_normalizes_direct_opt_out() {
+    let mut client = StdioClient::spawn();
+    let tmp = tempfile::tempdir().unwrap();
+    let write = |rel: &str, content: &str| {
+        let p = tmp.path().join(rel);
+        if let Some(parent) = p.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(&p, content).unwrap();
+    };
+
+    write(
+        "routes.yml",
+        "openai:\n  inference_provider: openai\n  billing: api_key\n  inference_policies: [unrestricted]\n  priority: 10\n",
+    );
+    write(
+        "projects.yml",
+        "demo:\n  compartment: lab\n  default_template: good\n  repositories: [acme/demo]\n",
+    );
+    write(
+        "templates/good.yml",
+        "name: good\nscope: reusable\nharnesses: [pi]\ngrants:\n  inference:\n    policy: unrestricted\n    routes: [openai]\n    models: [gpt-6.3-astra]\n    default:\n      model: gpt-6.3-astra\n  mcp:\n    sentry:\n      connection: acme-sentry\n      granted: [\"*\"]\n      exposure: direct\n    linear:\n      connection: acme-linear\n      granted: [\"*\"]\n      direct: true\n    github:\n      connection: acme-github\n      granted: [\"*\"]\n      exposure: progressive\n",
+    );
+
+    let load = client.call(
+        "load",
+        json!({ "path": tmp.path().to_str().unwrap(), "revision": "v1" }),
+    );
+    assert_eq!(load["ok"], true, "expected valid exposure config to load: {load}");
+    let grants = &load["result"]["templates"]["good"]["grants"]["mcp"];
+    assert_eq!(grants["sentry"]["exposure"], "direct");
+    assert_eq!(grants["linear"]["exposure"], "direct");
+    assert_eq!(grants["github"]["exposure"], "progressive");
+
+    let bad_tmp = tempfile::tempdir().unwrap();
+    fs::create_dir_all(bad_tmp.path().join("templates")).unwrap();
+    fs::write(
+        bad_tmp.path().join("routes.yml"),
+        "openai:\n  inference_provider: openai\n  billing: api_key\n  inference_policies: [unrestricted]\n  priority: 10\n",
+    )
+    .unwrap();
+    fs::write(
+        bad_tmp.path().join("projects.yml"),
+        "demo:\n  compartment: lab\n  default_template: bad\n  repositories: [acme/demo]\n",
+    )
+    .unwrap();
+    fs::write(
+        bad_tmp.path().join("templates/bad.yml"),
+        "name: bad\nscope: reusable\nharnesses: [pi]\ngrants:\n  inference:\n    policy: unrestricted\n    routes: [openai]\n    models: [gpt-6.3-astra]\n    default:\n      model: gpt-6.3-astra\n  mcp:\n    sentry:\n      connection: acme-sentry\n      granted: [\"*\"]\n      exposure: invalid-mode\n",
+    )
+    .unwrap();
+
+    let bad_load = client.call(
+        "load",
+        json!({ "path": bad_tmp.path().to_str().unwrap(), "revision": "v1" }),
+    );
+    assert_eq!(bad_load["ok"], false, "expected invalid exposure to fail load: {bad_load}");
+
+    let inspect = client.call("inspect", json!({ "dir": bad_tmp.path().to_str().unwrap() }));
+    assert_eq!(inspect["ok"], true);
+    assert_eq!(inspect["result"]["ok"], false, "expected inspect to reject invalid exposure: {inspect}");
+}

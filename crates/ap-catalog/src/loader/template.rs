@@ -606,19 +606,57 @@ fn validate_template_grants(
                 }
             }
 
-            if let Some(mcp_val) = grants.get("mcp")
+            if let Some(mcp_val) = grants.get_mut("mcp")
                 && !mcp_val.is_null()
             {
-                let Some(mcp_map) = mcp_val.as_object() else {
+                let Some(mcp_map) = mcp_val.as_object_mut() else {
                     return Err(CatalogError::invalid_catalog(format!(
                         "Template {template_name} grants.mcp must be a mapping"
                     )));
                 };
-                for (toolkit, entry) in mcp_map {
-                    if !entry.is_object() {
+                for (toolkit, entry) in mcp_map.iter_mut() {
+                    let Some(entry_map) = entry.as_object_mut() else {
                         return Err(CatalogError::invalid_catalog(format!(
                             "Template {template_name} grants.mcp.{toolkit} must be a mapping"
                         )));
+                    };
+                    let mut explicit_exposure: Option<String> = None;
+                    if let Some(exp_val) = entry_map.get("exposure")
+                        && !exp_val.is_null()
+                    {
+                        let Some(exp_str) = exp_val.as_str() else {
+                            return Err(CatalogError::invalid_catalog(format!(
+                                "Template {template_name} grants.mcp.{toolkit}.exposure must be 'direct' or 'progressive'"
+                            )));
+                        };
+                        let normalized = exp_str.trim().to_ascii_lowercase();
+                        if normalized != "direct" && normalized != "progressive" {
+                            return Err(CatalogError::invalid_catalog(format!(
+                                "Template {template_name} grants.mcp.{toolkit}.exposure must be 'direct' or 'progressive'"
+                            )));
+                        }
+                        explicit_exposure = Some(normalized);
+                    }
+                    if let Some(direct_val) = entry_map.get("direct")
+                        && !direct_val.is_null()
+                    {
+                        let Some(direct_bool) = direct_val.as_bool() else {
+                            return Err(CatalogError::invalid_catalog(format!(
+                                "Template {template_name} grants.mcp.{toolkit}.direct must be a boolean"
+                            )));
+                        };
+                        let from_direct = if direct_bool { "direct" } else { "progressive" };
+                        if let Some(ref exp) = explicit_exposure
+                            && exp != from_direct
+                        {
+                            return Err(CatalogError::invalid_catalog(format!(
+                                "Template {template_name} grants.mcp.{toolkit} has conflicting exposure ({exp}) and direct ({direct_bool})"
+                            )));
+                        }
+                        explicit_exposure = Some(from_direct.to_owned());
+                    }
+                    if let Some(exp) = explicit_exposure {
+                        entry_map.insert("exposure".to_owned(), JsonValue::String(exp));
                     }
                 }
             }
