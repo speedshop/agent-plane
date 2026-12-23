@@ -50,14 +50,10 @@ pub(super) struct Selection {
 impl Selection {
     pub(super) fn validate(&self) -> Result<()> {
         ensure!(
-            matches!(
-                (self.harness, self.interface),
-                (_, Interface::Tui)
-                    | (Harness::Pi, Interface::Rpc)
-                    | (Harness::Claude, Interface::StreamJson | Interface::Rpc)
-                    | (Harness::Codex | Harness::Agy, Interface::Rpc)
-            ),
-            "--interface must be tui or rpc for pi, codex, or agy; or tui, rpc, or stream-json for claude"
+            ap_catalog::harnesses::supports_interface(self.harness.name(), self.interface.name()),
+            "unsupported --interface {} for {}",
+            self.interface.name(),
+            self.harness.name()
         );
         ensure!(
             crate::hosted::valid_model_id(&self.model_id),

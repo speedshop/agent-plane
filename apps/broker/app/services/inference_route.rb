@@ -3,7 +3,7 @@ require "uri"
 class InferenceRoute
   class Dynamic
     CLAUDE_OAUTH_BETA = "claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,context-management-2025-06-27,per-turn-control-2026-07-01,thinking-token-count-2026-05-13,effort-2025-11-24,thinking-display-updates-2026-08-18"
-    CLAUDE_OAUTH_USER_AGENT = "claude-cli/2.1.334 (external, cli)"
+    CLAUDE_OAUTH_USER_AGENT = "claude-cli/#{HarnessProfile::ADAPTERS.fetch("claude").fetch("package_version")} (external, cli)"
 
     attr_reader :url, :model, :digest, :wire_protocol, :route_name, :provider_name, :auth_mode
 

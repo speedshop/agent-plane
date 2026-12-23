@@ -6,32 +6,7 @@ class HostedHarnessPlacementService
   class PlacementError < StandardError; end
   class UnsupportedHarnessError < PlacementError; end
 
-  ADAPTERS = {
-    "pi" => {
-      "harness" => "pi",
-      "interfaces" => %w[tui rpc].freeze,
-      "entrypoint" => "/app/launch.mjs",
-      "runs_outside_sandbox" => true
-    }.freeze,
-    "claude" => {
-      "harness" => "claude",
-      "interfaces" => %w[tui stream-json].freeze,
-      "entrypoint" => "/app/launch.mjs",
-      "runs_outside_sandbox" => true
-    }.freeze,
-    "codex" => {
-      "harness" => "codex",
-      "interfaces" => %w[tui rpc stream-json].freeze,
-      "entrypoint" => "/app/launch.mjs",
-      "runs_outside_sandbox" => true
-    }.freeze,
-    "agy" => {
-      "harness" => "agy",
-      "interfaces" => %w[tui rpc stream-json].freeze,
-      "entrypoint" => "/app/launch.mjs",
-      "runs_outside_sandbox" => true
-    }.freeze
-  }.freeze
+  ADAPTERS = HarnessProfile::ADAPTERS
 
   def initialize(registry: ComputeSurfaceRegistry.default)
     @placement_service = SurfacePlacementService.new(registry: registry)
@@ -58,7 +33,7 @@ class HostedHarnessPlacementService
   )
     adapter = ADAPTERS[harness.to_s]
     raise UnsupportedHarnessError, "Unsupported harness: #{harness.inspect}" unless adapter
-    unless adapter["interfaces"].include?(interface.to_s)
+    unless adapter["supported_interfaces"].include?(interface.to_s)
       raise UnsupportedHarnessError, "Unsupported interface #{interface.inspect} for harness #{harness}"
     end
     raise PlacementError, "session_id is required" if session_id.to_s.strip.empty?
@@ -95,7 +70,7 @@ class HostedHarnessPlacementService
       "harness" => adapter["harness"],
       "interface" => interface.to_s,
       "model_id" => model_id.to_s,
-      "adapter_entrypoint" => adapter["entrypoint"],
+      "adapter_entrypoint" => adapter["guest_entrypoint"],
       "runs_outside_sandbox" => true,
       "sandbox_required" => false,
       "sandbox_attached" => sandbox_attached,

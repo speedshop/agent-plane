@@ -90,29 +90,15 @@ struct Bootstrap {
     files: BTreeMap<String, String>,
 }
 
-const MAX_CONFIG_FILE_PATH_LEN: usize = 256;
 const MAX_CONFIG_FILES_BYTES: usize = 512 * 1024;
-const RESERVED_CONFIG_PATHS: &[&str] = &["session.json", "session.token"];
-
-fn valid_config_file_path(path: &str) -> bool {
-    if path.is_empty()
-        || path.len() > MAX_CONFIG_FILE_PATH_LEN
-        || path.starts_with('/')
-        || path.ends_with('/')
-        || path.contains('\\')
-        || path.bytes().any(|b| b < 0x20 || b == 0x7f)
-        || RESERVED_CONFIG_PATHS.contains(&path)
-    {
-        return false;
-    }
-    path.split('/')
-        .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
-}
 
 fn valid_config_files(files: &BTreeMap<String, String>) -> bool {
     let mut total_bytes: usize = 0;
     for (path, content) in files {
-        if !valid_config_file_path(path) {
+        // The broker adds the runtime brief after validating catalog destinations.
+        if path != ap_catalog::types::RUNTIME_BRIEF
+            && !ap_catalog::types::valid_config_file_dest_path(path)
+        {
             return false;
         }
         let Some(next) = total_bytes.checked_add(content.len()) else {
@@ -198,8 +184,8 @@ impl Grant {
                 .is_ok()
                 && (1..=200).contains(&grant.model_id.len())
                 && grant.model_id.bytes().all(|b| b.is_ascii_graphic())
-                && grant.cpus == 1
-                && grant.memory_mib == 1536
+                && grant.cpus == ap_catalog::harnesses::CPUS
+                && grant.memory_mib == ap_catalog::harnesses::MEMORY_MIB
                 && (80..=786_432).contains(&grant.sealed.len())
                 && grant.exp > grant.iat
                 && grant.exp - grant.iat <= 3600,
@@ -538,8 +524,8 @@ async fn run(
     };
     let settings = home.join("config");
     fs::create_dir(&settings)?;
-    let has_sandbox_mcp = config.mcp_gateway_url.is_some()
-        && identity.mcp_tokens.contains_key("sandbox");
+    let has_sandbox_mcp =
+        config.mcp_gateway_url.is_some() && identity.mcp_tokens.contains_key("sandbox");
     let mcp_servers: Vec<String> = if !identity.mcp_servers.is_empty() {
         identity.mcp_servers.clone()
     } else {
@@ -561,7 +547,10 @@ async fn run(
         if has_sandbox_mcp {
             None
         } else {
-            identity.tool_token.as_ref().map(|_| "/run/agent-plane/sandbox.sock")
+            identity
+                .tool_token
+                .as_ref()
+                .map(|_| "/run/agent-plane/sandbox.sock")
         },
         has_non_sandbox_mcp.then_some("http://127.0.0.1:18268/mcp"),
         &mcp_servers,
@@ -664,9 +653,9 @@ async fn run(
             .arg(image)
             .args([
                 "--cpus",
-                "2",
+                &ap_catalog::harnesses::CPUS.to_string(),
                 "--mem",
-                "1536",
+                &ap_catalog::harnesses::MEMORY_MIB.to_string(),
                 "--storage",
                 "2",
                 "--overlay",
@@ -818,8 +807,8 @@ async fn run_pooled(
     let session_control = UnixListener::bind(sock("session-control"))?;
     let pane_listener = UnixListener::bind(sock("pane"))?;
 
-    let has_sandbox_mcp = config.mcp_gateway_url.is_some()
-        && identity.mcp_tokens.contains_key("sandbox");
+    let has_sandbox_mcp =
+        config.mcp_gateway_url.is_some() && identity.mcp_tokens.contains_key("sandbox");
     let (tools, workspace_prewarm) = if has_sandbox_mcp {
         (None, None)
     } else if let Some(token) = &identity.tool_token {
@@ -829,12 +818,7 @@ async fn run_pooled(
             config.broker_url.as_deref(),
         )?);
         fs::write(slot.config_dir.join("session.token"), token)?;
-        let listener = relay::tools(
-            &sock("sandbox"),
-            job,
-            Arc::clone(&workspace),
-            token.clone(),
-        )?;
+        let listener = relay::tools(&sock("sandbox"), job, Arc::clone(&workspace), token.clone())?;
         (Some(listener), Some(workspace))
     } else {
         (None, None)
@@ -981,9 +965,9 @@ pub async fn prewarm_image_seeds(smolvm: PathBuf) {
             .arg(&image)
             .args([
                 "--cpus",
-                "2",
+                &ap_catalog::harnesses::CPUS.to_string(),
                 "--mem",
-                "1536",
+                &ap_catalog::harnesses::MEMORY_MIB.to_string(),
                 "--storage",
                 "2",
                 "--overlay",

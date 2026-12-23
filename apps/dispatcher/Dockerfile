@@ -28,6 +28,8 @@ COPY --from=catalog /usr/local/bin/ap-catalog /usr/local/bin/ap-catalog
 COPY --from=build /usr/local/bundle /usr/local/bundle
 COPY apps/dispatcher/ .
 COPY lib/agent_plane_shared /app/lib/agent_plane_shared
+RUN --mount=type=bind,source=harnesses,target=/adapters \
+    mkdir /app/harnesses && cd /adapters && cp --parents profile.json */adapter.json /app/harnesses/
 RUN groupadd --system --gid 10001 dispatcher && useradd --system --uid 10001 --gid dispatcher dispatcher && install -d -m 0700 -o dispatcher -g dispatcher /app/storage
 USER 10001:10001
 EXPOSE 3000

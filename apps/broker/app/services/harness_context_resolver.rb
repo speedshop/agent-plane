@@ -58,7 +58,7 @@ class HarnessContextResolver
       return false if rel_path.empty? || rel_path.bytesize > MAX_CONFIG_FILE_PATH_BYTES
       return false if rel_path.start_with?("/") || rel_path.end_with?("/") || rel_path.include?("\\")
       return false if rel_path.bytes.any? { |b| b < 0x20 || b == 0x7f }
-      return false if RESERVED_CONFIG_PATHS.include?(rel_path)
+      return false if RESERVED_CONFIG_PATHS.include?(rel_path.split("/").first)
 
       rel_path.split("/").none? { |seg| seg.empty? || seg == "." || seg == ".." }
     end

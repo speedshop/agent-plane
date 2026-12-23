@@ -150,6 +150,12 @@ end
 
 validate_images_manifest(errors)
 
+profile = JSON.parse(File.read("harnesses/profile.json"))
+job = File.read("deploy/nomad/harness.nomad.hcl")
+unless job.match?(/^\s*memory_max\s*=\s*#{profile.fetch("memory_mib")}\s*$/)
+  errors << "Nomad harness memory_max must match harnesses/profile.json"
+end
+
 unless errors.empty?
   errors.each { |e| warn "structure-lint error: #{e}" }
   exit 1

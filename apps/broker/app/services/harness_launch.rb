@@ -1,17 +1,12 @@
 class HarnessLaunch
-  INTERFACES = {
-    "pi" => %w[tui rpc],
-    "claude" => %w[tui stream-json],
-    "codex" => %w[tui rpc],
-    "agy" => %w[tui rpc]
-  }.freeze
+  INTERFACES = HarnessProfile::INTERFACES
   MODEL_ID = %r{\A[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,199}\z}
   CLAIMS = %w[aud compartment exp harness iat interface jti lease_seconds model_id policy_revision project repository resume_from sandbox_id session_id].freeze
   ON_DEMAND = (CLAIMS + %w[workspace_seconds]).sort.freeze
   OPTIONAL_CLAIMS = %w[git_ref template thinking_level].freeze
   SUSPEND = %w[aud compartment exp iat policy_revision project repository session_id sub].freeze
-  CPU = 1
-  MEMORY = 1536
+  CPU = HarnessProfile::CPUS
+  MEMORY = HarnessProfile::MEMORY_MIB
 
   def initialize(settings)
     @settings = settings
