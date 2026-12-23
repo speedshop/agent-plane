@@ -73,6 +73,22 @@
         "gateways/go.sum"
       ]
     },
+    "mcp-openapi": {
+      "image": "agent-plane/mcp-openapi",
+      "kind": "service",
+      "host": "work-vm",
+      "dockerfile": "gateways/Dockerfile",
+      "context": "gateways",
+      "target": "openapi",
+      "watch_paths": [
+        "gateways/openapi",
+        "gateways/internal",
+        "gateways/cmd",
+        "gateways/Dockerfile",
+        "gateways/go.mod",
+        "gateways/go.sum"
+      ]
+    },
     "egress-gateway": {
       "image": "agent-plane/egress-gateway",
       "kind": "service",
