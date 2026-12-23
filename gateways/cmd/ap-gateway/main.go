@@ -11,11 +11,12 @@ import (
 	"github.com/speedshop/agent-plane/gateways/egress"
 	"github.com/speedshop/agent-plane/gateways/mcp"
 	"github.com/speedshop/agent-plane/gateways/model"
+	"github.com/speedshop/agent-plane/gateways/openapi"
 	"github.com/speedshop/agent-plane/gateways/preview"
 )
 
 func usage(w io.Writer) {
-	fmt.Fprintln(w, "usage: ap-gateway <model|preview|mcp|egress> [args...]")
+	fmt.Fprintln(w, "usage: ap-gateway <model|preview|mcp|egress|openapi> [args...]")
 }
 
 func main() {
@@ -37,6 +38,8 @@ func main() {
 		err = mcp.Run(args)
 	case "egress":
 		err = egress.Run(args)
+	case "openapi":
+		err = openapi.Run(args)
 	case "-h", "--help", "help":
 		usage(os.Stdout)
 		return

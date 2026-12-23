@@ -27,7 +27,7 @@ var forbiddenNet = map[string]string{
 }
 
 func main() {
-	roots := []string{"gateways/cmd", "gateways/model", "gateways/mcp", "gateways/egress"}
+	roots := []string{"gateways/cmd", "gateways/model", "gateways/mcp", "gateways/egress", "gateways/openapi"}
 	fset := token.NewFileSet()
 	var violations []string
 
