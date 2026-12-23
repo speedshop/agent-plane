@@ -34,8 +34,8 @@ func TestBearerStandInProxiesThroughBrokerAndNoSecretLeak(t *testing.T) {
 		if got := r.Header.Get("X-Agent-Plane-Stand-In-Token"); got != standInToken {
 			t.Errorf("expected stand_in_token %q, got %q", standInToken, got)
 		}
-		if got := r.Header.Get("X-Agent-Plane-Repository"); got != "acme/web-app" {
-			t.Errorf("expected repository acme/web-app, got %q", got)
+		if got := r.Header.Get("X-Agent-Plane-Repository"); got != "" {
+			t.Errorf("expected no X-Agent-Plane-Repository header, got %q", got)
 		}
 		if got := r.Header.Get("X-Agent-Plane-Target-Method"); got != http.MethodPost {
 			t.Errorf("expected target method POST, got %q", got)
@@ -165,8 +165,8 @@ func TestBasicAuthGitPushProxiesThroughBroker(t *testing.T) {
 		if got := r.Header.Get("X-Agent-Plane-Stand-In-Token"); got != standInToken {
 			t.Errorf("wrong stand_in_token: %q", got)
 		}
-		if got := r.Header.Get("X-Agent-Plane-Repository"); got != "acme/web-app" {
-			t.Errorf("expected derived repo acme/web-app, got %q", got)
+		if got := r.Header.Get("X-Agent-Plane-Repository"); got != "" {
+			t.Errorf("expected no X-Agent-Plane-Repository header, got %q", got)
 		}
 		if got := r.Header.Get("X-Agent-Plane-Auth-Mode"); got != "basic" {
 			t.Errorf("expected auth mode basic, got %q", got)
@@ -264,7 +264,7 @@ func TestFailsClosedOnBrokerRefusalUnreachableAndBadAuth(t *testing.T) {
 
 	refusingBroker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
-		_, _ = w.Write([]byte(`{"error":"repository_not_authorized"}`))
+		_, _ = w.Write([]byte(`{"error":"sandbox_identity_mismatch"}`))
 	}))
 	defer refusingBroker.Close()
 
@@ -452,10 +452,8 @@ func TestHealthEndpoint(t *testing.T) {
 func TestTokenSchemeStandInForGhCLI(t *testing.T) {
 	const standInToken = "ap_si_ghtoken1234567890"
 
-	var brokerRepo string
 	var targetURL string
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		brokerRepo = r.Header.Get("X-Agent-Plane-Repository")
 		targetURL = r.Header.Get("X-Agent-Plane-Target-URL")
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"data":{"repository":{"milestones":{"nodes":[]}}}}`)
@@ -486,228 +484,8 @@ func TestTokenSchemeStandInForGhCLI(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 OK for token scheme, got %d", resp.StatusCode)
 	}
-	if brokerRepo != "puma/puma" {
-		t.Fatalf("expected GraphQL repository puma/puma, got %q", brokerRepo)
-	}
 	if !strings.HasSuffix(targetURL, "/api/graphql") {
 		t.Fatalf("expected /api/graphql target URL, got %q", targetURL)
-	}
-}
-
-func TestGhCLIRepositoryNetworkAndIdentityCheck(t *testing.T) {
-	const standInToken = "ap_si_gh_cli_repo_network_0123456789abcdef"
-
-	var lastRepo string
-	var lastIdentityCheck string
-	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		lastRepo = r.Header.Get("X-Agent-Plane-Repository")
-		lastIdentityCheck = r.Header.Get("X-Agent-Plane-Identity-Check")
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"data":{}}`))
-	}))
-	defer broker.Close()
-
-	h, err := egress.NewHandler(egress.Config{
-		BrokerURL:   broker.URL,
-		BrokerToken: "broker-egress-service-token-0123456789abcdef",
-		UpstreamURL: "https://github.com",
-		Logger:      log.New(io.Discard, "", 0),
-	})
-	if err != nil {
-		t.Fatalf("NewHandler: %v", err)
-	}
-	proxy := httptest.NewServer(h)
-	defer proxy.Close()
-
-	req1, _ := http.NewRequest(http.MethodPost, proxy.URL+"/api/graphql", strings.NewReader(`{"query":"query RepositoryNetwork($repo_0_owner:String!,$repo_0_name:String!){repo_0:repository(owner:$repo_0_owner,name:$repo_0_name){id}}","variables":{"repo_0_owner":"puma","repo_0_name":"puma"}}`))
-	req1.Header.Set("Authorization", "token "+standInToken)
-	req1.Header.Set("X-Agent-Plane-Sandbox-Attestation", "test-attestation-gh")
-	resp1, err := http.DefaultClient.Do(req1)
-	if err != nil {
-		t.Fatalf("Do req1: %v", err)
-	}
-	_ = resp1.Body.Close()
-	if lastRepo != "puma/puma" {
-		t.Fatalf("expected repo_0_owner/repo_0_name to resolve puma/puma, got %q", lastRepo)
-	}
-
-	req2, _ := http.NewRequest(http.MethodGet, proxy.URL+"/api/v3/", nil)
-	req2.Header.Set("Authorization", "token "+standInToken)
-	req2.Header.Set("X-Agent-Plane-Sandbox-Attestation", "test-attestation-gh")
-	resp2, err := http.DefaultClient.Do(req2)
-	if err != nil {
-		t.Fatalf("Do req2: %v", err)
-	}
-	_ = resp2.Body.Close()
-	if lastIdentityCheck != "true" {
-		t.Fatalf("expected X-Agent-Plane-Identity-Check=true for GET /api/v3/, got %q", lastIdentityCheck)
-	}
-
-	req3, _ := http.NewRequest(http.MethodPost, proxy.URL+"/api/graphql", strings.NewReader(`{"query":"query UserCurrent{viewer{login}}"}`))
-	req3.Header.Set("Authorization", "token "+standInToken)
-	req3.Header.Set("X-Agent-Plane-Sandbox-Attestation", "test-attestation-gh")
-	resp3, err := http.DefaultClient.Do(req3)
-	if err != nil {
-		t.Fatalf("Do req3: %v", err)
-	}
-	_ = resp3.Body.Close()
-	if lastIdentityCheck != "true" {
-		t.Fatalf("expected X-Agent-Plane-Identity-Check=true for viewer GraphQL query, got %q", lastIdentityCheck)
-	}
-
-	lastRepo = ""
-	lastIdentityCheck = ""
-	req4, _ := http.NewRequest(http.MethodPost, proxy.URL+"/api/graphql", strings.NewReader(`{"query":"query IssueSearch($query:String!){search(type:ISSUE,query:$query,first:2){nodes{... on Issue{number}}}}","variables":{"query":"repo:puma/puma is:issue state:open"}}`))
-	req4.Header.Set("Authorization", "token "+standInToken)
-	req4.Header.Set("X-Agent-Plane-Sandbox-Attestation", "test-attestation-gh")
-	resp4, err := http.DefaultClient.Do(req4)
-	if err != nil {
-		t.Fatalf("Do req4: %v", err)
-	}
-	_ = resp4.Body.Close()
-	if lastRepo != "puma/puma" {
-		t.Fatalf("expected search query repo:puma/puma to resolve puma/puma, got %q", lastRepo)
-	}
-
-	lastRepo = ""
-	lastIdentityCheck = ""
-	req5, _ := http.NewRequest(http.MethodPost, proxy.URL+"/api/graphql", strings.NewReader(`{"query":"query Issue_fields{Issue: __type(name: \"Issue\"){fields(includeDeprecated: true){name}}}"}`))
-	req5.Header.Set("Authorization", "token "+standInToken)
-	req5.Header.Set("X-Agent-Plane-Sandbox-Attestation", "test-attestation-gh")
-	resp5, err := http.DefaultClient.Do(req5)
-	if err != nil {
-		t.Fatalf("Do req5: %v", err)
-	}
-	_ = resp5.Body.Close()
-	if resp5.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200 OK for GraphQL __type introspection, got %d", resp5.StatusCode)
-	}
-	if lastIdentityCheck != "true" {
-		t.Fatalf("expected X-Agent-Plane-Identity-Check=true for GraphQL __type introspection, got %q", lastIdentityCheck)
-	}
-}
-
-func TestSearchEndpointsAndRepoIsolation(t *testing.T) {
-	const standInToken = "ap_si_gh_search_isolation_0123456789abcdef"
-
-	var lastRepo string
-	var lastTargetURL string
-	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		lastRepo = r.Header.Get("X-Agent-Plane-Repository")
-		lastTargetURL = r.Header.Get("X-Agent-Plane-Target-URL")
-		if lastRepo != "acme/web-app" {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = w.Write([]byte(`{"error":"repository_not_authorized"}`))
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"data":{}}`))
-	}))
-	defer broker.Close()
-
-	h, err := egress.NewHandler(egress.Config{
-		BrokerURL:   broker.URL,
-		BrokerToken: "broker-egress-service-token-0123456789abcdef",
-		UpstreamURL: "https://github.com",
-		Logger:      log.New(io.Discard, "", 0),
-	})
-	if err != nil {
-		t.Fatalf("NewHandler: %v", err)
-	}
-	proxy := httptest.NewServer(h)
-	defer proxy.Close()
-
-	doReq := func(method, path, body string) *http.Response {
-		t.Helper()
-		lastRepo = ""
-		lastTargetURL = ""
-		var rdr io.Reader
-		if body != "" {
-			rdr = strings.NewReader(body)
-		}
-		req, err := http.NewRequest(method, proxy.URL+path, rdr)
-		if err != nil {
-			t.Fatalf("NewRequest: %v", err)
-		}
-		req.Header.Set("Authorization", "token "+standInToken)
-		req.Header.Set("X-Agent-Plane-Sandbox-Attestation", "test-attestation-search")
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatalf("Do %s %s: %v", method, path, err)
-		}
-		return resp
-	}
-
-	resp := doReq(http.MethodPost, "/api/graphql", `{"query":"query PullRequestSearch($q:String!,$limit:Int!){search(type:ISSUE,query:$q,first:$limit){nodes{... on PullRequest{number}}}}","variables":{"q":"repo:acme/web-app is:pr state:open","limit":30}}`)
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || lastRepo != "acme/web-app" {
-		t.Fatalf("expected GraphQL $q search to resolve acme/web-app (200), got status=%d repo=%q", resp.StatusCode, lastRepo)
-	}
-
-	resp = doReq(http.MethodPost, "/api/graphql", `{"query":"query { search(type: ISSUE, query: \"repo:acme/web-app is:pr\", first: 5) { issueCount } }"}`)
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || lastRepo != "acme/web-app" {
-		t.Fatalf("expected inline GraphQL search to resolve acme/web-app (200), got status=%d repo=%q", resp.StatusCode, lastRepo)
-	}
-
-	resp = doReq(http.MethodGet, "/api/v3/search/issues?q=repo:acme/web-app+is:open+is:pr", "")
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || lastRepo != "acme/web-app" {
-		t.Fatalf("expected REST /api/v3/search/issues to resolve acme/web-app (200), got status=%d repo=%q", resp.StatusCode, lastRepo)
-	}
-	if !strings.HasPrefix(lastTargetURL, "https://api.github.com/search/issues?") {
-		t.Fatalf("expected api.github.com/search/issues target, got %q", lastTargetURL)
-	}
-
-	resp = doReq(http.MethodGet, "/search/issues?q=repo:acme/web-app+is:issue", "")
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || lastRepo != "acme/web-app" {
-		t.Fatalf("expected REST /search/issues to resolve acme/web-app (200), got status=%d repo=%q", resp.StatusCode, lastRepo)
-	}
-	if !strings.HasPrefix(lastTargetURL, "https://api.github.com/search/issues?") {
-		t.Fatalf("expected api.github.com/search/issues target, got %q", lastTargetURL)
-	}
-
-	resp = doReq(http.MethodPost, "/api/graphql", `{"query":"query PullRequestSearch($q:String!){search(type:ISSUE,query:$q,first:5){issueCount}}","variables":{"q":"repo:acme/web-app \"fix OR retry\""}}`)
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || lastRepo != "acme/web-app" {
-		t.Fatalf("expected quoted OR inside phrase to be allowed (200), got status=%d repo=%q", resp.StatusCode, lastRepo)
-	}
-
-	unsafeQueries := []string{
-		"-repo:acme/web-app is:pr",
-		"NOT repo:acme/web-app is:pr",
-		"repo:acme/web-app OR is:pr",
-		"is:pr or repo:acme/web-app",
-		"repo:acme/web-app || is:pr",
-		"repo:acme/web-app repo:acme/secret",
-		`"repo:acme/web-app" secret`,
-		"org:acme is:pr",
-		"is:pr state:open",
-	}
-	for _, q := range unsafeQueries {
-		payload, _ := json.Marshal(map[string]any{
-			"query":     `query PullRequestSearch($q:String!){search(type:ISSUE,query:$q,first:5){issueCount}}`,
-			"variables": map[string]any{"q": q},
-		})
-		resp = doReq(http.MethodPost, "/api/graphql", string(payload))
-		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusForbidden || lastRepo != "" {
-			t.Fatalf("unsafe GraphQL search %q must be rejected (403, empty repo), got status=%d repo=%q", q, resp.StatusCode, lastRepo)
-		}
-
-		resp = doReq(http.MethodGet, "/api/v3/search/issues?q="+strings.ReplaceAll(strings.ReplaceAll(q, " ", "+"), `"`, "%22"), "")
-		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusForbidden || lastRepo != "" {
-			t.Fatalf("unsafe REST search %q must be rejected (403, empty repo), got status=%d repo=%q", q, resp.StatusCode, lastRepo)
-		}
-	}
-
-	resp = doReq(http.MethodPost, "/api/graphql", `{"query":"mutation($q:String!){search(type:ISSUE,query:$q,first:1){issueCount}}","variables":{"q":"repo:acme/web-app"}}`)
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusForbidden || lastRepo != "" {
-		t.Fatalf("mutation smuggling search variable must be rejected, got status=%d repo=%q", resp.StatusCode, lastRepo)
 	}
 }
 
@@ -716,7 +494,7 @@ func TestEgressReturnsJSONErrorsForAPIEndpoints(t *testing.T) {
 
 	refusingBroker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
-		_, _ = w.Write([]byte(`{"error":"repository_not_authorized"}`))
+		_, _ = w.Write([]byte(`{"error":"sandbox_identity_mismatch"}`))
 	}))
 	defer refusingBroker.Close()
 
@@ -757,33 +535,24 @@ func TestEgressReturnsJSONErrorsForAPIEndpoints(t *testing.T) {
 	}
 }
 
-func TestGraphQLUpstreamScopedMutationsAndConflictFailClosed(t *testing.T) {
-	const standInToken = "ap_si_graphql_mutation_0123456789abcdef"
+func TestEgressForwardsWithoutPathOrGraphQLParsing(t *testing.T) {
+	const standInToken = "ap_si_no_path_parsing_0123456789abcdef"
 
-	var lastRepo string
-	var lastUpstreamScoped string
-	var lastBody string
+	var lastRepoHeader string
+	var lastIdentityHeader string
+	var lastUpstreamScopedHeader string
+	var lastTargetURL string
 	var brokerHits atomic.Int32
+
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		brokerHits.Add(1)
-		lastRepo = r.Header.Get("X-Agent-Plane-Repository")
-		lastUpstreamScoped = r.Header.Get("X-Agent-Plane-GraphQL-Upstream-Scoped")
-		b, _ := io.ReadAll(r.Body)
-		lastBody = string(b)
-		if lastRepo == "" && lastUpstreamScoped != "true" {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = w.Write([]byte(`{"error":"repository_not_authorized"}`))
-			return
-		}
-		if lastRepo != "" && lastRepo != "acme/web-app" {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = w.Write([]byte(`{"error":"repository_not_authorized"}`))
-			return
-		}
+		lastRepoHeader = r.Header.Get("X-Agent-Plane-Repository")
+		lastIdentityHeader = r.Header.Get("X-Agent-Plane-Identity-Check")
+		lastUpstreamScopedHeader = r.Header.Get("X-Agent-Plane-GraphQL-Upstream-Scoped")
+		lastTargetURL = r.Header.Get("X-Agent-Plane-Target-URL")
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"data":{"createPullRequest":{"pullRequest":{"url":"https://github.com/acme/web-app/pull/1"}}}}`))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
 	defer broker.Close()
 
@@ -799,92 +568,76 @@ func TestGraphQLUpstreamScopedMutationsAndConflictFailClosed(t *testing.T) {
 	proxy := httptest.NewServer(h)
 	defer proxy.Close()
 
-	doReq := func(method, path, body string, extraHeaders map[string]string) *http.Response {
-		t.Helper()
-		lastRepo = ""
-		lastUpstreamScoped = ""
-		lastBody = ""
-		var rdr io.Reader
-		if body != "" {
-			rdr = strings.NewReader(body)
-		}
-		req, err := http.NewRequest(method, proxy.URL+path, rdr)
-		if err != nil {
-			t.Fatalf("NewRequest: %v", err)
-		}
-		req.Header.Set("Authorization", "token "+standInToken)
-		req.Header.Set("X-Agent-Plane-Sandbox-Attestation", "test-attestation-gql-mutation")
-		for k, v := range extraHeaders {
-			req.Header.Set(k, v)
-		}
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatalf("Do %s %s: %v", method, path, err)
-		}
-		return resp
+	cases := []struct {
+		name           string
+		method         string
+		path           string
+		body           string
+		wantTargetHost string
+	}{
+		{
+			name:           "ghsa private fork rest",
+			method:         http.MethodGet,
+			path:           "/api/v3/repos/puma/puma-ghsa-1234/pulls",
+			wantTargetHost: "https://api.github.com/repos/puma/puma-ghsa-1234/pulls",
+		},
+		{
+			name:           "multi-repo graphql query",
+			method:         http.MethodPost,
+			path:           "/api/graphql",
+			body:           `{"query":"query { a: repository(owner: \"puma\", name: \"puma\") { id } b: repository(owner: \"puma\", name: \"puma-ghsa-1234\") { id } }"}`,
+			wantTargetHost: "https://api.github.com/graphql",
+		},
+		{
+			name:           "org search graphql query",
+			method:         http.MethodPost,
+			path:           "/api/graphql",
+			body:           `{"query":"query { search(type: ISSUE, query: \"org:puma is:pr\", first: 5) { issueCount } }"}`,
+			wantTargetHost: "https://api.github.com/graphql",
+		},
+		{
+			name:           "user endpoint",
+			method:         http.MethodGet,
+			path:           "/api/v3/user",
+			wantTargetHost: "https://api.github.com/user",
+		},
 	}
 
-	prCreateBody := `{"query":"mutation PullRequestCreate($input:CreatePullRequestInput!){createPullRequest(input:$input){pullRequest{url}}}","variables":{"input":{"repositoryId":"R_kgDO123456","baseRefName":"main","headRefName":"feat/test","title":"Test PR"}}}`
-	for _, path := range []string{"/api/graphql", "/graphql"} {
-		resp := doReq(http.MethodPost, path, prCreateBody, nil)
-		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("expected 200 for PullRequestCreate on %s, got %d", path, resp.StatusCode)
-		}
-		if lastRepo != "" {
-			t.Fatalf("expected empty X-Agent-Plane-Repository for node-ID mutation on %s, got %q", path, lastRepo)
-		}
-		if lastUpstreamScoped != "true" {
-			t.Fatalf("expected X-Agent-Plane-GraphQL-Upstream-Scoped=true on %s, got %q", path, lastUpstreamScoped)
-		}
-		if lastBody != prCreateBody {
-			t.Fatalf("expected request body preserved on %s, got %q", path, lastBody)
-		}
-	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var rdr io.Reader
+			if tc.body != "" {
+				rdr = strings.NewReader(tc.body)
+			}
+			req, err := http.NewRequest(tc.method, proxy.URL+tc.path, rdr)
+			if err != nil {
+				t.Fatalf("NewRequest: %v", err)
+			}
+			req.Header.Set("Authorization", "token "+standInToken)
+			req.Header.Set("X-Agent-Plane-Sandbox-Attestation", "test-attestation-no-parse")
+			req.Header.Set("X-Agent-Plane-Repository", "spoofed/repo")
+			req.Header.Set("X-Agent-Plane-Identity-Check", "true")
+			req.Header.Set("X-Agent-Plane-GraphQL-Upstream-Scoped", "true")
 
-	resp := doReq(http.MethodGet, "/api/v3/search/issues?q=is:open", "", map[string]string{
-		"X-Agent-Plane-GraphQL-Upstream-Scoped": "true",
-	})
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("expected 403 for spoofed upstream-scoped header on non-GraphQL path, got %d", resp.StatusCode)
-	}
-	if lastUpstreamScoped != "" {
-		t.Fatalf("expected spoofed X-Agent-Plane-GraphQL-Upstream-Scoped to be stripped, got %q", lastUpstreamScoped)
-	}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatalf("Do: %v", err)
+			}
+			_ = resp.Body.Close()
 
-	crossRepoBody := `{"query":"mutation($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){id}}","variables":{"owner":"acme","repo":"other-repo"}}`
-	resp = doReq(http.MethodPost, "/api/graphql", crossRepoBody, nil)
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusForbidden || lastRepo != "acme/other-repo" || lastUpstreamScoped != "" {
-		t.Fatalf("expected explicit cross-repo GraphQL to extract acme/other-repo and return 403, got status=%d repo=%q upstreamScoped=%q", resp.StatusCode, lastRepo, lastUpstreamScoped)
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("expected 200 forwarded to broker, got %d", resp.StatusCode)
+			}
+			if lastTargetURL != tc.wantTargetHost {
+				t.Fatalf("expected target URL %q, got %q", tc.wantTargetHost, lastTargetURL)
+			}
+			if lastRepoHeader != "" || lastIdentityHeader != "" || lastUpstreamScopedHeader != "" {
+				t.Fatalf("expected no repo/identity/graphql-scoped headers forwarded to broker, got repo=%q identity=%q graphql=%q",
+					lastRepoHeader, lastIdentityHeader, lastUpstreamScopedHeader)
+			}
+		})
 	}
-
-	hitsBeforeConflict := brokerHits.Load()
-	conflictIndexedBody := `{"query":"query($repo_0_owner:String!,$repo_0_name:String!,$repo_1_owner:String!,$repo_1_name:String!){a:repository(owner:$repo_0_owner,name:$repo_0_name){id} b:repository(owner:$repo_1_owner,name:$repo_1_name){id}}","variables":{"repo_0_owner":"acme","repo_0_name":"web-app","repo_1_owner":"acme","repo_1_name":"other-repo"}}`
-	resp = doReq(http.MethodPost, "/api/graphql", conflictIndexedBody, nil)
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("expected 403 for multi-repo indexed GraphQL query, got %d", resp.StatusCode)
-	}
-	if brokerHits.Load() != hitsBeforeConflict {
-		t.Fatalf("expected conflicting multi-repo GraphQL query to be rejected before broker")
-	}
-
-	conflictInlineBody := `{"query":"query { a: repository(owner: \"acme\", name: \"web-app\") { id } b: repository(owner: \"acme\", name: \"other-repo\") { id } }"}`
-	resp = doReq(http.MethodPost, "/api/graphql", conflictInlineBody, nil)
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("expected 403 for multi-repo inline GraphQL query, got %d", resp.StatusCode)
-	}
-	if brokerHits.Load() != hitsBeforeConflict {
-		t.Fatalf("expected conflicting inline multi-repo GraphQL query to be rejected before broker")
-	}
-
-	unsafeSearchBody := `{"query":"query PullRequestSearch($q:String!){search(type:ISSUE,query:$q,first:5){issueCount}}","variables":{"q":"org:acme is:pr"}}`
-	resp = doReq(http.MethodPost, "/api/graphql", unsafeSearchBody, nil)
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusForbidden || lastUpstreamScoped != "" {
-		t.Fatalf("expected unsafe GraphQL search to be rejected without upstream-scoped flag, got status=%d upstreamScoped=%q", resp.StatusCode, lastUpstreamScoped)
+	if brokerHits.Load() != int32(len(cases)) {
+		t.Fatalf("expected %d broker hits, got %d", len(cases), brokerHits.Load())
 	}
 }

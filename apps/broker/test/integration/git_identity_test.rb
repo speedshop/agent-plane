@@ -201,6 +201,97 @@ class GitIdentityTest < PlacementsTest
     token = @captured_leases.last.dig("git", "stand_in_token")
     assert_kind_of String, token
     assert token.start_with?("ap_si_"), "expected ap_si_ stand-in token, got: #{token.inspect}"
+    stand_in = StandIn.find_by!(sandbox_id: response.parsed_body.fetch("sandbox_id"))
+    assert_equal ["speedshop/agent-plane"], stand_in.effective_repositories
+  end
+
+  test "sandbox lease wires template GH_TOKEN permissions and repositories through StandIn to GithubAppMinter" do
+    rsa_key = OpenSSL::PKey::RSA.generate(2048)
+    mint_requests = []
+    github_stub = LoopbackProvisioner.new do |req|
+      if req.method == "POST" && req.path == "/app/installations/67890/access_tokens"
+        mint_requests << req.body
+        ["201 Created", JSON.generate(
+          token: "ghs_template_scoped_#{SecureRandom.hex(6)}",
+          expires_at: (Time.now.utc + 600).iso8601,
+          permissions: req.body["permissions"]
+        )]
+      else
+        ["200 OK", JSON.generate(ok: true)]
+      end
+    end
+
+    File.write(File.join(@catalog_dir, "templates", "github.yml"), <<~YAML)
+      name: github
+      scope: reusable
+      description: General coding template
+      inference_policy: unrestricted
+      harness: claude
+      default_model: claude-sonnet-4-6
+      model_set:
+        - claude-sonnet-4-6
+        - gpt-5.3-codex
+      grants:
+        env:
+          GH_TOKEN:
+            connection: speedshop-github
+            repositories:
+              - speedshop/agent-plane
+              - speedshop/agent-plane-ghsa-1234
+            permissions:
+              contents: read
+              pull_requests: write
+    YAML
+    git(@catalog_dir, "add", ".")
+    git(@catalog_dir, "commit", "-q", "-m", "add gh grant permissions and repositories")
+    scoped_rev = git(@catalog_dir, "rev-parse", "HEAD").strip
+
+    egress_token = SecureRandom.hex(32)
+    @env["BROKER_EGRESS_TOKEN"] = egress_token
+    @env["BROKER_POLICY_REVISION"] = scoped_rev
+    configure
+
+    Connection.create!(
+      name: "speedshop-github",
+      compartment: "speedshop",
+      kind: "github_app",
+      service: "github",
+      metadata: {
+        "app_id" => "12345",
+        "installation_id" => "67890",
+        "api_base_url" => github_stub.origin
+      },
+      secret: rsa_key.to_pem
+    )
+
+    submit(custom_workspace_launch(
+      "project" => "speedshop/agent-plane",
+      "compartment" => "speedshop",
+      "repository" => "speedshop/agent-plane",
+      "policy_revision" => scoped_rev,
+      "command" => "echo hello"
+    ))
+    assert_response :success
+
+    claims = @captured_leases.last
+    token = claims.dig("git", "stand_in_token")
+    attestation = claims.fetch("egress_attestation")
+
+    post "/v1/stand_ins/proxy",
+      params: "",
+      headers: headers(egress_token).merge(
+        "X-Agent-Plane-Stand-In-Token" => token,
+        "X-Agent-Plane-Sandbox-Attestation" => attestation,
+        "X-Agent-Plane-Target-URL" => "#{github_stub.origin}/repos/speedshop/agent-plane-ghsa-1234/pulls",
+        "X-Agent-Plane-Target-Method" => "GET",
+        "X-Agent-Plane-Auth-Mode" => "bearer"
+      )
+    assert_response :ok
+    assert_equal 1, mint_requests.size
+    assert_equal ["agent-plane", "agent-plane-ghsa-1234"], mint_requests.first["repositories"]
+    assert_equal({"contents" => "read", "pull_requests" => "write"}, mint_requests.first["permissions"])
+  ensure
+    github_stub&.stop
   end
 
   test "revokes stand-in token immediately when one-shot sandbox exits" do

@@ -1139,18 +1139,11 @@ with ReusableTCPServer(('127.0.0.1', ${port}), Handler) as httpd:
         const allowedEgress = await httpRequest(`${target.urls.broker}/v1/stand_ins/egress`, {
           method: "POST",
           headers: { Authorization: `Bearer ${standInToken}` },
-          body: { repository: "acme/web-app" },
+          body: {},
         });
-        assert.equal(allowedEgress.status, 200, `expected 200 for authorized repo, got ${allowedEgress.text}`);
+        assert.equal(allowedEgress.status, 200, `expected 200 for active stand-in, got ${allowedEgress.text}`);
         assert.equal(allowedEgress.json?.authorized, true);
-
-        const refusedEgress = await httpRequest(`${target.urls.broker}/v1/stand_ins/egress`, {
-          method: "POST",
-          headers: { Authorization: `Bearer ${standInToken}` },
-          body: { repository: "other-org/other-repo" },
-        });
-        assert.equal(refusedEgress.status, 403, `expected 403 for cross-repo injection, got ${refusedEgress.text}`);
-        assert.equal(refusedEgress.json?.error, "repository_not_authorized");
+        assert.equal(allowedEgress.json?.repository, "acme/web-app");
       } finally {
         await httpRequest(`${target.urls.broker}/v1/stand_ins/${sandboxId}/revoke`, {
           method: "POST",

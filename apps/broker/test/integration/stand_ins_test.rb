@@ -29,7 +29,7 @@ class StandInsTest < PlacementsTest
     assert_error 401, "unauthorized"
   end
 
-  test "issues stand-in token, authorizes egress without leaking secrets, and enforces repository scope" do
+  test "issues stand-in token and authorizes egress without leaking secrets or path-blocking" do
     raw_secret = "broker-github-secret-1234567890"
     Connection.create!(
       name: "acme-github",
@@ -96,12 +96,14 @@ class StandInsTest < PlacementsTest
     post "/v1/stand_ins/egress",
       params: JSON.generate(repository: "acme/other-repo"),
       headers: headers(stand_in_token)
-    assert_error 403, "repository_not_authorized"
+    assert_response :ok
+    assert_equal "acme/web-app", response.parsed_body["repository"]
 
     post "/v1/stand_ins/egress",
       params: JSON.generate({}),
       headers: headers(stand_in_token)
-    assert_error 403, "repository_not_authorized"
+    assert_response :ok
+    assert_equal "acme/web-app", response.parsed_body["repository"]
   end
 
   test "supports unscoped stand-ins and fails closed when backing connection is missing, revoked, or wrong compartment" do
@@ -239,6 +241,16 @@ class StandInsTest < PlacementsTest
 
     post "/v1/stand_ins",
       params: JSON.generate(sandbox_id: "sbx-1", env_var: "GH_TOKEN", connection_name: "acme-github", ttl_seconds: 99_999),
+      headers: headers
+    assert_error 422, "invalid_stand_in"
+
+    post "/v1/stand_ins",
+      params: JSON.generate(sandbox_id: "sbx-1", env_var: "GH_TOKEN", connection_name: "acme-github", repositories: ["not-a-repo"]),
+      headers: headers
+    assert_error 422, "invalid_stand_in"
+
+    post "/v1/stand_ins",
+      params: JSON.generate(sandbox_id: "sbx-1", env_var: "GH_TOKEN", connection_name: "acme-github", permissions: {"contents" => "superuser"}),
       headers: headers
     assert_error 422, "invalid_stand_in"
 
@@ -396,7 +408,9 @@ class StandInsTest < PlacementsTest
     post "/v1/stand_ins/egress",
       params: JSON.generate(stand_in_token: stand_in_token, repository: "acme/other-repo", sandbox_attestation: mint_attestation),
       headers: headers(egress_token)
-    assert_error 403, "repository_not_authorized"
+    assert_response :ok
+    assert_equal ["web-app"], response.parsed_body["repositories"]
+    assert_equal 1, recorded_requests.size
 
     post "/v1/stand_ins/sbx-mint/revoke", headers: headers
     assert_response :ok
@@ -522,16 +536,6 @@ class StandInsTest < PlacementsTest
     post "/v1/stand_ins/egress",
       params: JSON.generate(
         stand_in_token: alpha_token,
-        repository: "acme/other-repo",
-        identity_check: true,
-        sandbox_attestation: alpha_attestation
-      ),
-      headers: headers
-    assert_error 403, "repository_not_authorized"
-
-    post "/v1/stand_ins/egress",
-      params: JSON.generate(
-        stand_in_token: alpha_token,
         repository: "Acme/Web-App",
         sandbox_attestation: alpha_attestation
       ),
@@ -540,66 +544,26 @@ class StandInsTest < PlacementsTest
     assert_equal "acme/web-app", response.parsed_body["repository"]
   end
 
-  test "allows repo-unextractable GraphQL mutations only for strictly single-repo github_app stand-ins" do
+  test "enforces boundaries at upstream token level, forwards template permissions and repositories, and caches minted tokens until near-expiry" do
     rsa_key = OpenSSL::PKey::RSA.generate(2048)
-    minted_secret = "ghs_test_gql_scoped_#{SecureRandom.hex(12)}"
-    minted_expires_at = (Time.now.utc + 600).iso8601
-    mint_response_mode = :single_repo
-    upstream_calls = []
+    mint_requests = []
+    upstream_requests = []
+    token_counter = 0
 
     github_stub = LoopbackProvisioner.new do |req|
-      if req.method == "POST" && req.path == "/app/installations/7777/access_tokens"
-        payload = case mint_response_mode
-        when :single_repo
-          {
-            token: minted_secret,
-            expires_at: minted_expires_at,
-            repository_selection: "selected",
-            repositories: [{"name" => "web-app", "full_name" => "acme/web-app"}],
-            permissions: {"contents" => "write", "pull_requests" => "write"}
-          }
-        when :all_repos
-          {
-            token: minted_secret,
-            expires_at: minted_expires_at,
-            repository_selection: "all",
-            repositories: [{"name" => "web-app", "full_name" => "acme/web-app"}],
-            permissions: {"contents" => "write", "pull_requests" => "write"}
-          }
-        when :multi_repo
-          {
-            token: minted_secret,
-            expires_at: minted_expires_at,
-            repository_selection: "selected",
-            repositories: [
-              {"name" => "web-app", "full_name" => "acme/web-app"},
-              {"name" => "other-repo", "full_name" => "acme/other-repo"}
-            ],
-            permissions: {"contents" => "write", "pull_requests" => "write"}
-          }
-        when :wrong_repo
-          {
-            token: minted_secret,
-            expires_at: minted_expires_at,
-            repository_selection: "selected",
-            repositories: [{"name" => "other-repo", "full_name" => "acme/other-repo"}],
-            permissions: {"contents" => "write", "pull_requests" => "write"}
-          }
-        when :missing_repos
-          {
-            token: minted_secret,
-            expires_at: minted_expires_at,
-            permissions: {"contents" => "write", "pull_requests" => "write"}
-          }
-        end
-        ["201 Created", JSON.generate(payload)]
-      elsif req.method == "POST" && (req.path == "/graphql" || req.path == "/api/graphql")
-        upstream_calls << {path: req.path, authorization: req.headers["authorization"], body: req.body}
-        ["200 OK", JSON.generate(data: {createPullRequest: {pullRequest: {url: "https://github.com/acme/web-app/pull/42"}}})]
+      if req.method == "POST" && req.path == "/app/installations/5150/access_tokens"
+        token_counter += 1
+        mint_requests << {body: req.body}
+        ["201 Created", JSON.generate(
+          token: "ghs_cached_token_#{token_counter}_#{SecureRandom.hex(6)}",
+          expires_at: (Time.now.utc + 300).iso8601,
+          permissions: req.body["permissions"]
+        )]
       elsif req.method == "DELETE" && req.path == "/installation/token"
         ["204 No Content", ""]
       else
-        ["404 Not Found", JSON.generate(error: "not_found")]
+        upstream_requests << {method: req.method, path: req.path, authorization: req.headers["authorization"]}
+        ["200 OK", JSON.generate(ok: true, path: req.path)]
       end
     end
 
@@ -608,190 +572,104 @@ class StandInsTest < PlacementsTest
     configure
 
     Connection.create!(
-      name: "acme-gh-app-gql",
+      name: "puma-gh-app",
       compartment: "lab",
       kind: "github_app",
       service: "github",
       metadata: {
-        "app_id" => 12345,
-        "installation_id" => 7777,
+        "app_id" => 54321,
+        "installation_id" => 5150,
         "api_base_url" => github_stub.origin
       },
       secret: rsa_key.to_pem
     )
-    Connection.create!(
-      name: "acme-static-gql",
-      compartment: "lab",
-      kind: "static_token",
-      service: "github",
-      metadata: {"repositories" => ["acme/web-app"]},
-      secret: "ghp_static_token_value_1234567890"
-    )
 
     post "/v1/stand_ins",
       params: JSON.generate(
-        sandbox_id: "sbx-gql-app",
+        sandbox_id: "sbx-scoped-multi",
         env_var: "GH_TOKEN",
-        connection_name: "acme-gh-app-gql",
-        repository: "acme/web-app",
+        connection_name: "puma-gh-app",
+        repository: "puma/puma",
+        repositories: ["puma/puma", "puma/puma-ghsa-1234"],
+        permissions: {"contents" => "write", "pull_requests" => "write", "issues" => "read"},
         ttl_seconds: 600
       ),
       headers: headers
     assert_response :created
-    app_token = response.parsed_body.fetch("token")
-    app_attestation = response.parsed_body.fetch("sandbox_attestation")
+    stand_in_token = response.parsed_body.fetch("token")
+    attestation = response.parsed_body.fetch("sandbox_attestation")
+    assert_equal ["puma/puma", "puma/puma-ghsa-1234"], response.parsed_body["repositories"]
+    assert_equal({"contents" => "write", "pull_requests" => "write", "issues" => "read"}, response.parsed_body["permissions"])
 
-    post "/v1/stand_ins",
-      params: JSON.generate(
-        sandbox_id: "sbx-gql-static",
-        env_var: "GH_TOKEN",
-        connection_name: "acme-static-gql",
-        repository: "acme/web-app",
-        ttl_seconds: 600
-      ),
-      headers: headers
-    assert_response :created
-    static_token = response.parsed_body.fetch("token")
-    static_attestation = response.parsed_body.fetch("sandbox_attestation")
+    post "/v1/stand_ins/proxy",
+      params: "",
+      headers: headers(egress_token).merge(
+        "X-Agent-Plane-Stand-In-Token" => stand_in_token,
+        "X-Agent-Plane-Sandbox-Attestation" => attestation,
+        "X-Agent-Plane-Target-URL" => "#{github_stub.origin}/repos/puma/puma-ghsa-1234/pulls",
+        "X-Agent-Plane-Target-Method" => "GET",
+        "X-Agent-Plane-Auth-Mode" => "bearer"
+      )
+    assert_response :ok
+    assert_equal 1, mint_requests.size
+    assert_equal ["puma", "puma-ghsa-1234"], mint_requests.first[:body]["repositories"]
+    assert_equal({"contents" => "write", "pull_requests" => "write", "issues" => "read"}, mint_requests.first[:body]["permissions"])
 
-    pr_create_mutation = JSON.generate(
-      query: "mutation PullRequestCreate($input:CreatePullRequestInput!){createPullRequest(input:$input){pullRequest{url}}}",
-      variables: {input: {repositoryId: "R_kgDO123456", baseRefName: "main", headRefName: "feat/fix", title: "Fix"}}
-    )
+    post "/v1/stand_ins/proxy",
+      params: JSON.generate(query: "query { viewer { login } }"),
+      headers: headers(egress_token).merge(
+        "X-Agent-Plane-Stand-In-Token" => stand_in_token,
+        "X-Agent-Plane-Sandbox-Attestation" => attestation,
+        "X-Agent-Plane-Target-URL" => "#{github_stub.origin}/graphql",
+        "X-Agent-Plane-Target-Method" => "POST",
+        "X-Agent-Plane-Auth-Mode" => "bearer"
+      )
+    assert_response :ok
+    assert_equal 1, mint_requests.size, "expected minted token to be reused without re-minting"
+    assert_equal upstream_requests.first[:authorization], upstream_requests.last[:authorization]
 
-    %w[/graphql /api/graphql].each do |gql_path|
+    travel 250.seconds do
       post "/v1/stand_ins/proxy",
-        params: pr_create_mutation,
+        params: "",
         headers: headers(egress_token).merge(
-          "X-Agent-Plane-Stand-In-Token" => app_token,
-          "X-Agent-Plane-Sandbox-Attestation" => app_attestation,
-          "X-Agent-Plane-Target-URL" => "#{github_stub.origin}#{gql_path}",
-          "X-Agent-Plane-Target-Method" => "POST",
-          "X-Agent-Plane-Auth-Mode" => "bearer",
-          "X-Agent-Plane-GraphQL-Upstream-Scoped" => "true"
+          "X-Agent-Plane-Stand-In-Token" => stand_in_token,
+          "X-Agent-Plane-Sandbox-Attestation" => attestation,
+          "X-Agent-Plane-Target-URL" => "#{github_stub.origin}/user",
+          "X-Agent-Plane-Target-Method" => "GET",
+          "X-Agent-Plane-Auth-Mode" => "bearer"
         )
       assert_response :ok
-      assert_equal "https://github.com/acme/web-app/pull/42",
-        response.parsed_body.dig("data", "createPullRequest", "pullRequest", "url")
+      assert_equal 2, mint_requests.size, "expected near-expiry minted token to be refreshed"
     end
-    assert_equal 2, upstream_calls.size
-    assert_equal "Bearer #{minted_secret}", upstream_calls.last[:authorization]
 
-    post "/v1/stand_ins/proxy",
-      params: pr_create_mutation,
-      headers: headers(egress_token).merge(
-        "X-Agent-Plane-Stand-In-Token" => static_token,
-        "X-Agent-Plane-Sandbox-Attestation" => static_attestation,
-        "X-Agent-Plane-Target-URL" => "#{github_stub.origin}/graphql",
-        "X-Agent-Plane-Target-Method" => "POST",
-        "X-Agent-Plane-Auth-Mode" => "bearer",
-        "X-Agent-Plane-GraphQL-Upstream-Scoped" => "true"
-      )
-    assert_error 403, "repository_not_authorized"
-    assert_equal 2, upstream_calls.size
-
-    post "/v1/stand_ins/proxy",
-      params: pr_create_mutation,
-      headers: headers(egress_token).merge(
-        "X-Agent-Plane-Stand-In-Token" => app_token,
-        "X-Agent-Plane-Sandbox-Attestation" => app_attestation,
-        "X-Agent-Plane-Repository" => "acme/other-repo",
-        "X-Agent-Plane-Target-URL" => "#{github_stub.origin}/graphql",
-        "X-Agent-Plane-Target-Method" => "POST",
-        "X-Agent-Plane-Auth-Mode" => "bearer",
-        "X-Agent-Plane-GraphQL-Upstream-Scoped" => "true"
-      )
-    assert_error 403, "repository_not_authorized"
-
-    cross_repo_mutation = JSON.generate(
-      query: "query($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){id}}",
-      variables: {owner: "acme", repo: "other-repo"}
-    )
-    post "/v1/stand_ins/proxy",
-      params: cross_repo_mutation,
-      headers: headers(egress_token).merge(
-        "X-Agent-Plane-Stand-In-Token" => app_token,
-        "X-Agent-Plane-Sandbox-Attestation" => app_attestation,
-        "X-Agent-Plane-Target-URL" => "#{github_stub.origin}/graphql",
-        "X-Agent-Plane-Target-Method" => "POST",
-        "X-Agent-Plane-Auth-Mode" => "bearer",
-        "X-Agent-Plane-GraphQL-Upstream-Scoped" => "true"
-      )
-    assert_error 403, "repository_not_authorized"
-
-    unsafe_search_query = JSON.generate(
-      query: "query PullRequestSearch($q:String!){search(type:ISSUE,query:$q,first:5){issueCount}}",
-      variables: {q: "org:acme is:pr"}
-    )
-    post "/v1/stand_ins/proxy",
-      params: unsafe_search_query,
-      headers: headers(egress_token).merge(
-        "X-Agent-Plane-Stand-In-Token" => app_token,
-        "X-Agent-Plane-Sandbox-Attestation" => app_attestation,
-        "X-Agent-Plane-Target-URL" => "#{github_stub.origin}/graphql",
-        "X-Agent-Plane-Target-Method" => "POST",
-        "X-Agent-Plane-Auth-Mode" => "bearer",
-        "X-Agent-Plane-GraphQL-Upstream-Scoped" => "true"
-      )
-    assert_error 403, "repository_not_authorized"
-
-    post "/v1/stand_ins/proxy",
-      params: JSON.generate(title: "PR"),
-      headers: headers(egress_token).merge(
-        "X-Agent-Plane-Stand-In-Token" => app_token,
-        "X-Agent-Plane-Sandbox-Attestation" => app_attestation,
-        "X-Agent-Plane-Target-URL" => "#{github_stub.origin}/repos/acme/web-app/pulls",
-        "X-Agent-Plane-Target-Method" => "POST",
-        "X-Agent-Plane-Auth-Mode" => "bearer",
-        "X-Agent-Plane-GraphQL-Upstream-Scoped" => "true"
-      )
-    assert_error 403, "repository_not_authorized"
-
-    %i[all_repos multi_repo wrong_repo missing_repos].each do |bad_mode|
-      mint_response_mode = bad_mode
-      post "/v1/stand_ins/proxy",
-        params: pr_create_mutation,
-        headers: headers(egress_token).merge(
-          "X-Agent-Plane-Stand-In-Token" => app_token,
-          "X-Agent-Plane-Sandbox-Attestation" => app_attestation,
-          "X-Agent-Plane-Target-URL" => "#{github_stub.origin}/graphql",
-          "X-Agent-Plane-Target-Method" => "POST",
-          "X-Agent-Plane-Auth-Mode" => "bearer",
-          "X-Agent-Plane-GraphQL-Upstream-Scoped" => "true"
-        )
-      assert_error 403, "repository_not_authorized"
-    end
-    assert_equal 2, upstream_calls.size
-
-    mint_response_mode = :single_repo
-    post "/v1/stand_ins/egress",
+    post "/v1/stand_ins",
       params: JSON.generate(
-        stand_in_token: app_token,
-        graphql_upstream_scoped: true,
-        sandbox_attestation: app_attestation
+        sandbox_id: "sbx-install-wide",
+        env_var: "GH_TOKEN",
+        connection_name: "puma-gh-app",
+        repository: "puma/puma",
+        repositories: "all",
+        permissions: {"contents" => "read"},
+        ttl_seconds: 600
       ),
-      headers: headers(egress_token)
+      headers: headers
+    assert_response :created
+    wide_token = response.parsed_body.fetch("token")
+    wide_attestation = response.parsed_body.fetch("sandbox_attestation")
+
+    post "/v1/stand_ins/proxy",
+      params: "",
+      headers: headers(egress_token).merge(
+        "X-Agent-Plane-Stand-In-Token" => wide_token,
+        "X-Agent-Plane-Sandbox-Attestation" => wide_attestation,
+        "X-Agent-Plane-Target-URL" => "#{github_stub.origin}/repos/puma/puma-ghsa-9999/pulls",
+        "X-Agent-Plane-Target-Method" => "GET",
+        "X-Agent-Plane-Auth-Mode" => "bearer"
+      )
     assert_response :ok
-    assert_equal "acme/web-app", response.parsed_body["repository"]
-
-    post "/v1/stand_ins/egress",
-      params: JSON.generate(
-        stand_in_token: static_token,
-        graphql_upstream_scoped: true,
-        sandbox_attestation: static_attestation
-      ),
-      headers: headers(egress_token)
-    assert_error 403, "repository_not_authorized"
-
-    post "/v1/stand_ins/egress",
-      params: JSON.generate(
-        stand_in_token: app_token,
-        repository: "acme/other-repo",
-        graphql_upstream_scoped: true,
-        sandbox_attestation: app_attestation
-      ),
-      headers: headers(egress_token)
-    assert_error 403, "repository_not_authorized"
+    assert_equal 3, mint_requests.size
+    refute mint_requests.last[:body].key?("repositories"), "installation-wide opt-in must omit repositories filter"
+    assert_equal({"contents" => "read"}, mint_requests.last[:body]["permissions"])
   ensure
     github_stub&.stop
   end
