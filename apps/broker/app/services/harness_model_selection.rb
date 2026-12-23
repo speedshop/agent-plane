@@ -5,7 +5,7 @@ class HarnessModelSelection
     selected = claims.fetch("model_id")
     if catalog.models.empty? && !inputs.key?(:discovered_models)
       live = ModelDiscovery.new(settings).discover(compartment: resolved.compartment)
-      inputs = {active_routes: live["routes"], discovered_models: live["models"]}
+      inputs = {active_routes: live["routes"], discovered_models: live["models"]} if live["models"].any?
     end
     options = inputs.merge(resolved:, harness: claims.fetch("harness"), models_dev: ModelsDevCatalog.default)
     validation = if catalog.models.empty? && Array(inputs[:discovered_models]).none? { |m| m["id"] == selected }
