@@ -52,7 +52,7 @@ run = "ruby script/lint_structure.rb"
 
 [tasks."lint:go"]
 description = "Check Go gateways for forbidden default HTTP clients and raw net.Dial via go/ast"
-sources = ["script/lint_go_gateways.go", "gateways/cmd/**/*.go", "gateways/model/**/*.go", "gateways/mcp/**/*.go", "gateways/egress/**/*.go"]
+sources = ["script/lint_go_gateways.go", "gateways/cmd/**/*.go", "gateways/model/**/*.go", "gateways/mcp/**/*.go", "gateways/egress/**/*.go", "gateways/openapi/**/*.go", "gateways/stdio/**/*.go", "gateways/graphql/**/*.go"]
 run = "go run script/lint_go_gateways.go"
 
 [tasks."lint:comments"]
