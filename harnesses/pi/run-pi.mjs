@@ -137,7 +137,7 @@ try {
     ? createMcpClient(config.mcpUrl, config.mcpServers, { fetchImpl: globalThis.fetch, timeoutMs: 30_000 })
     : undefined;
   const mcpTools = mcpClient
-    ? await mcpClient.discoverTools(AbortSignal.timeout(5_000))
+    ? await mcpClient.discoverTools(AbortSignal.timeout(15_000))
     : [];
   const extensionArgs = [];
   if (existsSync('/config/extensions')) {
