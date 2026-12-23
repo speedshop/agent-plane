@@ -17,8 +17,26 @@ class SurfacePlacementAuthorizer
     )
   end
 
-  def initialize(settings)
+  def self.validate_catalog!(settings, catalog)
+    return unless catalog
+
+    authorizer = new(settings, catalog: catalog)
+    catalog.projects.each_value do |project|
+      template = catalog.templates.fetch(project.default_template)
+      %w[harness sandbox].each do |workload|
+        authorizer.authorize(
+          compartment: project.compartment, project: project.name,
+          repository: project.repositories.first, template: template, workload: workload
+        )
+      rescue NoMatch
+        raise TemplateCatalog::InvalidCatalog, "No qualifying #{workload} surface for #{project.name} (#{template.name})"
+      end
+    end
+  end
+
+  def initialize(settings, catalog: settings.catalog)
     @settings = settings
+    @catalog = catalog
   end
 
   def authorize(compartment:, project: nil, repository: nil, template: nil, workload: "sandbox", cpus: nil, memory_mib: nil, features: [], network: nil)
@@ -121,7 +139,7 @@ class SurfacePlacementAuthorizer
   end
 
   def catalog_rules
-    catalog = @settings.catalog
+    catalog = @catalog
     return [] unless catalog&.respond_to?(:rules) && catalog.rules.is_a?(Array)
 
     catalog.rules.filter_map do |rule|
