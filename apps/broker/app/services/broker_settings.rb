@@ -132,6 +132,7 @@ class BrokerSettings
     end
 
     loaded = TemplateCatalog.load(@catalog_path, revision: target)
+    SurfacePlacementAuthorizer.validate_catalog!(self, loaded)
     fp = catalog_fingerprint(@catalog_path)
     now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     @catalog_lock.synchronize do

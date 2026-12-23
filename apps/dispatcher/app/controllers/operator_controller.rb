@@ -8,7 +8,11 @@ class OperatorController < ActionController::API
   end
 
   rescue_from BrokerClient::RequestRejected do |error|
-    render_error(error.message, error.status)
+    if error.message == "no_qualifying_surface"
+      render json: {error: error.message, reason: ErrorPresenter.message_for(error.message)}, status: error.status
+    else
+      render_error(error.message, error.status)
+    end
   end
 
   private

@@ -17,8 +17,28 @@ class SurfacePlacementAuthorizer
     )
   end
 
-  def initialize(settings)
+  def self.validate_catalog!(settings, catalog)
+    return unless catalog
+
+    enrolled = EnrolledSurface.active.order(:id).group_by(&:compartment)
+    authorizer = new(settings, catalog: catalog, enrolled: enrolled)
+    catalog.projects.each_value do |project|
+      template = catalog.templates.fetch(project.default_template)
+      %w[harness sandbox].each do |workload|
+        authorizer.authorize(
+          compartment: project.compartment, project: project.name,
+          repository: project.repositories.first, template: template, workload: workload
+        )
+      rescue NoMatch
+        raise TemplateCatalog::InvalidCatalog, "No qualifying #{workload} surface for #{project.name} (#{template.name})"
+      end
+    end
+  end
+
+  def initialize(settings, catalog: settings.catalog, enrolled: nil)
+    @enrolled = enrolled
     @settings = settings
+    @catalog = catalog
   end
 
   def authorize(compartment:, project: nil, repository: nil, template: nil, workload: "sandbox", cpus: nil, memory_mib: nil, features: [], network: nil)
@@ -76,7 +96,8 @@ class SurfacePlacementAuthorizer
   def available_surfaces(compartment)
     list = []
     if ActiveRecord::Base.connection.data_source_exists?("enrolled_surfaces")
-      EnrolledSurface.active.for_compartment(compartment).order(:id).each do |surface|
+      surfaces = @enrolled ? @enrolled.fetch(compartment, []) : EnrolledSurface.active.for_compartment(compartment).order(:id)
+      surfaces.each do |surface|
         list << {
           "id" => surface.name,
           "kind" => surface.kind,
@@ -121,7 +142,7 @@ class SurfacePlacementAuthorizer
   end
 
   def catalog_rules
-    catalog = @settings.catalog
+    catalog = @catalog
     return [] unless catalog&.respond_to?(:rules) && catalog.rules.is_a?(Array)
 
     catalog.rules.filter_map do |rule|
