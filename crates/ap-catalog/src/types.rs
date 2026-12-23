@@ -11,7 +11,8 @@ pub const DEFAULT_THINKING_LEVELS: &[&str] = &["low", "medium", "high", "xhigh"]
 pub const DEFAULT_THINKING_LEVEL: &str = "medium";
 pub const MAX_SCRIPT_BYTES: usize = 65_536;
 pub const MAX_CONFIG_FILE_PATH_LEN: usize = 256;
-pub const RESERVED_CONFIG_PATHS: &[&str] = &["session.json", "session.token"];
+pub const RUNTIME_BRIEF: &str = "runtime-env.md";
+pub const RESERVED_CONFIG_PATHS: &[&str] = &["session.json", "session.token", RUNTIME_BRIEF];
 
 pub fn valid_config_file_dest_path(path: &str) -> bool {
     if path.is_empty()
@@ -20,7 +21,7 @@ pub fn valid_config_file_dest_path(path: &str) -> bool {
         || path.ends_with('/')
         || path.contains('\\')
         || path.bytes().any(|b| b < 0x20 || b == 0x7f)
-        || RESERVED_CONFIG_PATHS.contains(&path)
+        || RESERVED_CONFIG_PATHS.contains(&path.split('/').next().unwrap_or_default())
     {
         return false;
     }

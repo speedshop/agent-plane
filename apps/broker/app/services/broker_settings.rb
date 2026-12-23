@@ -21,7 +21,7 @@ class BrokerSettings
     :public_url, :github_app_install_url
 
   def initialize(env)
-    @models = %w[pi claude].filter_map do |harness|
+    @models = HarnessProfile::ADAPTERS.keys.filter_map do |harness|
       name = "BROKER_#{harness.upcase}_MODEL"
       next unless env.key?(name)
       model = required(env, name)

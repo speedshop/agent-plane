@@ -134,7 +134,8 @@ try {
     }
   }
   const { CustomEditor, VERSION, formatSkillsForPrompt, loadSkillsFromDir, main } = await import('@earendil-works/pi-coding-agent');
-  if (VERSION !== '1.10.0') throw new Error('Unexpected Pi version');
+  const manifest = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
+  if (VERSION !== manifest.dependencies['@earendil-works/pi-coding-agent']) throw new Error('Unexpected Pi version');
   if (hasSkills && !config.sandbox) {
     const loaded = loadSkillsFromDir({ dir: '/config/skills', source: 'user' });
     const skillsPrompt = formatSkillsForPrompt(loaded.skills, 'read_skill').trim();

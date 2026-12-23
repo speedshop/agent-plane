@@ -50,14 +50,13 @@ pub(super) struct Selection {
 impl Selection {
     pub(super) fn validate(&self) -> Result<()> {
         ensure!(
-            matches!(
-                (self.harness, self.interface),
-                (_, Interface::Tui)
-                    | (Harness::Pi, Interface::Rpc)
-                    | (Harness::Claude, Interface::StreamJson | Interface::Rpc)
-                    | (Harness::Codex | Harness::Agy, Interface::Rpc)
-            ),
-            "--interface must be tui or rpc for pi, codex, or agy; or tui, rpc, or stream-json for claude"
+            ap_catalog::harnesses::supports_interface(self.harness.name(), self.interface.name()),
+            "--interface must be {} for {}",
+            ap_catalog::harnesses::find_harness(self.harness.name())
+                .context("unsupported harness")?
+                .supported_interfaces
+                .join(" or "),
+            self.harness.name()
         );
         ensure!(
             crate::hosted::valid_model_id(&self.model_id),
@@ -238,11 +237,16 @@ impl Placement {
                 && self.resume_from.as_deref().is_none_or(valid_id),
             "invalid hosted session lineage"
         );
-        self.selection.validate()
+        ensure!(
+            crate::hosted::valid_model_id(&self.selection.model_id),
+            "invalid hosted model ID"
+        );
+        Ok(())
     }
 
     pub(super) fn validate_launch(&self, session: &str) -> Result<()> {
         self.validate(session)?;
+        self.selection.validate()?;
         ensure!(
             self.workspace_seconds.is_none() || self.sandbox_id.is_none(),
             "invalid hosted session lineage"

@@ -29,8 +29,9 @@ class ModelDiscovery
   ANTHROPIC_PROVIDERS = %w[anthropic].freeze
   GOOGLE_PROVIDERS = %w[google google-api].freeze
   ANTHROPIC_VERSION = "2023-06-01".freeze
-  CODEX_MODELS_URL = "https://chatgpt.com/backend-api/codex/models?client_version=0.177.4".freeze
-  CODEX_USER_AGENT = "codex_cli_rs/0.177.4".freeze
+  CODEX_VERSION = HarnessProfile::ADAPTERS.fetch("codex").fetch("package_version")
+  CODEX_MODELS_URL = "https://chatgpt.com/backend-api/codex/models?client_version=#{CODEX_VERSION}".freeze
+  CODEX_USER_AGENT = "codex_cli_rs/#{CODEX_VERSION}".freeze
 
   NON_CHAT_PATTERNS = [
     /\Awhisper(?:[-_.]|\z)/i,
