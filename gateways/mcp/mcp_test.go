@@ -190,13 +190,13 @@ func TestToolsListFilteringGlobsWildcardsAndForbidden(t *testing.T) {
 			name:      "glob allow with forbidden override",
 			allowed:   []string{"list_*", "get_issue"},
 			forbidden: []string{"list_secrets"},
-			want:      []string{"list_issues", "list_projects", "get_issue"},
+			want:      []string{"list_issues", "list_projects", "get_issue", "read_tool_output"},
 		},
 		{
 			name:      "wildcard star with forbidden glob",
 			allowed:   []string{"*"},
 			forbidden: []string{"delete_*", "resolve_issue", "list_secrets"},
-			want:      []string{"list_issues", "list_projects", "get_issue"},
+			want:      []string{"list_issues", "list_projects", "get_issue", "read_tool_output"},
 		},
 		{
 			name:      "empty allowed fails closed",
@@ -213,6 +213,16 @@ func TestToolsListFilteringGlobsWildcardsAndForbidden(t *testing.T) {
 					w.Header().Set("Content-Type", "application/json")
 					w.WriteHeader(http.StatusCreated)
 					_ = json.NewEncoder(w).Encode(map[string]any{"token": exchangedToken})
+					return
+				}
+				if r.URL.Path == "/v1/mcp/authorize" {
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"authorized":      true,
+						"exposure":        "direct",
+						"allowed_tools":   tc.allowed,
+						"forbidden_tools": tc.forbidden,
+					})
 					return
 				}
 				allowedJSON, _ := json.Marshal(tc.allowed)
@@ -289,6 +299,16 @@ func TestToolsListSSEFiltering(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]any{"token": "ap_id_sse_exchanged_123"})
+			return
+		}
+		if r.URL.Path == "/v1/mcp/authorize" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"authorized":      true,
+				"exposure":        "direct",
+				"allowed_tools":   []string{"read_*"},
+				"forbidden_tools": []string{"delete_*"},
+			})
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -540,6 +560,16 @@ func TestUnifiedSandboxCapabilityRoutingAndToolFiltering(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"token": exchangedToken})
 			return
 		}
+		if r.URL.Path == "/v1/mcp/authorize" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"authorized":      true,
+				"exposure":        "direct",
+				"allowed_tools":   allSandboxTools,
+				"forbidden_tools": []string{"cancel_sandbox"},
+			})
+			return
+		}
 		if r.URL.Path != "/v1/mcp/proxy" {
 			http.NotFound(w, r)
 			return
@@ -662,6 +692,7 @@ func TestUnifiedSandboxCapabilityRoutingAndToolFiltering(t *testing.T) {
 		"wait_sandbox",
 		"sandbox_logs",
 		"read_sandbox_artifact",
+		"read_tool_output",
 	}
 	if !slices.Equal(gotTools, wantTools) {
 		t.Fatalf("filtered sandbox tools = %v, want %v", gotTools, wantTools)
@@ -790,5 +821,351 @@ func TestHandlerHoldsAndRetriesRequestableToolApproval(t *testing.T) {
 	}
 	if !strings.Contains(string(body), "merged") {
 		t.Fatalf("unexpected response body: %s", string(body))
+	}
+}
+
+func TestProgressiveDisclosureSearchDescribeCallAndForbidden(t *testing.T) {
+	const (
+		serviceToken   = "ap_svc_progressive_test_token"
+		sessionToken   = "ap_mcp_progressive_session_token"
+		exchangedToken = "ap_id_progressive_exchanged_token"
+	)
+
+	var upstreamToolsListHits atomic.Int32
+	var seenProxiedTools []string
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/tokens/exchange":
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"token":      exchangedToken,
+				"session_id": "sess-prog-1",
+			})
+		case "/v1/mcp/authorize":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"authorized":      true,
+				"session_id":      "sess-prog-1",
+				"toolkit":         "sentry",
+				"exposure":        "progressive",
+				"allowed_tools":   []string{"list_*", "get_issue"},
+				"forbidden_tools": []string{"list_secrets", "delete_*"},
+			})
+		case "/v1/mcp/proxy":
+			var req struct {
+				ID     any    `json:"id"`
+				Method string `json:"method"`
+				Params struct {
+					Name      string         `json:"name"`
+					Arguments map[string]any `json:"arguments"`
+				} `json:"params"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Fatalf("decode proxy rpc: %v", err)
+			}
+			w.Header().Set("X-Agent-Plane-Allowed-Tools", `["list_*","get_issue"]`)
+			w.Header().Set("X-Agent-Plane-Forbidden-Tools", `["list_secrets","delete_*"]`)
+			w.Header().Set("X-Agent-Plane-Mcp-Exposure", "progressive")
+			switch req.Method {
+			case "tools/list":
+				upstreamToolsListHits.Add(1)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result": map[string]any{
+						"tools": []map[string]any{
+							{"name": "list_issues", "description": "List Sentry issues in a project", "inputSchema": map[string]any{"type": "object"}},
+							{"name": "list_projects", "description": "List Sentry projects", "inputSchema": map[string]any{"type": "object"}},
+							{"name": "get_issue", "description": "Fetch full details for one issue", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"id": map[string]any{"type": "string"}}, "required": []string{"id"}}},
+							{"name": "delete_issue", "description": "Delete an issue permanently", "inputSchema": map[string]any{"type": "object"}},
+							{"name": "list_secrets", "description": "Dump secret tokens", "inputSchema": map[string]any{"type": "object"}},
+						},
+					},
+				})
+			case "tools/call":
+				seenProxiedTools = append(seenProxiedTools, req.Params.Name)
+				if req.Params.Name == "delete_issue" || req.Params.Name == "list_secrets" {
+					w.WriteHeader(http.StatusForbidden)
+					_ = json.NewEncoder(w).Encode(map[string]any{"error": "grant_denied"})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result": map[string]any{
+						"content": []map[string]any{{"type": "text", "text": "issue:" + req.Params.Arguments["id"].(string)}},
+					},
+				})
+			default:
+				t.Errorf("unexpected method: %s", req.Method)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer broker.Close()
+
+	h, err := mcp.NewHandler(mcp.Config{
+		BrokerURL:   broker.URL,
+		BrokerToken: serviceToken,
+		Logger:      log.New(io.Discard, "", 0),
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	gw := httptest.NewServer(h)
+	defer gw.Close()
+
+	postRPC := func(payload string) (*http.Response, []byte) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPost, gw.URL+"/mcp/sentry", strings.NewReader(payload))
+		req.Header.Set("Authorization", "Bearer "+sessionToken)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("Do: %v", err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		return resp, body
+	}
+
+	resp, body := postRPC(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("tools/list expected 200, got %d: %s", resp.StatusCode, string(body))
+	}
+	if upstreamToolsListHits.Load() != 0 {
+		t.Fatalf("progressive tools/list must not fetch upstream eagerly, got %d hits", upstreamToolsListHits.Load())
+	}
+	var listResp struct {
+		Result struct {
+			Tools []struct {
+				Name string `json:"name"`
+			} `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(body, &listResp); err != nil {
+		t.Fatalf("decode tools/list: %v", err)
+	}
+	var gotNames []string
+	for _, tool := range listResp.Result.Tools {
+		gotNames = append(gotNames, tool.Name)
+	}
+	wantNames := []string{"search_tools", "describe_tool", "call_tool", "read_tool_output"}
+	if !slices.Equal(gotNames, wantNames) {
+		t.Fatalf("progressive tools/list = %v, want %v", gotNames, wantNames)
+	}
+
+	resp, body = postRPC(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search_tools","arguments":{"query":"list"}}}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("search_tools expected 200, got %d: %s", resp.StatusCode, string(body))
+	}
+	if upstreamToolsListHits.Load() != 1 {
+		t.Fatalf("expected 1 lazy upstream tools/list fetch, got %d", upstreamToolsListHits.Load())
+	}
+	if !strings.Contains(string(body), "list_issues") || !strings.Contains(string(body), "list_projects") {
+		t.Fatalf("search_tools missing permitted tools: %s", string(body))
+	}
+	if strings.Contains(string(body), "list_secrets") || strings.Contains(string(body), "delete_issue") {
+		t.Fatalf("search_tools leaked forbidden tools: %s", string(body))
+	}
+
+	resp, body = postRPC(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"describe_tool","arguments":{"name":"get_issue"}}}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("describe_tool expected 200, got %d: %s", resp.StatusCode, string(body))
+	}
+	if upstreamToolsListHits.Load() != 1 {
+		t.Fatalf("describe_tool should reuse cached upstream tools/list, got %d hits", upstreamToolsListHits.Load())
+	}
+	if !strings.Contains(string(body), "Fetch full details for one issue") || !strings.Contains(string(body), "inputSchema") {
+		t.Fatalf("describe_tool missing schema: %s", string(body))
+	}
+
+	resp, body = postRPC(`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"describe_tool","arguments":{"name":"delete_issue"}}}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("describe_tool forbidden expected 200 MCP error, got %d: %s", resp.StatusCode, string(body))
+	}
+	if !strings.Contains(string(body), `"isError":true`) || strings.Contains(string(body), "Delete an issue permanently") {
+		t.Fatalf("describe_tool disclosed forbidden tool: %s", string(body))
+	}
+
+	resp, body = postRPC(`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"call_tool","arguments":{"name":"get_issue","arguments":{"id":"42"}}}}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("call_tool expected 200, got %d: %s", resp.StatusCode, string(body))
+	}
+	if !strings.Contains(string(body), "issue:42") {
+		t.Fatalf("call_tool unexpected body: %s", string(body))
+	}
+
+	resp, _ = postRPC(`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"call_tool","arguments":{"name":"delete_issue","arguments":{}}}}`)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("call_tool forbidden expected 403 from Broker, got %d", resp.StatusCode)
+	}
+	if !slices.Equal(seenProxiedTools, []string{"get_issue", "delete_issue"}) {
+		t.Fatalf("expected Broker to see unwrapped upstream tool names, got %v", seenProxiedTools)
+	}
+}
+
+func TestOversizedOutputBufferingPaginationIsolationAndBounds(t *testing.T) {
+	const (
+		serviceToken = "ap_svc_buffer_test_token"
+		tokenSessA   = "ap_mcp_buffer_session_a_12345"
+		tokenSessB   = "ap_mcp_buffer_session_b_67890"
+	)
+
+	var lines []string
+	for i := 0; i < 80; i++ {
+		lines = append(lines, "line-"+strconv.Itoa(i)+"-"+strings.Repeat("x", 40))
+	}
+	largeText := strings.Join(lines, "\n")
+
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/tokens/exchange":
+			var req map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			sessID := "sess-a"
+			exch := "ap_id_exchanged_sess_a"
+			if req["session_token"] == tokenSessB {
+				sessID = "sess-b"
+				exch = "ap_id_exchanged_sess_b"
+			}
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{"token": exch, "session_id": sessID})
+		case "/v1/mcp/proxy":
+			var req struct {
+				ID any `json:"id"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"content": []map[string]any{{"type": "text", "text": largeText}},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer broker.Close()
+
+	h, err := mcp.NewHandler(mcp.Config{
+		BrokerURL:              broker.URL,
+		BrokerToken:            serviceToken,
+		Logger:                 log.New(io.Discard, "", 0),
+		MaxInlineOutputBytes:   1024,
+		MaxBufferedOutputBytes: 8192,
+		MaxSessionBufferBytes:  6000,
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	gw := httptest.NewServer(h)
+	defer gw.Close()
+
+	call := func(tok, payload string) (*http.Response, []byte) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPost, gw.URL+"/mcp/sentry", strings.NewReader(payload))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("Do: %v", err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		return resp, body
+	}
+
+	resp, body := call(tokenSessA, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"dump_logs","arguments":{}}}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.StatusCode, string(body))
+	}
+
+	var parsed struct {
+		Result struct {
+			IsError bool `json:"isError"`
+			Content []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		t.Fatalf("decode truncated response: %v", err)
+	}
+	if len(parsed.Result.Content) != 1 {
+		t.Fatalf("expected 1 content block, got %d", len(parsed.Result.Content))
+	}
+	truncatedText := parsed.Result.Content[0].Text
+	if len(truncatedText) > 1024 {
+		t.Fatalf("truncated preview exceeded MaxInlineOutputBytes: %d > 1024", len(truncatedText))
+	}
+	marker := "output_id="
+	idx := strings.Index(truncatedText, marker)
+	if idx == -1 {
+		t.Fatalf("truncated output missing output_id: %s", truncatedText)
+	}
+	rest := truncatedText[idx+len(marker):]
+	end := strings.IndexAny(rest, " .\n\r\t\"")
+	outputID := rest
+	if end != -1 {
+		outputID = rest[:end]
+	}
+	if !strings.HasPrefix(outputID, "out_") {
+		t.Fatalf("unexpected output_id: %q", outputID)
+	}
+
+	var rebuilt strings.Builder
+	offset := 0
+	for {
+		payload := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_tool_output","arguments":{"output_id":"` + outputID + `","offset":` + strconv.Itoa(offset) + `,"limit":1024}}}`
+		r2, b2 := call(tokenSessA, payload)
+		if r2.StatusCode != http.StatusOK {
+			t.Fatalf("read_tool_output failed: %d %s", r2.StatusCode, string(b2))
+		}
+		var page struct {
+			Result struct {
+				IsError bool `json:"isError"`
+				Content []struct {
+					Text string `json:"text"`
+				} `json:"content"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(b2, &page); err != nil {
+			t.Fatalf("decode page: %v", err)
+		}
+		if page.Result.IsError || len(page.Result.Content) == 0 {
+			t.Fatalf("read_tool_output returned error: %s", string(b2))
+		}
+		var meta struct {
+			Chunk      string `json:"chunk"`
+			NextOffset int    `json:"next_offset"`
+			EOF        bool   `json:"eof"`
+		}
+		if err := json.Unmarshal([]byte(page.Result.Content[0].Text), &meta); err != nil {
+			t.Fatalf("decode read_tool_output json: %v (%s)", err, page.Result.Content[0].Text)
+		}
+		rebuilt.WriteString(meta.Chunk)
+		if meta.EOF {
+			break
+		}
+		offset = meta.NextOffset
+	}
+	if rebuilt.String() != largeText {
+		t.Fatalf("paged output mismatch: got %d bytes, want %d bytes", rebuilt.Len(), len(largeText))
+	}
+
+	_, crossBody := call(tokenSessB, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read_tool_output","arguments":{"output_id":"`+outputID+`"}}}`)
+	if !strings.Contains(string(crossBody), `"isError":true`) || strings.Contains(string(crossBody), "line-0-") {
+		t.Fatalf("cross-session read_tool_output must be rejected: %s", string(crossBody))
+	}
+
+	_, _ = call(tokenSessA, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"dump_logs","arguments":{}}}`)
+	_, evictedBody := call(tokenSessA, `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"read_tool_output","arguments":{"output_id":"`+outputID+`"}}}`)
+	if !strings.Contains(string(evictedBody), `"isError":true`) {
+		t.Fatalf("expected first output to be evicted after exceeding MaxSessionBufferBytes: %s", string(evictedBody))
 	}
 }

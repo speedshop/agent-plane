@@ -131,6 +131,13 @@ func (e *TokenExchangeError) Error() string {
 	return e.Kind
 }
 
+// BrokerTokenExchangeResult holds the dual-principal broker token and optional
+// authoritative session ID returned by Broker POST /v1/tokens/exchange.
+type BrokerTokenExchangeResult struct {
+	Token     string
+	SessionID string
+}
+
 // ExchangeBrokerToken exchanges a caller session/MCP token for a dual-principal
 // ap_id_ broker token via POST /v1/tokens/exchange.
 func ExchangeBrokerToken(
@@ -141,17 +148,34 @@ func ExchangeBrokerToken(
 	callerToken string,
 	maxRespBytes int64,
 ) (string, *TokenExchangeError) {
+	res, err := ExchangeBrokerTokenWithMeta(ctx, client, endpoint, serviceToken, callerToken, maxRespBytes)
+	if err != nil {
+		return "", err
+	}
+	return res.Token, nil
+}
+
+// ExchangeBrokerTokenWithMeta exchanges a caller session/MCP token for a
+// dual-principal ap_id_ broker token and returns the session ID when present.
+func ExchangeBrokerTokenWithMeta(
+	ctx context.Context,
+	client *http.Client,
+	endpoint string,
+	serviceToken string,
+	callerToken string,
+	maxRespBytes int64,
+) (BrokerTokenExchangeResult, *TokenExchangeError) {
 	payload, err := json.Marshal(map[string]string{
 		"session_token":   callerToken,
 		"target_audience": "broker",
 	})
 	if err != nil {
-		return "", &TokenExchangeError{Kind: "marshal"}
+		return BrokerTokenExchangeResult{}, &TokenExchangeError{Kind: "marshal"}
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
-		return "", &TokenExchangeError{Kind: "request"}
+		return BrokerTokenExchangeResult{}, &TokenExchangeError{Kind: "request"}
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
@@ -159,13 +183,13 @@ func ExchangeBrokerToken(
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", &TokenExchangeError{Kind: "unreachable"}
+		return BrokerTokenExchangeResult{}, &TokenExchangeError{Kind: "unreachable"}
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRespBytes+1))
 	if err != nil || int64(len(body)) > maxRespBytes {
-		return "", &TokenExchangeError{Kind: "read"}
+		return BrokerTokenExchangeResult{}, &TokenExchangeError{Kind: "read"}
 	}
 
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
@@ -173,7 +197,7 @@ func ExchangeBrokerToken(
 			Error string `json:"error"`
 		}
 		_ = json.Unmarshal(body, &errPayload)
-		return "", &TokenExchangeError{
+		return BrokerTokenExchangeResult{}, &TokenExchangeError{
 			Kind:       "http",
 			StatusCode: resp.StatusCode,
 			BrokerCode: errPayload.Error,
@@ -181,12 +205,16 @@ func ExchangeBrokerToken(
 	}
 
 	var parsed struct {
-		Token string `json:"token"`
+		Token     string `json:"token"`
+		SessionID string `json:"session_id"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil || !strings.HasPrefix(parsed.Token, idTokenPrefix) {
-		return "", &TokenExchangeError{Kind: "invalid_json"}
+		return BrokerTokenExchangeResult{}, &TokenExchangeError{Kind: "invalid_json"}
 	}
-	return parsed.Token, nil
+	return BrokerTokenExchangeResult{
+		Token:     parsed.Token,
+		SessionID: strings.TrimSpace(parsed.SessionID),
+	}, nil
 }
 
 // CopySafeHeaders copies headers from src into dst, stripping standard

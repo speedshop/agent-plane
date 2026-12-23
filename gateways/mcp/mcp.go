@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,29 +26,39 @@ const (
 	maxRequestBytes     = 4 << 20
 	maxBrokerRespLen    = 256 << 10
 	maxToolsListLen     = 8 << 20
+	maxToolsCallRespLen = 16 << 20
 	defaultTimeout      = 30 * time.Second
 	defaultApprovalPoll = 1 * time.Second
 	maxApprovalWait     = 10 * time.Minute
 )
 
-// Config configures the stateless Streamable HTTP MCP gateway handler.
+// Config configures the Streamable HTTP MCP gateway handler.
 type Config struct {
-	BrokerURL            string
-	BrokerToken          string
-	BrokerClient         *http.Client
-	UpstreamClient       *http.Client
-	Logger               *log.Logger
-	ApprovalPollInterval time.Duration
+	BrokerURL              string
+	BrokerToken            string
+	BrokerClient           *http.Client
+	UpstreamClient         *http.Client
+	Logger                 *log.Logger
+	ApprovalPollInterval   time.Duration
+	MaxInlineOutputBytes   int
+	MaxBufferedOutputBytes int
+	MaxSessionBufferBytes  int
+	MaxTotalBufferBytes    int
+	OutputTTL              time.Duration
+	ToolCacheTTL           time.Duration
 }
 
 type handler struct {
 	brokerExchangeEndpoint  string
+	brokerAuthorizeEndpoint string
 	brokerProxyEndpoint     string
 	brokerAccessRequestBase string
 	brokerToken             string
 	brokerClient            *http.Client
 	logger                  *log.Logger
 	approvalPollInterval    time.Duration
+	outputBuffer            *outputBuffer
+	toolCache               *toolCache
 }
 
 type approvalRequiredResponse struct {
@@ -67,7 +79,8 @@ type rpcEnvelope struct {
 }
 
 type toolCallParams struct {
-	Name string `json:"name"`
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments,omitempty"`
 }
 
 // NewHandler builds a fail-closed Streamable HTTP MCP gateway handler that
@@ -98,12 +111,21 @@ func NewHandler(cfg Config) (http.Handler, error) {
 
 	return &handler{
 		brokerExchangeEndpoint:  brokerBase + "/v1/tokens/exchange",
+		brokerAuthorizeEndpoint: brokerBase + "/v1/mcp/authorize",
 		brokerProxyEndpoint:     brokerBase + "/v1/mcp/proxy",
 		brokerAccessRequestBase: brokerBase + "/v1/access_requests/",
 		brokerToken:             cfg.BrokerToken,
 		brokerClient:            brokerClient,
 		logger:                  logger,
 		approvalPollInterval:    pollInterval,
+		outputBuffer: newOutputBuffer(
+			cfg.MaxInlineOutputBytes,
+			cfg.MaxBufferedOutputBytes,
+			cfg.MaxSessionBufferBytes,
+			cfg.MaxTotalBufferBytes,
+			cfg.OutputTTL,
+		),
+		toolCache: newToolCache(cfg.ToolCacheTTL),
 	}, nil
 }
 
@@ -161,23 +183,64 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var callParams toolCallParams
 	if env.Method == "tools/call" {
-		var params toolCallParams
-		if err := json.Unmarshal(env.Params, &params); err != nil || strings.TrimSpace(params.Name) == "" {
+		if err := json.Unmarshal(env.Params, &callParams); err != nil || strings.TrimSpace(callParams.Name) == "" {
 			h.logger.Printf("mcp denied toolkit=%s method=%s reason=missing_tool_name", toolkit, env.Method)
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
 	}
 
-	exchangedToken, statusCode, err := h.exchangeCallerToken(r.Context(), callerToken)
+	exchanged, statusCode, err := h.exchangeCallerToken(r.Context(), callerToken)
 	if err != nil {
 		h.logger.Printf("mcp denied toolkit=%s method=%s status=%d reason=%s", toolkit, env.Method, statusCode, err.Error())
 		http.Error(w, strings.ToLower(http.StatusText(statusCode)), statusCode)
 		return
 	}
+	exchangedToken := exchanged.Token
+	sessionKey := deriveSessionKey(exchanged.SessionID, callerToken)
 
-	proxyReq, err := h.buildProxyRequest(r, rawBody, toolkit, callerToken, exchangedToken, env.Method == "tools/call")
+	if env.Method == "tools/list" {
+		decision, authStatus, authErr := h.authorizeToolkit(r, toolkit, "tools/list", callerToken, exchangedToken)
+		if authErr == nil && decision.Exposure == "progressive" {
+			writeJSONRPCResponse(w, env.ID, map[string]any{
+				"tools": progressiveMetaTools(),
+			})
+			h.logger.Printf("mcp progressive tools/list toolkit=%s status=200", toolkit)
+			return
+		}
+		if authErr != nil && authStatus == http.StatusForbidden {
+			h.logger.Printf("mcp denied toolkit=%s method=tools/list status=403 reason=broker_refused", toolkit)
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+	}
+
+	forwardBody := rawBody
+	if env.Method == "tools/call" {
+		switch callParams.Name {
+		case readToolOutputName:
+			h.handleReadToolOutput(w, env, callParams.Arguments, sessionKey)
+			return
+		case searchToolsName:
+			h.handleSearchTools(w, r, env, callParams.Arguments, sessionKey, toolkit, callerToken, exchangedToken)
+			return
+		case describeToolName:
+			h.handleDescribeTool(w, r, env, callParams.Arguments, sessionKey, toolkit, callerToken, exchangedToken)
+			return
+		case callToolName:
+			rewritten, innerName, unwrapErr := unwrapCallTool(env, callParams.Arguments)
+			if unwrapErr != nil {
+				writeMCPToolResult(w, env.ID, unwrapErr.Error(), true)
+				return
+			}
+			forwardBody = rewritten
+			h.logger.Printf("mcp unwrap call_tool toolkit=%s inner_tool=%s", toolkit, innerName)
+		}
+	}
+
+	proxyReq, err := h.buildProxyRequest(r, forwardBody, toolkit, callerToken, exchangedToken, env.Method == "tools/call")
 	if err != nil {
 		h.logger.Printf("mcp failed toolkit=%s method=%s status=502 reason=build_request", toolkit, env.Method)
 		http.Error(w, "bad gateway", http.StatusBadGateway)
@@ -209,7 +272,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		retryReq, buildErr := h.buildProxyRequest(r, rawBody, toolkit, callerToken, exchangedToken, false)
+		retryReq, buildErr := h.buildProxyRequest(r, forwardBody, toolkit, callerToken, exchangedToken, false)
 		if buildErr != nil {
 			h.logger.Printf("mcp failed toolkit=%s method=%s status=502 reason=build_retry_request", toolkit, env.Method)
 			http.Error(w, "bad gateway", http.StatusBadGateway)
@@ -237,11 +300,21 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if rawForbidden := resp.Header.Get("X-Agent-Plane-Forbidden-Tools"); rawForbidden != "" {
 		_ = json.Unmarshal([]byte(rawForbidden), &forbiddenTools)
 	}
+	if hdrSession := strings.TrimSpace(resp.Header.Get("X-Agent-Plane-Session-Id")); hdrSession != "" {
+		sessionKey = "sid:" + hdrSession
+	}
 	resp.Header.Del("X-Agent-Plane-Allowed-Tools")
 	resp.Header.Del("X-Agent-Plane-Forbidden-Tools")
+	resp.Header.Del("X-Agent-Plane-Mcp-Exposure")
+	resp.Header.Del("X-Agent-Plane-Session-Id")
 
 	if env.Method == "tools/list" && resp.StatusCode == http.StatusOK && allowedTools != nil {
 		h.writeFilteredToolsList(w, resp, toolkit, allowedTools, forbiddenTools)
+		return
+	}
+
+	if env.Method == "tools/call" && resp.StatusCode == http.StatusOK {
+		h.writeMaybeBufferedToolCall(w, resp, toolkit, sessionKey)
 		return
 	}
 
@@ -249,6 +322,55 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(resp.StatusCode)
 	_, _ = io.Copy(w, resp.Body)
 	h.logger.Printf("mcp forwarded toolkit=%s method=%s status=%d", toolkit, env.Method, resp.StatusCode)
+}
+
+func (h *handler) handleReadToolOutput(w http.ResponseWriter, env rpcEnvelope, argsRaw json.RawMessage, sessionKey string) {
+	var args struct {
+		OutputID string `json:"output_id"`
+		Offset   int    `json:"offset"`
+		Limit    int    `json:"limit"`
+		Query    string `json:"query"`
+	}
+	if err := json.Unmarshal(argsRaw, &args); err != nil || strings.TrimSpace(args.OutputID) == "" {
+		writeMCPToolResult(w, env.ID, "output_id is required", true)
+		return
+	}
+	res, ok := h.outputBuffer.Read(sessionKey, strings.TrimSpace(args.OutputID), args.Offset, args.Limit, args.Query)
+	if !ok {
+		writeMCPToolResult(w, env.ID, "output_id not found", true)
+		return
+	}
+	encoded, err := json.Marshal(res)
+	if err != nil {
+		writeMCPToolResult(w, env.ID, "failed to encode output chunk", true)
+		return
+	}
+	writeMCPToolResult(w, env.ID, string(encoded), false)
+}
+
+func (h *handler) writeMaybeBufferedToolCall(w http.ResponseWriter, resp *http.Response, toolkit, sessionKey string) {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxToolsCallRespLen+1))
+	if err != nil || len(body) > maxToolsCallRespLen {
+		h.logger.Printf("mcp failed toolkit=%s method=tools/call status=502 reason=upstream_read_error", toolkit)
+		http.Error(w, "bad gateway", http.StatusBadGateway)
+		return
+	}
+
+	contentType := strings.ToLower(resp.Header.Get("Content-Type"))
+	isSSE := strings.Contains(contentType, "text/event-stream")
+	outBody, buffered, err := h.outputBuffer.maybeCapToolCallResponse(sessionKey, body, isSSE)
+	if err != nil {
+		h.logger.Printf("mcp failed toolkit=%s method=tools/call status=502 reason=buffer_error", toolkit)
+		http.Error(w, "bad gateway", http.StatusBadGateway)
+		return
+	}
+
+	gwhttp.CopySafeHeaders(w.Header(), resp.Header)
+	w.Header().Del("Content-Length")
+	w.Header().Set("Content-Length", strconv.Itoa(len(outBody)))
+	w.WriteHeader(resp.StatusCode)
+	_, _ = w.Write(outBody)
+	h.logger.Printf("mcp forwarded toolkit=%s method=tools/call status=%d buffered=%t", toolkit, resp.StatusCode, buffered)
 }
 
 func (h *handler) writeFilteredToolsList(w http.ResponseWriter, resp *http.Response, toolkit string, allowed, forbidden []string) {
@@ -304,7 +426,8 @@ func filterToolsListJSON(raw []byte, allowed, forbidden []string) ([]byte, error
 		return nil, err
 	}
 
-	kept := make([]json.RawMessage, 0, len(tools))
+	kept := make([]json.RawMessage, 0, len(tools)+1)
+	hasReadOutput := false
 	for _, toolRaw := range tools {
 		var meta struct {
 			Name string `json:"name"`
@@ -314,6 +437,14 @@ func filterToolsListJSON(raw []byte, allowed, forbidden []string) ([]byte, error
 		}
 		if isToolPermitted(meta.Name, allowed, forbidden) {
 			kept = append(kept, toolRaw)
+			if meta.Name == readToolOutputName {
+				hasReadOutput = true
+			}
+		}
+	}
+	if len(kept) > 0 && !hasReadOutput {
+		if def, err := json.Marshal(readToolOutputDefinition()); err == nil {
+			kept = append(kept, def)
 		}
 	}
 
@@ -356,6 +487,14 @@ func filterToolsListSSE(raw []byte, allowed, forbidden []string) ([]byte, error)
 		return nil, err
 	}
 	return out.Bytes(), nil
+}
+
+func deriveSessionKey(sessionID, callerToken string) string {
+	if sessionID != "" {
+		return "sid:" + sessionID
+	}
+	sum := sha256.Sum256([]byte(callerToken))
+	return "tok:" + hex.EncodeToString(sum[:])
 }
 
 func isToolPermitted(name string, allowed, forbidden []string) bool {
@@ -461,27 +600,27 @@ func extractCallerToken(header string) (string, bool) {
 	return token, true
 }
 
-func (h *handler) exchangeCallerToken(ctx context.Context, callerToken string) (string, int, error) {
-	tok, xerr := gwhttp.ExchangeBrokerToken(ctx, h.brokerClient, h.brokerExchangeEndpoint, h.brokerToken, callerToken, maxBrokerRespLen)
+func (h *handler) exchangeCallerToken(ctx context.Context, callerToken string) (gwhttp.BrokerTokenExchangeResult, int, error) {
+	res, xerr := gwhttp.ExchangeBrokerTokenWithMeta(ctx, h.brokerClient, h.brokerExchangeEndpoint, h.brokerToken, callerToken, maxBrokerRespLen)
 	if xerr == nil {
-		return tok, http.StatusOK, nil
+		return res, http.StatusOK, nil
 	}
 	switch xerr.Kind {
 	case "marshal":
-		return "", http.StatusBadGateway, errors.New("marshal_error")
+		return gwhttp.BrokerTokenExchangeResult{}, http.StatusBadGateway, errors.New("marshal_error")
 	case "request":
-		return "", http.StatusBadGateway, errors.New("broker_request_error")
+		return gwhttp.BrokerTokenExchangeResult{}, http.StatusBadGateway, errors.New("broker_request_error")
 	case "unreachable":
-		return "", http.StatusBadGateway, errors.New("broker_unreachable")
+		return gwhttp.BrokerTokenExchangeResult{}, http.StatusBadGateway, errors.New("broker_unreachable")
 	case "read":
-		return "", http.StatusBadGateway, errors.New("broker_read_error")
+		return gwhttp.BrokerTokenExchangeResult{}, http.StatusBadGateway, errors.New("broker_read_error")
 	case "http":
 		if xerr.StatusCode == http.StatusUnauthorized || xerr.StatusCode == http.StatusForbidden {
-			return "", http.StatusForbidden, errors.New("broker_refused")
+			return gwhttp.BrokerTokenExchangeResult{}, http.StatusForbidden, errors.New("broker_refused")
 		}
-		return "", http.StatusBadGateway, fmt.Errorf("broker_http_%d", xerr.StatusCode)
+		return gwhttp.BrokerTokenExchangeResult{}, http.StatusBadGateway, fmt.Errorf("broker_http_%d", xerr.StatusCode)
 	default:
-		return "", http.StatusBadGateway, errors.New("broker_invalid_json")
+		return gwhttp.BrokerTokenExchangeResult{}, http.StatusBadGateway, errors.New("broker_invalid_json")
 	}
 }
 

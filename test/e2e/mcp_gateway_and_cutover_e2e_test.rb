@@ -163,11 +163,21 @@ class McpGatewayAndCutoverE2ETest < Minitest::Test
     st, list_body = mcp_rpc("acme-tools", mcp_token, {jsonrpc: "2.0", id: 1, method: "tools/list", params: {}})
     assert_equal 200, st, "tools/list failed: #{list_body.inspect}"
     tool_names = list_body.dig("result", "tools").map { |t| t["name"] }
-    assert_equal %w[get_issue list_projects], tool_names.sort
+    assert_equal %w[call_tool describe_tool read_tool_output search_tools], tool_names.sort
+
+    st, search_body = mcp_rpc("acme-tools", mcp_token, {
+      jsonrpc: "2.0", id: 10, method: "tools/call",
+      params: {name: "search_tools", arguments: {}}
+    })
+    assert_equal 200, st, "search_tools failed: #{search_body.inspect}"
+    search_text = search_body.dig("result", "content", 0, "text").to_s
+    assert_includes search_text, "get_issue"
+    assert_includes search_text, "list_projects"
+    refute_includes search_text, "delete_org"
 
     st, call_body = mcp_rpc("acme-tools", mcp_token, {
       jsonrpc: "2.0", id: 2, method: "tools/call",
-      params: {name: "get_issue", arguments: {id: "ACM-42"}}
+      params: {name: "call_tool", arguments: {name: "get_issue", arguments: {id: "ACM-42"}}}
     })
     assert_equal 200, st, "tools/call get_issue failed: #{call_body.inspect}"
     assert_equal "issue ACM-42", call_body.dig("result", "content", 0, "text")
@@ -176,9 +186,26 @@ class McpGatewayAndCutoverE2ETest < Minitest::Test
 
     st_forb, _ = mcp_rpc("acme-tools", mcp_token, {
       jsonrpc: "2.0", id: 3, method: "tools/call",
-      params: {name: "delete_org", arguments: {}}
+      params: {name: "call_tool", arguments: {name: "delete_org", arguments: {}}}
     })
     assert_equal 403, st_forb
+
+    st_dir, dir_tok_resp = broker_json("POST", "/v1/mcp/tokens", {
+      session_id: session_id,
+      compartment: @compartment,
+      toolkit: "acme-tools",
+      connection_name: "acme-tracker",
+      upstream_url: "http://127.0.0.1:#{@upstream_port}/mcp",
+      allowed_tools: %w[get_issue list_projects],
+      forbidden_tools: %w[delete_org],
+      metadata: {exposure: "direct"},
+      ttl_seconds: 300
+    }, token: @dispatcher_token)
+    assert_equal 201, st_dir, "issue direct mcp token failed: #{dir_tok_resp.inspect}"
+    st_dir_list, dir_list_body = mcp_rpc("acme-tools", dir_tok_resp.fetch("token"), {jsonrpc: "2.0", id: 11, method: "tools/list", params: {}})
+    assert_equal 200, st_dir_list
+    dir_tool_names = dir_list_body.dig("result", "tools").map { |t| t["name"] }
+    assert_equal %w[get_issue list_projects read_tool_output], dir_tool_names.sort
 
     st_wrong_tk, _ = mcp_rpc("globex-tools", mcp_token, {
       jsonrpc: "2.0", id: 4, method: "tools/list", params: {}
