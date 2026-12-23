@@ -369,7 +369,7 @@ class McpController < ApplicationController
     http = Net::HTTP.new(uri.host, uri.port)
     http.use_ssl = uri.scheme == "https"
     http.open_timeout = 10
-    http.read_timeout = 30
+    http.read_timeout = (toolkit == McpToken::SANDBOX_TOOLKIT) ? 300 : 30
 
     upstream_req = Net::HTTP::Post.new(uri.request_uri)
     upstream_req["Content-Type"] = request.headers["Content-Type"].presence || "application/json"

@@ -77,7 +77,7 @@ function buildConfigToml(modelUrl, enableSandboxMcp, mcpUrl, mcpServers, skillsD
 
 process.umask(0o077);
 const session = readSession({ normalizeThinking: normalizeReasoningEffort });
-const hasSandboxToken = session.sandbox && existsSync('/config/session.token');
+const hasSandboxToken = session.sandbox && (Boolean(session.sandboxMcpUrl) || existsSync('/config/session.token'));
 
 const codexStateDir = '/data/codex';
 mkdirSync(codexStateDir, { recursive: true, mode: 0o700 });

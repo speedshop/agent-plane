@@ -27,6 +27,7 @@ export function readSession({ normalizeThinking } = {}) {
   const {
     session_id: sessionId,
     sandbox,
+    sandbox_mcp_url: sandboxMcpUrl,
     model_id: modelId,
     model_url: modelUrl,
     mcp_url: mcpUrl,
@@ -40,6 +41,9 @@ export function readSession({ normalizeThinking } = {}) {
   }
   if (typeof sandbox !== 'boolean') {
     throw new Error('sandbox must be boolean');
+  }
+  if (sandboxMcpUrl !== undefined && sandboxMcpUrl !== null && (typeof sandboxMcpUrl !== 'string' || !LOOPBACK_URL_RE.test(sandboxMcpUrl))) {
+    throw new Error('sandbox_mcp_url must be a literal loopback HTTP URL');
   }
   if (typeof modelId !== 'string' || !MODEL_ID_RE.test(modelId)) {
     throw new Error('invalid model_id');
@@ -66,6 +70,7 @@ export function readSession({ normalizeThinking } = {}) {
   return {
     sessionId,
     sandbox,
+    sandboxMcpUrl: sandboxMcpUrl ?? null,
     modelId,
     modelUrl,
     mcpUrl: mcpUrl ?? null,

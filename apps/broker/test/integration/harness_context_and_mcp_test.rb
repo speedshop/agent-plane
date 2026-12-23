@@ -532,6 +532,38 @@ class HarnessContextAndMcpTest < PlacementsTest
     assert_equal true, resolved.template.propose_catalog_change_granted?
   end
 
+  test "hosted harness with workspace_seconds mints sandbox MCP token without exposing duplicate sandbox mcp_server" do
+    @env.merge!("BROKER_HOST_KEY_FILE" => @host_key_file)
+    configure
+
+    settings = BrokerSettings.current
+    lease = HarnessLease.new(
+      session_id: SecureRandom.hex(16),
+      harness_id: SecureRandom.hex(16),
+      operation_id: SecureRandom.hex(16),
+      runtime_id: settings.runtime_id,
+      provisioner_url: settings.provisioner_uri.to_s,
+      project: "demo",
+      compartment: "lab",
+      repository: "acme/demo",
+      policy_revision: "rev-1",
+      template: "dev",
+      harness: "claude",
+      interface: "stream-json",
+      model_id: "claude-haiku-5-5",
+      workspace_seconds: 600,
+      status: "reserved",
+      cpus: 1,
+      memory_mib: 1536,
+      expires_at: Time.now.to_i + 600
+    )
+
+    unsealed = unseal(lease, lease.sealed_tokens(settings))
+    sandbox_tok = unsealed.dig("mcp_tokens", "sandbox")
+    assert sandbox_tok.is_a?(String) && sandbox_tok.start_with?("ap_mcp_"), "expected broker-minted sandbox MCP token: #{unsealed.inspect}"
+    refute_includes Array(unsealed["mcp_servers"]), "sandbox"
+  end
+
   private
 
   def write_catalog_file(rel_path, content)

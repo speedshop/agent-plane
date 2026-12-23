@@ -875,7 +875,8 @@ class HarnessesTest < PlacementsTest
     grant = CompactJws.verify(@provider.requests.pop(true).body.fetch("lease"), @runtime_key, type: "ap-harness+jwt")
     secrets = decrypt(grant)
     assert_equal BrokerSettings.current.workspace_token(@session_id, id), secrets.fetch("workspace_token")
-    assert_equal 5, secrets.except("generation", "repository", "files").values.uniq.size
+    assert_equal 5, secrets.except("generation", "repository", "files", "mcp_tokens", "mcp_servers").values.uniq.size
+    assert secrets.dig("mcp_tokens", "sandbox")&.start_with?("ap_mcp_")
     refute_includes response.body, secrets.fetch("tool_token")
     assert_equal 1, SandboxLease.count
   end

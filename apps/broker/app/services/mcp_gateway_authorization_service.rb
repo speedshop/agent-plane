@@ -308,10 +308,42 @@ class McpGatewayAuthorizationService
     claims
   end
 
+  def resolve_default_sandbox_id(mcp_token, grant)
+    return grant["default_sandbox_id"] unless mcp_token.toolkit == McpToken::SANDBOX_TOOLKIT
+
+    if ActiveRecord::Base.connection.data_source_exists?("sandbox_leases")
+      harness = if @settings && ActiveRecord::Base.connection.data_source_exists?("harness_leases")
+        HarnessLease.where(session_id: mcp_token.session_id, status: HarnessLease::ACTIVE)
+          .where.not(workspace_seconds: nil)
+          .order(id: :desc)
+          .first
+      end
+
+      current = SandboxLease.current_workspace(mcp_token.session_id)
+      now = Time.now.to_i
+      bound_matches = harness.nil? || current&.bound_harness_id.blank? || current.bound_harness_id == harness.harness_id
+      if current && current.status == "running" && current.expires_at > now && !current.absent_at && bound_matches
+        return current.sandbox_id
+      end
+
+      if harness
+        begin
+          demanded = WorkspaceDemand.ensure_running!(@settings, harness)
+          return demanded.sandbox_id if demanded&.sandbox_id.present?
+        rescue WorkspaceDemand::StartupFailed, LaunchAuthorization::Invalid, ProvisionerClient::Unconfirmed => e
+          Rails.logger.warn("mcp sandbox workspace demand failed session_id=#{mcp_token.session_id} error=#{e.message}")
+        end
+      end
+    end
+
+    grant["default_sandbox_id"]
+  end
+
   def mint_plane_capability_authorization(mcp_token)
     now = Time.now.to_i
     grant = mcp_token.sandbox_grant
     snapshot_status = grant["snapshot_status"].is_a?(String) && !grant["snapshot_status"].strip.empty? ? grant["snapshot_status"] : "base"
+    default_sandbox_id = resolve_default_sandbox_id(mcp_token, grant)
     cap_payload = {
       "session_id" => mcp_token.session_id,
       "toolkit" => mcp_token.toolkit,
@@ -319,7 +351,7 @@ class McpGatewayAuthorizationService
       "project" => grant["project"].presence || @settings&.project,
       "template" => grant["template"].presence,
       "repository" => grant["repository"].presence || @settings&.repository,
-      "default_sandbox_id" => grant["default_sandbox_id"],
+      "default_sandbox_id" => default_sandbox_id,
       "max_cpus" => grant["max_cpus"] || BrokerSettings::CPU_RANGE.max,
       "max_memory_mib" => grant["max_memory_mib"] || BrokerSettings::MEMORY_RANGE.max,
       "max_concurrent" => grant["max_concurrent"] || 4,

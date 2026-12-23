@@ -40,7 +40,7 @@ const mode = parseLaunchMode('agy');
 
 process.umask(0o077);
 const session = readSession();
-const hasSandboxToken = session.sandbox && existsSync('/config/session.token');
+const hasSandboxToken = session.sandbox && (Boolean(session.sandboxMcpUrl) || existsSync('/config/session.token'));
 
 const agyHome = '/data/agy';
 mkdirSync(agyHome, { recursive: true, mode: 0o700 });

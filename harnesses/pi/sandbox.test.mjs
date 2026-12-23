@@ -350,3 +350,32 @@ test('sandbox forwards optional read offset and limit in Unix socket and unified
     arguments: { sandbox_id: 'sbx-default-42', path: 'big.txt', offset: 10, limit: 50 },
   });
 });
+
+test('sandbox unified MCP mode unwraps SandboxMcpService read_file and write_file JSON payloads', async t => {
+  const { call } = await mcpFixture(t, (res, req) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    const tool = req.body.params.name;
+    let payload;
+    if (tool === 'read_file') {
+      payload = { sandbox_id: 'sbx-1', path: 'app.rb', content: 'puts 42\n', size_bytes: 8 };
+    } else if (tool === 'write_file') {
+      payload = { sandbox_id: 'sbx-1', path: 'app.rb', status: 'written' };
+    }
+    res.end(JSON.stringify({
+      jsonrpc: '2.0',
+      id: req.body.id,
+      result: { content: [{ type: 'text', text: JSON.stringify(payload) }] },
+    }));
+  });
+
+  assert.deepEqual(await call('read', { path: 'app.rb' }), {
+    stdout: 'puts 42\n',
+    stderr: '',
+    exit_code: 0,
+  });
+  assert.deepEqual(await call('write', { path: 'app.rb', content: 'puts 42\n' }), {
+    stdout: 'Wrote app.rb',
+    stderr: '',
+    exit_code: 0,
+  });
+});

@@ -35,7 +35,9 @@ const optionalIntDescriptions = {
 };
 
 export function hostedExtension(config, token, CustomEditor, { mcpClient, mcpTools = [], hasSkills = false } = {}) {
-  const callSandbox = config.sandbox ? createSandboxClient(token) : undefined;
+  const callSandbox = config.sandbox
+    ? createSandboxClient(token, config.sandboxMcpUrl ? { mcpUrl: config.sandboxMcpUrl } : {})
+    : undefined;
   return pi => {
     const fetch = globalThis.fetch;
     const isAnthropicModel = id => typeof id === 'string' && id.startsWith('claude-');

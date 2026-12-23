@@ -159,6 +159,16 @@ function extractMcpToolOutput(rpc) {
       if (isValidOutput(parsedText)) {
         return parsedText;
       }
+      if (parsedText && typeof parsedText === 'object') {
+        if (typeof parsedText.content === 'string') {
+          return { stdout: parsedText.content, stderr: '', exit_code: 0 };
+        }
+        if (parsedText.status === 'written' || typeof parsedText.bytes_written === 'number') {
+          const path = typeof parsedText.path === 'string' ? parsedText.path : '';
+          const msg = path ? `Wrote ${path}` : 'ok';
+          return { stdout: msg, stderr: '', exit_code: 0 };
+        }
+      }
     } catch {
     }
     const isError = Boolean(result.isError);

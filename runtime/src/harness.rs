@@ -538,23 +538,35 @@ async fn run(
     };
     let settings = home.join("config");
     fs::create_dir(&settings)?;
-    let has_mcp = config.mcp_gateway_url.is_some()
-        && (!identity.mcp_tokens.is_empty() || identity.mcp_token.is_some());
+    let has_sandbox_mcp = config.mcp_gateway_url.is_some()
+        && identity.mcp_tokens.contains_key("sandbox");
     let mcp_servers: Vec<String> = if !identity.mcp_servers.is_empty() {
         identity.mcp_servers.clone()
     } else {
-        identity.mcp_tokens.keys().cloned().collect()
+        identity
+            .mcp_tokens
+            .keys()
+            .filter(|k| k.as_str() != "sandbox")
+            .cloned()
+            .collect()
     };
+    let has_non_sandbox_mcp = config.mcp_gateway_url.is_some()
+        && (!mcp_servers.is_empty() || identity.mcp_token.is_some());
     let adapter_spec = crate::harness_adapter::build_adapter_launch_spec(
         &grant.harness,
         &grant.interface,
         &grant.uuid(),
         &grant.model_id,
         None,
-        identity.tool_token.as_ref().map(|_| "/run/agent-plane/sandbox.sock"),
-        has_mcp.then_some("http://127.0.0.1:18268/mcp"),
+        if has_sandbox_mcp {
+            None
+        } else {
+            identity.tool_token.as_ref().map(|_| "/run/agent-plane/sandbox.sock")
+        },
+        has_non_sandbox_mcp.then_some("http://127.0.0.1:18268/mcp"),
         &mcp_servers,
     )?
+    .with_sandbox_mcp_url(has_sandbox_mcp.then_some("http://127.0.0.1:18268/mcp/sandbox"))
     .with_context(
         Some(&grant.project),
         identity.repository.as_deref(),
@@ -596,7 +608,9 @@ async fn run(
         }
     };
     let control = UnixListener::bind(socket("control"))?;
-    let (tools, workspace_prewarm) = if let Some(token) = &identity.tool_token {
+    let (tools, workspace_prewarm) = if has_sandbox_mcp {
+        (None, None)
+    } else if let Some(token) = &identity.tool_token {
         let workspace = Arc::new(demand::Workspace::new(
             grant,
             &identity,
@@ -804,7 +818,11 @@ async fn run_pooled(
     let session_control = UnixListener::bind(sock("session-control"))?;
     let pane_listener = UnixListener::bind(sock("pane"))?;
 
-    let (tools, workspace_prewarm) = if let Some(token) = &identity.tool_token {
+    let has_sandbox_mcp = config.mcp_gateway_url.is_some()
+        && identity.mcp_tokens.contains_key("sandbox");
+    let (tools, workspace_prewarm) = if has_sandbox_mcp {
+        (None, None)
+    } else if let Some(token) = &identity.tool_token {
         let workspace = Arc::new(demand::Workspace::new(
             grant,
             &identity,

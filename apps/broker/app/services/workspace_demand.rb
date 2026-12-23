@@ -11,6 +11,69 @@ class WorkspaceDemand
     end
   end
 
+  def self.mint_proof(settings, harness, after: "new", issued: Time.now.to_i)
+    message = ["ap-workspace-demand-v1", harness.harness_id, after, issued].join("\n")
+    signature = OpenSSL::HMAC.hexdigest("SHA256", harness.token(settings, "demand"), message)
+    "v1.#{issued}.#{after}.#{signature}"
+  end
+
+  def self.ensure_running!(settings, harness, wait_timeout: 90, poll_interval: 0.5)
+    current = SandboxLease.current_workspace(harness.session_id)
+    now = Time.now.to_i
+    if current && current.status == "running" && current.expires_at > now && !current.absent_at
+      if current.bound_harness_id.blank? || current.bound_harness_id == harness.harness_id
+        return current
+      end
+      current.inspect_placement!(settings)
+      if current.status == "running" && current.expires_at > Time.now.to_i && !current.absent_at
+        return current
+      end
+    end
+
+    after = current&.sandbox_id || "new"
+    proof = mint_proof(settings, harness, after: after, issued: Time.now.to_i)
+    lease = request_via_dispatcher(settings, harness, proof) || new(settings, harness, proof).call
+
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + wait_timeout
+    while lease.status == "starting" && Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+      sleep(poll_interval)
+      lease.inspect_placement!(settings)
+    end
+    if lease.status == "exited" && lease.workspace_ready == false
+      raise StartupFailed, lease.failure_detail.presence || "workspace failed to start"
+    end
+    lease
+  end
+
+  def self.request_via_dispatcher(settings, harness, proof)
+    base_url = ENV["BROKER_DISPATCHER_URL"].to_s.strip
+    uri = if !base_url.empty?
+      URI.join("#{base_url.chomp("/")}/", "v1/harnesses/#{harness.harness_id}/workspace")
+    elsif settings.respond_to?(:dispatcher_uri) && settings.dispatcher_uri && %w[http https].include?(settings.dispatcher_uri.scheme)
+      settings.dispatcher_uri.merge("/v1/harnesses/#{harness.harness_id}/workspace")
+    end
+    return nil unless uri && %w[http https].include?(uri.scheme)
+
+    http = Net::HTTP.new(uri.host, uri.port)
+    http.use_ssl = uri.scheme == "https"
+    http.open_timeout = 5
+    http.read_timeout = 30
+
+    req = Net::HTTP::Post.new(uri.request_uri)
+    req["Content-Type"] = "application/json"
+    req["Accept"] = "application/json"
+    req["Authorization"] = "Bearer #{proof}"
+    req.body = "{}"
+
+    resp = http.request(req)
+    return nil unless resp.code.to_i.between?(200, 299)
+
+    SandboxLease.uncached { SandboxLease.current_workspace(harness.session_id) }
+  rescue StandardError => e
+    Rails.logger.warn("WorkspaceDemand dispatcher sync skipped harness_id=#{harness.harness_id} error=#{e.class}: #{e.message}")
+    nil
+  end
+
   def initialize(settings, harness, proof)
     @settings = settings
     @harness = harness
