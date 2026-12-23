@@ -24,7 +24,7 @@ const (
 	maxRequestBytes     = 4 << 20
 	maxBrokerRespLen    = 256 << 10
 	maxToolsListLen     = 8 << 20
-	defaultTimeout      = 30 * time.Second
+	defaultTimeout      = 310 * time.Second
 	defaultApprovalPoll = 1 * time.Second
 	maxApprovalWait     = 10 * time.Minute
 )

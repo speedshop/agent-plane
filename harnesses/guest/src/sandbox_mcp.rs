@@ -633,7 +633,7 @@ async fn post_sandbox_mcp(
                 }
             };
 
-            if matches!(status, 502 | 503 | 504) && attempt < max_attempts {
+            if matches!(status, 502..=504) && attempt < max_attempts {
                 tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
                 backoff_ms = (backoff_ms * 2).min(4000);
                 continue;
