@@ -18,9 +18,11 @@ use tokio::{
 
 const DEFAULT_SANDBOX_SOCKET: &str = "/run/agent-plane/sandbox.sock";
 const DEFAULT_TOKEN_PATH: &str = "/config/session.token";
+const DEFAULT_SKILLS_DIR: &str = "/config/skills";
 const MAX_TOKEN_BYTES: usize = 8192;
 const MAX_MESSAGE_BYTES: usize = 128 * 1024;
 const MAX_ERROR_BODY_BYTES: usize = 4096;
+const MAX_SKILL_FILE_BYTES: u64 = 512 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
 
 const PROTOCOL_VERSIONS: &[&str] = &[
@@ -33,6 +35,7 @@ const PROTOCOL_VERSIONS: &[&str] = &[
 struct Config {
     socket_path: PathBuf,
     token: String,
+    skills_dir: Option<PathBuf>,
 }
 
 struct ToolSpec {
@@ -40,7 +43,7 @@ struct ToolSpec {
     optional_positive_ints: &'static [&'static str],
 }
 
-fn tool_spec(name: &str) -> Option<ToolSpec> {
+fn tool_spec(name: &str, has_skills: bool) -> Option<ToolSpec> {
     match name {
         "bash" => Some(ToolSpec {
             required_strings: &["command"],
@@ -58,12 +61,16 @@ fn tool_spec(name: &str) -> Option<ToolSpec> {
             required_strings: &["path", "oldText", "newText"],
             optional_positive_ints: &[],
         }),
+        "read_skill" if has_skills => Some(ToolSpec {
+            required_strings: &["path"],
+            optional_positive_ints: &[],
+        }),
         _ => None,
     }
 }
 
-fn tools_schema() -> Value {
-    let tools = vec![
+fn tools_schema(config: &Config) -> Value {
+    let mut tools = vec![
         json!({
             "name": "bash",
             "description": "Execute a shell command in the remote sandbox, never on the harness host. Output is tail-truncated to the last 2000 lines or 50KB (full output saved to a /tmp file when truncated).",
@@ -118,6 +125,20 @@ fn tools_schema() -> Value {
             }
         }),
     ];
+    if config.skills_dir.is_some() {
+        tools.push(json!({
+            "name": "read_skill",
+            "description": "Read a skill file (SKILL.md or references/*.md) from the template skills directory. Accepts a relative path such as 'gtd-context/references/profile.md' or an absolute path inside the skills directory.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Relative or absolute path to a file inside the template skills directory" }
+                },
+                "required": ["path"],
+                "additionalProperties": false
+            }
+        }));
+    }
     json!({ "tools": tools })
 }
 
@@ -375,6 +396,57 @@ async fn post_sandbox_tool(
         .map_err(|_| "Sandbox endpoint failed".to_string())?
 }
 
+fn path_targets_skills_dir(skills_dir: &Path, raw_path: &str) -> bool {
+    let p = Path::new(raw_path);
+    if !p.is_absolute() {
+        return false;
+    }
+    if p.starts_with(skills_dir) || p.starts_with(DEFAULT_SKILLS_DIR) {
+        return true;
+    }
+    if let Ok(real_root) = fs::canonicalize(skills_dir) {
+        return p.starts_with(&real_root);
+    }
+    false
+}
+
+fn read_confined_skill(skills_dir: &Path, raw_path: &str) -> Result<String, String> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err("Skill path is required".to_string());
+    }
+    let real_root = fs::canonicalize(skills_dir)
+        .map_err(|_| "Template skills directory is unavailable".to_string())?;
+    let requested = Path::new(trimmed);
+    let candidate = if requested.is_absolute() {
+        if let Ok(rel) = requested.strip_prefix(skills_dir) {
+            real_root.join(rel)
+        } else if let Ok(rel) = requested.strip_prefix(&real_root) {
+            real_root.join(rel)
+        } else if let Ok(rel) = requested.strip_prefix(DEFAULT_SKILLS_DIR) {
+            real_root.join(rel)
+        } else {
+            return Err("Skill path must be inside the template skills directory".to_string());
+        }
+    } else {
+        real_root.join(requested)
+    };
+    let real_target = fs::canonicalize(&candidate)
+        .map_err(|_| format!("Skill file not found: {trimmed}"))?;
+    if !real_target.starts_with(&real_root) || real_target == real_root {
+        return Err("Skill path escapes the template skills directory".to_string());
+    }
+    let meta = fs::metadata(&real_target)
+        .map_err(|_| format!("Skill file unreadable: {trimmed}"))?;
+    if !meta.is_file() {
+        return Err(format!("Skill path is not a regular file: {trimmed}"));
+    }
+    if meta.len() > MAX_SKILL_FILE_BYTES {
+        return Err("Skill file exceeds size limit".to_string());
+    }
+    fs::read_to_string(&real_target).map_err(|_| format!("Failed to read skill file: {trimmed}"))
+}
+
 async fn call_tool(config: &Config, params: Option<&Value>) -> Value {
     let Some(params_obj) = params.and_then(Value::as_object) else {
         return tool_result("Invalid sandbox tool call", true);
@@ -384,7 +456,7 @@ async fn call_tool(config: &Config, params: Option<&Value>) -> Value {
     let (Some(name), Some(args)) = (name, args) else {
         return tool_result("Invalid sandbox tool or arguments", true);
     };
-    let Some(spec) = tool_spec(name) else {
+    let Some(spec) = tool_spec(name, config.skills_dir.is_some()) else {
         return tool_result("Invalid sandbox tool or arguments", true);
     };
     for key in args.keys() {
@@ -414,6 +486,28 @@ async fn call_tool(config: &Config, params: Option<&Value>) -> Value {
                 clean_args.insert(k.to_string(), Value::from(n));
             }
         }
+    }
+
+    if name == "read_skill" {
+        let Some(skills_dir) = config.skills_dir.as_deref() else {
+            return tool_result("Template skills directory is unavailable", true);
+        };
+        let path = clean_args.get("path").and_then(Value::as_str).unwrap_or("");
+        return match read_confined_skill(skills_dir, path) {
+            Ok(text) => tool_result(&text, false),
+            Err(message) => tool_result(&message, true),
+        };
+    }
+
+    if name == "read"
+        && let Some(skills_dir) = config.skills_dir.as_deref()
+        && let Some(path) = clean_args.get("path").and_then(Value::as_str)
+        && path_targets_skills_dir(skills_dir, path)
+    {
+        return match read_confined_skill(skills_dir, path) {
+            Ok(text) => tool_result(&text, false),
+            Err(message) => tool_result(&message, true),
+        };
     }
 
     match post_sandbox_tool(config, name, &clean_args).await {
@@ -471,7 +565,7 @@ async fn handle_message(config: &Config, message: &Value) -> Option<Value> {
             if is_notification {
                 None
             } else {
-                Some(json!({ "jsonrpc": "2.0", "id": id, "result": tools_schema() }))
+                Some(json!({ "jsonrpc": "2.0", "id": id, "result": tools_schema(config) }))
             }
         }
         "tools/call" => {
@@ -668,6 +762,7 @@ async fn run_http(config: Config, path: String) -> Result<ExitCode> {
 pub fn run(args: &[&str]) -> Result<ExitCode> {
     let mut socket_path = PathBuf::from(DEFAULT_SANDBOX_SOCKET);
     let mut token_path = PathBuf::from(DEFAULT_TOKEN_PATH);
+    let mut skills_dir: Option<PathBuf> = None;
     let mut http_path: Option<String> = None;
     let mut parent_pid: Option<u32> = None;
 
@@ -683,6 +778,11 @@ pub fn run(args: &[&str]) -> Result<ExitCode> {
                 i += 1;
                 ensure!(i < args.len(), "missing --token-path value");
                 token_path = PathBuf::from(args[i]);
+            }
+            "--skills-dir" => {
+                i += 1;
+                ensure!(i < args.len(), "missing --skills-dir value");
+                skills_dir = Some(PathBuf::from(args[i]));
             }
             "--http" => {
                 i += 1;
@@ -700,12 +800,23 @@ pub fn run(args: &[&str]) -> Result<ExitCode> {
         i += 1;
     }
 
+    if skills_dir.is_none() {
+        let default_dir = PathBuf::from(DEFAULT_SKILLS_DIR);
+        if default_dir.is_dir() {
+            skills_dir = Some(default_dir);
+        }
+    }
+
     if let Some(pid) = parent_pid {
         crate::confine::set_pdeathsig(pid)?;
     }
 
     let token = read_session_token(&token_path)?;
-    let config = Config { socket_path, token };
+    let config = Config {
+        socket_path,
+        token,
+        skills_dir,
+    };
 
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
