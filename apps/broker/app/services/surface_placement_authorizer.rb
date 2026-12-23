@@ -20,7 +20,8 @@ class SurfacePlacementAuthorizer
   def self.validate_catalog!(settings, catalog)
     return unless catalog
 
-    authorizer = new(settings, catalog: catalog)
+    enrolled = EnrolledSurface.active.order(:id).group_by(&:compartment)
+    authorizer = new(settings, catalog: catalog, enrolled: enrolled)
     catalog.projects.each_value do |project|
       template = catalog.templates.fetch(project.default_template)
       %w[harness sandbox].each do |workload|
@@ -34,7 +35,8 @@ class SurfacePlacementAuthorizer
     end
   end
 
-  def initialize(settings, catalog: settings.catalog)
+  def initialize(settings, catalog: settings.catalog, enrolled: nil)
+    @enrolled = enrolled
     @settings = settings
     @catalog = catalog
   end
@@ -94,7 +96,8 @@ class SurfacePlacementAuthorizer
   def available_surfaces(compartment)
     list = []
     if ActiveRecord::Base.connection.data_source_exists?("enrolled_surfaces")
-      EnrolledSurface.active.for_compartment(compartment).order(:id).each do |surface|
+      surfaces = @enrolled ? @enrolled.fetch(compartment, []) : EnrolledSurface.active.for_compartment(compartment).order(:id)
+      surfaces.each do |surface|
         list << {
           "id" => surface.name,
           "kind" => surface.kind,
