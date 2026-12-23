@@ -5,7 +5,7 @@ class InferenceRoute
     CLAUDE_OAUTH_BETA = "claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,context-management-2025-06-27,per-turn-control-2026-07-01,thinking-token-count-2026-05-13,effort-2025-11-24,thinking-display-updates-2026-08-18"
     CLAUDE_OAUTH_USER_AGENT = "claude-cli/2.1.334 (external, cli)"
 
-    attr_reader :url, :model, :digest, :wire_protocol, :route_name, :provider_name, :auth_mode
+    attr_reader :url, :model, :pricing, :digest, :wire_protocol, :route_name, :provider_name, :auth_mode
 
     def initialize(route:, resolved:, model_id:)
       raw_url = resolved["upstream_url"]
@@ -20,6 +20,7 @@ class InferenceRoute
       auth_mode = resolved["auth_mode"]
       @route = route.to_s.freeze
       @model_id = model_id.to_s.freeze
+      @pricing = resolved["pricing"]
       @route_name = route_name.to_s.freeze
       @provider_name = provider.to_s.freeze
       @auth_mode = auth_mode.to_s.freeze
@@ -86,6 +87,7 @@ class InferenceRoute
           "upstream_url" => @raw_url,
           "sealed_auth_header" => sealed_auth,
           "route_name" => @route_name,
+          "pricing" => @pricing,
           "provider" => @provider_name,
           "auth_mode" => @auth_mode,
           "upstream_model" => @raw_upstream_model

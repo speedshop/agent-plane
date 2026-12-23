@@ -178,12 +178,11 @@ class InferenceStream
       input_tokens = usage_attrs[:input_tokens]
       output_tokens = usage_attrs[:output_tokens]
       cache_read_tokens = usage_attrs[:cache_read_tokens].to_i
-      cost_usd_micros = ModelPricing.cost_usd_micros(
-        model_id: @call.model_id,
+      pricing = ModelPricing.new(model_id: @call.model_id, settings: @settings, route_pricing: @provider.pricing)
+      cost_usd_micros = pricing.cost_usd_micros(
         input_tokens: input_tokens,
         output_tokens: output_tokens,
-        cache_read_tokens: cache_read_tokens,
-        settings: @settings
+        cache_read_tokens: cache_read_tokens
       )
       @call.update!(
         finished_at: Time.now,
@@ -211,7 +210,7 @@ class InferenceStream
         request_count: 1,
         session_usage: session_usage
       )
-      Rails.logger.info("inference #{@outcome} session_id=#{@call.session_id} request=#{@call.id} cost_usd_micros=#{cost_usd_micros}")
+      Rails.logger.info("inference #{@outcome} session_id=#{@call.session_id} request=#{@call.id} route=#{@provider.route_name} pricing=#{pricing.source} cost_usd_micros=#{cost_usd_micros}")
     ensure
       SLOTS.pop
     end

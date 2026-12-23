@@ -1,4 +1,6 @@
 class ModelRouteResolver
+  include ModelRouteEndpoints
+
   class InvalidRequest < StandardError; end
   class RouteNotAllowed < StandardError; end
   class RoutesExhausted < StandardError; end
@@ -105,7 +107,10 @@ class ModelRouteResolver
       "allowed_harnesses" => winner[:allowed_harnesses],
       "priority" => winner[:priority]
     }
-    result["sealed_auth_header"] = raw_auth_header ? SealedSecret.new(raw_auth_header) : nil if include_sealed_auth
+    if include_sealed_auth
+      result["sealed_auth_header"] = raw_auth_header ? SealedSecret.new(raw_auth_header) : nil
+      result["pricing"] = winner[:pricing] if winner[:pricing].is_a?(Hash)
+    end
     result
   end
 
@@ -319,7 +324,7 @@ class ModelRouteResolver
           next unless route
 
           seen[route_name] = true
-          {name: route_name, route: route, upstream_model: non_empty(entry["upstream_model"])}
+          {name: route_name, route: route, upstream_model: non_empty(entry["upstream_model"]), pricing: entry["pricing"]}
         end
         return from_catalog unless from_catalog.empty?
       end
@@ -377,6 +382,7 @@ class ModelRouteResolver
       auth_mode: auth_mode,
       allowed_harnesses: allowed_harnesses,
       priority: priority,
+      pricing: candidate[:pricing],
       upstream_model: candidate[:upstream_model] || non_empty(route["upstream_model"])
     }
   end
@@ -399,16 +405,8 @@ class ModelRouteResolver
   end
 
   def resolve_upstream_url(name, provider, route, auth_mode)
-    url = non_empty(route["upstream_url"]) || non_empty(route["base_url"]) ||
-      non_empty(@env["BROKER_ROUTE_#{env_slug(name)}_UPSTREAM_URL"]) ||
-      non_empty(@env["BROKER_ROUTE_#{env_slug(name)}_BASE_URL"])
-
-    if url.nil?
-      return nil if auth_mode == "host_auth"
-
-      url = non_empty(@env["BROKER_#{env_slug(provider)}_UPSTREAM_URL"]) ||
-        non_empty(@env["BROKER_#{env_slug(provider)}_BASE_URL"])
-    end
+    url = configured_upstream(name, provider, route, host_auth: auth_mode == "host_auth")
+    return nil if url.nil? && auth_mode == "host_auth"
 
     if url.nil?
       url = if self.class.codex_responses_route?(route_name: name, provider: provider, auth_mode: auth_mode)
@@ -516,13 +514,5 @@ class ModelRouteResolver
     end
 
     nil
-  end
-
-  def env_slug(value)
-    value.to_s.upcase.gsub(/[^A-Z0-9]+/, "_")
-  end
-
-  def non_empty(value)
-    value.is_a?(String) && !value.strip.empty? ? value.strip : nil
   end
 end
