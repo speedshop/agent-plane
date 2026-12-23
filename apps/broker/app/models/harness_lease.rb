@@ -78,7 +78,8 @@ class HarnessLease < ActiveRecord::Base
       tokens[:mcp_servers] = servers
     end
     tokens[:repository] = repository if repository.present?
-    effective_thinking = thinking_level.presence || template&.default_thinking_level
+    effective_thinking = model_selection&.fetch("thinking_level", nil) || thinking_level.presence || template&.default_thinking_level
+    tokens[:model_profiles] = model_selection["profiles"] if model_selection&.key?("profiles")
     tokens[:thinking_level] = effective_thinking if effective_thinking.present?
     context ||= HarnessContextResolver.resolve(
       settings: settings,

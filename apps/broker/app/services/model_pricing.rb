@@ -33,6 +33,10 @@ class ModelPricing
     end
   end
 
+  def configured_cost
+    @configured_cost || {}
+  end
+
   def cost_usd_micros(input_tokens:, output_tokens:, cache_read_tokens: 0)
     in_tok = [input_tokens.to_i, 0].max
     out_tok = [output_tokens.to_i, 0].max
@@ -56,6 +60,8 @@ class ModelPricing
     input = extract_micros_rate(raw, "input_per_million_usd_micros", "input_per_1m_usd")
     output = extract_micros_rate(raw, "output_per_million_usd_micros", "output_per_1m_usd")
     cache_read = extract_micros_rate(raw, "cache_read_per_million_usd_micros", "cache_read_per_1m_usd")
+    @configured_cost = {"input" => input, "output" => output, "cache_read" => cache_read}.compact
+      .transform_values { |micros| micros / 1_000_000.0 }
     @source += "_partial_estimate" unless input && output && cache_read
     input ||= DEFAULT_FALLBACK[:input_per_million_usd_micros]
     output ||= DEFAULT_FALLBACK[:output_per_million_usd_micros]

@@ -87,6 +87,8 @@ struct Bootstrap {
     #[serde(default)]
     thinking_level: Option<String>,
     #[serde(default)]
+    model_profiles: BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
     files: BTreeMap<String, String>,
 }
 
@@ -563,7 +565,10 @@ async fn run(
         identity.repository.as_deref(),
         identity.thinking_level.as_deref(),
     );
-    let session = adapter_spec.session_config_json();
+    let mut session = adapter_spec.session_config_json();
+    if grant.harness == "pi" && !identity.model_profiles.is_empty() {
+        session["model_profiles"] = serde_json::to_value(&identity.model_profiles)?;
+    }
     if job.join("suspend").try_exists()? {
         return Ok(Completion::suspended());
     }

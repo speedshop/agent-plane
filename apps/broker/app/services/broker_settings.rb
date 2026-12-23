@@ -55,6 +55,7 @@ class BrokerSettings
     @provisioner_token = service_token(env, "BROKER_PROVISIONER_TOKEN")
     raise ArgumentError, "Service tokens must differ" if @dispatcher_token == @provisioner_token
 
+    @model_pricing = {}.freeze
     if env.key?("BROKER_GATEWAY_TOKEN")
       @gateway_token = service_token(env, "BROKER_GATEWAY_TOKEN")
       raise ArgumentError, "Invalid gateway token" unless /\A[0-9a-f]{64}\z/.match?(@gateway_token)
@@ -191,35 +192,20 @@ class BrokerSettings
       raise LaunchAuthorization::Invalid
     end
 
-    active_routes = db_routes_for_compartment(compartment)
-    begin
-      current_catalog.verify_binding!(
-        project: project,
-        compartment: compartment,
-        repository: repository,
-        template: template,
-        harness: harness,
-        model_id: model_id,
-        thinking_level: thinking_level,
-        active_routes: active_routes
-      )
+    inputs = {active_routes: db_routes_for_compartment(compartment)}
+    binding = {project:, compartment:, repository:, template:, harness:, model_id:, thinking_level:}
+    resolved = begin
+      current_catalog.verify_binding!(**binding, **inputs)
     rescue TemplateCatalog::InvalidBinding
       raise LaunchAuthorization::Invalid unless model_id && current_catalog.models.none? { |entry| entry["id"] == model_id }
 
       discovered = ModelDiscovery.new(self).discover(compartment: compartment)
-      current_catalog.verify_binding!(
-        project: project,
-        compartment: compartment,
-        repository: repository,
-        template: template,
-        harness: harness,
-        model_id: model_id,
-        thinking_level: thinking_level,
-        active_routes: discovered["routes"],
-        discovered_models: discovered["models"]
-      )
+      inputs = {active_routes: discovered["routes"], discovered_models: discovered["models"]}
+      current_catalog.verify_binding!(**binding, **inputs)
     end
-  rescue TemplateCatalog::InvalidBinding
+    yield current_catalog, resolved, inputs if block_given?
+    resolved
+  rescue TemplateCatalog::InvalidBinding, TemplateCatalog::InvalidModelSelection
     raise LaunchAuthorization::Invalid
   end
 

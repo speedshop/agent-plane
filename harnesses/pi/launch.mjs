@@ -1,6 +1,8 @@
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
+
+import { modelApi } from './model-profiles.mjs';
 
 const modes = new Set(['tui', 'rpc']);
 const blockedRpcCommands = new Set(['export_html', 'switch_session', 'new_session', 'fork', 'clone']);
@@ -48,6 +50,7 @@ for (const signal of signals) process.on(signal, () => child.kill(signal));
 
 let input;
 if (mode === 'rpc') {
+  const profiles = JSON.parse(readFileSync('/config/session.json', 'utf8')).model_profiles ?? {};
   const output = createInterface({ input: child.stdout, crlfDelay: Infinity });
   const writeRpc = line => {
     if (!process.stdout.write(`${line}\n`)) output.pause();
@@ -75,13 +78,14 @@ if (mode === 'rpc') {
         }));
         return;
       }
-      writeFileSync(`${runtime}/active-model`, targetModel, 'utf8');
-      const isAnthropic = targetModel.startsWith('claude-');
+      const known = Object.hasOwn(profiles, targetModel);
+      const api = modelApi(targetModel, profiles[targetModel]);
+      if (!known) writeFileSync(`${runtime}/active-model`, targetModel, 'utf8');
       sendToChild(JSON.stringify({
         ...(copy.id !== undefined ? { id: copy.id } : {}),
         type: 'set_model',
-        provider: isAnthropic ? 'agent-plane-anthropic' : 'agent-plane-openai',
-        modelId: isAnthropic ? '__dynamic_anthropic__' : '__dynamic_openai__',
+        provider: `agent-plane-${api}`,
+        modelId: known ? targetModel : `__dynamic_${api}__`,
       }));
       return;
     }
