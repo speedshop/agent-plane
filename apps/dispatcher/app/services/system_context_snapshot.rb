@@ -9,13 +9,6 @@ class SystemContextSnapshot
   MAX_SKILLS_BYTES = 256 * 1024
   GIT_REFRESH_TTL_SECONDS = 900
 
-  SANDBOX_TOOLS = [
-    {"name" => "bash", "description" => "Run a shell command in the remote sandbox."},
-    {"name" => "read", "description" => "Read a text file in the remote sandbox."},
-    {"name" => "write", "description" => "Write text to a file in the remote sandbox."},
-    {"name" => "edit", "description" => "Replace exact text in a file in the remote sandbox."}
-  ].freeze
-
   @mutex = Mutex.new
   @git_refreshed_at = {}
 
@@ -78,10 +71,10 @@ class SystemContextSnapshot
     skills_content = resolve_skills_content(catalog, resolved, raw_template)
     skill_names = skills_content.any? ? skills_content.keys.sort : extract_skill_names(raw_template)
     grants = summarize_grants(raw_template&.dig("grants") || resolved&.template&.grants)
-    tools = build_tools_list(grants)
+    tools = build_tools_list(resolved&.template&.grants || {}, skills_content.any?)
 
     instructions_parts = []
-    if @placement.sandbox_id.present? || grants&.key?("sandbox")
+    if @placement.sandbox_id.present? || @placement.workspace_seconds.present? || grants&.key?("sandbox")
       instructions_parts << SANDBOX_INSTRUCTIONS
     end
     workspace_lines = []
@@ -306,18 +299,15 @@ class SystemContextSnapshot
     end.uniq
   end
 
-  def build_tools_list(grants)
+  def build_tools_list(grants, has_skills)
     tools = []
-    if @placement.sandbox_id.present? || grants&.key?("sandbox")
-      tools.concat(SANDBOX_TOOLS)
+    if @placement.sandbox_id.present? || @placement.workspace_seconds.present? || grants.key?("sandbox")
+      tools.concat(PlaneTools::SANDBOX.reject { |tool| tool["name"] == "read_skill" && !has_skills })
     end
-    if grants&.dig("propose_catalog_change") == true
-      tools << {"name" => "get_catalog_config", "description" => "Read the current catalog configuration for this session's project and template."}
-      tools << {"name" => "propose_catalog_change", "description" => "Submit a catalog change proposal for operator approval."}
-    end
-    if grants&.dig("share_transcript") == true
-      tools << {"name" => "share_transcript", "description" => "Publish this session's canonical transcript to a GitHub Gist and return a shareable transcripts.speedshop.co viewer URL."}
-    end
+    permissions = PlaneTools.new(grants)
+    tools.concat(PlaneTools.catalog.select { |tool| permissions.catalog_mcp_tools.include?(tool["name"]) })
+    tools.concat(PlaneTools.dispatcher.select { |tool| permissions.dispatcher_mcp_tools.include?(tool["name"]) })
+    tools = tools.map { |tool| tool.slice("name", "description") }
     if grants&.dig("mcp").is_a?(Hash)
       grants["mcp"].each do |toolkit, spec|
         next unless spec.is_a?(Hash)

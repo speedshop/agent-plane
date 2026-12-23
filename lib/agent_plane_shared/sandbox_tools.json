@@ -1,0 +1,137 @@
+[
+  {
+    "name": "bash",
+    "description": "Execute a shell command in the remote sandbox, never on the harness host. Output is tail-truncated to the last 2000 lines or 50KB (full output saved to a /tmp file when truncated).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "string",
+          "description": "Shell command to execute"
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "read",
+    "description": "Read a text file in the remote sandbox, never on the harness host. Output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit to paginate large files.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Path to the file to read"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Line number to start reading from (1-indexed)"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Maximum number of lines to read"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "write",
+    "description": "Write a file in the remote sandbox, never on the harness host.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "content"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "edit",
+    "description": "Edit a file in the remote sandbox using exact (or fuzzy whitespace/punctuation fallback) text replacement and return a unified diff.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "oldText": {
+          "type": "string"
+        },
+        "newText": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "oldText",
+        "newText"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "read_tool_output",
+    "description": "Read or search a buffered oversized MCP tool output from the current session using its output_id.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "output_id": {
+          "type": "string",
+          "description": "Opaque output_id returned in a truncated tool response."
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Byte offset to start reading from (default 0)."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Maximum bytes to return in this chunk."
+        },
+        "query": {
+          "type": "string",
+          "description": "Optional case-insensitive substring filter returning matching lines."
+        }
+      },
+      "required": [
+        "output_id"
+      ]
+    }
+  },
+  {
+    "name": "read_skill",
+    "description": "Read a skill file (SKILL.md or references/*.md) from the template skills directory. Accepts a relative path such as 'gtd-context/references/profile.md' or an absolute path inside the skills directory.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Relative or absolute path to a file inside the template skills directory"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "additionalProperties": false
+    }
+  }
+]
