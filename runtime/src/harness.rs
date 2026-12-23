@@ -95,7 +95,6 @@ const MAX_CONFIG_FILES_BYTES: usize = 512 * 1024;
 fn valid_config_files(files: &BTreeMap<String, String>) -> bool {
     let mut total_bytes: usize = 0;
     for (path, content) in files {
-        // The broker adds the runtime brief after validating catalog destinations.
         if path != ap_catalog::types::RUNTIME_BRIEF
             && !ap_catalog::types::valid_config_file_dest_path(path)
         {
