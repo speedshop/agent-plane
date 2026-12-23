@@ -28,11 +28,9 @@ import (
 )
 
 const (
-	maxRequest        = 8 << 20
-	maxStream         = 16 << 20
-	agentgateway      = "http://127.0.0.1:18080"
-	agentgatewayReady = "http://127.0.0.1:18083/healthz/ready"
-	broker            = "http://localhost/v1/inference/"
+	maxRequest = 8 << 20
+	maxStream  = 16 << 20
+	broker     = "http://localhost/v1/inference/"
 )
 
 var (
@@ -43,11 +41,12 @@ var (
 )
 
 type gateway struct {
-	token    string
-	upstream *http.Client
-	local    *http.Client
-	permits  chan struct{}
-	calls    sync.Map
+	endpoints endpoints
+	token     string
+	upstream  *http.Client
+	local     *http.Client
+	permits   chan struct{}
+	calls     sync.Map
 }
 
 type protocol struct {
@@ -354,7 +353,7 @@ func (g *gateway) ingress(p protocol) http.HandlerFunc {
 		var response *http.Response
 		var err error
 		for attempt := 0; attempt < 3; attempt++ {
-			response, err = post(r.Context(), g.local, agentgateway+"/v1/"+p.route, data, grant.Ticket, headers)
+			response, err = post(r.Context(), g.local, g.endpoints.inferenceURL+"/v1/"+p.route, data, grant.Ticket, headers)
 			retryable := err != nil || (response != nil && (response.StatusCode == 502 || response.StatusCode == 503 || response.StatusCode == 504))
 			if !retryable || call.forwarded.Load() || attempt == 2 || r.Context().Err() != nil {
 				break
@@ -436,6 +435,14 @@ func run() error {
 	if !secret.MatchString(g.token) {
 		return errors.New("invalid gateway token")
 	}
+	configBytes, err := os.ReadFile(agentgatewayConfigPath())
+	if err != nil {
+		return err
+	}
+	g.endpoints, err = configuredEndpoints(configBytes)
+	if err != nil {
+		return err
+	}
 	ingress, egress := http.NewServeMux(), http.NewServeMux()
 	routeCfg := routing.ConfigFromEnv(g.token)
 	if routeCfg.BrokerURL == "" && routeCfg.BrokerSocket == "" {
@@ -460,7 +467,7 @@ func run() error {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), time.Second)
 		defer cancel()
-		req, err := http.NewRequestWithContext(ctx, "GET", agentgatewayReady, nil)
+		req, err := http.NewRequestWithContext(ctx, "GET", g.endpoints.readyURL, nil)
 		if err != nil {
 			refuse(w, 500)
 			return
@@ -477,7 +484,7 @@ func run() error {
 		}
 		w.WriteHeader(204)
 	})
-	back, err := net.Listen("tcp4", "127.0.0.1:18081")
+	back, err := net.Listen("tcp4", g.endpoints.callbackAddr)
 	if err != nil {
 		return err
 	}
@@ -495,10 +502,6 @@ func run() error {
 	defer front.Close()
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
-	configBytes, err := os.ReadFile(agentgatewayConfigPath())
-	if err != nil {
-		return err
-	}
 	child, stopChild := context.WithCancel(context.Background())
 	defer stopChild()
 	cmd := exec.CommandContext(child, agentgatewayBinaryPath(), "-c", string(configBytes))
@@ -511,7 +514,7 @@ func run() error {
 	public, internal := gatewayServer(ingress), gatewayServer(egress)
 	go func() { done <- internal.Serve(back) }()
 	go func() { done <- public.Serve(front) }()
-	if err := publish(ctx, g.local, front.Addr().String(), socket, done); err != nil {
+	if err := g.publish(ctx, front.Addr().String(), socket, done); err != nil {
 		return err
 	}
 	select {
@@ -527,15 +530,15 @@ func run() error {
 	}
 }
 
-func publish(ctx context.Context, client *http.Client, next, path string, done <-chan error) error {
+func (g *gateway) publish(ctx context.Context, next, path string, done <-chan error) error {
 	ctx, cancel := context.WithTimeout(ctx, 9*time.Second)
 	defer cancel()
 	for {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, agentgatewayReady, nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, g.endpoints.readyURL, nil)
 		if err != nil {
 			return err
 		}
-		if res, err := client.Do(req); err == nil {
+		if res, err := g.local.Do(req); err == nil {
 			res.Body.Close()
 			if res.StatusCode == http.StatusOK {
 				if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSocket == 0 {
