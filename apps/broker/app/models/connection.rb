@@ -17,6 +17,21 @@ class Connection < ActiveRecord::Base
   MAX_COMPARTMENT_BYTES = 256
   MAX_SERVICE_LENGTH = 128
   MAX_METADATA_BYTES = 16_384
+  HEADER_NAME_FORMAT = /\A[A-Za-z0-9-]+\z/
+  DISALLOWED_STATIC_UPSTREAM_HEADERS = %w[
+    authorization
+    connection
+    content-length
+    host
+    proxy-authorization
+    transfer-encoding
+  ].freeze
+  DISALLOWED_SECRET_AUTH_HEADERS = %w[
+    connection
+    content-length
+    host
+    transfer-encoding
+  ].freeze
 
   class NotFound < ActiveRecord::RecordNotFound; end
   class DecryptionError < StandardError; end
@@ -149,6 +164,16 @@ class Connection < ActiveRecord::Base
     JSON.parse(metadata_json)
   end
 
+  def upstream_headers
+    raw = metadata["upstream_headers"]
+    return {} unless raw.is_a?(Hash)
+
+    raw.each_with_object({}) do |(k, v), out|
+      next unless k.is_a?(String) && v.is_a?(String)
+      out[k] = v
+    end
+  end
+
   def metadata=(value)
     @invalid_metadata = false
     if value.nil?
@@ -220,9 +245,51 @@ class Connection < ActiveRecord::Base
     end
 
     parsed = JSON.parse(metadata_json, allow_duplicate_key: false, max_nesting: 16)
-    errors.add(:metadata_json, "must be a JSON object") unless parsed.is_a?(Hash)
+    unless parsed.is_a?(Hash)
+      errors.add(:metadata_json, "must be a JSON object")
+      return
+    end
+
+    validate_upstream_header_metadata(parsed)
   rescue JSON::ParserError
     errors.add(:metadata_json, "must be valid JSON")
+  end
+
+  def validate_upstream_header_metadata(parsed)
+    if parsed.key?("upstream_headers")
+      hdrs = parsed["upstream_headers"]
+      unless hdrs.is_a?(Hash)
+        errors.add(:metadata_json, "upstream_headers must be an object")
+        return
+      end
+      hdrs.each do |k, v|
+        if !k.is_a?(String) || !HEADER_NAME_FORMAT.match?(k) || DISALLOWED_STATIC_UPSTREAM_HEADERS.include?(k.downcase)
+          errors.add(:metadata_json, "upstream_headers contains invalid or disallowed header name")
+          return
+        end
+        if !v.is_a?(String) || v.empty? || v.include?("\r") || v.include?("\n")
+          errors.add(:metadata_json, "upstream_headers values must be non-empty single-line strings")
+          return
+        end
+      end
+    end
+
+    if parsed.key?("auth_header")
+      header_name = parsed["auth_header"]
+      if !header_name.is_a?(String) || !HEADER_NAME_FORMAT.match?(header_name) || DISALLOWED_SECRET_AUTH_HEADERS.include?(header_name.downcase)
+        errors.add(:metadata_json, "auth_header must be a valid HTTP header name")
+      end
+    end
+
+    if parsed.key?("auth_headers")
+      flag = parsed["auth_headers"]
+      unless flag == true || flag == false
+        errors.add(:metadata_json, "auth_headers must be a boolean")
+      end
+      if flag == true && kind != "static_token"
+        errors.add(:metadata_json, "auth_headers is only supported for static_token connections")
+      end
+    end
   end
 
   def validate_secret_input

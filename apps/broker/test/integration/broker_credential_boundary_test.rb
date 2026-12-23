@@ -350,6 +350,132 @@ class BrokerCredentialBoundaryTest < PlacementsTest
     assert_error 401, "stand_in_revoked"
   end
 
+  test "POST /v1/mcp/proxy injects static upstream_headers, custom auth_header, and multi-header auth_headers secrets with full redaction" do
+    dd_api_key = "dd_api_secret_#{SecureRandom.hex(10)}"
+    dd_app_key = "dd_app_secret_#{SecureRandom.hex(10)}"
+    nr_api_key = "NRAK-secret-#{SecureRandom.hex(10)}"
+    dd_mcp_token = "dd_mcp_oauth_#{SecureRandom.hex(10)}"
+    captured = {}
+
+    upstream_url = start_local_upstream do |req|
+      captured[:headers] = req[:headers]
+      [
+        200,
+        {"Content-Type" => "application/json"},
+        JSON.generate(
+          jsonrpc: "2.0",
+          id: 1,
+          result: {ok: true, echo: "#{dd_api_key} #{dd_app_key} #{nr_api_key} #{dd_mcp_token}"}
+        )
+      ]
+    end
+
+    @env.merge!(
+      "BROKER_HOST_KEY_FILE" => @host_key_file.path,
+      "BROKER_PI_MODEL" => "claude-opus-4-6",
+      "BROKER_SESSION_REQUEST_LIMIT" => "100",
+      "BROKER_GATEWAY_TOKEN" => @gateway_token
+    )
+    configure
+
+    bad_conn = Connection.new(
+      name: "bad-headers-conn",
+      compartment: "lab",
+      kind: "static_token",
+      service: "datadog",
+      secret: dd_mcp_token,
+      metadata: {"upstream_headers" => {"Authorization" => "Bearer spoofed"}}
+    )
+    refute bad_conn.valid?, "upstream_headers must reject Authorization override"
+
+    Connection.create!(
+      name: "datadog-mcp-conn",
+      compartment: "lab",
+      kind: "static_token",
+      service: "datadog",
+      secret: dd_mcp_token,
+      metadata: {"upstream_headers" => {"X-Datadog-MCP-Toolsets" => "all"}}
+    )
+    Connection.create!(
+      name: "datadog-api-conn",
+      compartment: "lab",
+      kind: "static_token",
+      service: "datadog",
+      secret: JSON.generate("DD-API-KEY" => dd_api_key, "DD-APPLICATION-KEY" => dd_app_key),
+      metadata: {"auth_headers" => true, "upstream_headers" => {"X-Custom-Source" => "agent-plane"}}
+    )
+    Connection.create!(
+      name: "newrelic-conn",
+      compartment: "lab",
+      kind: "static_token",
+      service: "newrelic",
+      secret: nr_api_key,
+      metadata: {"auth_header" => "API-Key"}
+    )
+
+    _svc, svc_token = ServiceIdentity.register!(
+      service_id: "mcp-gateway-headers",
+      service_kind: "mcp-gateway",
+      compartment: "lab",
+      allowed_audiences: ["broker"]
+    )
+    rpc_body = JSON.generate(jsonrpc: "2.0", id: 1, method: "tools/call", params: {name: "list_metrics", arguments: {}})
+
+    # 1. Static upstream_headers alongside Bearer auth
+    post "/v1/mcp/tokens",
+      params: JSON.generate(session_id: "sess-hdr-1", toolkit: "datadog", upstream_url: upstream_url, connection_name: "datadog-mcp-conn", allowed_tools: ["*"]),
+      headers: headers
+    assert_response :created
+    tok1 = response.parsed_body.fetch("token")
+    post "/v1/tokens/exchange", params: JSON.generate(session_token: tok1, target_audience: "broker"), headers: headers(svc_token)
+    assert_response :created
+    ex1 = response.parsed_body.fetch("token")
+
+    captured.clear
+    post "/v1/mcp/proxy", params: rpc_body, headers: headers(ex1).merge("X-Agent-Plane-Toolkit" => "datadog", "X-Agent-Plane-Mcp-Token" => tok1)
+    assert_response :ok
+    assert_equal "Bearer #{dd_mcp_token}", captured.dig(:headers, "authorization")
+    assert_equal "all", captured.dig(:headers, "x-datadog-mcp-toolsets")
+    refute_includes response.body, dd_mcp_token
+
+    # 2. Multi-header secret auth (auth_headers: true) + static upstream_headers
+    post "/v1/mcp/tokens",
+      params: JSON.generate(session_id: "sess-hdr-2", toolkit: "datadog_api", upstream_url: upstream_url, connection_name: "datadog-api-conn", allowed_tools: ["*"]),
+      headers: headers
+    assert_response :created
+    tok2 = response.parsed_body.fetch("token")
+    post "/v1/tokens/exchange", params: JSON.generate(session_token: tok2, target_audience: "broker"), headers: headers(svc_token)
+    assert_response :created
+    ex2 = response.parsed_body.fetch("token")
+
+    captured.clear
+    post "/v1/mcp/proxy", params: rpc_body, headers: headers(ex2).merge("X-Agent-Plane-Toolkit" => "datadog_api", "X-Agent-Plane-Mcp-Token" => tok2)
+    assert_response :ok
+    assert_nil captured.dig(:headers, "authorization")
+    assert_equal dd_api_key, captured.dig(:headers, "dd-api-key")
+    assert_equal dd_app_key, captured.dig(:headers, "dd-application-key")
+    assert_equal "agent-plane", captured.dig(:headers, "x-custom-source")
+    refute_includes response.body, dd_api_key
+    refute_includes response.body, dd_app_key
+
+    # 3. Single custom auth_header (e.g., New Relic API-Key)
+    post "/v1/mcp/tokens",
+      params: JSON.generate(session_id: "sess-hdr-3", toolkit: "newrelic", upstream_url: upstream_url, connection_name: "newrelic-conn", allowed_tools: ["*"]),
+      headers: headers
+    assert_response :created
+    tok3 = response.parsed_body.fetch("token")
+    post "/v1/tokens/exchange", params: JSON.generate(session_token: tok3, target_audience: "broker"), headers: headers(svc_token)
+    assert_response :created
+    ex3 = response.parsed_body.fetch("token")
+
+    captured.clear
+    post "/v1/mcp/proxy", params: rpc_body, headers: headers(ex3).merge("X-Agent-Plane-Toolkit" => "newrelic", "X-Agent-Plane-Mcp-Token" => tok3)
+    assert_response :ok
+    assert_nil captured.dig(:headers, "authorization")
+    assert_equal nr_api_key, captured.dig(:headers, "api-key")
+    refute_includes response.body, nr_api_key
+  end
+
   private
 
   def start_local_upstream(&block)

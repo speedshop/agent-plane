@@ -107,6 +107,8 @@ class McpGatewayAuthorizationService
 
     upstream_url = nil
     authorization = nil
+    upstream_headers = {}
+    secret_headers = {}
 
     if mcp_token&.plane_provided?
       upstream_url = mcp_token.upstream_url
@@ -120,7 +122,8 @@ class McpGatewayAuthorizationService
         connection ||= Connection.active.find_by(name: connection_name, compartment: @settings.compartment) if @settings
         if connection
           upstream_url ||= connection.metadata["upstream_url"]
-          authorization = resolve_upstream_authorization!(connection)
+          upstream_headers = connection.upstream_headers
+          authorization, secret_headers = resolve_upstream_credentials!(connection)
         end
       end
     end
@@ -151,10 +154,14 @@ class McpGatewayAuthorizationService
       "tool" => tool,
       "allowed_tools" => allowed_tools,
       "forbidden_tools" => forbidden_tools,
-      "credential_configured" => authorization.present?
+      "credential_configured" => authorization.present? || !secret_headers.empty?
     }
     result["upstream_url"] = upstream_url if upstream_url.present?
-    result["sealed_authorization"] = authorization.present? ? SealedSecret.new(authorization) : nil if include_sealed_auth
+    result["upstream_headers"] = upstream_headers unless upstream_headers.empty?
+    if include_sealed_auth
+      result["sealed_authorization"] = authorization.present? ? SealedSecret.new(authorization) : nil
+      result["sealed_secret_headers"] = secret_headers.empty? ? nil : SealedSecret.new(JSON.generate(secret_headers))
+    end
     result
   end
 
@@ -308,26 +315,56 @@ class McpGatewayAuthorizationService
     "Bearer #{cap_token}"
   end
 
-  def resolve_upstream_authorization!(connection)
+  def resolve_upstream_credentials!(connection)
     case connection.kind
     when "oauth"
-      OauthConnectionManager.authorization_header!(connection)
+      [OauthConnectionManager.authorization_header!(connection), {}]
     when "static_token"
       raw_secret = connection.secret
-      return nil if raw_secret.blank?
+      return [nil, {}] if raw_secret.blank?
+
+      if connection.metadata["auth_headers"] == true
+        parsed = JSON.parse(raw_secret, allow_duplicate_key: false, max_nesting: 4)
+        unless parsed.is_a?(Hash) && !parsed.empty?
+          raise Connection::DecryptionError, "auth_headers secret must be a non-empty JSON object"
+        end
+        headers = {}
+        parsed.each do |k, v|
+          unless k.is_a?(String) && Connection::HEADER_NAME_FORMAT.match?(k) && !Connection::DISALLOWED_SECRET_AUTH_HEADERS.include?(k.downcase) && v.is_a?(String) && !v.empty? && !v.include?("\r") && !v.include?("\n")
+            raise Connection::DecryptionError, "auth_headers secret contains invalid header entry"
+          end
+          headers[k] = v
+        end
+        return [nil, headers]
+      end
+
+      header_name = connection.metadata["auth_header"]
+      if header_name.is_a?(String) && !header_name.strip.empty?
+        scheme = connection.metadata["auth_scheme"]
+        value = if scheme.is_a?(String) && !scheme.strip.empty? && !scheme.strip.casecmp("none").zero?
+          "#{scheme.strip} #{raw_secret}"
+        else
+          raw_secret
+        end
+        return [nil, {header_name.strip => value}]
+      end
 
       scheme = connection.metadata["auth_scheme"]
-      if scheme.is_a?(String)
+      auth = if scheme.is_a?(String)
         trimmed = scheme.strip
-        return raw_secret if trimmed.empty? || trimmed.casecmp("none").zero?
-        "#{trimmed} #{raw_secret}"
+        (trimmed.empty? || trimmed.casecmp("none").zero?) ? raw_secret : "#{trimmed} #{raw_secret}"
       else
         "Bearer #{raw_secret}"
       end
+      [auth, {}]
     when "github_app"
       minted = GithubAppMinter.mint!(connection)
-      "Bearer #{minted.fetch(:token)}"
+      ["Bearer #{minted.fetch(:token)}", {}]
+    else
+      [nil, {}]
     end
+  rescue JSON::ParserError
+    raise Connection::DecryptionError, "auth_headers secret must be valid JSON"
   end
 
   def refuse!(code, http_status:, session_id:, actor:, server:, tool:, detail: nil)

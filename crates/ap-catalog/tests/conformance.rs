@@ -223,3 +223,36 @@ fn template_and_project_files_validate_and_reject_escapes() {
     );
     assert_eq!(bad_load["ok"], false, "expected load failure: {bad_load}");
 }
+
+#[test]
+fn inspect_rejects_connection_slugs_invalid_for_broker() {
+    let mut client = StdioClient::spawn();
+    let tmp = tempfile::tempdir().unwrap();
+    let write = |rel: &str, content: &str| {
+        let p = tmp.path().join(rel);
+        if let Some(parent) = p.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(&p, content).unwrap();
+    };
+
+    write(
+        "routes.yml",
+        "openai:\n  inference_provider: openai\n  billing: api_key\n  inference_policies: [unrestricted]\n  priority: 10\n",
+    );
+    write(
+        "templates/bad.yml",
+        "name: bad\nscope: reusable\nharnesses: [pi]\ngrants:\n  inference:\n    policy: unrestricted\n    routes: [openai]\n    models: [gpt-6.3-astra]\n    default:\n      model: gpt-6.3-astra\n  env:\n    GH_TOKEN:\n      connection: procurement_express-github\n      repositories: [rubberstamp/po-app]\n  mcp:\n    heroku:\n      connection: procurement_express-heroku\n      granted: [\"*\"]\n    sentry:\n      connection: bad--slug-\n      granted: [\"*\"]\n",
+    );
+
+    let inspect = client.call("inspect", json!({ "dir": tmp.path().to_str().unwrap() }));
+    assert_eq!(inspect["ok"], true, "inspect rpc failed: {inspect}");
+    assert_eq!(
+        inspect["result"]["ok"], false,
+        "expected inspect to reject underscore and malformed connection slugs: {inspect}"
+    );
+    let errs = inspect["result"]["errors"].to_string();
+    assert!(errs.contains("procurement_express-github"), "errors: {errs}");
+    assert!(errs.contains("procurement_express-heroku"), "errors: {errs}");
+    assert!(errs.contains("bad--slug-"), "errors: {errs}");
+}
