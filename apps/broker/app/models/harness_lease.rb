@@ -143,7 +143,8 @@ class HarnessLease < ActiveRecord::Base
 
     return issued if grants.empty?
 
-    catalog_tools = catalog_mcp_tools(grants)
+    tools = PlaneTools.new(grants)
+    catalog_tools = tools.catalog_mcp_tools
     if !catalog_tools.empty?
       resolved_template = pinned_policy&.template_name || template&.name || self[:template]
       if resolved_template.is_a?(String) && !resolved_template.strip.empty?
@@ -165,7 +166,7 @@ class HarnessLease < ActiveRecord::Base
       end
     end
 
-    dispatcher_tools = dispatcher_mcp_tools(grants)
+    dispatcher_tools = tools.dispatcher_mcp_tools
     if !dispatcher_tools.empty?
       resolved_template = pinned_policy&.template_name || template&.name || self[:template]
       if resolved_template.is_a?(String) && !resolved_template.strip.empty?
@@ -282,40 +283,6 @@ class HarnessLease < ActiveRecord::Base
     issued
   end
 
-  def catalog_mcp_tools(grants)
-    tools = []
-    tools << "propose_catalog_change" if propose_catalog_change_granted?(grants)
-    catalog_granted = grants.dig("catalog", "granted")
-    if catalog_granted.is_a?(Array)
-      tools << "propose_new_project" if catalog_granted.include?("propose_new_project")
-      tools << "check_connection_coverage" if catalog_granted.include?("check_connection_coverage")
-    end
-    return [] if tools.empty?
-
-    ["get_catalog_config"] + tools
-  end
-
-  def dispatcher_mcp_tools(grants)
-    tools = []
-    granted = grants.dig("dispatcher", "granted")
-    if granted.is_a?(Array)
-      tools.concat(granted.select { |item| item.is_a?(String) && !item.strip.empty? }.map(&:strip))
-    end
-    tools << "share_transcript" if share_transcript_granted?(grants)
-    tools.uniq
-  end
-
-  def share_transcript_granted?(grants)
-    grants["share_transcript"] == true
-  end
-
-  def propose_catalog_change_granted?(grants)
-    return true if grants["propose_catalog_change"] == true
-
-    catalog_granted = grants.dig("catalog", "granted")
-    catalog_granted.is_a?(Array) && catalog_granted.include?("propose_catalog_change")
-  end
-
   def html_tools_granted?(mcp_tokens, grants)
     return false unless mcp_tokens.key?(McpToken::CLIENT_TOOLKIT)
 
@@ -343,7 +310,7 @@ class HarnessLease < ActiveRecord::Base
     stand_ins = sandbox_enabled && grants["env"].is_a?(Hash) && grants["env"].any?
     net_policy = pinned_policy&.sandbox_network_policy || template&.sandbox_network_policy || SandboxNetworkPolicy.default
     egress_restricted = sandbox_enabled && (stand_ins || net_policy["mode"] != "public")
-    catalog_proposals = mcp_tokens.key?(McpToken::CATALOG_TOOLKIT) && propose_catalog_change_granted?(grants)
+    catalog_proposals = mcp_tokens.key?(McpToken::CATALOG_TOOLKIT) && PlaneTools.new(grants).propose_catalog_change_granted?
 
     RuntimeEnvironmentBrief.render(
       sandbox: sandbox_enabled,

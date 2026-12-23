@@ -1,4 +1,5 @@
 require_relative "ap_catalog_client"
+require_relative "plane_tools"
 
 class TemplateCatalog
   ALLOWED_SCOPES = %w[reusable project-pinned compartment-pinned].freeze
@@ -101,39 +102,11 @@ class TemplateCatalog
       value if value&.positive?
     end
 
-    def propose_catalog_change_granted?
-      return true if grants["propose_catalog_change"] == true
-
-      catalog_granted = grants.dig("catalog", "granted")
-      catalog_granted.is_a?(Array) && catalog_granted.include?("propose_catalog_change")
-    end
-
-    def propose_new_project_granted?
-      catalog_granted = grants.dig("catalog", "granted")
-      catalog_granted.is_a?(Array) && catalog_granted.include?("propose_new_project")
-    end
-
-    def check_connection_coverage_granted?
-      catalog_granted = grants.dig("catalog", "granted")
-      catalog_granted.is_a?(Array) && catalog_granted.include?("check_connection_coverage")
-    end
-
-    def catalog_mcp_tools
-      tools = []
-      tools << "propose_catalog_change" if propose_catalog_change_granted?
-      tools << "propose_new_project" if propose_new_project_granted?
-      tools << "check_connection_coverage" if check_connection_coverage_granted?
-      return [] if tools.empty?
-
-      ["get_catalog_config"] + tools
-    end
-
-    def dispatcher_mcp_tools
-      granted = grants.dig("dispatcher", "granted")
-      return [] unless granted.is_a?(Array)
-
-      granted.select { |item| item.is_a?(String) && !item.strip.empty? }.map(&:strip).uniq
-    end
+    def propose_catalog_change_granted? = PlaneTools.new(grants).propose_catalog_change_granted?
+    def propose_new_project_granted? = PlaneTools.new(grants).propose_new_project_granted?
+    def check_connection_coverage_granted? = PlaneTools.new(grants).check_connection_coverage_granted?
+    def catalog_mcp_tools = PlaneTools.new(grants).catalog_mcp_tools
+    def dispatcher_mcp_tools = PlaneTools.new(grants).dispatcher_mcp_tools
   end
 
   ResolvedProject = Data.define(

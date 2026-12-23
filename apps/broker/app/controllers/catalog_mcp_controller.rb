@@ -4,10 +4,10 @@ class CatalogMcpController < ApplicationController
   include McpControllerBase
 
   MAX_BODY_BYTES = 262_144
-  TOOL_NAME = "propose_catalog_change".freeze
-  READ_TOOL_NAME = "get_catalog_config".freeze
-  NEW_PROJECT_TOOL_NAME = "propose_new_project".freeze
-  COVERAGE_TOOL_NAME = "check_connection_coverage".freeze
+  TOOL_NAME = PlaneTools::TOOL_NAME
+  READ_TOOL_NAME = PlaneTools::READ_TOOL_NAME
+  NEW_PROJECT_TOOL_NAME = PlaneTools::NEW_PROJECT_TOOL_NAME
+  COVERAGE_TOOL_NAME = PlaneTools::COVERAGE_TOOL_NAME
   ALLOWED_TOOLS = [READ_TOOL_NAME, TOOL_NAME, NEW_PROJECT_TOOL_NAME, COVERAGE_TOOL_NAME].freeze
 
   before_action :authenticate_catalog_token
@@ -270,84 +270,6 @@ class CatalogMcpController < ApplicationController
     all_tool_definitions.select { |defn| tool_permitted?(defn.fetch("name")) }
   end
 
-  def all_tool_definitions
-    [
-      {
-        "name" => READ_TOOL_NAME,
-        "description" => "Read the current catalog configuration for this session's own project (its projects.yml entry including setup/resume) and its own template file (templates/<template>.yml). Call this before propose_catalog_change so you can inspect the exact current setup script and template YAML.",
-        "inputSchema" => {
-          "type" => "object",
-          "properties" => {}
-        }
-      },
-      {
-        "name" => TOOL_NAME,
-        "description" => "Submit a structured catalog change proposal scoped strictly to the session's own template (any field in templates/<template>.yml except name) or project setup/resume/git_author in projects.yml for operator approval.",
-        "inputSchema" => {
-          "type" => "object",
-          "required" => %w[target_kind changes reason],
-          "properties" => {
-            "target_kind" => {
-              "type" => "string",
-              "enum" => %w[project template],
-              "description" => "'template' to patch templates/<template>.yml, or 'project' to update setup/resume/git_author in projects.yml."
-            },
-            "changes" => {
-              "type" => "object",
-              "description" => "For 'template': top-level YAML fields to merge into templates/<template>.yml (e.g. description, skills, harnesses, grants) or shorthand 'sandbox' for grants.sandbox.granted. Null values delete keys. For 'project': 'setup', 'resume', and/or 'git_author'."
-            },
-            "reason" => {"type" => "string", "description" => "Short human-readable explanation of why this change is needed."}
-          }
-        }
-      },
-      {
-        "name" => NEW_PROJECT_TOOL_NAME,
-        "description" => "Propose declaring a new project in projects.yml for operator approval. Returns the proposal diff and approval_url when configured.",
-        "inputSchema" => {
-          "type" => "object",
-          "required" => %w[project reason],
-          "properties" => {
-            "project" => {
-              "type" => "object",
-              "required" => %w[name compartment default_template],
-              "properties" => {
-                "name" => {"type" => "string", "description" => "Project slug or owner/repo (e.g. puma/puma)."},
-                "title" => {"type" => "string", "description" => "Human-friendly display title (e.g. Puma)."},
-                "compartment" => {"type" => "string", "description" => "Target compartment name (e.g. personal, speedshop)."},
-                "inference_policy" => {"type" => "string", "description" => "Inference policy (e.g. unrestricted, usa-no-train)."},
-                "repositories" => {
-                  "type" => "array",
-                  "description" => "List of repository objects ({url, path}) to check out in the sandbox."
-                },
-                "default_template" => {"type" => "string", "description" => "Existing template name to use by default."},
-                "git_author" => {"type" => "string", "description" => "Git author identity (e.g. 'Jane Doe <jane@example.com>')."},
-                "setup" => {"type" => "string", "description" => "Verified shell script to install dependencies and compile the repo for snapshots."},
-                "resume" => {"type" => "string", "description" => "Optional shell script run on sandbox resume."},
-                "pinned" => {"type" => "boolean", "description" => "Whether to pin this project in GUI clients such as T3 Code."}
-              }
-            },
-            "reason" => {"type" => "string", "description" => "Short human-readable explanation of why this project is being added."}
-          }
-        }
-      },
-      {
-        "name" => COVERAGE_TOOL_NAME,
-        "description" => "Check whether an active GitHub connection in a compartment covers a specific owner/repo and permission set, without exposing secrets or enumerating other repositories.",
-        "inputSchema" => {
-          "type" => "object",
-          "required" => %w[repository],
-          "properties" => {
-            "repository" => {"type" => "string", "description" => "GitHub repository in owner/repo format (e.g. puma/puma)."},
-            "compartment" => {"type" => "string", "description" => "Compartment to check (defaults to the session's compartment)."},
-            "service" => {"type" => "string", "enum" => %w[github], "description" => "Upstream service (defaults to github)."},
-            "permissions" => {
-              "type" => "object",
-              "description" => "Required permissions map (defaults to {contents: 'write', pull_requests: 'write'})."
-            }
-          }
-        }
-      }
-    ]
-  end
+  def all_tool_definitions = PlaneTools.catalog
 
 end
