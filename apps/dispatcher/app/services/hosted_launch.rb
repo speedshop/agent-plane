@@ -106,6 +106,7 @@ class HostedLaunch
     end
 
     @placement = claims.slice(*PLACEMENT_FIELDS)
+    @placement["template_name"] = resolved.template.name if resolved && (!claims["resume_from"] || claims["template"])
     if resolved && !claims["resume_from"]
       @placement["sandbox_permissions_json"] = JSON.generate(SandboxGrant.permissions(resolved.template.grants))
     end

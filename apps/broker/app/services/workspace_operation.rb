@@ -36,11 +36,10 @@ class WorkspaceOperation
   end
 
   def evict(session_ids)
-    threshold = Integer(ENV.fetch("DISK_HIGH_WATER_PERCENT", ""), exception: false)
-    return unless threshold&.between?(1, 100)
+    return if ENV["DISK_HIGH_WATER_PERCENT"] == "0"
 
     usage = ProvisionerClient.new(@settings).disk_usage_percent
-    return {disk_usage_percent: usage} if usage < threshold
+    under_pressure = usage >= LifecycleThresholds.resolve.fetch(:disk_high_water_percent)
 
     candidates = SandboxLease.authorized(@settings).where(
       runtime_id: @settings.runtime_id, provisioner_url: @settings.provisioner_uri.to_s,
@@ -50,13 +49,20 @@ class WorkspaceOperation
       lease = SandboxLease.current_workspace(session_id)
       next unless lease&.placed_on?(@settings) && %w[suspended archiving].include?(lease.status)
 
+      policy = PinnedSessionPolicy.find_by(session_id: session_id)
+      template = @settings.catalog&.templates&.[](policy.template_name) if policy
+      surface = PlacementMetadata.for_record(lease)["surface_lifecycle"]
+      threshold = LifecycleThresholds.resolve(template: template, surface: surface).fetch(:disk_high_water_percent)
+      next if usage < threshold
+
+      under_pressure = true
       now = Time.now.to_i
       perform(lease, "archive", now, now + 60, pressure: true)
       return {disk_usage_percent: usage, archived_session_id: session_id}
     rescue SandboxLaunch::OperationConflict
       next
     end
-    {disk_usage_percent: usage, under_pressure: true}
+    {disk_usage_percent: usage}.tap { |result| result[:under_pressure] = true if under_pressure }
   end
 
   private
@@ -71,7 +77,7 @@ class WorkspaceOperation
       raise SandboxLaunch::OperationConflict unless %w[starting running].include?(lease.status) && lease.expires_at > now
     end
 
-    grant = CompactJws.sign({"aud" => @settings.runtime_id, "sub" => lease.sandbox_id, "iat" => now, "exp" => expiry},
+    grant = CompactJws.sign({"aud" => lease.runtime_id, "sub" => lease.sandbox_id, "iat" => now, "exp" => expiry},
       @settings.lease_key, type: "ap-#{action}+jwt")
     status = ProvisionerClient.new(@settings).lifecycle(lease, action, grant)
     lease.confirm!(status)

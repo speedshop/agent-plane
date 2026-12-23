@@ -5,6 +5,10 @@ class PlacementsController < ApplicationController
 
   before_action :load_launch, except: :show
 
+  rescue_from SurfacePlacementAuthorizer::NoMatch do
+    refuse("no_qualifying_surface", 422)
+  end
+
   rescue_from LaunchAuthorization::Invalid do
     refuse("launch_not_authorized", 403)
   end

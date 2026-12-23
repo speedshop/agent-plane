@@ -186,6 +186,13 @@ class TemplateCatalog
     @git
   end
 
+  def context_paths(project:, template:, entry:)
+    paths = [File.join("templates", template.name, entry)]
+    slug = project_slugs[project]
+    paths << File.join("projects", slug, entry) if slug
+    paths
+  end
+
   def effective_setup_scripts
     projects.transform_values do |project|
       [project.default_template, project.snapshot_template || project.default_template].map do |name|

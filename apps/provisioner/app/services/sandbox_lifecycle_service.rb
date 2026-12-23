@@ -122,7 +122,7 @@ class SandboxLifecycleService
       elsif explicit_threshold && explicit_threshold > 0
         explicit_threshold
       else
-        LifecycleThresholds.resolve(surface: sandbox.compute_surface)[:sandbox_idle_suspend_seconds]
+        sandbox.lifecycle_thresholds[:sandbox_idle_suspend_seconds]
       end
       last_seen = sandbox.last_activity_at || sandbox.started_at || sandbox.created_at
       next unless last_seen
@@ -146,7 +146,7 @@ class SandboxLifecycleService
       elsif explicit_threshold && explicit_threshold > 0
         explicit_threshold
       else
-        LifecycleThresholds.resolve(surface: sandbox.compute_surface)[:archive_after_seconds]
+        sandbox.lifecycle_thresholds[:archive_after_seconds]
       end
 
       suspended_since = sandbox.suspended_at || sandbox.updated_at || sandbox.created_at
@@ -172,27 +172,26 @@ class SandboxLifecycleService
     surface = ComputeSurfaceRegistry.default.find(surface_id)
     high_water = LifecycleThresholds.resolve(surface: surface)[:disk_high_water_percent]
     current_usage = disk_usage_percent.to_f
-    stop_below = target_percent ? target_percent.to_f : high_water.to_f
+    stop_below = target_percent&.to_f
 
     evicted_ids = []
-    if current_usage >= high_water.to_f
-      candidates = ManagedSandbox
-        .where(compute_surface: surface_id, status: ManagedSandbox::SUSPENDED)
-        .order(Arel.sql("COALESCE(last_activity_at, suspended_at, created_at) ASC, COALESCE(suspended_at, created_at) ASC, id ASC"))
+    candidates = ManagedSandbox
+      .where(compute_surface: surface_id, status: ManagedSandbox::SUSPENDED)
+      .order(Arel.sql("COALESCE(last_activity_at, suspended_at, created_at) ASC, COALESCE(suspended_at, created_at) ASC, id ASC"))
 
-      candidates.each do |sandbox|
-        break if current_usage < stop_below
+    candidates.each do |sandbox|
+      break if stop_below && current_usage < stop_below
+      next if current_usage < sandbox.lifecycle_thresholds.fetch(:disk_high_water_percent) && !(stop_below && evicted_ids.any?)
 
-        archive!(sandbox, reason: "disk_pressure_lru", transcript_callback: transcript_callback)
-        evicted_ids << sandbox.sandbox_id
+      archive!(sandbox, reason: "disk_pressure_lru", transcript_callback: transcript_callback)
+      evicted_ids << sandbox.sandbox_id
 
-        reclaimed = compute_reclaimed_percent(
-          sandbox: sandbox,
-          surface: surface,
-          override: reclaimed_percent_per_sandbox
-        )
-        current_usage = [0.0, current_usage - reclaimed].max
-      end
+      reclaimed = compute_reclaimed_percent(
+        sandbox: sandbox,
+        surface: surface,
+        override: reclaimed_percent_per_sandbox
+      )
+      current_usage = [0.0, current_usage - reclaimed].max
     end
 
     {

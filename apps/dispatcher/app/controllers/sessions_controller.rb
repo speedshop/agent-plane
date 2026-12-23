@@ -598,7 +598,8 @@ class SessionsController < OperatorController
         configuration.catalog.verify_binding!(
           project: @placement.project,
           compartment: @placement.compartment,
-          repository: @placement.repository
+          repository: @placement.repository,
+          template: @placement.template_name
         )
       rescue TemplateCatalog::InvalidBinding => error
         raise TemplateCatalog::InvalidModelSelection.new(error.message, code: "policy_not_allowed")

@@ -84,6 +84,7 @@ class HarnessLease < ActiveRecord::Base
     context ||= HarnessContextResolver.resolve(
       settings: settings,
       template: template,
+      project: project,
       compartment: compartment,
       repository: repository
     )
@@ -133,6 +134,7 @@ class HarnessLease < ActiveRecord::Base
           "template" => resolved_template,
           "repository" => repository,
           "network" => grants.dig("sandbox", "granted", "network"),
+          "lifecycle" => template&.lifecycle&.presence,
           "requestable" => grants.dig("sandbox", "requestable")
         }.compact.merge(SandboxGrant.limits(settings, grants.dig("sandbox", "granted"))),
         ttl_seconds: ttl,

@@ -65,6 +65,12 @@ class SandboxOperation < ActiveRecord::Base
       returned_id, returned_status = result.values_at("sandbox_id", "status")
       raise BrokerClient::Unconfirmed if sandbox_id && sandbox_id != returned_id
 
+      metadata = result.slice(*PlacementMetadata::FIELDS)
+      if metadata.present?
+        self.placement_metadata_json = JSON.generate(metadata)
+        self.compute_surface = metadata["compute_surface"] if metadata["compute_surface"]
+        self.sandbox_runtime = metadata["sandbox_runtime"] if metadata["sandbox_runtime"]
+      end
       self.sandbox_id = returned_id
       self.status = returned_status if status_advances?(returned_status)
       self.output ||= result.slice("exit_code", "stdout", "stderr") if result.key?("exit_code")

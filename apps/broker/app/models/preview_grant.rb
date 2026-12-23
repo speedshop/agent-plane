@@ -35,7 +35,7 @@ class PreviewGrant < ActiveRecord::Base
       now = Time.now.to_i
       raise LaunchAuthorization::Invalid if now >= grant.expires_at
       Rails.logger.info("preview pulse session_id=#{sandbox.session_id} preview_id=#{grant.preview_id}")
-      CompactJws.sign({aud: settings.runtime_id, sub: grant.preview_id, lease_sha256: grant.lease_digest,
+      CompactJws.sign({aud: sandbox.runtime_id, sub: grant.preview_id, lease_sha256: grant.lease_digest,
         iat: now, exp: [now + 15, grant.expires_at].min}, settings.lease_key, type: "ap-preview-pulse+jwt")
     rescue LaunchAuthorization::Invalid, SandboxLaunch::OperationConflict
       if grant
@@ -61,7 +61,7 @@ class PreviewGrant < ActiveRecord::Base
 
   def lease(settings, sandbox)
     active!(settings, sandbox)
-    CompactJws.sign({aud: settings.runtime_id, jti: preview_id, sub: sandbox_id, session_id: sandbox.session_id,
+    CompactJws.sign({aud: sandbox.runtime_id, jti: preview_id, sub: sandbox_id, session_id: sandbox.session_id,
       project: sandbox.project, compartment: sandbox.compartment, port: port, audience: "operator",
       iat: issued_at, exp: expires_at}, settings.lease_key, type: "ap-preview+jwt")
   end
