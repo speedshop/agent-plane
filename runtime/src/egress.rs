@@ -49,6 +49,25 @@ impl SandboxEgress {
         upstream_gateway_url: &str,
         attestation: &str,
     ) -> Result<Self> {
+        Self::start_with_renewal(
+            lock_dir,
+            bind_cidr,
+            seed_id,
+            upstream_gateway_url,
+            attestation,
+            None,
+        )
+        .await
+    }
+
+    pub async fn start_with_renewal(
+        lock_dir: &Path,
+        bind_cidr: Option<&str>,
+        seed_id: &str,
+        upstream_gateway_url: &str,
+        attestation: &str,
+        renewal: Option<std::path::PathBuf>,
+    ) -> Result<Self> {
         ensure!(
             !attestation.trim().is_empty(),
             "sandbox egress attestation must not be empty"
@@ -76,6 +95,7 @@ impl SandboxEgress {
         let state = Arc::new(ForwardState {
             upstream,
             attestation: attestation_value,
+            renewal,
         });
 
         let task = tokio::spawn(async move {
@@ -131,6 +151,7 @@ struct UpstreamTarget {
 struct ForwardState {
     upstream: UpstreamTarget,
     attestation: HeaderValue,
+    renewal: Option<std::path::PathBuf>,
 }
 
 fn parse_upstream(raw: &str) -> Result<UpstreamTarget> {
@@ -329,7 +350,12 @@ async fn forward_request(
         }
         headers.insert(
             HeaderName::from_static("x-agent-plane-sandbox-attestation"),
-            state.attestation.clone(),
+            state
+                .renewal
+                .as_ref()
+                .and_then(|path| fs::read(path).ok())
+                .and_then(|bytes| HeaderValue::from_bytes(&bytes).ok())
+                .unwrap_or_else(|| state.attestation.clone()),
         );
     }
 

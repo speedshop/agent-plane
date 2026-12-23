@@ -118,8 +118,8 @@ class BrokerClient
     harness_result(*submit_launch(@harness_uri, token))
   end
 
-  def show_harness(harness_id)
-    status, body = exchange(:get, "#{@harness_uri}/#{harness_id}")
+  def show_harness(harness_id, timeout: nil)
+    status, body = exchange(:get, "#{@harness_uri}/#{harness_id}", timeout: timeout, idempotent: timeout.nil?)
     raise NotFound.new(body["error"] || "unknown_harness") if status == 404
     harness_result(status, body, expected_id: harness_id)
   end
@@ -251,6 +251,14 @@ class BrokerClient
     body
   end
 
+  def renew_hosted_lease(placement)
+    uri = @uri.merge("/v1/sessions/#{placement.session_id}/harnesses/#{placement.harness_id}/renew")
+    status, body = exchange(:post, uri, timeout: {connect_timeout: 2, total_request_timeout: 10})
+    raise Unconfirmed unless status == 200 && body["harness_id"] == placement.harness_id
+  rescue Unconfirmed, RequestRejected
+    Rails.logger.warn("Hosted lease renewal unconfirmed for harness #{placement.harness_id}")
+  end
+
   def revoke_session(session_id)
     uri = @uri.merge("/v1/sessions/#{CGI.escape(session_id.to_s)}/revoke")
     status, body = exchange(:post, uri, max_nesting: 6, timeout: {connect_timeout: 2, total_request_timeout: 10})
@@ -300,7 +308,7 @@ class BrokerClient
       raise Unconfirmed.new(nil, retryable: !http_status.between?(400, 499))
     end
 
-    body.slice("harness_id", "status", *PlacementMetadata::FIELDS)
+    body.slice("harness_id", "status", "lease_elapsed", *PlacementMetadata::FIELDS)
   end
 
   def placement_statuses(workspace)

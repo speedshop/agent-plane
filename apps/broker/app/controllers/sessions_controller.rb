@@ -247,6 +247,18 @@ class SessionsController < ApplicationController
     refuse("provisioner_unconfirmed", 502)
   end
 
+  def renew
+    session_id = request.path_parameters.fetch(:session_id)
+    harness_id = request.path_parameters.fetch(:harness_id)
+    lease = HarnessLease.authorized(@settings).find_by(session_id: session_id, harness_id: harness_id, status: "running")
+    return refuse("unknown_harness", 404, session_id: session_id) unless lease
+
+    HostedLeaseRenewal.new(@settings).call(lease)
+    render json: {harness_id: harness_id, expires_at: lease.reload.expires_at}
+  rescue ProvisionerClient::Unconfirmed
+    refuse("provisioner_unconfirmed", 502)
+  end
+
   def revoke
     return refuse("invalid_request", 400) unless request.query_string.empty?
 

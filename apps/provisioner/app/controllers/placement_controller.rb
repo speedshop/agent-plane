@@ -8,6 +8,11 @@ class PlacementController < ActionController::API
     render_error(:invalid_lease, 403)
   end
 
+  def renew
+    grant = SignedLease.verify_renewal(@compact, configuration, @placement_operation, @placement_id)
+    forward_result(runtime.renew(@compact, @placement_id, harness: @placement_operation.is_a?(HarnessOperation), expires_at: grant["exp"]))
+  end
+
   private
 
   def create_placement(verifier, operations, placement_key)

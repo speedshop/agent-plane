@@ -47,6 +47,19 @@ class ProvisionerClient
     perform(:post, @previews, preview, 4096, strict_receipt: true, json: {lease: grant})
   end
 
+  def renew(lease, grant, expires_at)
+    path, key, id = if lease.is_a?(HarnessLease)
+      [@harnesses, "harness_id", lease.harness_id]
+    else
+      [@endpoint, "sandbox_id", lease.sandbox_id]
+    end
+    reply = @http.json_request(:post, "#{path}/#{id}/renew", body: {lease: grant}, max_response_bytes: 4096)
+    raise Unconfirmed unless reply.status == 200 &&
+      CompactJws.parse_json(reply.to_s) == {key => id, "status" => "running", "expires_at" => expires_at}
+  rescue AgentPlaneShared::HttpClient::Error, JSON::ParserError
+    raise Unconfirmed
+  end
+
   def start_harness(lease)
     status = start_placement(@harnesses, lease).fetch("status")
     raise Unconfirmed unless %w[starting running].include?(status)

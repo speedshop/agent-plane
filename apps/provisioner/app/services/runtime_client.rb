@@ -84,6 +84,21 @@ class RuntimeClient
     request(:get, "#{HARNESSES_PATH}/#{harness_id}", harness_id, kind: :harness, pending: :queued)
   end
 
+  def renew(lease, id, harness:, expires_at:)
+    path, key = harness ? [HARNESSES_PATH, "harness_id"] : [PATH, "sandbox_id"]
+    reply = @http.json_request(:post, "#{path}/#{id}/renew", body: {lease: lease}, max_response_bytes: BOUNDED_MAX_BYTES)
+    return rejection(reply.status) unless reply.status == 200
+
+    receipt = JSON.parse(reply.body, allow_duplicate_key: false)
+    return failure(:invalid_runtime_response) unless receipt == {key => id, "status" => "running", "expires_at" => expires_at}
+
+    Response.new(200, reply.body, "application/json")
+  rescue JSON::ParserError
+    failure(:invalid_runtime_response)
+  rescue AgentPlaneShared::HttpClient::Error
+    failure(:runtime_unavailable)
+  end
+
   def suspend_harness(lease, harness_id:)
     request(:post, "#{HARNESSES_PATH}/#{harness_id}/suspend", harness_id, kind: :harness, pending: :suspend, json: {lease: lease})
   end

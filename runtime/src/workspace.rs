@@ -398,7 +398,7 @@ pub async fn run(
         token: Some(space.token_sha256.clone()),
         env: guest_env,
         gh_tls_proxy: AtomicBool::new(false),
-        deadline,
+        fixed_deadline: None,
         busy: RwLock::new(()),
         file_worker: Mutex::new(None),
         file_worker_disabled: AtomicBool::new(false),
@@ -437,7 +437,7 @@ pub async fn run(
     };
     tokio::select! {
         biased;
-        _=machine::expiry(deadline)=>anyhow::bail!("compute lease expired"),
+        _=crate::renewal::expiry(job, lease.exp)=>anyhow::bail!("compute lease expired"),
         result=run=>result,
     }
 }

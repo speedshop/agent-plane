@@ -47,7 +47,7 @@ pub(super) struct Guest {
     pub(super) token: Option<String>,
     pub(super) env: Vec<(String, String)>,
     pub(super) gh_tls_proxy: AtomicBool,
-    pub(super) deadline: SystemTime,
+    pub(super) fixed_deadline: Option<SystemTime>,
     pub(super) busy: RwLock<()>,
     pub(super) file_worker: Mutex<Option<ToolWorker>>,
     pub(super) file_worker_disabled: AtomicBool,
@@ -115,11 +115,27 @@ impl Guest {
             token: None,
             env,
             gh_tls_proxy: AtomicBool::new(false),
-            deadline,
+            fixed_deadline: Some(deadline),
             busy: RwLock::new(()),
             file_worker: Mutex::new(None),
             file_worker_disabled: AtomicBool::new(false),
         }
+    }
+
+    pub(super) fn lease_deadline(&self) -> Result<SystemTime> {
+        if let Some(deadline) = self.fixed_deadline {
+            return Ok(deadline);
+        }
+        Ok(std::time::UNIX_EPOCH
+            + Duration::from_secs(crate::reservations::Claim::read(&self.job)?.exp))
+    }
+
+    fn command_timeout(&self, max_secs: u64) -> Result<u64> {
+        let left = self.lease_deadline()?.duration_since(SystemTime::now())?;
+        if self.token.is_some() && self.job.join("renewable").is_file() {
+            return Ok(max_secs);
+        }
+        Ok(left.as_secs().min(max_secs))
     }
 
     fn command(&self, operation: &str) -> Command {
@@ -152,11 +168,7 @@ impl Guest {
         data: Vec<u8>,
         max_secs: u64,
     ) -> Result<Output> {
-        let left = self
-            .deadline
-            .duration_since(SystemTime::now())?
-            .as_secs()
-            .min(max_secs);
+        let left = self.command_timeout(max_secs)?;
         ensure!(left > 0, "workspace lease expiring");
         let mut cmd = self.command("exec");
         cmd.args(["-i", "-w", dir, "--timeout", &format!("{left}s")]);
@@ -270,11 +282,7 @@ impl Guest {
     }
 
     async fn spawn_file_worker(&self) -> Result<ToolWorker> {
-        let left = self
-            .deadline
-            .duration_since(SystemTime::now())?
-            .as_secs()
-            .min(110);
+        let left = self.command_timeout(110)?;
         ensure!(left > 2, "workspace lease expiring");
         let mut cmd = self.command("exec");
         cmd.args([

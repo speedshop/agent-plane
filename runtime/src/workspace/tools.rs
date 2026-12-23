@@ -20,7 +20,7 @@ use subtle::ConstantTimeEq;
 
 async fn execute_tool(guest: &Arc<Guest>, request: Tool) -> Result<Json<Output>, StatusCode> {
     let _lock = guest.busy.try_read().map_err(|_| StatusCode::CONFLICT)?;
-    if SystemTime::now() >= guest.deadline
+    if SystemTime::now() >= guest.lease_deadline().map_err(internal)?
         || guest.job.join("suspend").try_exists().map_err(internal)?
     {
         return Err(StatusCode::GONE);

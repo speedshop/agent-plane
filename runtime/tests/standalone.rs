@@ -1602,9 +1602,37 @@ fn pending_wake_blocks_stale_archive_and_another_wake_until_its_vm_stops() {
 fn expired_ready_workspace_has_one_terminal_result_and_can_be_recovered() {
     let (_dir, vm) = fake_workspace();
     let server = one_slot(vm);
-    let signed = server.sign(&workspace_lease(ID, None, 6));
+    let initial = workspace_lease(ID, None, 4);
+    let signed = server.sign(&initial);
     server.request(TOKEN, Some(&signed), 200);
     wait_status(&server, ID, "running");
+    let renew = |jti: &Value, expected| {
+        let now = claims()["iat"].as_u64().unwrap();
+        let grant = server.sign_as("ap-renew+jwt", &json!({"sub":ID,"aud":"lab","jti":jti,"iat":now,"exp":initial["exp"].as_u64().unwrap()+4}));
+        server.http(
+            "runtime.sock",
+            TOKEN,
+            "POST",
+            &format!("/v1/sandboxes/{ID}/renew"),
+            &json!({"lease":grant}).to_string(),
+            expected,
+        );
+    };
+    renew(&json!("f".repeat(32)), 403);
+    renew(&initial["jti"], 200);
+    while claims()["iat"].as_u64().unwrap() <= initial["exp"].as_u64().unwrap() {
+        sleep(Duration::from_millis(100));
+    }
+    assert_eq!(server.request(TOKEN, None, 200)["status"], "running");
+    let result = workspace_tool(
+        &server,
+        ID,
+        TOOL_TOKEN,
+        "bash",
+        json!({"command":"pwd"}),
+        200,
+    );
+    assert_eq!(result["exit_code"], 0);
     let gate_path = job(&server).join("gate");
     let gate_start = Instant::now();
     loop {

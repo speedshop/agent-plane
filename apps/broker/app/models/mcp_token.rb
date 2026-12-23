@@ -91,7 +91,7 @@ class McpToken < ActiveRecord::Base
     default_dispatcher_upstream_url(settings).sub(%r{/mcp/dispatcher\z}, "/mcp/client")
   end
 
-  def self.issue!(session_id:, compartment:, toolkit:, connection_name: nil, upstream_url: nil, allowed_tools: nil, forbidden_tools: nil, sandbox_grant: nil, metadata: nil, ttl_seconds: nil, max_ttl_seconds: MAX_TTL_SECONDS, settings: nil)
+  def self.issue!(session_id:, compartment:, toolkit:, connection_name: nil, upstream_url: nil, allowed_tools: nil, forbidden_tools: nil, sandbox_grant: nil, metadata: nil, renewal_operation_id: nil, ttl_seconds: nil, max_ttl_seconds: MAX_TTL_SECONDS, settings: nil)
     plane_provided = PLANE_TOOLKITS.include?(toolkit)
     unless plane_provided
       Connection.resolve!(name: connection_name, compartment: compartment)
@@ -159,6 +159,7 @@ class McpToken < ActiveRecord::Base
       allowed_tools_json: JSON.generate(allowed_list),
       forbidden_tools_json: JSON.generate(forbidden_list),
       metadata_json: serialized_metadata,
+      renewal_operation_id: renewal_operation_id,
       expires_at: Time.current + ttl.seconds
     )
 

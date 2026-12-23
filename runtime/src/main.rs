@@ -4,6 +4,7 @@ mod harness;
 mod machine;
 mod nomad;
 mod preview;
+mod renewal;
 mod reservations;
 mod snapshot;
 mod workspace;
@@ -305,6 +306,12 @@ async fn supervise(mut config: Config, key: VerifyingKey, id: &str, signed: Stri
     let claim = Claim::read(&job)?;
     let start = async {
         ensure!(claim.matches(&signed), "lease does not match its claim");
+        if cfg!(target_os = "linux")
+            && config.docker.is_none()
+            && (job.join("harness").is_file() || job.join("workspace").is_file())
+        {
+            File::create_new(job.join("renewable"))?;
+        }
         if job.join("harness").try_exists()? {
             return harness::supervise(&job, &config, &key, &signed).await;
         }
@@ -319,16 +326,21 @@ async fn supervise(mut config: Config, key: VerifyingKey, id: &str, signed: Stri
                 .as_ref()
                 .map(|w| w.id.as_str())
                 .unwrap_or(lease.sub.as_str());
-            let bind_cidr = config
-                .egress_bind_cidr
-                .clone()
-                .or_else(|| env::var("AP_EGRESS_BIND_CIDR").ok().filter(|v| !v.trim().is_empty()));
-            let forwarder = egress::SandboxEgress::start(
+            let bind_cidr = config.egress_bind_cidr.clone().or_else(|| {
+                env::var("AP_EGRESS_BIND_CIDR")
+                    .ok()
+                    .filter(|v| !v.trim().is_empty())
+            });
+            let forwarder = egress::SandboxEgress::start_with_renewal(
                 &runtime_dir.join("egress-ips"),
                 bind_cidr.as_deref(),
                 seed_id,
                 upstream_url,
                 attestation,
+                lease
+                    .workspace
+                    .as_ref()
+                    .map(|_| job.join("egress-attestation")),
             )
             .await?;
             config.egress_gateway_url = Some(forwarder.url().to_owned());
@@ -367,7 +379,7 @@ async fn supervise(mut config: Config, key: VerifyingKey, id: &str, signed: Stri
         Ok::<_, anyhow::Error>(result) => result,
         Err(error) => {
             eprintln!("workload {id}: {error}");
-            if lease::now()? >= claim.exp {
+            if lease::now()? >= Claim::read(&job)?.exp {
                 Completion::exited(Output::failure("compute lease expired"))
             } else if let Some(failure) = error.downcast_ref::<workspace::PrepareFailure>() {
                 Completion::exited(Output::failure(&failure.to_string()))
@@ -557,6 +569,7 @@ async fn serve(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()>
         ("/v1/harnesses", "/v1/sandboxes")
     };
     let routes = Router::new()
+        .route("/v1/{kind}/{id}/renew", post(renewal::renew))
         .route(harnesses, post(harness::launch))
         .route("/v1/harnesses/{id}", get(harness::status))
         .route("/v1/harnesses/{id}/suspend", post(harness::suspend))

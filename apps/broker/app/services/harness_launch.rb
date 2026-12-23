@@ -206,7 +206,7 @@ class HarnessLaunch
       end
       selected_runtime_id = (surface_auth && surface_auth[:surfaces].any?) ? surface_auth[:runtime_id] : @settings.runtime_id
       lease = HarnessLease.new(claims.slice("project", "compartment", "repository", "policy_revision", "template",
-        "harness", "interface", "session_id", "model_id", "sandbox_id", "workspace_seconds", "git_ref"))
+        "harness", "interface", "session_id", "model_id", "sandbox_id", "workspace_seconds", "lease_seconds", "git_ref"))
       lease.template = pinned&.template_name || template&.name || claims["template"]
       lease.assign_attributes(operation_id: claims.fetch("jti"), harness_id: SecureRandom.hex(16),
         launch_digest: digest, runtime_id: selected_runtime_id, provisioner_url: @settings.provisioner_uri.to_s,

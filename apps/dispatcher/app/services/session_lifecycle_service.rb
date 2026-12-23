@@ -542,9 +542,14 @@ class SessionLifecycleService
       end
       placements.each do |placement|
         next if placement.ended? || placement.archived?
-        next if active_keys.include?([placement.owner, placement.broker_id, placement.session_id])
-
+        active = active_keys.include?([placement.owner, placement.broker_id, placement.session_id])
         thresholds = resolve_thresholds(placement, configuration)
+        last_hrn = placement.last_harness_activity_at || placement.updated_at || placement.created_at
+        recent_input = placement.attached_clients_count.to_i > 0 && last_hrn && last_hrn > now - thresholds[:harness_idle_suspend_seconds].seconds
+        if (active || recent_input) && placement.status == "running" && placement.harness_id.present?
+          broker.renew_hosted_lease(placement)
+        end
+        next if active
 
         if placement.sandbox_id.present? && !placement.sandbox_suspended? && placement.sandbox_state != "released"
           last_sbx = placement.last_sandbox_activity_at || placement.updated_at || placement.created_at
@@ -561,7 +566,6 @@ class SessionLifecycleService
         end
 
         if %w[starting running].include?(placement.status) && placement.attached_clients_count.to_i == 0
-          last_hrn = placement.last_harness_activity_at || placement.updated_at || placement.created_at
           if last_hrn && last_hrn <= now - thresholds[:harness_idle_suspend_seconds].seconds
             suspend_harness!(
               placement: placement,
