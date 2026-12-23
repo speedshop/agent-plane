@@ -318,3 +318,42 @@ fn network_args_allowlist_emits_hosts_patterns_private_deny_and_gateway() {
         ]
     );
 }
+
+#[test]
+fn allow_private_tailscale_host_cidr_is_not_overridden_by_tailscale_deny() {
+    let public_with_ts = policy(NetworkMode::Public, &[], &[], &["100.106.157.151/32"], &[]);
+    let args = network_args(Some(&public_with_ts), None);
+    assert!(
+        args.windows(2)
+            .any(|w| w == ["--allow-private", "100.106.157.151/32"]),
+        "expected --allow-private 100.106.157.151/32 in {args:?}"
+    );
+    assert!(
+        !args.windows(2).any(|w| w == ["--deny-cidr", "100.64.0.0/10"]),
+        "broad Tailscale IPv4 deny overrides --allow-private 100.106.157.151/32: {args:?}"
+    );
+    assert!(
+        args.windows(2)
+            .any(|w| w == ["--deny-cidr", "fd7a:115c:a1e0::/48"]),
+        "unrelated Tailscale IPv6 deny should remain intact: {args:?}"
+    );
+
+    let allowlist_with_ts6 = policy(
+        NetworkMode::Allowlist,
+        &["github.com"],
+        &[],
+        &["fd7a:115c:a1e0::3128:9d98/128"],
+        &[],
+    );
+    let args6 = network_args(Some(&allowlist_with_ts6), None);
+    assert!(
+        !args6
+            .windows(2)
+            .any(|w| w == ["--deny-cidr", "fd7a:115c:a1e0::/48"]),
+        "broad Tailscale IPv6 deny overrides --allow-private IPv6 host: {args6:?}"
+    );
+    assert!(
+        args6.windows(2).any(|w| w == ["--deny-cidr", "100.64.0.0/10"]),
+        "unrelated Tailscale IPv4 deny should remain intact: {args6:?}"
+    );
+}
