@@ -421,7 +421,6 @@ class BrokerCredentialBoundaryTest < PlacementsTest
     )
     rpc_body = JSON.generate(jsonrpc: "2.0", id: 1, method: "tools/call", params: {name: "list_metrics", arguments: {}})
 
-    # 1. Static upstream_headers alongside Bearer auth
     post "/v1/mcp/tokens",
       params: JSON.generate(session_id: "sess-hdr-1", toolkit: "datadog", upstream_url: upstream_url, connection_name: "datadog-mcp-conn", allowed_tools: ["*"]),
       headers: headers
@@ -438,7 +437,6 @@ class BrokerCredentialBoundaryTest < PlacementsTest
     assert_equal "all", captured.dig(:headers, "x-datadog-mcp-toolsets")
     refute_includes response.body, dd_mcp_token
 
-    # 2. Multi-header secret auth (auth_headers: true) + static upstream_headers
     post "/v1/mcp/tokens",
       params: JSON.generate(session_id: "sess-hdr-2", toolkit: "datadog_api", upstream_url: upstream_url, connection_name: "datadog-api-conn", allowed_tools: ["*"]),
       headers: headers
@@ -458,7 +456,6 @@ class BrokerCredentialBoundaryTest < PlacementsTest
     refute_includes response.body, dd_api_key
     refute_includes response.body, dd_app_key
 
-    # 3. Single custom auth_header (e.g., New Relic API-Key)
     post "/v1/mcp/tokens",
       params: JSON.generate(session_id: "sess-hdr-3", toolkit: "newrelic", upstream_url: upstream_url, connection_name: "newrelic-conn", allowed_tools: ["*"]),
       headers: headers
