@@ -81,6 +81,7 @@
       "context": "gateways",
       "target": "openapi",
       "watch_paths": [
+        "deploy/images.json",
         "gateways/openapi",
         "gateways/internal",
         "gateways/cmd",
