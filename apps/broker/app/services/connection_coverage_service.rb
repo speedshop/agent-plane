@@ -151,11 +151,7 @@ class ConnectionCoverageService
 
   def evaluate_static_token(conn, repository:, requested_permissions:)
     meta = conn.metadata || {}
-    scoped_repos = []
-    scoped_repos << meta["repo"] if meta["repo"].is_a?(String) && !meta["repo"].strip.empty?
-    if meta["repositories"].is_a?(Array)
-      scoped_repos.concat(meta["repositories"].select { |r| r.is_a?(String) && !r.strip.empty? })
-    end
+    scoped_repos = conn.scoped_repositories
 
     if !scoped_repos.empty? && !scoped_repos.include?(repository)
       return {covered: false, reason: "repository_not_covered", priority: 4}

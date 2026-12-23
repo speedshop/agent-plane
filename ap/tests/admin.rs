@@ -458,7 +458,10 @@ fn credential_add_and_list_register_scoped_connection_without_leaking_secret() {
     assert_eq!(payload["compartment"], "lab");
     assert_eq!(payload["kind"], "static_token");
     assert_eq!(payload["service"], "github");
-    assert_eq!(payload["metadata"], json!({ "repository": "acme/web-app" }));
+    assert_eq!(
+        payload["metadata"],
+        json!({ "repository": "acme/web-app", "repositories": ["acme/web-app"] })
+    );
     assert_eq!(payload["secret"], raw_token);
 
     let stdout = String::from_utf8(output.stdout).unwrap();

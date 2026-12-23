@@ -118,12 +118,29 @@ class Connection < ActiveRecord::Base
     end
   end
 
+  def scoped_repositories
+    meta = metadata
+    repos = []
+    repos.concat(meta["repositories"]) if meta["repositories"].is_a?(Array)
+    %w[repository repo].each do |key|
+      repos << meta[key] if meta[key].is_a?(String)
+    end
+    repos.filter_map do |item|
+      next unless item.is_a?(String)
+
+      stripped = item.strip
+      next if stripped.empty? || %w[* all].include?(stripped.downcase)
+
+      stripped
+    end.uniq
+  end
+
   def unscoped_for_sandbox?
     meta = metadata
     return true if meta["unscoped"] == true || meta["personal_token"] == true
     return false unless kind == "static_token"
 
-    !explicit_scope_list?(meta["scopes"]) && !explicit_scope_list?(meta["repositories"])
+    !explicit_scope_list?(meta["scopes"]) && scoped_repositories.empty?
   end
 
   def metadata
