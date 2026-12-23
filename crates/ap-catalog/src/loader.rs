@@ -75,7 +75,15 @@ fn catalog_loader(
 }
 
 pub fn load_template_for_plan(path: &str, name: &str) -> Result<JsonValue, CatalogError> {
-    let loader = catalog_loader(path, "HEAD", LoadOptions::default())?;
+    let root = Path::new(path);
+    let loader = Loader {
+        path: root.to_path_buf(),
+        canonical_root: fs::canonicalize(root)
+            .map_err(|error| CatalogError::invalid_catalog(error.to_string()))?,
+        git: false,
+        resolved_revision: "working-tree".to_owned(),
+        options: LoadOptions::default(),
+    };
     for relpath in loader.list_template_files()? {
         if Path::new(&relpath)
             .file_stem()
@@ -87,7 +95,7 @@ pub fn load_template_for_plan(path: &str, name: &str) -> Result<JsonValue, Catal
                 .map_err(|error| CatalogError::invalid_catalog(error.to_string()));
         }
     }
-    load_catalog(path, &loader.resolved_revision, LoadOptions::default())?
+    load_snapshot(path, "working-tree", loader)?
         .raw_templates
         .remove(name)
         .ok_or_else(|| {
@@ -100,7 +108,14 @@ pub fn load_catalog(
     revision: &str,
     options: LoadOptions,
 ) -> Result<CatalogSnapshot, CatalogError> {
-    let loader = catalog_loader(path, revision, options)?;
+    load_snapshot(path, revision, catalog_loader(path, revision, options)?)
+}
+
+fn load_snapshot(
+    path: &str,
+    revision: &str,
+    loader: Loader,
+) -> Result<CatalogSnapshot, CatalogError> {
     let git = loader.git;
     let resolved_revision = loader.resolved_revision.clone();
 
