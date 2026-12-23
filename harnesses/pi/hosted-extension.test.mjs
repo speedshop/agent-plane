@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { calculateCost } from '@earendil-works/pi-ai';
 import { hostedExtension } from './hosted-extension.mjs';
+import { createMcpClient } from './mcp.mjs';
 
 test('a model completion with token usage finishes without provider billing data', t => {
   const fetch = globalThis.fetch;
@@ -64,4 +65,44 @@ test('registers sandbox read tool with optional offset and limit parameters', t 
   assert.deepEqual(readTool.parameters.required, ['path']);
   assert.equal(readTool.parameters.properties.offset?.type, 'integer');
   assert.equal(readTool.parameters.properties.limit?.type, 'integer');
+});
+
+test('discoverTools queries multiple MCP endpoints in parallel so slow or failing servers do not starve others', async () => {
+  const servers = ['alpha', 'beta', 'broken', 'gamma', 'delta'];
+  const fetchImpl = async (url, init) => {
+    const slug = url.split('/').pop();
+    const body = JSON.parse(init.body);
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(resolve, 150);
+      init.signal?.addEventListener('abort', () => {
+        clearTimeout(timer);
+        reject(init.signal.reason || new Error('aborted'));
+      }, { once: true });
+    });
+    if (slug === 'broken') {
+      return new Response('bad gateway', { status: 502 });
+    }
+    if (body.method === 'notifications/initialized') {
+      return new Response('', { status: 202 });
+    }
+    if (body.method === 'initialize') {
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-03-26' } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({
+      jsonrpc: '2.0',
+      id: body.id,
+      result: { tools: [{ name: 'ping', description: `ping ${slug}`, inputSchema: { type: 'object', properties: {} } }] },
+    }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+
+  const client = createMcpClient('http://127.0.0.1:8443/mcp', servers, { fetchImpl, timeoutMs: 5_000 });
+  const tools = await client.discoverTools(AbortSignal.timeout(900));
+  const names = tools.map(t => t.registeredName).sort();
+  assert.deepEqual(names, ['alpha__ping', 'beta__ping', 'delta__ping', 'gamma__ping']);
 });

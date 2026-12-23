@@ -105,8 +105,8 @@ export function createMcpClient(baseUrl, servers = [], {
   }
 
   async function discoverTools(signal) {
-    const discovered = [];
-    for (const endpoint of endpoints) {
+    const perEndpoint = await Promise.all(endpoints.map(async (endpoint) => {
+      const endpointTools = [];
       try {
         await ensureInitialized(endpoint, signal);
         const result = await rpc(endpoint, 'tools/list', {}, { signal });
@@ -115,7 +115,7 @@ export function createMcpClient(baseUrl, servers = [], {
           if (!tool || typeof tool.name !== 'string' || !tool.name) continue;
           const prefix = endpoints.length > 1 || SANDBOX_TOOL_NAMES.has(tool.name);
           const registeredName = prefix ? `${endpoint.name}__${tool.name}` : tool.name;
-          discovered.push({
+          endpointTools.push({
             server: endpoint.name,
             toolName: tool.name,
             registeredName,
@@ -130,8 +130,9 @@ export function createMcpClient(baseUrl, servers = [], {
       } catch (error) {
         console.error(`Hosted Pi MCP discovery (${endpoint.name}): ${error.message}`);
       }
-    }
-    return discovered;
+      return endpointTools;
+    }));
+    return perEndpoint.flat();
   }
 
   async function callTool(serverName, toolName, args, signal) {
