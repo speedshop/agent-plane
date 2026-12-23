@@ -207,7 +207,7 @@ class BrokerClient
       "operation_id", "sandbox_id", "resume_from", "failure_detail"
     )
     allowed_keys = %w[operation_id resume_from sandbox_id status]
-    extra_keys = body.keys - allowed_keys
+    extra_keys = body.keys - allowed_keys - PlacementMetadata::FIELDS
     valid_extra = extra_keys.empty? || (extra_keys == ["failure_detail"] && failure_detail.is_a?(String))
     unless status == 200 && (allowed_keys - body.keys).empty? && valid_extra && OperatorJws.id?(operation_id) &&
         (resume_from.nil? || (OperatorJws.id?(resume_from) && resume_from != sandbox_id))
@@ -299,7 +299,7 @@ class BrokerClient
       raise Unconfirmed.new(nil, retryable: !http_status.between?(400, 499))
     end
 
-    body.slice("harness_id", "status")
+    body.slice("harness_id", "status", *PlacementMetadata::FIELDS)
   end
 
   def placement_statuses(workspace)
@@ -325,7 +325,7 @@ class BrokerClient
     sandbox_id, status = body.values_at("sandbox_id", "status")
     raise Unconfirmed unless sandbox_id.is_a?(String) && OperatorJws::ID.match?(sandbox_id) && allowed_statuses.include?(status)
 
-    body.slice("sandbox_id", "status")
+    body.slice("sandbox_id", "status", *PlacementMetadata::FIELDS)
   end
 
   def exchange(method, uri, max_nesting: 4, timeout: nil, extra_headers: {}, body: nil, json: nil, idempotent: nil, retry_statuses: AgentPlaneShared::HttpClient::RETRYABLE_STATUSES)
@@ -357,6 +357,7 @@ class BrokerClient
     parsed = response.json(allow_comments: false, allow_duplicate_key: false, max_nesting: max_nesting)
     raise Unconfirmed unless parsed.is_a?(Hash)
 
+    parsed.merge!(PlacementMetadata.read(response)) if response.status == 200 && (parsed.key?("sandbox_id") || parsed.key?("harness_id"))
     [response.status, parsed]
   rescue AgentPlaneShared::HttpClient::Error
     raise Unconfirmed

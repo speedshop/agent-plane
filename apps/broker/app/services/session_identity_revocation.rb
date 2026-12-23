@@ -139,22 +139,22 @@ class SessionIdentityRevocation
     leases = scope.to_a
     return [] if leases.empty?
 
-    harness_ids = leases.map(&:harness_id)
-    now_i = now.to_i
-    if @settings
-      client = ProvisionerClient.new(@settings)
-      leases.each do |lease|
-        next unless lease.runtime_id == @settings.runtime_id && lease.provisioner_url == @settings.provisioner_uri.to_s
+    return [] unless @settings
 
-        grant = CompactJws.sign(
-          {"aud" => lease.runtime_id, "sub" => lease.harness_id, "iat" => now_i, "exp" => now_i + 60},
-          @settings.lease_key,
-          type: "ap-harness-suspend+jwt"
-        )
-        client.suspend_harness(lease, grant)
-      rescue ProvisionerClient::Unconfirmed, ProvisionerClient::Rejected => error
-        Rails.logger.warn("session_identity stop_harness skipped session_id=#{session_id} harness_id=#{lease.harness_id} error=#{error.class}")
-      end
+    harness_ids = []
+    now_i = now.to_i
+    client = ProvisionerClient.new(@settings)
+    leases.each do |lease|
+      next unless HarnessLease.authorized(@settings).exists?(id: lease.id)
+
+      grant = CompactJws.sign(
+        {"aud" => lease.runtime_id, "sub" => lease.harness_id, "iat" => now_i, "exp" => now_i + 60},
+        @settings.lease_key,
+        type: "ap-harness-suspend+jwt"
+      )
+      harness_ids << lease.harness_id if client.suspend_harness(lease, grant) == "suspended"
+    rescue ProvisionerClient::Unconfirmed, ProvisionerClient::Rejected => error
+      Rails.logger.warn("session_identity stop_harness skipped session_id=#{session_id} harness_id=#{lease.harness_id} error=#{error.class}")
     end
 
     HarnessLease.where(harness_id: harness_ids, status: HarnessLease::ACTIVE)

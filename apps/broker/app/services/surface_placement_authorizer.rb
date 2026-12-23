@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 class SurfacePlacementAuthorizer
+  class NoMatch < StandardError; end
+
   def self.authorize(settings:, compartment:, project: nil, repository: nil, template: nil, workload: "sandbox", cpus: nil, memory_mib: nil, features: [], network: nil)
     new(settings).authorize(
       compartment: compartment,
@@ -56,6 +58,9 @@ class SurfacePlacementAuthorizer
     )
 
     ids = ordered.map { |s| s["id"] }.uniq
+    if ids.empty? && (allowed_surfaces.any? || required_tier || req_features.any?)
+      raise NoMatch, "No available surface satisfies the requested placement"
+    end
     primary = ids.first || @settings.runtime_id
     include_in_lease = allowed_surfaces.any? || !required_tier.nil? || ids.any? { |id| id != @settings.runtime_id }
     {
@@ -87,21 +92,9 @@ class SurfacePlacementAuthorizer
     end
 
     unless list.any? { |s| s["id"] == @settings.runtime_id }
-      list.unshift({
-        "id" => @settings.runtime_id,
-        "kind" => "local",
-        "tier" => "owned",
-        "os" => "linux",
-        "arch" => "amd64",
-        "runtimes" => ["smolvm"],
-        "features" => [],
-        "workloads" => %w[sandbox harness],
-        "optional_operations" => %w[suspend wake snapshot place_harness egress_policy preview_tunnel]
-      })
+      list.unshift(DefaultComputeSurface.description(nomad: !!@settings.nomad_dispatch).merge("id" => @settings.runtime_id))
     end
     list
-  rescue ActiveRecord::StatementInvalid, ActiveRecord::NoDatabaseError
-    [{"id" => @settings.runtime_id, "kind" => "local", "tier" => "owned", "features" => []}]
   end
 
   def rank_candidates(candidates:, request:)

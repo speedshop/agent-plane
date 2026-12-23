@@ -34,6 +34,11 @@ class ManagedSandbox < ActiveRecord::Base
     update!(last_activity_at: at)
   end
 
+  def lifecycle_thresholds
+    template = parse_json_field(template_lifecycle_json, {})
+    LifecycleThresholds.resolve(template: template, surface: compute_surface)
+  end
+
   def features
     parse_json_field(features_json, [])
   end

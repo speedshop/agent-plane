@@ -71,7 +71,8 @@ class SurfaceHarnessDispatcher
   def resolve_plugin_surfaces_for_create(claims)
     aud = claims["aud"].to_s
     direct = @registry.find(aud)
-    return [direct] if direct&.plugin? && direct.supports_operation?("place_harness")
+    raise SignedLease::Invalid if direct&.plugin? && !direct.supports_operation?("place_harness")
+    return [direct] if direct&.plugin?
 
     nil
   end

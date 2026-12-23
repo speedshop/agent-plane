@@ -353,6 +353,7 @@ class McpGatewayAuthorizationService
       "repository" => grant["repository"].presence || @settings&.repository,
       "default_sandbox_id" => default_sandbox_id,
       **mcp_token.sandbox_limits(@settings),
+      **grant.slice("lifecycle"),
       "snapshot_status" => snapshot_status,
       "can_propose_catalog_change" => grant["can_propose_catalog_change"] == true,
       "broker_id" => @settings&.broker_id,

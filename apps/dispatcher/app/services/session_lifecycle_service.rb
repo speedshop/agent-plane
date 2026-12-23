@@ -994,7 +994,8 @@ class SessionLifecycleService
         end
       end
 
-      LifecycleThresholds.resolve(template: template)
+      surface = PlacementMetadata.for_record(placement)["surface_lifecycle"]
+      LifecycleThresholds.resolve(template: template, surface: surface)
     end
 
     def resolve_template_sandbox_grants(placement, configuration)

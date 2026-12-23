@@ -102,7 +102,11 @@ class SurfaceSandboxDispatcher
       required_operations: req_ops,
       required_tier: claims["tier"]
     )
-    return nil if candidates.empty?
+    if candidates.empty?
+      return nil if required_surfaces.include?(@configuration.runtime_id) && aud == @configuration.runtime_id &&
+        (claims["tier"].blank? || claims["tier"] == "owned")
+      raise SignedLease::Invalid
+    end
     return nil unless candidates.first.plugin?
 
     candidates.select(&:plugin?)

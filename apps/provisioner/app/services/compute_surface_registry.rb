@@ -59,31 +59,7 @@ class ComputeSurfaceRegistry
     end
 
     surface_mode = env.fetch("PROVISIONER_SURFACE", "direct")
-    default_surface = if surface_mode == "nomad"
-      ComputeSurface.new(
-        id: "nomad-sandboxes",
-        kind: "nomad",
-        runtimes: %w[smolvm docker],
-        os: "linux",
-        arch: ComputeSurface.host_arch,
-        features: [],
-        tier: "owned",
-        workloads: %w[sandbox harness],
-        metadata: {"namespace" => "sandboxes"}
-      )
-    else
-      ComputeSurface.new(
-        id: "local-smolvm",
-        kind: "local",
-        runtimes: %w[smolvm],
-        os: ComputeSurface.host_os,
-        arch: ComputeSurface.host_arch,
-        features: [],
-        tier: "owned",
-        workloads: %w[sandbox harness]
-      )
-    end
-
+    default_surface = ComputeSurface.from_h(DefaultComputeSurface.description(nomad: surface_mode == "nomad"))
     new([default_surface], persist: persist)
   end
 
