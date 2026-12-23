@@ -134,7 +134,7 @@ class SandboxLease < ActiveRecord::Base
     eligible = case observed
     when "starting" then %w[reserved]
     when "running" then %w[reserved starting]
-    when "suspended" then ACTIVE + ["expired"]
+    when "suspended" then ACTIVE + (workspace_id && session_id ? %w[expired cancelled] : %w[expired])
     when "exited" then ACTIVE + %w[expired exited]
     when "archived" then %w[archiving]
     else raise ProvisionerClient::Unconfirmed

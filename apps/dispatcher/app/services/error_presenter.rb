@@ -8,6 +8,7 @@ class ErrorPresenter
     "broker_unconfirmed" => "Could not confirm the session with the Agent Plane broker. Please retry.",
     "provisioner_unconfirmed" => "Could not confirm placement with the compute provisioner. Please retry.",
     "capacity_exhausted" => "Cluster capacity is currently exhausted. Suspend or end an idle session and try again.",
+    "no_qualifying_surface" => "No compute surface matches this template. Check its placement settings against the available surfaces.",
     "invalid_lease" => "Workspace or harness placement lease was rejected by the provisioner.",
     "resume_launch_required" => "This session is suspended and requires a signed resume launch token to wake.",
     "operation_conflict" => "Session state changed concurrently; please refresh and retry.",
