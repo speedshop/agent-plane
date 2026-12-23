@@ -369,6 +369,17 @@ class InvocationBridge
           emitted_starting: emitted_starting
         )
         return if cancelled?(entry)
+
+        stop_renewal = Queue.new
+        Thread.new do
+          broker = BrokerClient.new(configuration)
+          stop_renewal.pop(timeout: 60) if placement.created_at > 1.minute.ago
+          loop do
+            break if stop_renewal.closed? || cancelled?(entry)
+            broker.renew_hosted_lease(placement)
+            stop_renewal.pop(timeout: 60)
+          end
+        end
       end
 
       env = {
@@ -555,7 +566,8 @@ class InvocationBridge
       return if cancelled?(entry)
 
       unless saw_completion
-        reason = failure_reason(harness_status, stderr_buf)
+        reason = lease_failure(placement, configuration) if pane_token
+        reason ||= failure_reason(harness_status, stderr_buf)
         record_failure!(
           placement: placement,
           invocation: invocation,
@@ -577,6 +589,7 @@ class InvocationBridge
         configuration: configuration
       )
     ensure
+      stop_renewal&.close
       close_quietly(harness_in_r, harness_in_w, harness_out_r, harness_out_w, err_r, err_w)
       wait_pid(harness_pid) if harness_pid
       stderr_thread&.join(0.5)
@@ -717,6 +730,15 @@ class InvocationBridge
       )
     rescue StandardError => error
       Rails.logger&.warn("[InvocationBridge] auto-suspend after first invocation failure skipped: #{error.class}: #{error.message}")
+      nil
+    end
+
+    def lease_failure(placement, configuration)
+      report = BrokerClient.new(configuration).show_harness(placement.harness_id, timeout: {connect_timeout: 1, total_request_timeout: 2})
+      return unless report["lease_elapsed"] || report["status"] == "expired"
+
+      "The harness exited after its compute lease elapsed. Resume this session to continue."
+    rescue BrokerClient::Unconfirmed, BrokerClient::NotFound
       nil
     end
 

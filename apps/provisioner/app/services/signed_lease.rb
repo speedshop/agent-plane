@@ -7,6 +7,19 @@ class SignedLease
   COMPACT_JWS = /\A[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\z/
   MAX_ISSUANCE_WAIT = 2
 
+  def self.verify_renewal(compact, configuration, operation, id)
+    grant = decode_grant(compact, configuration, "ap-renew+jwt", allow_comments: false)
+    unless grant["aud"] == configuration.runtime_id && grant["sub"] == id &&
+        grant["jti"] == operation.operation_id && operation.runtime_id == configuration.runtime_id &&
+        (grant.keys - %w[aud sub jti iat exp egress_attestation]).empty?
+      raise Invalid
+    end
+    verify_window(grant, 3600)
+    raise Invalid if grant["iat"] < Time.now.to_i - 60
+
+    grant
+  end
+
   def self.check_window!(claims)
     now = Time.now.to_i
     raise Invalid unless claims.fetch("iat") <= now && now < claims.fetch("exp")

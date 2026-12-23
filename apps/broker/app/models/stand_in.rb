@@ -41,7 +41,7 @@ class StandIn < ActiveRecord::Base
     Digest::SHA256.hexdigest(token)
   end
 
-  def self.issue!(sandbox_id:, compartment:, env_var:, connection_name:, repository: nil, repositories: nil, permissions: nil, session_id: nil, ttl_seconds: nil, max_ttl_seconds: MAX_TTL_SECONDS)
+  def self.issue!(sandbox_id:, compartment:, env_var:, connection_name:, repository: nil, repositories: nil, permissions: nil, session_id: nil, renewal_operation_id: nil, ttl_seconds: nil, max_ttl_seconds: MAX_TTL_SECONDS)
     connection = Connection.resolve!(name: connection_name, compartment: compartment)
     raise UnscopedTokenDisallowed, "unscoped personal tokens cannot be issued as sandbox stand-ins" if connection.unscoped_for_sandbox?
 
@@ -67,6 +67,7 @@ class StandIn < ActiveRecord::Base
       env_var: env_var,
       connection_name: connection_name,
       repository: repository,
+      renewal_operation_id: renewal_operation_id,
       expires_at: Time.current + ttl.seconds
     }
     stand_in = new(attrs)

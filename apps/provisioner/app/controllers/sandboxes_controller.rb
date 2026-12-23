@@ -1,5 +1,5 @@
 class SandboxesController < PlacementController
-  before_action :load_sandbox, only: %i[show lifecycle]
+  before_action :load_sandbox, only: %i[show lifecycle renew]
 
   def create
     create_placement(SandboxLease, SandboxOperation, :sandbox_id) do |sandbox_id, claims, operation|

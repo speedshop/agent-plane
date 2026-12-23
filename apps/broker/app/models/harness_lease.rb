@@ -136,6 +136,7 @@ class HarnessLease < ActiveRecord::Base
           "lifecycle" => template&.lifecycle&.presence,
           "requestable" => grants.dig("sandbox", "requestable")
         }.compact.merge(SandboxGrant.limits(settings, grants.dig("sandbox", "granted"))),
+        renewal_operation_id: operation_id,
         ttl_seconds: ttl,
         max_ttl_seconds: McpToken::MAX_TTL_SECONDS,
         settings: settings
@@ -160,6 +161,7 @@ class HarnessLease < ActiveRecord::Base
             "project" => project,
             "template" => resolved_template
           },
+          renewal_operation_id: operation_id,
           ttl_seconds: ttl,
           max_ttl_seconds: McpToken::MAX_TTL_SECONDS,
           settings: settings
@@ -182,6 +184,7 @@ class HarnessLease < ActiveRecord::Base
             "project" => project,
             "template" => resolved_template
           },
+          renewal_operation_id: operation_id,
           ttl_seconds: ttl,
           max_ttl_seconds: McpToken::MAX_TTL_SECONDS,
           settings: settings
@@ -202,6 +205,7 @@ class HarnessLease < ActiveRecord::Base
           "project" => project,
           "template" => resolved_template
         }.compact,
+        renewal_operation_id: operation_id,
         ttl_seconds: ttl,
         max_ttl_seconds: McpToken::MAX_TTL_SECONDS,
         settings: settings
@@ -275,6 +279,7 @@ class HarnessLease < ActiveRecord::Base
           allowed_tools: allowed_tools,
           forbidden_tools: forbidden_tools,
           metadata: token_metadata.empty? ? nil : token_metadata,
+          renewal_operation_id: operation_id,
           ttl_seconds: ttl,
           max_ttl_seconds: McpToken::MAX_TTL_SECONDS
         )

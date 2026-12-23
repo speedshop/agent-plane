@@ -172,15 +172,15 @@ class SandboxLease < ActiveRecord::Base
     end
   end
 
-  private
-
-  def sign_egress_attestation(settings, now)
+  def sign_egress_attestation(settings, now, expiry: expires_at)
     CompactJws.sign(
-      {"aud" => "egress", "sub" => sandbox_id, "jti" => operation_id, "iat" => now, "exp" => expires_at},
+      {"aud" => "egress", "sub" => sandbox_id, "jti" => operation_id, "iat" => now, "exp" => expiry},
       settings.lease_key,
       type: "ap-egress+jwt"
     )
   end
+
+  private
 
   def validate_script!(value, name)
     unless value.is_a?(String) && value.valid_encoding? &&
@@ -209,6 +209,8 @@ class SandboxLease < ActiveRecord::Base
       repository: repository,
       repositories: repositories,
       permissions: permissions,
+      session_id: workspace_id ? session_id : nil,
+      renewal_operation_id: workspace_id ? operation_id : nil,
       ttl_seconds: ttl,
       max_ttl_seconds: settings.max_lease_seconds
     )

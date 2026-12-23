@@ -14,6 +14,8 @@ Rails.application.routes.draw do
     post "sandboxes/:id/:operation", to: "sandboxes#lifecycle", constraints: {id: /[0-9a-f]{32}/, operation: /suspend|archive/}
     post "sandboxes/:id/cancel", to: "sandboxes#cancel", constraints: {id: /[0-9a-f]{32}/}
     resources :sandboxes, only: %i[create show], constraints: {id: /[0-9a-f]{32}/}
+    post "harnesses/:id/renew", to: "harnesses#renew", constraints: {id: /[0-9a-f]{32}/}
+    post "sandboxes/:id/renew", to: "sandboxes#renew", constraints: {id: /[0-9a-f]{32}/}
     post "harnesses/:id/suspend", to: "harnesses#suspend", constraints: {id: /[0-9a-f]{32}/}
     post "harnesses/:id/pane", to: "harnesses#pane", constraints: {id: /[0-9a-f]{32}/}
     post "harnesses/:id/guest/ready", to: "harnesses#guest_ready", constraints: {id: /[0-9a-f]{32}/}
