@@ -1,5 +1,6 @@
 require_relative "ap_catalog_client"
 require_relative "plane_tools"
+require_relative "repository_visibility"
 
 class TemplateCatalog
   ALLOWED_SCOPES = %w[reusable project-pinned compartment-pinned].freeze
@@ -49,6 +50,24 @@ class TemplateCatalog
     :owner, :visibility, :compartment, :inference_policy, :default_template, :snapshot_template, :git_author
   )
 
+  module SandboxProfile
+    def sandbox_network_policy
+      grants.dig("sandbox", "granted", "network") || (defined?(SandboxNetworkPolicy) ? SandboxNetworkPolicy.default : nil)
+    end
+
+    def sandbox_cpus
+      raw = grants.dig("sandbox", "granted", "cpu")
+      return raw if raw.is_a?(Integer) && raw >= 1
+
+      nil
+    end
+
+    def sandbox_memory_mib
+      value = SandboxGrant.memory_mib(grants.dig("sandbox", "granted", "memory"))
+      value if value&.positive?
+    end
+  end
+
   Template = Data.define(
     :name, :scope, :description, :inference_policy, :harness, :harnesses,
     :default_model, :default_thinking_level, :model_set, :model_route,
@@ -86,21 +105,7 @@ class TemplateCatalog
       allowed_routes.index(route_name)
     end
 
-    def sandbox_network_policy
-      grants.dig("sandbox", "granted", "network") || (defined?(SandboxNetworkPolicy) ? SandboxNetworkPolicy.default : nil)
-    end
-
-    def sandbox_cpus
-      raw = grants.dig("sandbox", "granted", "cpu")
-      return raw if raw.is_a?(Integer) && raw >= 1
-
-      nil
-    end
-
-    def sandbox_memory_mib
-      value = SandboxGrant.memory_mib(grants.dig("sandbox", "granted", "memory"))
-      value if value&.positive?
-    end
+    include SandboxProfile
 
     def propose_catalog_change_granted? = PlaneTools.new(grants).propose_catalog_change_granted?
     def propose_new_project_granted? = PlaneTools.new(grants).propose_new_project_granted?
@@ -172,6 +177,7 @@ class TemplateCatalog
     @resolved_revision = @snapshot["resolved_revision"].freeze
     @git = !!@snapshot["git"]
     @projects = @snapshot["projects"].transform_values { |h| build_declared_project(h) }.freeze
+    @repository_visibility = RepositoryVisibility.new
     @project_rules = @snapshot["project_rules"].map { |h| build_project_rule(h) }.freeze
     @templates = @snapshot["templates"].transform_values { |h| build_template_struct(h) }.freeze
     @routes = @snapshot["routes"].freeze
@@ -226,6 +232,7 @@ class TemplateCatalog
   end
 
   def resolve_project(repository: nil, project: nil, visibility: nil, template: nil)
+    visibility ||= visibility_for_rule(repository, project)
     raw = self.class.unwrap!(ApCatalogClient.call(
       "resolve_project",
       {
@@ -304,7 +311,8 @@ class TemplateCatalog
     ))
   end
 
-  def verify_binding!(project:, compartment:, repository:, template: nil, harness: nil, model_id: nil, thinking_level: nil, visibility: nil, active_routes: nil, discovered_models: nil)
+  def verify_binding!(project:, compartment:, repository:, template: nil, harness: nil, model_id: nil, thinking_level: nil, active_routes: nil, discovered_models: nil)
+    visibility = visibility_for_rule(repository, project, error: InvalidBinding)
     raw = self.class.unwrap!(ApCatalogClient.call(
       "verify_binding",
       {
@@ -357,6 +365,24 @@ class TemplateCatalog
   end
 
   private
+
+  def visibility_for_rule(repository, project, error: UnmatchedRepository)
+    return if project_rules.none?(&:visibility) || projects.key?(project) || repository == "scratch"
+
+    raw = repository.to_s.strip.empty? ? project : repository
+    return unless raw.is_a?(String) && raw.include?("/")
+
+    slug = self.class.normalize_repository(raw)
+    return if projects.key?(slug) || projects.values.any? { |p| p.repositories.include?(slug) }
+
+    owner = slug.split("/", 2).first
+    rule = project_rules.find { |r| r.owner == "*" || r.owner.casecmp?(owner) }
+    return unless rule&.visibility
+
+    @repository_visibility.lookup(slug) || raise(error, "Cannot verify repository visibility for #{slug}")
+  rescue InvalidRepository
+    nil
+  end
 
   def build_models_dev_entries(models_dev, active_routes:, discovered_models:)
     return nil unless models_dev
