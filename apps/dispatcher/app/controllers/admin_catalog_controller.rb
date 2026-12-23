@@ -10,7 +10,7 @@ class AdminCatalogController < OperatorController
 
     previous = configuration.catalog
     catalog = configuration.reload_catalog!(revision: revision)
-    setup_changed = setup_changed_projects(previous, catalog)
+    setup_changed = catalog.setup_changed_projects(previous)
     Rails.logger.info("dispatcher catalog reloaded policy_revision=#{catalog.resolved_revision} setup_changed_projects=#{setup_changed.join(",")}")
     payload = {reloaded: true, policy_revision: catalog.resolved_revision}
     payload[:setup_changed_projects] = setup_changed unless setup_changed.empty?
@@ -21,15 +21,6 @@ class AdminCatalogController < OperatorController
   end
 
   private
-
-  def setup_changed_projects(previous, current)
-    prev_projects = previous&.projects || {}
-    current.projects.each_with_object([]) do |(name, project), changed|
-      next if project.setup_script.nil?
-      prev_script = prev_projects[name]&.setup_script
-      changed << name if prev_script != project.setup_script
-    end.sort
-  end
 
   def parse_revision
     unless request.query_string.empty?

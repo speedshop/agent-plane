@@ -1,11 +1,12 @@
 FROM mirror.gcr.io/library/node:24-bookworm-slim AS vendor
 ARG TARGETARCH
+COPY claude/adapter.json /adapter.json
 RUN node - <<'NODE'
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const { execFileSync } = require('node:child_process');
 
-const version = '2.1.334';
+const version = require('/adapter.json').package_version;
 const targets = {
   arm64: ['arm64', 'usyLSi9ubwuQgJJTG6yJ0jJZ4V6eGT/13gBTf+eSch45BN6FuF/WbFxr4ZKlT6YWFOctwAm7YApglGWXHuIheQ=='],
   amd64: ['x64', 'yTE0god52MSUmvLiIasNaY2H3ZRaeP5Utdke0WhmmrZA4QrekCh8ZvzYCDRaYSBNFCwbsAOtz4i7cWrbQH5EHw=='],

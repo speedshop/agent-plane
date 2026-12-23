@@ -49,7 +49,11 @@ fn validate_manifest(dir_name: &str, m: &AdapterManifest) -> Result<(), Box<dyn 
         return Err(format!("Harness {} missing adapter_protocol", m.harness).into());
     }
     if !m.runs_outside_sandbox {
-        return Err(format!("Harness {} must declare runs_outside_sandbox: true", m.harness).into());
+        return Err(format!(
+            "Harness {} must declare runs_outside_sandbox: true",
+            m.harness
+        )
+        .into());
     }
     if !m.local_execution_disabled {
         return Err(format!(
@@ -120,7 +124,18 @@ fn main() -> Result<(), Box<dyn Error>> {
             .then_with(|| a.harness.cmp(&b.harness))
     });
 
+    #[derive(Deserialize)]
+    struct Profile {
+        cpus: u8,
+        memory_mib: u32,
+    }
+    let profile: Profile = serde_json::from_slice(&fs::read(harnesses_dir.join("profile.json"))?)?;
+    if profile.cpus == 0 || profile.memory_mib == 0 {
+        return Err("invalid harness profile".into());
+    }
     let mut out = String::new();
+    writeln!(out, "pub const CPUS: u8 = {};", profile.cpus)?;
+    writeln!(out, "pub const MEMORY_MIB: u32 = {};", profile.memory_mib)?;
     writeln!(
         out,
         "pub const HARNESS_DESCRIPTORS: &[HarnessDescriptor] = &["
@@ -136,7 +151,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         writeln!(out, "        harness: {:?},", m.harness)?;
         writeln!(out, "        display_name: {:?},", m.display_name)?;
         writeln!(out, "        adapter_protocol: {:?},", m.adapter_protocol)?;
-        writeln!(out, "        runs_outside_sandbox: {},", m.runs_outside_sandbox)?;
+        writeln!(
+            out,
+            "        runs_outside_sandbox: {},",
+            m.runs_outside_sandbox
+        )?;
         writeln!(
             out,
             "        local_execution_disabled: {},",
@@ -161,7 +180,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     writeln!(out, "];")?;
 
-    let names: Vec<String> = manifests.iter().map(|m| format!("{:?}", m.harness)).collect();
+    let names: Vec<String> = manifests
+        .iter()
+        .map(|m| format!("{:?}", m.harness))
+        .collect();
     writeln!(
         out,
         "pub const SUPPORTED_HARNESSES: &[&str] = &[{}];",

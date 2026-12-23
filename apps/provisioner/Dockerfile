@@ -17,6 +17,8 @@ ENV LD_PRELOAD=/usr/local/lib/libjemalloc.so.2
 COPY --from=build /usr/local/bundle /usr/local/bundle
 COPY apps/provisioner/ .
 COPY lib/agent_plane_shared /app/lib/agent_plane_shared
+RUN --mount=type=bind,source=harnesses,target=/adapters \
+    mkdir /app/harnesses && cd /adapters && cp --parents profile.json */adapter.json /app/harnesses/
 RUN groupadd --system --gid 10001 provisioner && useradd --system --uid 10001 --gid provisioner provisioner && install -d -m 0700 -o provisioner -g provisioner /app/storage
 USER 10001:10001
 EXPOSE 3000
