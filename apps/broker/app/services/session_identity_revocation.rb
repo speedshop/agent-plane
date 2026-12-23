@@ -119,7 +119,8 @@ class SessionIdentityRevocation
           @settings.lease_key,
           type: "ap-suspend+jwt"
         )
-        client.lifecycle(lease, "suspend", grant)
+        observed = client.lifecycle(lease, "suspend", grant)
+        lease.confirm!(observed) if observed == "suspended" && lease.workspace_id.present? && lease.session_id == session_id
       rescue ProvisionerClient::Unconfirmed, ProvisionerClient::Rejected => error
         Rails.logger.warn("session_identity stop_sandbox skipped session_id=#{session_id} sandbox_id=#{lease.sandbox_id} error=#{error.class}")
       end
