@@ -192,6 +192,7 @@ pub fn session(home: &Path, uid: u32, command: SessionCommand<'_>) -> Result<Exi
                 harness,
                 &resolved_bindings.repository,
                 &resolved_bindings.project,
+                None,
             )?;
             catalog_resolved |= model_from_catalog;
             let selection = Selection {
@@ -320,7 +321,7 @@ fn wait_and_attach(
     if attachment != Attachment::Fresh
         && let Some(prior) = receipt.placement.sandbox_id.as_deref()
     {
-        hosted_workspace(home, config, &dispatcher, id, Some(prior))?;
+        hosted_workspace(home, &receipt.launch_config(config), &dispatcher, id, Some(prior))?;
     }
     drop(lock);
     pane::attach(
@@ -453,6 +454,7 @@ pub fn launch_ergonomic(
                 harness,
                 &config.repository,
                 &config.project,
+                request.template.as_deref(),
             )?
         }
     };

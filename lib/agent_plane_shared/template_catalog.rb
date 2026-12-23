@@ -223,6 +223,13 @@ class TemplateCatalog
     @git
   end
 
+  def context_paths(project:, template:, entry:)
+    paths = [File.join("templates", template.name, entry)]
+    slug = project_slugs[project]
+    paths << File.join("projects", slug, entry) if slug
+    paths
+  end
+
   def accepted_revisions
     [@revision, @resolved_revision].uniq.freeze
   end

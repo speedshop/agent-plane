@@ -132,6 +132,7 @@ pub(super) fn resolve_model_id(
     harness: Harness,
     repository: &str,
     project: &str,
+    template: Option<&str>,
 ) -> Result<(String, bool)> {
     if let Some(model) = config
         .models
@@ -150,7 +151,11 @@ pub(super) fn resolve_model_id(
     } else {
         format!("project={}", crate::models::url_encode(project))
     };
-    let path = format!("/v1/models?{scope_param}&harness={}", harness.name());
+    let mut path = format!("/v1/models?{scope_param}&harness={}", harness.name());
+    if let Some(name) = template {
+        path.push_str("&template=");
+        path.push_str(&crate::models::url_encode(name));
+    }
 
     #[derive(Deserialize)]
     struct DefaultModel {
@@ -289,9 +294,36 @@ pub(super) struct HostedSession {
     pub(super) compartment: Option<String>,
     #[serde(default)]
     pub(super) repositories: Option<Vec<String>>,
+    pub(super) repository: Option<String>,
+    pub(super) template: Option<String>,
+    pub(super) policy_revision: Option<String>,
 }
 
 impl HostedSession {
+    pub(super) fn launch_config(&self, config: &ClientConfig) -> ClientConfig {
+        let mut bindings = config.launch_bindings();
+        if let Some(project) = &self.project {
+            bindings.project.clone_from(project);
+        }
+        if let Some(compartment) = &self.compartment {
+            bindings.compartment.clone_from(compartment);
+        }
+        if let Some(repo) = self.launch_repository() {
+            bindings.repository = repo.to_owned();
+        }
+        if let Some(revision) = &self.policy_revision {
+            bindings.policy_revision.clone_from(revision);
+        }
+        config.with_launch_bindings(&bindings)
+    }
+
+    pub(super) fn launch_repository(&self) -> Option<&str> {
+        self.repository.as_deref()
+            .or_else(|| self.repositories.as_ref()?.first().map(String::as_str))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
     pub(super) fn validate(&self, session: &str) -> Result<()> {
         self.placement.validate(session)?;
         ensure!(

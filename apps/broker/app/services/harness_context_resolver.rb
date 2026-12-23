@@ -20,13 +20,15 @@ class HarnessContextResolver
   @repo_agents_cache = {}
 
   class << self
-    def resolve(settings:, template:, compartment:, repository:)
+    def resolve(settings:, template:, compartment:, repository:, project: nil)
       catalog = settings&.catalog
+      project ||= repository
       files = {}
       total_bytes = 0
 
       agents_md = resolve_agents_md(
         catalog: catalog,
+        project: project,
         template: template,
         compartment: compartment,
         repository: repository
@@ -35,13 +37,14 @@ class HarnessContextResolver
         total_bytes = put_config_file(files, "AGENTS.md", agents_md, total_bytes)
       end
 
-      skills = resolve_skills(catalog: catalog, template: template)
+      skills = resolve_skills(catalog: catalog, project: project, template: template)
       skills.keys.sort.each do |name|
         total_bytes = put_config_file(files, "skills/#{name}/SKILL.md", skills[name], total_bytes)
       end
 
       resolve_custom_files(
         catalog: catalog,
+        project: project,
         template: template,
         files: files,
         total_bytes: total_bytes
@@ -76,20 +79,12 @@ class HarnessContextResolver
       next_total
     end
 
-    def resolve_custom_files(catalog:, template:, files:, total_bytes:)
+    def resolve_custom_files(catalog:, project:, template:, files:, total_bytes:)
       return total_bytes unless template && catalog&.path
 
       catalog_root = File.realpath(catalog.path.to_s)
 
-      local_dirs = [File.join(catalog_root, "templates", template.name.to_s, "files")]
-      if catalog.respond_to?(:project_slugs)
-        Array(template.allowed_projects).each do |proj_name|
-          slug = catalog.project_slugs[proj_name]
-          local_dirs << File.join(catalog_root, "projects", slug, "files") if slug
-        end
-      end
-      local_dirs << File.join(catalog_root, "projects", template.name.to_s, "files")
-
+      local_dirs = catalog.context_paths(project: project, template: template, entry: "files").map { |path| File.join(catalog_root, path) }
       local_dirs.uniq.each do |files_dir|
         next unless File.directory?(files_dir)
 
@@ -110,14 +105,7 @@ class HarnessContextResolver
         end
       end
 
-      declared_maps = []
-      if catalog.respond_to?(:projects) && catalog.projects.is_a?(Hash)
-        Array(template.allowed_projects).each do |proj_name|
-          proj = catalog.projects[proj_name]
-          declared_maps << proj.files if proj.respond_to?(:files) && proj.files.is_a?(Hash)
-        end
-      end
-      declared_maps << template.files if template.respond_to?(:files) && template.files.is_a?(Hash)
+      declared_maps = [catalog.projects[project]&.files, template.files].compact
 
       declared_maps.each do |files_map|
         files_map.keys.sort.each do |dest|
@@ -150,21 +138,14 @@ class HarnessContextResolver
       ENV["BROKER_SKILLS_CACHE_DIR"].presence || "/var/lib/broker/skill-sources"
     end
 
-    def resolve_skills(catalog:, template:)
+    def resolve_skills(catalog:, project:, template:)
       return {} unless template && catalog
 
       entries = template.respond_to?(:skills) ? Array(template.skills) : []
       result = {}
       total_bytes = 0
 
-      local_dirs = [File.join(catalog.path.to_s, "templates", template.name.to_s, "skills")]
-      if catalog.respond_to?(:project_slugs)
-        Array(template.allowed_projects).each do |proj_name|
-          slug = catalog.project_slugs[proj_name]
-          local_dirs << File.join(catalog.path.to_s, "projects", slug, "skills") if slug
-        end
-      end
-      local_dirs << File.join(catalog.path.to_s, "projects", template.name.to_s, "skills")
+      local_dirs = catalog.context_paths(project: project, template: template, entry: "skills").map { |path| File.join(catalog.path, path) }
       local_dirs.uniq.each do |skills_dir|
         if File.directory?(skills_dir)
           total_bytes = collect_skills_from_dir(skills_dir, nil, result, total_bytes)
@@ -262,7 +243,7 @@ class HarnessContextResolver
       File.directory?(target) ? target : nil
     end
 
-    def resolve_agents_md(catalog:, template:, compartment:, repository:)
+    def resolve_agents_md(catalog:, project:, template:, compartment:, repository:)
       parts = []
 
       if catalog&.path
@@ -280,14 +261,7 @@ class HarnessContextResolver
         end
 
         if template
-          extra_agents = [File.join(catalog_root, "templates", template.name.to_s, "AGENTS.md")]
-          if catalog.respond_to?(:project_slugs)
-            Array(template.allowed_projects).each do |proj_name|
-              slug = catalog.project_slugs[proj_name]
-              extra_agents << File.join(catalog_root, "projects", slug, "AGENTS.md") if slug
-            end
-          end
-          extra_agents << File.join(catalog_root, "projects", template.name.to_s, "AGENTS.md")
+          extra_agents = catalog.context_paths(project: project, template: template, entry: "AGENTS.md").map { |path| File.join(catalog_root, path) }
           extra_agents.map { |p| File.expand_path(p) }.uniq.each do |agent_path|
             next if seen_agent_paths[agent_path]
             next unless agent_path.start_with?("#{catalog_root}/") && File.file?(agent_path)

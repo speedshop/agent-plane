@@ -106,6 +106,7 @@ class HostedLaunch
     end
 
     @placement = claims.slice(*PLACEMENT_FIELDS)
+    @placement["template_name"] = resolved.template.name if resolved && (!claims["resume_from"] || claims["template"])
     @scope_bindings = claims.slice(*SCOPE_FIELDS)
     @digest = Digest::SHA256.hexdigest(token)
   end
