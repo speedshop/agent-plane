@@ -190,5 +190,19 @@ class ClientMcpRelayTest < ActionDispatch::IntegrationTest
     %w[html_render html_preview send_to_user].each do |gui_tool|
       refute_includes tool_names, gui_tool
     end
+
+    summarized = SystemContextSnapshot.new(placement: placement, configuration: nil, require_catalog: false).send(
+      :summarize_grants,
+      {
+        "mcp" => {
+          "sentry" => {
+            "connection" => "ongoody-sentry",
+            "granted" => ["*"],
+            "forbidden" => %w[create_dsn create_project find_dsns]
+          }
+        }
+      }
+    )
+    assert_equal %w[create_dsn create_project find_dsns], summarized.dig("mcp", "sentry", "forbidden")
   end
 end

@@ -364,7 +364,7 @@ class SystemContextSnapshot
       summary["mcp"] = raw_grants["mcp"].transform_values do |v|
         next {} unless v.is_a?(Hash)
 
-        v.slice("connection", "granted", "requestable").compact
+        v.slice("connection", "granted", "requestable", "forbidden").compact
       end
     end
     summary["propose_catalog_change"] = true if raw_grants["propose_catalog_change"] == true
