@@ -237,11 +237,16 @@ impl Placement {
                 && self.resume_from.as_deref().is_none_or(valid_id),
             "invalid hosted session lineage"
         );
-        self.selection.validate()
+        ensure!(
+            crate::hosted::valid_model_id(&self.selection.model_id),
+            "invalid hosted model ID"
+        );
+        Ok(())
     }
 
     pub(super) fn validate_launch(&self, session: &str) -> Result<()> {
         self.validate(session)?;
+        self.selection.validate()?;
         ensure!(
             self.workspace_seconds.is_none() || self.sandbox_id.is_none(),
             "invalid hosted session lineage"
