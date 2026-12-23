@@ -3,6 +3,8 @@ require "net/http"
 require "uri"
 
 class ModelDiscovery
+  include ModelRouteEndpoints
+
   CACHE_TTL_SECONDS = 300
   FAILURE_CACHE_TTL_SECONDS = 30
   CONNECT_TIMEOUT_SECONDS = 3
@@ -705,22 +707,17 @@ class ModelDiscovery
       return env_provider_url if env_provider_url
     end
 
-    DEFAULT_MODELS_URLS[provider] || derive_models_url_from_base(name, provider, route)
-  end
-
-  def derive_models_url_from_base(name, provider, route)
-    base = non_empty(route["base_url"]) || non_empty(route["upstream_url"]) ||
-      non_empty(@env["BROKER_ROUTE_#{env_slug(name)}_BASE_URL"]) ||
-      non_empty(@env["BROKER_ROUTE_#{env_slug(name)}_UPSTREAM_URL"]) ||
-      non_empty(@env["BROKER_#{env_slug(provider)}_BASE_URL"]) ||
-      non_empty(@env["BROKER_#{env_slug(provider)}_UPSTREAM_URL"])
-    return nil unless base
+    base = configured_upstream(name, provider, route)
+    return DEFAULT_MODELS_URLS[provider] unless base
 
     uri = URI.parse(base)
-    return nil unless (uri.is_a?(URI::HTTP) || uri.is_a?(URI::HTTPS)) && uri.hostname.present?
+    secure = uri.is_a?(URI::HTTPS) || (uri.is_a?(URI::HTTP) && %w[127.0.0.1 ::1 localhost].include?(uri.hostname))
+    return nil unless secure && uri.hostname.present? && !uri.userinfo && !uri.fragment
 
     clean_path = uri.path.chomp("/")
-    uri.path = if clean_path.empty?
+    uri.path = if GOOGLE_PROVIDERS.include?(provider) && clean_path.match?(%r{/v1beta(?:/openai(?:/chat/completions)?)?$})
+      clean_path.sub(%r{/v1beta.*$}, "/v1beta/models")
+    elsif clean_path.empty?
       "/v1/models"
     elsif clean_path.end_with?("/v1")
       "#{clean_path}/models"
@@ -795,13 +792,5 @@ class ModelDiscovery
     end
 
     nil
-  end
-
-  def env_slug(value)
-    value.to_s.upcase.gsub(/[^A-Z0-9]+/, "_")
-  end
-
-  def non_empty(value)
-    value.is_a?(String) && !value.strip.empty? ? value.strip : nil
   end
 end
