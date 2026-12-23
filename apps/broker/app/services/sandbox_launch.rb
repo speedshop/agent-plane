@@ -124,7 +124,7 @@ class SandboxLaunch
       effective_cpus = prior&.cpus || launch.cpus
       effective_memory_mib = prior&.memory_mib || launch.memory_mib
       template = sandbox_template(launch)
-      if launch.snapshot_build?
+      if !prior && template
         effective_cpus, effective_memory_mib = self.class.profile_for(template, fallback: [launch.cpus, launch.memory_mib])
       end
       if launch.resume_from

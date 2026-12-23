@@ -76,6 +76,66 @@ class CatalogRevisionTest < PlacementsTest
     assert_raises(TemplateCatalog::UnknownRevision) { configure }
   end
 
+  test "broker applies template granted sandbox cpu and memory to standalone command and workspace launches" do
+    File.write(File.join(@catalog_dir, "templates/heavy.yml"), <<~YAML)
+      name: heavy
+      scope: project-pinned
+      project: acme/heavy
+      compartment: acme
+      inference_policy: usa-no-train
+      harness: pi
+      model: claude-opus-5-5
+      model_set: [claude-opus-5-5]
+      model_route: claude-code
+      grants:
+        sandbox:
+          granted:
+            cpu: 4
+            memory: 8GiB
+            network: public
+    YAML
+    File.write(File.join(@catalog_dir, "projects.yml"), File.read(File.join(@catalog_dir, "projects.yml")) + <<~YAML.indent(2))
+      - name: acme/heavy
+        compartment: acme
+        inference_policy: usa-no-train
+        repositories:
+          - url: https://github.com/acme/heavy.git
+        default_template: heavy
+    YAML
+    git(@catalog_dir, "add", ".")
+    git(@catalog_dir, "commit", "-m", "rev3 heavy template")
+    rev3 = git(@catalog_dir, "rev-parse", "HEAD").strip
+
+    @env["BROKER_POLICY_REVISION"] = rev3
+    @env["BROKER_MAX_MEMORY_MIB"] = "16384"
+    configure
+
+    submit(launch({"project" => "acme/heavy", "compartment" => "acme",
+      "repository" => "acme/heavy", "policy_revision" => rev3, "cpus" => 1, "memory_mib" => 512}))
+    assert_response :success
+    cmd_id = response.parsed_body.fetch("sandbox_id")
+    cmd_lease = SandboxLease.find_by!(sandbox_id: cmd_id)
+    assert_equal 4, cmd_lease.cpus
+    assert_equal 8192, cmd_lease.memory_mib
+    cmd_signed = CompactJws.verify(@provider.requests.pop(true).body.fetch("lease"), @runtime_key)
+    assert_equal 4, cmd_signed.fetch("cpus")
+    assert_equal 8192, cmd_signed.fetch("memory_mib")
+
+    ws_claims = payload(launch({"project" => "acme/heavy", "compartment" => "acme",
+      "repository" => "acme/heavy", "policy_revision" => rev3, "cpus" => 1, "memory_mib" => 512}))
+      .except("command")
+      .merge("workspace" => {"session_id" => SecureRandom.hex(16), "resume_from" => nil})
+    submit(CompactJws.sign(ws_claims, @operator))
+    assert_response :success
+    ws_id = response.parsed_body.fetch("sandbox_id")
+    ws_lease = SandboxLease.find_by!(sandbox_id: ws_id)
+    assert_equal 4, ws_lease.cpus
+    assert_equal 8192, ws_lease.memory_mib
+    ws_signed = CompactJws.verify(@provider.requests.pop(true).body.fetch("lease"), @runtime_key)
+    assert_equal 4, ws_signed.fetch("cpus")
+    assert_equal 8192, ws_signed.fetch("memory_mib")
+  end
+
   test "broker enforces catalog revision and template model policy on hosted harness launches" do
     host_key = Tempfile.create("broker-host-key")
     host_key.write(SecureRandom.hex(32))
