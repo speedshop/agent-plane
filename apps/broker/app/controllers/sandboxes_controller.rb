@@ -229,6 +229,7 @@ class SandboxesController < PlacementsController
       }
     )
     raise ProvisionerClient::Unconfirmed if lease.status == "archiving"
+    PlacementMetadata.forward(response, lease)
     render json: {sandbox_id: lease.sandbox_id, status: lease.status}
   end
 

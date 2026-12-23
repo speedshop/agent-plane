@@ -132,6 +132,7 @@ class HarnessLease < ActiveRecord::Base
           "template" => resolved_template,
           "repository" => repository,
           "network" => grants.dig("sandbox", "granted", "network"),
+          "lifecycle" => template&.lifecycle&.presence,
           "requestable" => grants.dig("sandbox", "requestable")
         }.compact.merge(SandboxGrant.limits(settings, grants.dig("sandbox", "granted"))),
         ttl_seconds: ttl,

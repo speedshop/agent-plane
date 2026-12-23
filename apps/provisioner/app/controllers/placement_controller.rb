@@ -21,6 +21,7 @@ class PlacementController < ActionController::API
     operation = reserve(operations, {operation_id: operation_id, placement_key => placement_id, runtime_id: runtime_id}, digest)
     return render_error(:operation_conflict, 409) unless operation&.lease_digest == digest
     if operation.response_status
+      report_surface(operation)
       if configuration.nomad?
         return forward_result(runtime.replay_nomad_create(operation.response_status, operation.response_body, placement_id, id_key: placement_key))
       end
@@ -39,6 +40,7 @@ class PlacementController < ActionController::API
 
     result = yield placement_id, claims, operation
     operation.finish_dispatch(result)
+    report_surface(operation)
     forward_result(result)
   end
 
@@ -50,7 +52,24 @@ class PlacementController < ActionController::API
       return render_error(:runtime_not_configured, 503)
     end
 
+    report_surface(operation)
     @placement_operation = operation
+  end
+
+  def report_surface(operation)
+    registry = ComputeSurfaceRegistry.default
+    surface = if operation.surface_id.present?
+      registry.find(operation.surface_id)
+    else
+      registry.find(operation.runtime_id) || registry.all.find { |entry| entry.kind == (configuration.nomad? ? "nomad" : "local") }
+    end
+    return unless surface
+
+    lifecycle = PlacementMetadata::LIFECYCLE_KEYS.to_h { |key| [key, surface.public_send(key)] }.compact
+    runtime = surface.runtimes.first if surface.plugin? || surface.runtimes.one?
+    response.headers[PlacementMetadata::HEADER] = JSON.generate({
+      compute_surface: surface.id, sandbox_runtime: runtime, surface_lifecycle: lifecycle.presence
+    }.compact)
   end
 
   def load_lease

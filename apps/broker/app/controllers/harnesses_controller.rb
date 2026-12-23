@@ -54,6 +54,7 @@ class HarnessesController < PlacementsController
     if lease.status == "exited" && lease.workspace_ready == false && lease.failure_detail.present?
       payload["failure_detail"] = lease.failure_detail
     end
+    PlacementMetadata.forward(response, lease)
     render json: payload
   rescue WorkspaceDemand::StartupFailed => error
     AuditLog.record!(
@@ -132,6 +133,7 @@ class HarnessesController < PlacementsController
     if lease.status == "running"
       result[:pane_token] = lease.token(settings, "pane")
     end
+    PlacementMetadata.forward(response, lease)
     render json: result
   end
 end

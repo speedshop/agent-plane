@@ -125,21 +125,8 @@ class ComputeSurface
     )
   end
 
-  def self.host_os
-    case RbConfig::CONFIG["host_os"]
-    when /darwin/i then "darwin"
-    when /linux/i then "linux"
-    else RbConfig::CONFIG["host_os"].to_s.downcase
-    end
-  end
-
-  def self.host_arch
-    case RbConfig::CONFIG["host_cpu"]
-    when /arm64|aarch64/i then "arm64"
-    when /x86_64|amd64/i then "amd64"
-    else RbConfig::CONFIG["host_cpu"].to_s.downcase
-    end
-  end
+  def self.host_os = DefaultComputeSurface.host_os
+  def self.host_arch = DefaultComputeSurface.host_arch
 
   def available?
     @available

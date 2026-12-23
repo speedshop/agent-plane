@@ -259,7 +259,7 @@ class HarnessLaunch
     previous = HarnessLease.where(session_id: session).order(:id).last
     if previous
       previous_authorized = if pinned
-        previous.runtime_id == @settings.runtime_id &&
+        HarnessLease.authorized(@settings).exists?(id: previous.id) &&
           previous.provisioner_url == @settings.provisioner_uri.to_s &&
           previous.policy_revision == pinned.policy_revision
       else

@@ -85,6 +85,15 @@ class HostedPlacement < ActiveRecord::Base
       returned_id, returned_status = result.values_at("harness_id", "status")
       raise BrokerClient::Unconfirmed if harness_id && harness_id != returned_id
 
+      if result["compute_surface"]
+        self.harness_host = result["compute_surface"]
+        self.placement_metadata_json = JSON.generate(result.slice(*PlacementMetadata::FIELDS))
+      end
+      if sandbox_id
+        operation = SandboxOperation.find_by(broker_id: broker_id, sandbox_id: sandbox_id)
+        self.sandbox_runtime = operation.sandbox_runtime if operation&.sandbox_runtime.present?
+        self.compute_surface = operation.compute_surface if operation&.compute_surface.present?
+      end
       self.harness_id = returned_id
       self.status = returned_status if STATUS_ADVANCES.fetch(status, []).include?(returned_status)
       self.harness_state = nil if harness_state == "failed"
@@ -298,7 +307,13 @@ class HostedPlacement < ActiveRecord::Base
     with_lock do
       raise Conflict unless workspace_demand_allowed?(bindings)
 
-      SandboxOperation.record_demand!(result, bindings.merge("session_id" => session_id))
+      payload = SandboxOperation.record_demand!(result, bindings.merge("session_id" => session_id))
+      if result["compute_surface"]
+        update!(result.slice("compute_surface", "sandbox_runtime").merge(
+          placement_metadata_json: JSON.generate(result.slice(*PlacementMetadata::FIELDS))
+        ))
+      end
+      payload
     end
   end
 

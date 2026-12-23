@@ -206,7 +206,9 @@ class ProvisionerClient
       **nomad_opts
     )
     if @nomad && reply.status == 202 && (nomad_create || method == :get)
-      return queued_placement(reply, lease, dispatch: nomad_create)
+      result = queued_placement(reply, lease, dispatch: nomad_create)
+      record_placement(reply, lease)
+      return result
     end
     if method == :get && reply.status == 404 &&
         (reply.to_s.empty? || %w[unknown_sandbox unknown_harness runtime_rejected].include?(extract_error_code(reply.to_s)))
@@ -240,15 +242,24 @@ class ProvisionerClient
           result["harness_id"] == lease.harness_id && HarnessLease::TRANSITIONS.key?(result["status"])
         raise Unconfirmed
       end
+      record_placement(reply, lease)
       return result
     end
     allowed = lease.workspace_id ? %w[starting running suspended archived exited] : %w[running exited]
     unless result.is_a?(Hash) && result["sandbox_id"] == lease.sandbox_id && allowed.include?(result["status"])
       raise Unconfirmed
     end
+    record_placement(reply, lease)
     result
   rescue AgentPlaneShared::HttpClient::Error, JSON::ParserError
     raise Unconfirmed, cause: nil
+  end
+
+  def record_placement(reply, lease)
+    metadata = PlacementMetadata.read(reply)
+    return if metadata.empty? || lease.placement_metadata_json.present?
+
+    lease.update_column(:placement_metadata_json, JSON.generate(metadata))
   end
 
   def extract_error_code(raw)
