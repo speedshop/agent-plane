@@ -422,13 +422,28 @@ class DispatcherMcpController < ActionController::API
       raise ToolError.new("invalid_arguments", "Template #{template_name} is not allowed for project #{proj.name}")
     end
 
-    harness = arguments["harness"].presence || tpl.harnesses.first || "pi"
-    model_id = arguments["model"].presence || tpl.default_model || "default"
+    harness = arguments["harness"].presence || tpl.harness
+    adapter = HarnessAdapterRegistry.fetch(harness)
+    interface = adapter&.interfaces&.find { |name| %w[rpc stream-json].include?(name) }
+    unless interface && tpl.allows_harness?(harness)
+      raise ToolError.new("invalid_arguments", "Template requires a supported structured harness")
+    end
+    repo_slug = proj.repositories.first || proj.name
+    begin
+      resolved = catalog.verify_binding!(
+        project: proj.name, compartment: proj.compartment, repository: repo_slug, template: template_name
+      )
+      selection = catalog.validate_model_selection(
+        resolved: resolved, harness: harness, model_id: arguments["model"].presence || tpl.default_model,
+        models_dev: ModelsDevCatalog.default
+      )
+      model_id = selection.fetch("model")
+    rescue TemplateCatalog::Error => error
+      raise ToolError.new("invalid_arguments", error.message)
+    end
     session_id = SecureRandom.hex(16)
     operation_id = SecureRandom.hex(16)
     owner = compartment_placements.where(session_id: @grant["session_id"]).pick(:owner) || "operator"
-    primary_repo = proj.repositories.first.is_a?(Hash) ? proj.repositories.first["url"].to_s : proj.repositories.first.to_s
-    repo_slug = primary_repo[%r{github\.com[/:]([^/]+/[^/]+?)(?:\.git)?\z}, 1] || proj.name
 
     placement = HostedPlacement.create!(
       owner: owner,
@@ -443,7 +458,7 @@ class DispatcherMcpController < ActionController::API
       repository: repo_slug,
       repositories_json: JSON.generate(proj.repositories),
       harness: harness,
-      interface: "rpc",
+      interface: interface,
       model_id: model_id,
       template_name: template_name,
       started_by_type: "session",
@@ -536,9 +551,8 @@ class DispatcherMcpController < ActionController::API
     snapshot_id = SecureRandom.hex(16)
     operation_id = SecureRandom.hex(16)
     owner = compartment_placements.where(session_id: @grant["session_id"]).pick(:owner) || "operator"
-    primary_repo = proj.repositories.first.is_a?(Hash) ? proj.repositories.first["url"].to_s : proj.repositories.first.to_s
-    repo_slug = primary_repo[%r{github\.com[/:]([^/]+/[^/]+?)(?:\.git)?\z}, 1] || proj.name
 
+    repo_slug = proj.repositories.first || proj.name
     op = SandboxOperation.create!(
       owner: owner,
       broker_id: configuration.broker_id,

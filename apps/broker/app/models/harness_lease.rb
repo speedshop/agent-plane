@@ -83,6 +83,7 @@ class HarnessLease < ActiveRecord::Base
     context ||= HarnessContextResolver.resolve(
       settings: settings,
       template: template,
+      project: project,
       compartment: compartment,
       repository: repository
     )

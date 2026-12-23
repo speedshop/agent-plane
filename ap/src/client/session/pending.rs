@@ -126,14 +126,10 @@ impl SignedSession {
             let current = lookup_pending_session(dispatcher, placement, PendingLookup::Scope)?
                 .context("cannot confirm pending replacement session")?;
             ensure!(
-                self.bindings.policy_revision == config.policy_revision
+                self.bindings.policy_revision == current.policy_revision.as_ref().unwrap_or(&config.policy_revision).as_str()
                     && current.project.as_ref() == Some(&self.bindings.project)
                     && current.compartment.as_ref() == Some(&self.bindings.compartment)
-                    && current
-                        .repositories
-                        .as_deref()
-                        .and_then(|repos| repos.first())
-                        == Some(&self.bindings.repository),
+                    && current.launch_repository() == Some(self.bindings.repository.as_str()),
                 "pending launch does not match current session bindings"
             );
         }

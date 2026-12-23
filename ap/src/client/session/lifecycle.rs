@@ -62,6 +62,7 @@ pub(super) fn wait_harness(
 #[derive(Default)]
 pub(super) struct LaunchExtras<'a> {
     pub(super) template: Option<&'a str>,
+    pub(super) policy_revision: Option<&'a str>,
     pub(super) args: &'a [String],
     pub(super) git_ref: Option<&'a str>,
     pub(super) project: Option<&'a str>,
@@ -79,6 +80,9 @@ fn sign_hosted_launch_jws(
     let id = &placement.session_id;
     placement.validate_launch(id)?;
     let mut claims = config.bindings(120)?;
+    if let Some(revision) = extras.policy_revision {
+        claims["policy_revision"] = json!(revision);
+    }
     if let Some(project) = extras.project {
         claims["project"] = json!(project);
     }
@@ -173,13 +177,10 @@ pub(super) fn suspend(
     {
         claims["compartment"] = json!(compartment);
     }
-    if let Some(repo) = current
-        .repositories
-        .as_deref()
-        .and_then(|repos| repos.first())
-        .map(|s| s.trim())
-        .filter(|value| !value.is_empty())
-    {
+    if let Some(revision) = &current.policy_revision {
+        claims["policy_revision"] = json!(revision);
+    }
+    if let Some(repo) = current.launch_repository() {
         claims["repository"] = json!(repo);
     }
     claims["session_id"] = json!(id);
@@ -402,7 +403,7 @@ pub(super) fn resume(
     let sandbox_id = current
         .placement
         .launch_sandbox_id()
-        .map(|prior| hosted_workspace(home, config, dispatcher, id, Some(prior)))
+        .map(|prior| hosted_workspace(home, &current.launch_config(config), dispatcher, id, Some(prior)))
         .transpose()?;
     let extras = LaunchExtras {
         project: current
@@ -415,12 +416,10 @@ pub(super) fn resume(
             .as_deref()
             .map(str::trim)
             .filter(|v| !v.is_empty()),
-        repository: current
-            .repositories
-            .as_deref()
-            .and_then(|repos| repos.first())
-            .map(|s| s.trim())
-            .filter(|v| !v.is_empty()),
+        repository: current.launch_repository(),
+        template: current.template.as_deref(),
+        catalog_resolved: current.template.is_some(),
+        policy_revision: current.policy_revision.as_deref(),
         ..LaunchExtras::default()
     };
     let receipt = launch_with_extras(
@@ -432,7 +431,7 @@ pub(super) fn resume(
             selection,
             sandbox_id,
             workspace_seconds: current.placement.workspace_seconds,
-            resume_from: Some(current.harness_id),
+            resume_from: Some(current.harness_id.clone()),
         },
         extras,
     )?;
@@ -468,12 +467,10 @@ fn build_prompt_resume_launch(
             .as_deref()
             .map(str::trim)
             .filter(|v| !v.is_empty()),
-        repository: current
-            .repositories
-            .as_deref()
-            .and_then(|repos| repos.first())
-            .map(|s| s.trim())
-            .filter(|v| !v.is_empty()),
+        repository: current.launch_repository(),
+        template: current.template.as_deref(),
+        catalog_resolved: current.template.is_some(),
+        policy_revision: current.policy_revision.as_deref(),
         ..LaunchExtras::default()
     };
     sign_hosted_launch_jws(home, config, &placement, &extras)

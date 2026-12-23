@@ -102,6 +102,7 @@ class SystemContextSnapshot
 
     catalog.resolve_project(
       project: @placement.project.presence,
+      template: @placement.template_name.presence,
       repository: @placement.repository.presence
     )
   rescue StandardError
@@ -131,12 +132,8 @@ class SystemContextSnapshot
     if raw_template.is_a?(Hash) && raw_template["agents_md"].is_a?(String) && !raw_template["agents_md"].strip.empty?
       candidates << raw_template["agents_md"].strip
     end
-    if resolved&.template&.name.present?
-      candidates << File.join("templates", resolved.template.name.to_s, "AGENTS.md")
-    end
-    if resolved&.name.present?
-      slug = resolved.name.to_s.split("/").last
-      candidates << File.join("projects", slug, "AGENTS.md") if slug.present?
+    if resolved&.template
+      candidates.concat(catalog.context_paths(project: resolved.name, template: resolved.template, entry: "AGENTS.md"))
     end
 
     parts = []
@@ -170,14 +167,7 @@ class SystemContextSnapshot
     result = {}
     total_bytes = 0
 
-    local_dirs = []
-    if resolved&.template&.name.present?
-      local_dirs << File.join(root, "templates", resolved.template.name.to_s, "skills")
-    end
-    if resolved&.name.present?
-      slug = resolved.name.to_s.split("/").last
-      local_dirs << File.join(root, "projects", slug, "skills") if slug.present?
-    end
+    local_dirs = catalog.context_paths(project: resolved.name, template: resolved.template, entry: "skills").map { |path| File.join(root, path) }
     local_dirs.uniq.each do |dir|
       if File.directory?(dir)
         total_bytes = collect_skills_from_dir(dir, nil, result, total_bytes)

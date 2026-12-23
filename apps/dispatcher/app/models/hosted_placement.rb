@@ -43,6 +43,9 @@ class HostedPlacement < ActiveRecord::Base
       if existing&.harness_id
         raise Conflict unless existing == previous
       elsif previous
+        if previous.template_name.present? && attributes["template_name"].present? && previous.template_name != attributes["template_name"]
+          raise OperatorJws::Invalid
+        end
         unless previous.harness == attributes["harness"] && previous.model_id == attributes["model_id"] &&
             previous.sandbox_id.nil? == attributes["sandbox_id"].nil? && previous.workspace_seconds == attributes["workspace_seconds"]
           raise OperatorJws::Invalid
@@ -234,6 +237,11 @@ class HostedPlacement < ActiveRecord::Base
       "usage" => usage_hash,
       "cost_usd" => usage_hash["cost_usd"]
     )
+    if template_name.present? || repositories.length > 1
+      result["repository"] = repository
+      result["template"] = template_name if template_name.present?
+      result["policy_revision"] = policy_revision
+    end
     result["state"] = latest_state.state if latest_state
     if pending_access_requests != :lookup
       pending_reqs = Array(pending_access_requests)
