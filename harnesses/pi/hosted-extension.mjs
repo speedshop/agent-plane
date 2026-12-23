@@ -287,6 +287,7 @@ export function hostedExtension(config, token, CustomEditor, { mcpClient, mcpToo
           label: `MCP ${tool.server}:${tool.toolName}`,
           description: tool.description,
           parameters: tool.inputSchema,
+          exposure: 'codemode',
           executionMode: 'parallel',
           async execute(_id, args, signal) {
             return mcpClient.callTool(tool.server, tool.toolName, args, signal);

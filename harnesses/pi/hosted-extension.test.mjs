@@ -106,3 +106,28 @@ test('discoverTools queries multiple MCP endpoints in parallel so slow or failin
   const names = tools.map(t => t.registeredName).sort();
   assert.deepEqual(names, ['alpha__ping', 'beta__ping', 'delta__ping', 'gamma__ping']);
 });
+
+test('registers discovered MCP tools with codemode exposure so large MCP catalogs do not bloat direct tool declarations', t => {
+  const fetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = fetch; });
+  const tools = new Map();
+  const mcpClient = {
+    endpoints: ['sentry_api'],
+    callTool: async () => ({ content: [{ type: 'text', text: 'ok' }], details: {} }),
+  };
+  const mcpTools = [{
+    server: 'sentry_api',
+    toolName: 'projects.listProjectIssues',
+    registeredName: 'sentry_api__projects.listProjectIssues',
+    description: 'List project issues',
+    inputSchema: { type: 'object', properties: {} },
+  }];
+  hostedExtension({ modelId: 'gpt-6.3-astra', modelUrl: 'http://127.0.0.1:8000/v1', sandbox: false }, 'tok', undefined, { mcpClient, mcpTools })({
+    registerProvider() {},
+    registerTool(tool) { tools.set(tool.name, tool); },
+    on() {},
+  });
+  const reg = tools.get('sentry_api__projects.listProjectIssues');
+  assert.ok(reg, 'expected MCP tool to be registered');
+  assert.equal(reg.exposure, 'codemode');
+});
