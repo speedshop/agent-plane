@@ -15,6 +15,7 @@ pub struct HarnessAdapterSpec {
     pub model_url: String,
     pub sandbox: bool,
     pub sandbox_endpoint: Option<String>,
+    pub sandbox_mcp_url: Option<String>,
     pub mcp_url: Option<String>,
     pub mcp_servers: Vec<String>,
     pub project: Option<String>,
@@ -81,6 +82,7 @@ pub fn build_adapter_launch_spec(
         model_url: resolved_model_url,
         sandbox: sandbox_ep.is_some(),
         sandbox_endpoint: sandbox_ep,
+        sandbox_mcp_url: None,
         mcp_url: resolved_mcp_url,
         mcp_servers: resolved_servers,
         project: None,
@@ -112,6 +114,18 @@ impl HarnessAdapterSpec {
         self
     }
 
+    pub fn with_sandbox_mcp_url(mut self, url: Option<&str>) -> Self {
+        let resolved = url
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        if resolved.is_some() {
+            self.sandbox = true;
+        }
+        self.sandbox_mcp_url = resolved;
+        self
+    }
+
     pub fn session_config_json(&self) -> serde_json::Value {
         let mut session = serde_json::json!({
             "session_id": self.session_id,
@@ -120,6 +134,12 @@ impl HarnessAdapterSpec {
             "model_url": self.model_url,
         });
         if let Some(obj) = session.as_object_mut() {
+            if let Some(sandbox_mcp_url) = self.sandbox_mcp_url.as_deref() {
+                obj.insert(
+                    "sandbox_mcp_url".into(),
+                    serde_json::json!(sandbox_mcp_url),
+                );
+            }
             if let Some(mcp_url) = self.mcp_url.as_deref() {
                 obj.insert("mcp_url".into(), serde_json::json!(mcp_url));
                 if !self.mcp_servers.is_empty() {

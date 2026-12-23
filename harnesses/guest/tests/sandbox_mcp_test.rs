@@ -740,3 +740,164 @@ fn sandbox_mcp_reads_confined_skill_files_and_blocks_escapes() {
     assert!(status.success());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn stdio_sandbox_mcp_routes_through_mcp_gateway_without_session_token() {
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            thread::spawn(move || {
+                let mut stream = stream;
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut req_line = String::new();
+                if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+                    return;
+                }
+                let mut content_length = 0usize;
+                loop {
+                    let mut line = String::new();
+                    let n = reader.read_line(&mut line).unwrap_or(0);
+                    if n == 0 || line == "\r\n" || line == "\n" {
+                        break;
+                    }
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.trim().eq_ignore_ascii_case("content-length")
+                    {
+                        content_length = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0u8; content_length];
+                let _ = reader.read_exact(&mut body);
+                let rpc: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                let id = rpc.get("id").cloned().unwrap_or(json!(1));
+                let tool = rpc["params"]["name"].as_str().unwrap_or("");
+                let args = &rpc["params"]["arguments"];
+                let text = match tool {
+                    "exec" => json!({
+                        "sandbox_id": "sbx-plugin-1",
+                        "exit_code": 0,
+                        "stdout": format!("ran:{}", args["command"].as_str().unwrap_or("")),
+                        "stderr": ""
+                    })
+                    .to_string(),
+                    "read_file" => json!({
+                        "sandbox_id": "sbx-plugin-1",
+                        "path": args["path"].as_str().unwrap_or(""),
+                        "content": "file-contents-from-plugin\n",
+                        "size_bytes": 26
+                    })
+                    .to_string(),
+                    "write_file" if args.get("old_text").is_some() => json!({
+                        "sandbox_id": "sbx-plugin-1",
+                        "path": args["path"].as_str().unwrap_or(""),
+                        "bytes_written": 12
+                    })
+                    .to_string(),
+                    "write_file" => json!({
+                        "sandbox_id": "sbx-plugin-1",
+                        "path": args["path"].as_str().unwrap_or(""),
+                        "status": "written"
+                    })
+                    .to_string(),
+                    "read_tool_output" => json!({
+                        "output_id": args["output_id"].as_str().unwrap_or(""),
+                        "chunk": "paged-chunk-data",
+                        "eof": true
+                    })
+                    .to_string(),
+                    other => format!("unexpected tool: {other}"),
+                };
+                let resp = json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "content": [{ "type": "text", "text": text }]
+                    }
+                });
+                let wire = serde_json::to_vec(&resp).unwrap();
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    wire.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&wire);
+                let _ = stream.flush();
+            });
+        }
+    });
+
+    let mcp_url = format!("http://127.0.0.1:{port}/mcp/sandbox");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ap-harness-guest"))
+        .args(["sandbox-mcp", "--mcp-url", &mcp_url])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut rpc = |msg: Value| -> Value {
+        writeln!(stdin, "{}", serde_json::to_string(&msg).unwrap()).unwrap();
+        stdin.flush().unwrap();
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    };
+
+    let list = rpc(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
+    let names: Vec<&str> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(names.contains(&"bash"), "missing bash: {names:?}");
+    assert!(names.contains(&"read_tool_output"), "missing read_tool_output: {names:?}");
+
+    let bash_res = rpc(json!({
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": { "name": "bash", "arguments": { "command": "uname -a" } }
+    }));
+    assert_eq!(bash_res["result"]["isError"], false, "got: {bash_res}");
+    assert!(bash_res["result"]["content"][0]["text"].as_str().unwrap().contains("ran:uname -a"));
+
+    let read_res = rpc(json!({
+        "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+        "params": { "name": "read", "arguments": { "path": "README.md" } }
+    }));
+    assert_eq!(read_res["result"]["isError"], false, "got: {read_res}");
+    assert_eq!(read_res["result"]["content"][0]["text"].as_str().unwrap(), "file-contents-from-plugin\n");
+
+    let write_res = rpc(json!({
+        "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+        "params": { "name": "write", "arguments": { "path": "a.txt", "content": "hi" } }
+    }));
+    assert_eq!(write_res["result"]["isError"], false, "got: {write_res}");
+
+    let edit_res = rpc(json!({
+        "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+        "params": { "name": "edit", "arguments": { "path": "a.txt", "oldText": "hi", "newText": "bye" } }
+    }));
+    assert_eq!(edit_res["result"]["isError"], false, "got: {edit_res}");
+
+    let page_res = rpc(json!({
+        "jsonrpc": "2.0", "id": 6, "method": "tools/call",
+        "params": { "name": "read_tool_output", "arguments": { "output_id": "out_abc123" } }
+    }));
+    assert_eq!(page_res["result"]["isError"], false, "got: {page_res}");
+    assert!(page_res["result"]["content"][0]["text"].as_str().unwrap().contains("paged-chunk-data"));
+
+    drop(stdin);
+    let status = child.wait().unwrap();
+    assert!(status.success());
+
+    let bad = Command::new(env!("CARGO_BIN_EXE_ap-harness-guest"))
+        .args(["sandbox-mcp", "--mcp-url", "http://example.com/mcp/sandbox"])
+        .output()
+        .unwrap();
+    assert!(!bad.status.success(), "non-loopback --mcp-url must be rejected");
+}

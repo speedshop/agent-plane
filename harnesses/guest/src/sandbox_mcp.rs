@@ -18,6 +18,7 @@ use tokio::{
 
 const DEFAULT_SANDBOX_SOCKET: &str = "/run/agent-plane/sandbox.sock";
 const DEFAULT_TOKEN_PATH: &str = "/config/session.token";
+const DEFAULT_SESSION_PATH: &str = "/config/session.json";
 const DEFAULT_SKILLS_DIR: &str = "/config/skills";
 const MAX_TOKEN_BYTES: usize = 8192;
 const MAX_MESSAGE_BYTES: usize = 128 * 1024;
@@ -32,10 +33,71 @@ const PROTOCOL_VERSIONS: &[&str] = &[
     "2025-11-25",
 ];
 
+#[derive(Clone)]
+struct McpEndpoint {
+    host_port: String,
+    path: String,
+}
+
 struct Config {
     socket_path: PathBuf,
     token: String,
+    mcp_endpoint: Option<McpEndpoint>,
     skills_dir: Option<PathBuf>,
+}
+
+fn parse_loopback_mcp_url(raw: &str) -> Result<McpEndpoint> {
+    let trimmed = raw.trim();
+    let rest = trimmed
+        .strip_prefix("http://")
+        .context("sandbox MCP URL must use http:// loopback")?;
+    ensure!(
+        !rest.contains('@') && !rest.contains('?') && !rest.contains('#'),
+        "sandbox MCP URL must not contain credentials, query, or fragment"
+    );
+    let (authority, path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, "/"),
+    };
+    let (host, port_str) = if let Some(after) = authority.strip_prefix('[') {
+        let end = after.find(']').context("invalid IPv6 loopback host")?;
+        let host = &after[..end];
+        let port = after[end + 1..]
+            .strip_prefix(':')
+            .unwrap_or("80");
+        (host, port)
+    } else if let Some((h, p)) = authority.split_once(':') {
+        (h, p)
+    } else {
+        (authority, "80")
+    };
+    let is_loopback = host == "::1"
+        || (host.starts_with("127.")
+            && host.split('.').count() == 4
+            && host.split('.').all(|oct| oct.parse::<u8>().is_ok()));
+    ensure!(is_loopback, "sandbox MCP URL must target loopback (127.0.0.0/8 or ::1)");
+    let port: u16 = port_str.parse().context("invalid sandbox MCP port")?;
+    ensure!(port > 0, "invalid sandbox MCP port");
+    let host_port = if host == "::1" {
+        format!("[::1]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
+    Ok(McpEndpoint {
+        host_port,
+        path: path.to_string(),
+    })
+}
+
+fn read_session_sandbox_mcp_url(path: &Path) -> Option<String> {
+    let raw = fs::read_to_string(path).ok()?;
+    let parsed: Value = serde_json::from_str(&raw).ok()?;
+    parsed
+        .get("sandbox_mcp_url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
 }
 
 struct ToolSpec {
@@ -125,6 +187,22 @@ fn tools_schema(config: &Config) -> Value {
             }
         }),
     ];
+    if config.mcp_endpoint.is_some() {
+        tools.push(json!({
+            "name": "read_tool_output",
+            "description": "Read or search a buffered oversized MCP tool output from the current session using its output_id.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "output_id": { "type": "string", "description": "Opaque output_id returned in a truncated tool response." },
+                    "offset": { "type": "integer", "minimum": 0, "description": "Byte offset to start reading from (default 0)." },
+                    "limit": { "type": "integer", "minimum": 1, "description": "Maximum bytes to return in this chunk." },
+                    "query": { "type": "string", "description": "Optional case-insensitive substring filter returning matching lines." }
+                },
+                "required": ["output_id"]
+            }
+        }));
+    }
     if config.skills_dir.is_some() {
         tools.push(json!({
             "name": "read_skill",
@@ -197,10 +275,13 @@ fn format_error_detail(raw_bytes: &[u8], token: &str) -> String {
     }
 }
 
-async fn read_http_response(
-    stream: &mut UnixStream,
+async fn read_http_response<S>(
+    stream: &mut S,
     max_body: usize,
-) -> Result<(u16, Vec<u8>)> {
+) -> Result<(u16, Vec<u8>)>
+where
+    S: tokio::io::AsyncRead + Unpin,
+{
     let mut reader = BufReader::new(stream);
     let mut status_line = String::new();
     reader.read_line(&mut status_line).await?;
@@ -447,6 +528,222 @@ fn read_confined_skill(skills_dir: &Path, raw_path: &str) -> Result<String, Stri
     fs::read_to_string(&real_target).map_err(|_| format!("Failed to read skill file: {trimmed}"))
 }
 
+async fn post_sandbox_mcp(
+    ep: &McpEndpoint,
+    name: &str,
+    args: &Map<String, Value>,
+) -> Value {
+    let (mcp_tool, mcp_args) = match name {
+        "bash" => (
+            "exec",
+            json!({ "command": args.get("command").and_then(Value::as_str).unwrap_or("") }),
+        ),
+        "read" => {
+            let mut m = Map::new();
+            if let Some(p) = args.get("path") {
+                m.insert("path".to_string(), p.clone());
+            }
+            if let Some(o) = args.get("offset") {
+                m.insert("offset".to_string(), o.clone());
+            }
+            if let Some(l) = args.get("limit") {
+                m.insert("limit".to_string(), l.clone());
+            }
+            ("read_file", Value::Object(m))
+        }
+        "write" => (
+            "write_file",
+            json!({
+                "path": args.get("path").and_then(Value::as_str).unwrap_or(""),
+                "content": args.get("content").and_then(Value::as_str).unwrap_or("")
+            }),
+        ),
+        "edit" => (
+            "write_file",
+            json!({
+                "path": args.get("path").and_then(Value::as_str).unwrap_or(""),
+                "old_text": args.get("oldText").and_then(Value::as_str).unwrap_or(""),
+                "new_text": args.get("newText").and_then(Value::as_str).unwrap_or("")
+            }),
+        ),
+        "read_tool_output" => ("read_tool_output", Value::Object(args.clone())),
+        _ => return tool_result("Invalid sandbox tool or arguments", true),
+    };
+
+    let rpc = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": mcp_tool,
+            "arguments": mcp_args
+        }
+    });
+    let Ok(body) = serde_json::to_vec(&rpc) else {
+        return tool_result("Invalid sandbox tool arguments", true);
+    };
+    if body.len() > MAX_MESSAGE_BYTES {
+        return tool_result("Sandbox tool arguments exceed the size limit", true);
+    }
+
+    let exchange = async {
+        let max_attempts = 4usize;
+        let mut backoff_ms = 500u64;
+        for attempt in 1..=max_attempts {
+            let mut stream = match TcpStream::connect(&ep.host_port).await {
+                Ok(s) => s,
+                Err(_) if attempt < max_attempts => {
+                    tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                    backoff_ms = (backoff_ms * 2).min(4000);
+                    continue;
+                }
+                Err(_) => return Err("Sandbox MCP gateway connection failed".to_string()),
+            };
+            let head = format!(
+                "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                ep.path,
+                ep.host_port,
+                body.len()
+            );
+            if stream.write_all(head.as_bytes()).await.is_err()
+                || stream.write_all(&body).await.is_err()
+                || stream.flush().await.is_err()
+            {
+                if attempt < max_attempts {
+                    tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                    backoff_ms = (backoff_ms * 2).min(4000);
+                    continue;
+                }
+                return Err("Sandbox MCP gateway request failed".to_string());
+            }
+
+            let (status, resp_body) = match read_http_response(&mut stream, MAX_MESSAGE_BYTES).await {
+                Ok(r) => r,
+                Err(_) if attempt < max_attempts => {
+                    tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                    backoff_ms = (backoff_ms * 2).min(4000);
+                    continue;
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    if msg.contains("size limit") {
+                        return Err("Sandbox response exceeds the size limit".to_string());
+                    }
+                    return Err("Sandbox MCP gateway connection failed".to_string());
+                }
+            };
+
+            if matches!(status, 502 | 503 | 504) && attempt < max_attempts {
+                tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                backoff_ms = (backoff_ms * 2).min(4000);
+                continue;
+            }
+            if status != 200 {
+                let detail = format_error_detail(&resp_body, "");
+                let msg = if detail.is_empty() {
+                    format!("Sandbox MCP gateway rejected the request (HTTP {status})")
+                } else {
+                    format!("Sandbox MCP gateway rejected the request (HTTP {status}): {detail}")
+                };
+                return Err(msg);
+            }
+            return Ok(resp_body);
+        }
+        Err("Sandbox MCP gateway unavailable".to_string())
+    };
+
+    let raw = match timeout(REQUEST_TIMEOUT, exchange).await {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(msg)) => return tool_result(&msg, true),
+        Err(_) => return tool_result("Sandbox MCP gateway request timed out", true),
+    };
+
+    let parsed: Value = match serde_json::from_slice(&raw) {
+        Ok(v) => v,
+        Err(_) => {
+            let text = String::from_utf8_lossy(&raw);
+            let mut last_json = None;
+            for line in text.lines() {
+                if let Some(data) = line.strip_prefix("data:") {
+                    let trimmed = data.trim();
+                    if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+                        last_json = Some(v);
+                    }
+                }
+            }
+            match last_json {
+                Some(v) => v,
+                None => return tool_result("Invalid sandbox MCP response", true),
+            }
+        }
+    };
+
+    if let Some(err) = parsed.get("error") {
+        let msg = err
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("Sandbox MCP error");
+        return tool_result(msg, true);
+    }
+
+    let Some(result) = parsed.get("result") else {
+        return tool_result("Invalid sandbox MCP response", true);
+    };
+    let is_error = result
+        .get("isError")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let text = result
+        .get("content")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.get("text").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default();
+
+    if is_error || name == "read_tool_output" {
+        return tool_result(&text, is_error);
+    }
+
+    if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&text) {
+        match name {
+            "bash" => {
+                if let (Some(stdout), Some(stderr), Some(exit_code)) = (
+                    obj.get("stdout").and_then(Value::as_str),
+                    obj.get("stderr").and_then(Value::as_str),
+                    obj.get("exit_code").and_then(Value::as_i64),
+                ) {
+                    let formatted = json!({
+                        "stdout": stdout,
+                        "stderr": stderr,
+                        "exit_code": exit_code
+                    });
+                    return tool_result(&formatted.to_string(), exit_code != 0);
+                }
+            }
+            "read" => {
+                if let Some(content) = obj.get("content").and_then(Value::as_str) {
+                    return tool_result(content, false);
+                }
+            }
+            "write" | "edit" => {
+                let path = obj.get("path").and_then(Value::as_str).unwrap_or("");
+                if !path.is_empty() {
+                    let verb = if name == "write" { "Wrote" } else { "Edited" };
+                    return tool_result(&format!("{verb} {path}"), false);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    tool_result(&text, is_error)
+}
+
 async fn call_tool(config: &Config, params: Option<&Value>) -> Value {
     let Some(params_obj) = params.and_then(Value::as_object) else {
         return tool_result("Invalid sandbox tool call", true);
@@ -456,6 +753,12 @@ async fn call_tool(config: &Config, params: Option<&Value>) -> Value {
     let (Some(name), Some(args)) = (name, args) else {
         return tool_result("Invalid sandbox tool or arguments", true);
     };
+    if name == "read_tool_output" {
+        let Some(ep) = config.mcp_endpoint.as_ref() else {
+            return tool_result("Invalid sandbox tool or arguments", true);
+        };
+        return post_sandbox_mcp(ep, name, args).await;
+    }
     let Some(spec) = tool_spec(name, config.skills_dir.is_some()) else {
         return tool_result("Invalid sandbox tool or arguments", true);
     };
@@ -471,7 +774,7 @@ async fn call_tool(config: &Config, params: Option<&Value>) -> Value {
         let Some(val) = args.get(k).and_then(Value::as_str) else {
             return tool_result("Invalid sandbox tool or arguments", true);
         };
-        if val.contains(&config.token) {
+        if !config.token.is_empty() && val.contains(&config.token) {
             return tool_result("Sandbox tool arguments contain session authentication", true);
         }
         clean_args.insert(k.to_string(), Value::String(val.to_string()));
@@ -508,6 +811,10 @@ async fn call_tool(config: &Config, params: Option<&Value>) -> Value {
             Ok(text) => tool_result(&text, false),
             Err(message) => tool_result(&message, true),
         };
+    }
+
+    if let Some(ep) = config.mcp_endpoint.as_ref() {
+        return post_sandbox_mcp(ep, name, &clean_args).await;
     }
 
     match post_sandbox_tool(config, name, &clean_args).await {
@@ -761,7 +1068,9 @@ async fn run_http(config: Config, path: String) -> Result<ExitCode> {
 
 pub fn run(args: &[&str]) -> Result<ExitCode> {
     let mut socket_path = PathBuf::from(DEFAULT_SANDBOX_SOCKET);
+    let mut explicit_socket = false;
     let mut token_path = PathBuf::from(DEFAULT_TOKEN_PATH);
+    let mut mcp_url: Option<String> = None;
     let mut skills_dir: Option<PathBuf> = None;
     let mut http_path: Option<String> = None;
     let mut parent_pid: Option<u32> = None;
@@ -773,11 +1082,17 @@ pub fn run(args: &[&str]) -> Result<ExitCode> {
                 i += 1;
                 ensure!(i < args.len(), "missing --socket value");
                 socket_path = PathBuf::from(args[i]);
+                explicit_socket = true;
             }
             "--token-path" => {
                 i += 1;
                 ensure!(i < args.len(), "missing --token-path value");
                 token_path = PathBuf::from(args[i]);
+            }
+            "--mcp-url" => {
+                i += 1;
+                ensure!(i < args.len(), "missing --mcp-url value");
+                mcp_url = Some(args[i].to_string());
             }
             "--skills-dir" => {
                 i += 1;
@@ -800,6 +1115,15 @@ pub fn run(args: &[&str]) -> Result<ExitCode> {
         i += 1;
     }
 
+    if mcp_url.is_none() && !explicit_socket {
+        mcp_url = read_session_sandbox_mcp_url(Path::new(DEFAULT_SESSION_PATH));
+    }
+
+    let mcp_endpoint = match mcp_url.as_deref() {
+        Some(raw) => Some(parse_loopback_mcp_url(raw)?),
+        None => None,
+    };
+
     if skills_dir.is_none() {
         let default_dir = PathBuf::from(DEFAULT_SKILLS_DIR);
         if default_dir.is_dir() {
@@ -811,10 +1135,15 @@ pub fn run(args: &[&str]) -> Result<ExitCode> {
         crate::confine::set_pdeathsig(pid)?;
     }
 
-    let token = read_session_token(&token_path)?;
+    let token = if mcp_endpoint.is_some() {
+        String::new()
+    } else {
+        read_session_token(&token_path)?
+    };
     let config = Config {
         socket_path,
         token,
+        mcp_endpoint,
         skills_dir,
     };
 

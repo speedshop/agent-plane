@@ -11,6 +11,24 @@ class WorkspaceDemand
     end
   end
 
+  def self.mint_proof(settings, harness, after: "new", issued: Time.now.to_i)
+    message = ["ap-workspace-demand-v1", harness.harness_id, after, issued].join("\n")
+    signature = OpenSSL::HMAC.hexdigest("SHA256", harness.token(settings, "demand"), message)
+    "v1.#{issued}.#{after}.#{signature}"
+  end
+
+  def self.ensure_running!(settings, harness)
+    current = SandboxLease.current_workspace(harness.session_id)
+    now = Time.now.to_i
+    if current && current.status == "running" && current.expires_at > now && !current.absent_at
+      return current
+    end
+
+    after = current&.sandbox_id || "new"
+    proof = mint_proof(settings, harness, after: after, issued: now)
+    new(settings, harness, proof).call
+  end
+
   def initialize(settings, harness, proof)
     @settings = settings
     @harness = harness

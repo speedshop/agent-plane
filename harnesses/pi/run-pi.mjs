@@ -30,6 +30,13 @@ function loadSession() {
     throw new Error('Invalid hosted Pi session configuration');
   }
   const modelUrl = validateLoopbackUrl(session.model_url, 'model_url');
+  let sandboxMcpUrl = null;
+  if (session.sandbox_mcp_url !== undefined && session.sandbox_mcp_url !== null) {
+    if (typeof session.sandbox_mcp_url !== 'string') {
+      throw new Error('Invalid sandbox_mcp_url in hosted Pi session configuration');
+    }
+    sandboxMcpUrl = validateLoopbackUrl(session.sandbox_mcp_url, 'sandbox_mcp_url');
+  }
   let mcpUrl = null;
   if (session.mcp_url !== undefined && session.mcp_url !== null) {
     if (typeof session.mcp_url !== 'string') {
@@ -55,6 +62,7 @@ function loadSession() {
   return {
     sessionId: session.session_id.toLowerCase(),
     sandbox: session.sandbox,
+    sandboxMcpUrl,
     modelId: session.model_id,
     modelUrl,
     mcpUrl,
@@ -81,7 +89,7 @@ function loadToken() {
 const [mode] = process.argv.slice(2);
 try {
   const config = loadSession();
-  const token = config.sandbox ? loadToken() : undefined;
+  const token = config.sandbox && !config.sandboxMcpUrl ? loadToken() : undefined;
   process.permission.drop('fs.read', configPath);
   process.permission.drop('fs.read', tokenPath);
 

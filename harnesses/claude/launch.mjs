@@ -45,6 +45,7 @@ const SAFE_BUILTIN_TOOLS = ['TodoWrite'];
 const ALLOWED_SESSION_KEYS = new Set([
   'session_id',
   'sandbox',
+  'sandbox_mcp_url',
   'model_id',
   'model_url',
   'mcp_url',
@@ -266,12 +267,18 @@ export function buildClaudeEnv(home, tmp, modelUrl, { enableSkills = false } = {
   return env;
 }
 
-function startBridge() {
-  readSessionToken();
+function startBridge(sandboxMcpUrl = null) {
+  if (!sandboxMcpUrl) {
+    readSessionToken();
+  }
   const path = `/${randomBytes(24).toString('base64url')}`;
+  const args = ['sandbox-mcp', '--http', path, '--parent-pid', String(process.pid)];
+  if (sandboxMcpUrl) {
+    args.push('--mcp-url', sandboxMcpUrl);
+  }
   const proc = spawn(
     GUEST_BIN,
-    ['sandbox-mcp', '--http', path, '--parent-pid', String(process.pid)],
+    args,
     { stdio: ['ignore', 'pipe', 'ignore'] },
   );
 
@@ -627,12 +634,15 @@ async function main() {
   let bridgeProc = null;
 
   if (session.sandbox) {
-    const bridge = await startBridge();
+    const bridge = await startBridge(session.sandboxMcpUrl);
     bridgeProc = bridge.proc;
     ports.push(bridge.port);
     mcp.mcpServers.sandbox = { type: 'http', url: bridge.url };
     for (const field of FIELDS) {
       allowedTools.push(`mcp__sandbox__${field}`);
+    }
+    if (session.sandboxMcpUrl) {
+      allowedTools.push('mcp__sandbox__read_tool_output');
     }
   }
 

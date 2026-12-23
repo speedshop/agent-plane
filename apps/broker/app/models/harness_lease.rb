@@ -69,10 +69,13 @@ class HarnessLease < ActiveRecord::Base
         tokens[:workspace_token] = settings.workspace_token(session_id, sandbox_id, sandbox.bound_harness_id)
       end
     end
-    mcp_tokens = issue_mcp_tokens(settings, template, pinned_policy: pinned_policy)
+    mcp_tokens = issue_mcp_tokens(settings, template, pinned_policy: pinned_policy, sandbox: sandbox)
     unless mcp_tokens.empty?
       tokens[:mcp_tokens] = mcp_tokens
-      tokens[:mcp_servers] = mcp_tokens.keys.sort
+      explicit_sandbox_mcp = (pinned_policy&.resolved_grants || template&.grants || {}).dig("mcp", McpToken::SANDBOX_TOOLKIT).present?
+      servers = mcp_tokens.keys.sort
+      servers.delete(McpToken::SANDBOX_TOOLKIT) unless explicit_sandbox_mcp
+      tokens[:mcp_servers] = servers
     end
     tokens[:repository] = repository if repository.present?
     effective_thinking = thinking_level.presence || template&.default_thinking_level
@@ -102,7 +105,7 @@ class HarnessLease < ActiveRecord::Base
 
   private
 
-  def issue_mcp_tokens(settings, template, pinned_policy: nil)
+  def issue_mcp_tokens(settings, template, pinned_policy: nil, sandbox: nil)
     return {} unless ActiveRecord::Base.connection.data_source_exists?("mcp_tokens")
 
     grants = if pinned_policy
@@ -110,10 +113,33 @@ class HarnessLease < ActiveRecord::Base
     else
       template&.grants
     end
-    return {} unless grants.is_a?(Hash) && !grants.empty?
+    grants = {} unless grants.is_a?(Hash)
 
     ttl = McpToken::MAX_TTL_SECONDS
     issued = {}
+
+    if sandbox_id.present? || workspace_seconds.present?
+      resolved_template = pinned_policy&.template_name || template&.name || self[:template]
+      _record, raw_token = McpToken.issue!(
+        session_id: session_id,
+        compartment: compartment,
+        toolkit: McpToken::SANDBOX_TOOLKIT,
+        allowed_tools: ["*"],
+        sandbox_grant: {
+          "default_sandbox_id" => sandbox&.sandbox_id || sandbox_id,
+          "compartment" => compartment,
+          "project" => project,
+          "template" => resolved_template,
+          "repository" => repository
+        }.compact,
+        ttl_seconds: ttl,
+        max_ttl_seconds: McpToken::MAX_TTL_SECONDS,
+        settings: settings
+      )
+      issued[McpToken::SANDBOX_TOOLKIT] = raw_token
+    end
+
+    return issued if grants.empty?
 
     catalog_tools = catalog_mcp_tools(grants)
     if !catalog_tools.empty?
