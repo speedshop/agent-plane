@@ -1169,3 +1169,64 @@ func TestOversizedOutputBufferingPaginationIsolationAndBounds(t *testing.T) {
 		t.Fatalf("expected first output to be evicted after exceeding MaxSessionBufferBytes: %s", string(evictedBody))
 	}
 }
+
+func TestDefaultInlineThresholdStaysBelowAgySpillCap(t *testing.T) {
+	largeText := strings.Repeat("A", 16<<10)
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/tokens/exchange":
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{"token": "ap_id_exchanged_default_cap", "session_id": "sess-cap"})
+		case "/v1/mcp/proxy":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      1,
+				"result": map[string]any{
+					"content": []map[string]any{{"type": "text", "text": largeText}},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer broker.Close()
+
+	h, err := mcp.NewHandler(mcp.Config{
+		BrokerURL:   broker.URL,
+		BrokerToken: "ap_svc_default_cap_test",
+		Logger:      log.New(io.Discard, "", 0),
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	gw := httptest.NewServer(h)
+	defer gw.Close()
+
+	req, _ := http.NewRequest(http.MethodPost, gw.URL+"/mcp/sandbox", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"exec","arguments":{"command":"yes"}}}`))
+	req.Header.Set("Authorization", "Bearer ap_mcp_default_cap_tok")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+
+	var parsed struct {
+		Result struct {
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	text := parsed.Result.Content[0].Text
+	if len(text) > 8<<10 {
+		t.Fatalf("default inline cap exceeded 8 KiB: %d bytes", len(text))
+	}
+	if !strings.Contains(text, "output_id=out_") {
+		t.Fatalf("expected output_id in default-capped response: %s", text)
+	}
+}

@@ -14,12 +14,12 @@ import (
 )
 
 const (
-	defaultMaxInlineOutputBytes   = 24 << 10
+	defaultMaxInlineOutputBytes   = 8 << 10
 	defaultMaxBufferedOutputBytes = 4 << 20
 	defaultMaxSessionBufferBytes  = 16 << 20
 	defaultMaxTotalBufferBytes    = 128 << 20
 	defaultOutputTTL              = 30 * time.Minute
-	defaultReadChunkBytes         = 16 << 10
+	defaultReadChunkBytes         = 7 << 10
 	readToolOutputName            = "read_tool_output"
 )
 
@@ -486,7 +486,7 @@ func readToolOutputDefinition() map[string]any {
 				},
 				"limit": map[string]any{
 					"type":        "integer",
-					"description": "Maximum bytes to return in this chunk (default 16384).",
+					"description": "Maximum bytes to return in this chunk (default 7168).",
 					"minimum":     1,
 				},
 				"query": map[string]any{
