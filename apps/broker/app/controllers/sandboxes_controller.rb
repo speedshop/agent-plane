@@ -4,7 +4,6 @@ class SandboxesController < PlacementsController
     name command ref supersede_key features cpus memory_mib priority artifacts lease_seconds
     sandbox_grants
   ].freeze
-  DEFAULT_MAX_CONCURRENT = 4
 
   skip_before_action :authenticate_dispatcher, only: :create_child
   skip_before_action :load_launch, only: :create_child
@@ -57,9 +56,15 @@ class SandboxesController < PlacementsController
 
     grant = sandbox_token&.sandbox_grant || {}
     pinned_sb = pinned&.sandbox_grants&.dig("sandbox", "granted") || {}
-    max_concurrent = [grant["max_concurrent"], pinned_sb["max_concurrent"], DEFAULT_MAX_CONCURRENT].compact.map(&:to_i).min
-    max_cpus = [grant["max_cpus"], pinned_sb["max_cpus"], pinned_sb["cpu"], BrokerSettings::CPU_RANGE.max].compact.map(&:to_i).min
-    max_memory_mib = [grant["max_memory_mib"], pinned_sb["max_memory_mib"], BrokerSettings::MEMORY_RANGE.max].compact.map(&:to_i).min
+    subset = assigned_sandbox_grants&.dig("sandbox", "granted")
+    limits = SandboxGrant.limits(settings, grant, pinned_sb, subset)
+    max_cpus, max_memory_mib, max_concurrent = limits.values_at("max_cpus", "max_memory_mib", "max_concurrent")
+    if payload.key?("features") && !payload["features"].nil?
+      features = payload["features"]
+      return refuse("invalid_request", 400) unless features.is_a?(Array) && features.all?(String)
+      constrained = pinned || grant.key?("allowed_features") || grant.key?("features")
+      return refuse("sandbox_grant_escalation", 403) if constrained && (features - limits["allowed_features"]).any?
+    end
 
     cpus = payload["cpus"].nil? ? 1 : payload["cpus"]
     memory_mib = payload["memory_mib"].nil? ? 512 : payload["memory_mib"]

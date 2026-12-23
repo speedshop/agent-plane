@@ -269,8 +269,8 @@ class PinnedSessionPolicy < ActiveRecord::Base
       limit = allowed_granted[dim]
       case dim
       when "memory"
-        req_bytes = parse_bytes(req_val)
-        lim_bytes = parse_bytes(limit)
+        req_bytes = SandboxGrant.bytes(req_val)
+        lim_bytes = SandboxGrant.bytes(limit)
         raise GrantEscalation, "sandbox memory exceeds pinned limit" unless req_bytes && lim_bytes && req_bytes <= lim_bytes
       when "network"
         narrow_network_policy!(limit, req_val)
@@ -375,25 +375,6 @@ class PinnedSessionPolicy < ActiveRecord::Base
     end
 
     req_config
-  end
-
-  BYTE_UNITS = {
-    "b" => 1,
-    "kib" => 1024,
-    "mib" => 1024**2,
-    "gib" => 1024**3,
-    "tib" => 1024**4,
-    "kb" => 1000,
-    "mb" => 1000**2,
-    "gb" => 1000**3,
-    "tb" => 1000**4
-  }.freeze
-
-  def parse_bytes(value)
-    return nil unless value.is_a?(String)
-    match = /\A(\d+(?:\.\d+)?)\s*(b|kib|mib|gib|tib|kb|mb|gb|tb)\z/i.match(value.strip)
-    return nil unless match
-    (match[1].to_f * BYTE_UNITS.fetch(match[2].downcase)).to_i
   end
 
   def parse_json_hash(raw)

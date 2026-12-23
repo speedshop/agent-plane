@@ -107,7 +107,7 @@ class HostedPlacement < ActiveRecord::Base
 
   def registry_attributes
     slice("repositories_json", "harness_host", "sandbox_runtime", "compute_surface",
-      "started_by_type", "started_by_id", "started_by_client", "template_name")
+      "started_by_type", "started_by_id", "started_by_client", "template_name", "sandbox_permissions_json")
   end
 
   def archived?
