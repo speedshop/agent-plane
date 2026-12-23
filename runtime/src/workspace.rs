@@ -437,7 +437,7 @@ pub async fn run(
     };
     tokio::select! {
         biased;
-        _=machine::expiry(deadline)=>anyhow::bail!("compute lease expired"),
+        _=crate::renewal::expiry(job, lease.exp)=>anyhow::bail!("compute lease expired"),
         result=run=>result,
     }
 }

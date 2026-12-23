@@ -779,6 +779,51 @@ fn arm_timer(exp: u64) -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+fn watch_parent(job: &Path, role: &str) -> Result<()> {
+    use rustix::process::{PidfdFlags, Signal, getppid, pidfd_open, pidfd_send_signal};
+    use std::io::Write;
+    let parent = getppid().context("missing engine parent")?;
+    let fd = pidfd_open(parent, PidfdFlags::empty())?;
+    let identity = ProcessIdentity::live(job, role)?.context("engine is no longer running")?;
+    ensure!(
+        identity.pid == parent.as_raw_nonzero().get() && getppid() == Some(parent),
+        "engine parent changed"
+    );
+    std::io::stdout().write_all(b"ready\n")?;
+    while getppid() == Some(parent) {
+        let remaining =
+            Claim::read(job).and_then(|claim| Ok(claim.exp.saturating_sub(lease::now()?)));
+        match remaining {
+            Ok(left) if left > 0 => sleep(Duration::from_secs(1)),
+            _ => {
+                pidfd_send_signal(&fd, Signal::KILL)?;
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn arm_watch(entry: &Path, role: &str) -> Result<()> {
+    use std::{io::Read, process::Stdio};
+    let mut child = Command::new(entry)
+        .args(["watch-lease", role])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut ready = [0u8; 6];
+    child
+        .stdout
+        .take()
+        .context("missing lease watcher pipe")?
+        .read_exact(&mut ready)?;
+    ensure!(&ready == b"ready\n", "lease watcher failed");
+    Ok(())
+}
+
 pub fn enter(entry: &Path, args: impl Iterator<Item = OsString>) -> Result<()> {
     let mut args = args.peekable();
     let mode = args.peek().and_then(|arg| arg.to_str());
@@ -801,6 +846,12 @@ pub fn enter(entry: &Path, args: impl Iterator<Item = OsString>) -> Result<()> {
         _ => CliRoles::primary(),
     };
     let args: Vec<_> = args.collect();
+    #[cfg(target_os = "linux")]
+    if args.len() == 2 && args[0] == "watch-lease" {
+        let role = args[1].to_str().context("invalid engine role")?;
+        ensure!(matches!(role, VMM | CLI), "invalid engine role");
+        return watch_parent(entry.parent().context("missing job directory")?, role);
+    }
     let boot = args.len() == 3 && args[0] == "_boot-vm-owned";
     let op = args.get(1).and_then(|arg| arg.to_str()).unwrap_or_default();
     let machine = args.first().is_some_and(|arg| arg == "machine");
@@ -946,8 +997,16 @@ pub fn enter(entry: &Path, args: impl Iterator<Item = OsString>) -> Result<()> {
         };
         return run_guarded_cli(job, gate, entry, &roles, &args, deadline.min(limit));
     }
+    let role = if boot { VMM } else { &roles.worker };
+    ProcessIdentity::publish(job, role)?;
+    #[cfg(target_os = "linux")]
+    if (boot || harness) && job.join("renewable").is_file() {
+        arm_watch(entry, role)?;
+    } else {
+        arm_timer(claim.exp)?;
+    }
+    #[cfg(not(target_os = "linux"))]
     arm_timer(claim.exp)?;
-    ProcessIdentity::publish(job, if boot { VMM } else { &roles.worker })?;
     Err(Command::new(engine).args(args).exec().into())
 }
 

@@ -29,7 +29,7 @@ const SMOLVM_OWNER_SHUTDOWN_GRACE: Duration = Duration::from_secs(25);
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Claim {
-    jti: String,
+    pub jti: String,
     digest: [u8; 32],
     cpus: u32,
     memory_mib: u32,
@@ -169,8 +169,8 @@ fn stage_result(job: &Path, result: &Completion) -> Result<()> {
     Ok(())
 }
 
-fn stage_completion(job: &Path, claim: &Claim, result: &Completion) -> Result<()> {
-    if result.suspended && lease::now()? >= claim.exp {
+fn stage_completion(job: &Path, result: &Completion) -> Result<()> {
+    if result.suspended && lease::now()? >= Claim::read(job)?.exp {
         stage_result(
             job,
             &Completion::exited(Output::failure("compute lease expired")),
@@ -224,9 +224,9 @@ pub fn finish(job: &Path, claim: &Claim, same_boot: bool, result: &Completion) -
     if harness {
         if !pending.try_exists()? {
             if harness_suspended {
-                stage_completion(job, claim, &Completion::suspended())?;
+                stage_completion(job, &Completion::suspended())?;
             } else {
-                stage_completion(job, claim, result)?;
+                stage_completion(job, result)?;
             }
         }
         if !crate::harness::docker::cleaned(job, same_boot)? {
@@ -257,7 +257,7 @@ pub fn finish(job: &Path, claim: &Claim, same_boot: bool, result: &Completion) -
         && (snapshot || job.join("scoped").try_exists()?)
         && !job.join("publishing").try_exists()?
     {
-        stage_completion(job, claim, result)?;
+        stage_completion(job, result)?;
     }
     if same_boot && !workspace && !harness && engine::vm_live(job)? {
         if pending.try_exists()? {
@@ -273,11 +273,11 @@ pub fn finish(job: &Path, claim: &Claim, same_boot: bool, result: &Completion) -
             use crate::snapshot::Publication;
             match crate::snapshot::complete(job, &result.output, claim.exp)? {
                 Publication::Busy => return Ok(false),
-                Publication::Failed => stage_completion(job, claim, result)?,
+                Publication::Failed => stage_completion(job, result)?,
                 Publication::Finished(output) => stage_result(job, &Completion::exited(output))?,
             }
         } else {
-            stage_completion(job, claim, result)?;
+            stage_completion(job, result)?;
         }
     }
     if same_boot
@@ -349,6 +349,12 @@ impl Reservations {
         }
         reservations.reap();
         Ok(reservations)
+    }
+
+    pub fn extend(&mut self, jti: &str, exp: u64) {
+        if let Some(live) = self.live.iter_mut().find(|live| live.claim.jti == jti) {
+            live.claim.exp = exp;
+        }
     }
 
     pub fn reap(&mut self) {

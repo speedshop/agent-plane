@@ -122,6 +122,14 @@ impl Guest {
         }
     }
 
+    fn lease_deadline(&self) -> Result<SystemTime> {
+        if self.token.is_some() {
+            return Ok(std::time::UNIX_EPOCH
+                + Duration::from_secs(crate::reservations::Claim::read(&self.job)?.exp));
+        }
+        Ok(self.deadline)
+    }
+
     fn command(&self, operation: &str) -> Command {
         guest_command(&self.job, &self.state, &self.smolvm, operation, false)
     }
@@ -153,7 +161,7 @@ impl Guest {
         max_secs: u64,
     ) -> Result<Output> {
         let left = self
-            .deadline
+            .lease_deadline()?
             .duration_since(SystemTime::now())?
             .as_secs()
             .min(max_secs);
@@ -271,7 +279,7 @@ impl Guest {
 
     async fn spawn_file_worker(&self) -> Result<ToolWorker> {
         let left = self
-            .deadline
+            .lease_deadline()?
             .duration_since(SystemTime::now())?
             .as_secs()
             .min(110);

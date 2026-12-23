@@ -470,7 +470,10 @@ pub async fn supervise(
     let identity = grant
         .open()
         .map_err(|_| anyhow::anyhow!("invalid harness identity"))?;
-    run(job, config, &grant, identity).await
+    tokio::select! {
+        _ = crate::renewal::expiry(job, grant.exp) => Ok(Completion::exited(crate::machine::Output::failure("compute lease expired"))),
+        result = run(job, config, &grant, identity) => result,
+    }
 }
 
 async fn wait_for_suspend(job: &Path) -> Result<()> {
