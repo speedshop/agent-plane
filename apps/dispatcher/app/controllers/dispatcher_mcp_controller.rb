@@ -10,22 +10,11 @@ class DispatcherMcpController < ActionController::API
 
   MAX_BODY_BYTES = 262_144
   MAX_PROMPT_BYTES = 256 * 1024
-  MAX_TRANSCRIPT_LIMIT = 200
+  MAX_TRANSCRIPT_LIMIT = PlaneTools::MAX_TRANSCRIPT_LIMIT
   DEFAULT_TRANSCRIPT_LIMIT = 50
   DEFAULT_TRANSCRIPT_VIEWER_URL = "https://transcripts.speedshop.co".freeze
 
-  ALL_TOOLS = %w[
-    list_projects
-    list_sessions
-    get_session
-    read_transcript
-    share_transcript
-    get_usage
-    start_session
-    prompt_session
-    end_session
-    trigger_snapshot
-  ].freeze
+  ALL_TOOLS = PlaneTools.dispatcher.map { |tool| tool.fetch("name") }.freeze
 
   private
 
@@ -218,8 +207,8 @@ class DispatcherMcpController < ActionController::API
     {"compartment" => @grant["compartment"], "projects" => projects.sort_by { |p| p["name"] }}
   end
 
-  DEFAULT_LIST_SESSIONS_LIMIT = 20
-  MAX_LIST_SESSIONS_LIMIT = 100
+  DEFAULT_LIST_SESSIONS_LIMIT = PlaneTools::DEFAULT_LIST_SESSIONS_LIMIT
+  MAX_LIST_SESSIONS_LIMIT = PlaneTools::MAX_LIST_SESSIONS_LIMIT
 
   def handle_list_sessions(arguments)
     scope = compartment_placements.order(id: :desc)
@@ -597,119 +586,6 @@ class DispatcherMcpController < ActionController::API
     all_tool_definitions.select { |defn| tool_permitted?(defn.fetch("name")) }
   end
 
-  def all_tool_definitions
-    [
-      {
-        "name" => "list_projects",
-        "description" => "List declared projects in this compartment.",
-        "inputSchema" => {"type" => "object", "properties" => {}}
-      },
-      {
-        "name" => "list_sessions",
-        "description" => "List sessions in this compartment (newest first), optionally filtered by project, status, or state.",
-        "inputSchema" => {
-          "type" => "object",
-          "properties" => {
-            "project" => {"type" => "string"},
-            "status" => {"type" => "string"},
-            "state" => {"type" => "string"},
-            "limit" => {"type" => "integer", "minimum" => 1, "maximum" => MAX_LIST_SESSIONS_LIMIT, "default" => DEFAULT_LIST_SESSIONS_LIMIT}
-          }
-        }
-      },
-      {
-        "name" => "get_session",
-        "description" => "Get metadata, sandboxes, latest invocation, and usage for a session in this compartment.",
-        "inputSchema" => {
-          "type" => "object",
-          "required" => %w[session_id],
-          "properties" => {"session_id" => {"type" => "string"}}
-        }
-      },
-      {
-        "name" => "read_transcript",
-        "description" => "Read recent transcript entries for a session in this compartment.",
-        "inputSchema" => {
-          "type" => "object",
-          "required" => %w[session_id],
-          "properties" => {
-            "session_id" => {"type" => "string"},
-            "limit" => {"type" => "integer", "minimum" => 1, "maximum" => MAX_TRANSCRIPT_LIMIT}
-          }
-        }
-      },
-      {
-        "name" => "share_transcript",
-        "description" => "Publish this session's canonical transcript to a GitHub Gist and return a shareable transcripts.speedshop.co viewer URL.",
-        "inputSchema" => {
-          "type" => "object",
-          "properties" => {
-            "session_id" => {"type" => "string", "description" => "Optional session ID (defaults to the current session)."},
-            "public" => {"type" => "boolean", "default" => false, "description" => "Whether to create a public GitHub Gist (defaults to secret gist)."},
-            "description" => {"type" => "string", "description" => "Optional GitHub Gist description."}
-          }
-        }
-      },
-      {
-        "name" => "get_usage",
-        "description" => "Get aggregated token and cost usage for a session, project, or this compartment.",
-        "inputSchema" => {
-          "type" => "object",
-          "properties" => {
-            "session_id" => {"type" => "string"},
-            "project" => {"type" => "string"}
-          }
-        }
-      },
-      {
-        "name" => "start_session",
-        "description" => "Start a new isolated session in a project belonging to this compartment (inherits zero grants).",
-        "inputSchema" => {
-          "type" => "object",
-          "required" => %w[project prompt],
-          "properties" => {
-            "project" => {"type" => "string"},
-            "prompt" => {"type" => "string"},
-            "template" => {"type" => "string"},
-            "harness" => {"type" => "string"},
-            "model" => {"type" => "string"}
-          }
-        }
-      },
-      {
-        "name" => "prompt_session",
-        "description" => "Submit a new invocation to an existing session in this compartment.",
-        "inputSchema" => {
-          "type" => "object",
-          "required" => %w[session_id prompt],
-          "properties" => {
-            "session_id" => {"type" => "string"},
-            "prompt" => {"type" => "string"}
-          }
-        }
-      },
-      {
-        "name" => "end_session",
-        "description" => "End a session in this compartment.",
-        "inputSchema" => {
-          "type" => "object",
-          "required" => %w[session_id],
-          "properties" => {
-            "session_id" => {"type" => "string"},
-            "reason" => {"type" => "string"}
-          }
-        }
-      },
-      {
-        "name" => "trigger_snapshot",
-        "description" => "Queue a fresh snapshot build for a project in this compartment.",
-        "inputSchema" => {
-          "type" => "object",
-          "required" => %w[project],
-          "properties" => {"project" => {"type" => "string"}}
-        }
-      }
-    ]
-  end
+  def all_tool_definitions = PlaneTools.dispatcher
 
 end
