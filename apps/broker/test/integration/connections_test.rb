@@ -233,5 +233,25 @@ class ConnectionsTest < PlacementsTest
     refute_includes Connection.active.to_a, lab_conn
     assert_raises(Connection::NotFound) { Connection.resolve!(name: "resolve-lab", compartment: "lab") }
     assert_equal other_conn, Connection.resolve!(name: "resolve-prod", compartment: "prod")
+
+    post "/v1/connections",
+      params: JSON.generate(
+        name: "resolve-lab",
+        kind: "oauth",
+        service: "linear",
+        metadata: {"upstream_url" => "https://mcp.linear.app/mcp"}
+      ),
+      headers: headers
+    assert_response :created
+    assert_equal "active", response.parsed_body["status"]
+    assert_equal "oauth", response.parsed_body["kind"]
+    assert_equal "linear", response.parsed_body["service"]
+    assert_equal "https://mcp.linear.app/mcp", response.parsed_body.dig("metadata", "upstream_url")
+    assert_equal lab_conn.id, Connection.resolve!(name: "resolve-lab", compartment: "lab").id
+
+    post "/v1/connections",
+      params: JSON.generate(name: "resolve-lab", kind: "oauth", service: "linear"),
+      headers: headers
+    assert_error 409, "connection_exists"
   end
 end
