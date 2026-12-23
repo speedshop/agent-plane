@@ -248,6 +248,7 @@ class GitIdentityTest < PlacementsTest
 
     egress_token = SecureRandom.hex(32)
     @env["BROKER_EGRESS_TOKEN"] = egress_token
+    @env["BROKER_ALLOW_LOOPBACK_UPSTREAMS"] = "1"
     @env["BROKER_POLICY_REVISION"] = scoped_rev
     configure
 
@@ -259,7 +260,8 @@ class GitIdentityTest < PlacementsTest
       metadata: {
         "app_id" => "12345",
         "installation_id" => "67890",
-        "api_base_url" => github_stub.origin
+        "api_base_url" => github_stub.origin,
+        "endpoints" => {"api" => github_stub.origin, "git" => github_stub.origin}
       },
       secret: rsa_key.to_pem
     )
@@ -282,7 +284,8 @@ class GitIdentityTest < PlacementsTest
       headers: headers(egress_token).merge(
         "X-Agent-Plane-Stand-In-Token" => token,
         "X-Agent-Plane-Sandbox-Attestation" => attestation,
-        "X-Agent-Plane-Target-URL" => "#{github_stub.origin}/repos/speedshop/agent-plane-ghsa-1234/pulls",
+        "X-Agent-Plane-Target-Endpoint" => "api",
+        "X-Agent-Plane-Target-Path" => "/repos/speedshop/agent-plane-ghsa-1234/pulls",
         "X-Agent-Plane-Target-Method" => "GET",
         "X-Agent-Plane-Auth-Mode" => "bearer"
       )
@@ -336,12 +339,9 @@ class GitIdentityTest < PlacementsTest
 
     sandbox_id = response.parsed_body.fetch("sandbox_id")
     token = @captured_leases.last.dig("git", "stand_in_token")
+    attestation = @captured_leases.last.fetch("egress_attestation")
     assert token.start_with?("ap_si_")
-
-    post "/v1/stand_ins/egress",
-      params: JSON.generate(repository: "speedshop/agent-plane"),
-      headers: headers(token)
-    assert_response :ok
+    assert StandIn.authenticate(token).active?
 
     sandbox_status = "exited"
     get "/v1/sandboxes/#{sandbox_id}", headers: headers
@@ -351,9 +351,17 @@ class GitIdentityTest < PlacementsTest
     stand_in = StandIn.find_by!(sandbox_id: sandbox_id)
     assert stand_in.revoked?, "expected stand-in to be revoked when sandbox exited"
 
-    post "/v1/stand_ins/egress",
-      params: JSON.generate(repository: "speedshop/agent-plane"),
-      headers: headers(token)
+    egress_token = SecureRandom.hex(32)
+    @env["BROKER_EGRESS_TOKEN"] = egress_token
+    configure
+    post "/v1/stand_ins/proxy",
+      headers: headers(egress_token).merge(
+        "X-Agent-Plane-Stand-In-Token" => token,
+        "X-Agent-Plane-Sandbox-Attestation" => attestation,
+        "X-Agent-Plane-Target-Method" => "GET",
+        "X-Agent-Plane-Target-Endpoint" => "api",
+        "X-Agent-Plane-Target-Path" => "/repos/speedshop/agent-plane"
+      )
     assert_error 401, "stand_in_revoked"
   end
 
@@ -398,12 +406,9 @@ class GitIdentityTest < PlacementsTest
 
     sandbox_id = response.parsed_body.fetch("sandbox_id")
     token = @captured_leases.last.dig("workspace", "git", "stand_in_token")
+    attestation = @captured_leases.last.fetch("egress_attestation")
     assert token.start_with?("ap_si_")
-
-    post "/v1/stand_ins/egress",
-      params: JSON.generate(repository: "speedshop/agent-plane"),
-      headers: headers(token)
-    assert_response :ok
+    assert StandIn.authenticate(token).active?
 
     now = Time.now.to_i
     suspend_token = CompactJws.sign(
@@ -427,9 +432,17 @@ class GitIdentityTest < PlacementsTest
     assert_response :ok
     assert_equal "suspended", response.parsed_body.fetch("status")
 
-    post "/v1/stand_ins/egress",
-      params: JSON.generate(repository: "speedshop/agent-plane"),
-      headers: headers(token)
+    egress_token = SecureRandom.hex(32)
+    @env["BROKER_EGRESS_TOKEN"] = egress_token
+    configure
+    post "/v1/stand_ins/proxy",
+      headers: headers(egress_token).merge(
+        "X-Agent-Plane-Stand-In-Token" => token,
+        "X-Agent-Plane-Sandbox-Attestation" => attestation,
+        "X-Agent-Plane-Target-Method" => "GET",
+        "X-Agent-Plane-Target-Endpoint" => "api",
+        "X-Agent-Plane-Target-Path" => "/repos/speedshop/agent-plane"
+      )
     assert_error 401, "stand_in_revoked"
   end
 
@@ -457,12 +470,21 @@ class GitIdentityTest < PlacementsTest
 
     sandbox_id = response.parsed_body.fetch("sandbox_id")
     token = @captured_leases.last.dig("git", "stand_in_token")
+    attestation = @captured_leases.last.fetch("egress_attestation")
 
     SandboxLease.where(sandbox_id: sandbox_id).update_all(status: "expired")
 
-    post "/v1/stand_ins/egress",
-      params: JSON.generate(repository: "speedshop/agent-plane"),
-      headers: headers(token)
+    egress_token = SecureRandom.hex(32)
+    @env["BROKER_EGRESS_TOKEN"] = egress_token
+    configure
+    post "/v1/stand_ins/proxy",
+      headers: headers(egress_token).merge(
+        "X-Agent-Plane-Stand-In-Token" => token,
+        "X-Agent-Plane-Sandbox-Attestation" => attestation,
+        "X-Agent-Plane-Target-Method" => "GET",
+        "X-Agent-Plane-Target-Endpoint" => "api",
+        "X-Agent-Plane-Target-Path" => "/repos/speedshop/agent-plane"
+      )
     assert_error 401, "stand_in_revoked"
     assert StandIn.find_by!(sandbox_id: sandbox_id).revoked?
   end

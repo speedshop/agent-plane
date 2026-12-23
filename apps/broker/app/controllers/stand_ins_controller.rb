@@ -1,165 +1,11 @@
-require "base64"
-require "net/http"
-require "uri"
+# frozen_string_literal: true
 
 class StandInsController < ApplicationController
-  MAX_BODY_BYTES = 32_768
   MAX_PROXY_BODY_BYTES = 16 * 1024 * 1024
-  CREATE_KEYS = %w[sandbox_id session_id compartment env_var connection_name repository repositories permissions ttl_seconds].freeze
-  EGRESS_KEYS = %w[repository stand_in_token host sandbox_attestation identity_check graphql_upstream_scoped].freeze
-  ALLOWED_PROXY_METHODS = %w[GET POST PUT PATCH DELETE HEAD OPTIONS].freeze
+  ALLOWED_PROXY_METHODS = BrokerUpstreamClient::ALLOWED_METHODS
 
   before_action :set_no_store
-  before_action :authenticate_dispatcher, only: %i[create revoke]
-
-  def create
-    payload = read_json
-    return unless payload
-
-    return refuse("invalid_request", 400) unless (payload.keys - CREATE_KEYS).empty?
-
-    compartment = payload.key?("compartment") ? payload["compartment"] : @settings.compartment
-    return refuse("invalid_request", 400) unless compartment.is_a?(String)
-    return refuse("compartment_not_authorized", 403) unless compartment == @settings.compartment
-
-    %w[sandbox_id env_var connection_name].each do |field|
-      return refuse("invalid_request", 400) unless payload[field].is_a?(String)
-    end
-    if payload.key?("session_id") && !payload["session_id"].nil? && !payload["session_id"].is_a?(String)
-      return refuse("invalid_request", 400)
-    end
-    if payload.key?("repository") && !payload["repository"].nil? && !payload["repository"].is_a?(String)
-      return refuse("invalid_request", 400)
-    end
-    if payload.key?("repositories") && !payload["repositories"].nil? && !payload["repositories"].is_a?(Array) && !payload["repositories"].is_a?(String)
-      return refuse("invalid_request", 400)
-    end
-    if payload.key?("permissions") && !payload["permissions"].nil? && !payload["permissions"].is_a?(Hash)
-      return refuse("invalid_request", 400)
-    end
-    if payload.key?("ttl_seconds") && !payload["ttl_seconds"].nil? && !payload["ttl_seconds"].is_a?(Integer)
-      return refuse("invalid_request", 400)
-    end
-
-    stand_in, raw_token = StandIn.issue!(
-      sandbox_id: payload["sandbox_id"],
-      session_id: payload["session_id"],
-      compartment: compartment,
-      env_var: payload["env_var"],
-      connection_name: payload["connection_name"],
-      repository: payload["repository"],
-      repositories: payload["repositories"],
-      permissions: payload["permissions"],
-      ttl_seconds: payload["ttl_seconds"],
-      max_ttl_seconds: @settings.max_lease_seconds
-    )
-
-    attestation = CompactJws.sign(
-      {
-        "aud" => "egress",
-        "sub" => stand_in.sandbox_id,
-        "jti" => SecureRandom.hex(16),
-        "iat" => Time.now.to_i,
-        "exp" => stand_in.expires_at.to_i
-      },
-      @settings.lease_key,
-      type: "ap-egress+jwt"
-    )
-
-    Rails.logger.info(
-      "stand_in issued sandbox_id=#{stand_in.sandbox_id} env_var=#{stand_in.env_var} connection=#{stand_in.connection_name} compartment=#{stand_in.compartment}"
-    )
-    render json: stand_in.to_api_hash.merge("token" => raw_token, "sandbox_attestation" => attestation), status: :created
-  rescue Connection::NotFound
-    refuse("connection_unavailable", 404)
-  rescue StandIn::UnscopedTokenDisallowed
-    refuse("unscoped_token_disallowed", 422)
-  rescue ActiveRecord::RecordInvalid
-    refuse("invalid_stand_in", 422)
-  end
-
-  def egress
-    candidate = bearer_token
-    egress_proxy = egress_service_token?(candidate)
-
-    payload = read_json(allow_empty: true)
-    return unless payload
-
-    return refuse("invalid_request", 400) unless (payload.keys - EGRESS_KEYS).empty?
-    %w[repository stand_in_token host sandbox_attestation].each do |field|
-      if payload.key?(field) && !payload[field].nil? && !payload[field].is_a?(String)
-        return refuse("invalid_request", 400)
-      end
-    end
-
-    if payload.key?("identity_check") && ![true, false, nil].include?(payload["identity_check"])
-      return refuse("invalid_request", 400)
-    end
-    if payload.key?("graphql_upstream_scoped") && ![true, false, nil].include?(payload["graphql_upstream_scoped"])
-      return refuse("invalid_request", 400)
-    end
-
-    stand_in_candidate = egress_proxy ? (payload["stand_in_token"] || request.headers["X-Stand-In-Token"]) : candidate
-    return unless authenticate_stand_in_token(stand_in_candidate)
-
-    if egress_proxy
-      attestation = payload["sandbox_attestation"] || request.headers["X-Agent-Plane-Sandbox-Attestation"]
-      return unless verify_sandbox_attestation(attestation)
-    end
-
-    connection = @stand_in.resolve_connection!
-    target_repository = @stand_in.repository || payload["repository"]
-
-    response_payload = {
-      authorized: true,
-      sandbox_id: @stand_in.sandbox_id,
-      compartment: @stand_in.compartment,
-      env_var: @stand_in.env_var,
-      repository: target_repository,
-      connection_name: connection.name,
-      connection: {
-        name: connection.name,
-        kind: connection.kind,
-        service: connection.service,
-        secret_configured: connection.secret_digest.present?
-      }
-    }
-
-    if egress_proxy
-      credential = resolve_egress_credential!(connection)
-      response_payload[:credential_configured] = true
-      response_payload[:expires_at] = credential[:expires_at]
-      response_payload[:repositories] = credential[:repositories] if credential.key?(:repositories)
-      response_payload[:permissions] = credential[:permissions] if credential.key?(:permissions)
-    end
-
-    AuditLog.record!(
-      event_type: "request",
-      session_id: @stand_in.session_id,
-      actor: @stand_in.sandbox_id,
-      capability: "stand_in",
-      action: "egress",
-      outcome: "allowed",
-      details: {
-        sandbox_id: @stand_in.sandbox_id,
-        compartment: @stand_in.compartment,
-        env_var: @stand_in.env_var,
-        repository: target_repository,
-        connection_name: connection.name,
-        service: connection.service
-      }
-    )
-
-    Rails.logger.info(
-      "stand_in egress authorized sandbox_id=#{@stand_in.sandbox_id} env_var=#{@stand_in.env_var} connection=#{connection.name} service=#{connection.service} compartment=#{@stand_in.compartment}"
-    )
-    render json: response_payload
-  rescue Connection::NotFound
-    refuse("connection_unavailable", 403)
-  rescue GithubAppMinter::MintError => e
-    Rails.logger.warn("stand_in egress mint failed sandbox_id=#{@stand_in&.sandbox_id} error=#{e.message}")
-    refuse("credential_mint_failed", 502)
-  end
+  before_action :authenticate_dispatcher, only: %i[revoke]
 
   def proxy
     candidate = bearer_token
@@ -174,14 +20,18 @@ class StandInsController < ApplicationController
     attestation = request.headers["X-Agent-Plane-Sandbox-Attestation"].to_s.strip
     return unless verify_sandbox_attestation(attestation)
 
+    if request.headers["X-Agent-Plane-Target-URL"].present?
+      return refuse("target_url_not_supported", 400)
+    end
+
     target_method = request.headers["X-Agent-Plane-Target-Method"].to_s.strip.upcase
     return refuse("invalid_request", 400) unless ALLOWED_PROXY_METHODS.include?(target_method)
 
-    target_url = request.headers["X-Agent-Plane-Target-URL"].to_s.strip
-    uri = URI.parse(target_url)
-    unless (uri.is_a?(URI::HTTP) || uri.is_a?(URI::HTTPS)) && uri.hostname.present? && !uri.userinfo
-      return refuse("invalid_upstream_url", 400)
-    end
+    target_endpoint = request.headers["X-Agent-Plane-Target-Endpoint"].to_s.strip.downcase
+    return refuse("invalid_request", 400) if target_endpoint.empty?
+
+    target_path = request.headers["X-Agent-Plane-Target-Path"].to_s
+    return refuse("invalid_request", 400) if target_path.empty?
 
     raw_body = request.body.read(MAX_PROXY_BODY_BYTES + 1)
     if raw_body && raw_body.bytesize > MAX_PROXY_BODY_BYTES
@@ -190,39 +40,30 @@ class StandInsController < ApplicationController
 
     effective_repository = @stand_in.repository
     connection = @stand_in.resolve_connection!
+    origin = connection.resolve_endpoint_origin(target_endpoint)
     credential = resolve_egress_credential!(connection)
     sealed_auth = credential.fetch(:sealed_authorization)
     auth_mode = request.headers["X-Agent-Plane-Auth-Mode"].to_s.strip.downcase
 
-    http = Net::HTTP.new(uri.host, uri.port)
-    http.use_ssl = uri.scheme == "https"
-    http.open_timeout = 10
-    http.read_timeout = 30
-
-    req_class = Net::HTTP.const_get(target_method.capitalize)
-    upstream_req = req_class.new(uri.request_uri)
+    forward_headers = {}
     %w[Content-Type Accept User-Agent Git-Protocol If-None-Match If-Modified-Since].each do |header|
       val = request.headers[header]
-      upstream_req[header] = val if val.present?
+      forward_headers[header] = val if val.present?
     end
 
-    raw_secret_for_redaction = nil
-    sealed_auth.expose do |raw_auth|
-      token_part = raw_auth.sub(/\ABearer\s+/i, "").strip
-      raw_secret_for_redaction = token_part if token_part.bytesize >= 8
-      upstream_req["Authorization"] = if auth_mode == "basic"
-        "Basic #{Base64.strict_encode64("x-access-token:#{token_part}")}"
-      else
-        raw_auth
-      end
-    end
-    upstream_req.body = raw_body if raw_body && !raw_body.empty?
-
-    upstream_resp = http.request(upstream_req)
-    resp_body = upstream_resp.body.to_s
-    if raw_secret_for_redaction.present? && resp_body.include?(raw_secret_for_redaction)
-      resp_body = resp_body.gsub(raw_secret_for_redaction, "[REDACTED]")
-    end
+    upstream_resp = BrokerUpstreamClient.request(
+      origin: origin,
+      path: target_path,
+      method: target_method,
+      headers: forward_headers,
+      body: raw_body,
+      sealed_authorization: sealed_auth,
+      auth_mode: auth_mode,
+      allow_private_ips: connection.allow_private_ips?,
+      allow_loopback: @settings.allow_loopback_upstreams?,
+      open_timeout: 10,
+      read_timeout: 30
+    )
 
     AuditLog.record!(
       event_type: "request",
@@ -238,30 +79,36 @@ class StandInsController < ApplicationController
         repository: effective_repository,
         connection_name: connection.name,
         service: connection.service,
+        endpoint: target_endpoint,
         method: target_method,
-        host: uri.host,
-        status: upstream_resp.code.to_i
+        host: upstream_resp.host,
+        status: upstream_resp.status
       }.compact
     )
 
     Rails.logger.info(
-      "stand_in egress proxied sandbox_id=#{@stand_in.sandbox_id} env_var=#{@stand_in.env_var} connection=#{connection.name} status=#{upstream_resp.code}"
+      "stand_in egress proxied sandbox_id=#{@stand_in.sandbox_id} env_var=#{@stand_in.env_var} connection=#{connection.name} endpoint=#{target_endpoint} status=#{upstream_resp.status}"
     )
 
     response.headers["Cache-Control"] = "no-store"
     %w[Location ETag Last-Modified WWW-Authenticate X-RateLimit-Remaining].each do |header|
-      val = upstream_resp[header]
+      val = upstream_resp.headers[header.downcase]
       response.headers[header] = val if val.present?
     end
-    content_type = upstream_resp["content-type"].presence || "application/octet-stream"
-    render body: resp_body, status: upstream_resp.code.to_i, content_type: content_type
+    content_type = upstream_resp.headers["content-type"].presence || "application/octet-stream"
+    render body: upstream_resp.body, status: upstream_resp.status, content_type: content_type
   rescue Connection::NotFound
     refuse("connection_unavailable", 403)
+  rescue Connection::EndpointNotAllowed
+    refuse("endpoint_not_allowed", 403)
+  rescue BrokerUpstreamClient::BlockedTargetError => e
+    Rails.logger.warn("stand_in egress proxy blocked target sandbox_id=#{@stand_in&.sandbox_id} reason=#{e.message}")
+    refuse("upstream_not_allowed", 403)
   rescue GithubAppMinter::MintError => e
     Rails.logger.warn("stand_in egress proxy mint failed sandbox_id=#{@stand_in&.sandbox_id} error=#{e.message}")
     refuse("credential_mint_failed", 502)
-  rescue URI::InvalidURIError, SocketError, SystemCallError, IOError, Timeout::Error, OpenSSL::SSL::SSLError => e
-    Rails.logger.warn("stand_in egress proxy upstream error: #{e.class}")
+  rescue BrokerUpstreamClient::UpstreamError => e
+    Rails.logger.warn("stand_in egress proxy upstream error: #{e.message}")
     refuse("upstream_unavailable", 502)
   end
 
@@ -290,7 +137,8 @@ class StandInsController < ApplicationController
       return svc&.active? && svc.service_kind == "egress-gateway" && svc.allows_audience?("broker")
     end
     return true if @settings.egress_token && ActiveSupport::SecurityUtils.secure_compare(@settings.egress_token, candidate)
-    ActiveSupport::SecurityUtils.secure_compare(@settings.dispatcher_token, candidate)
+
+    false
   end
 
   def authenticate_stand_in_token(candidate)

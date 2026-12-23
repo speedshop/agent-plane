@@ -35,7 +35,6 @@ func TestEgressGatewayDoesNotReceiveRawUpstreamSecretsFromBroker(t *testing.T) {
 	h, err := egress.NewHandler(egress.Config{
 		BrokerURL:   broker.URL,
 		BrokerToken: "broker-egress-test-token",
-		UpstreamURL: upstream.URL,
 		Logger:      log.New(io.Discard, "", 0),
 	})
 	if err != nil {

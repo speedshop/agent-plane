@@ -24,20 +24,9 @@ func Run(args []string) error {
 		listenAddr = "127.0.0.1:8081"
 	}
 
-	var allowedHosts []string
-	if raw := strings.TrimSpace(os.Getenv("EGRESS_ALLOWED_HOSTS")); raw != "" {
-		for _, h := range strings.Split(raw, ",") {
-			if trimmed := strings.TrimSpace(h); trimmed != "" {
-				allowedHosts = append(allowedHosts, trimmed)
-			}
-		}
-	}
-
 	h, err := NewHandler(Config{
-		BrokerURL:    os.Getenv("EGRESS_BROKER_URL"),
-		BrokerToken:  os.Getenv("EGRESS_BROKER_TOKEN"),
-		UpstreamURL:  os.Getenv("EGRESS_UPSTREAM_URL"),
-		AllowedHosts: allowedHosts,
+		BrokerURL:   os.Getenv("EGRESS_BROKER_URL"),
+		BrokerToken: os.Getenv("EGRESS_BROKER_TOKEN"),
 	})
 	if err != nil {
 		return fmt.Errorf("egress proxy configuration error: %w", err)

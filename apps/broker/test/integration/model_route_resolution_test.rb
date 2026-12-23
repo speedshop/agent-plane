@@ -35,7 +35,7 @@ class ModelRouteResolutionTest < PlacementsTest
     end
   end
 
-  test "authenticates POST /v1/inference/resolve with gateway or dispatcher token" do
+  test "authenticates POST /v1/inference/resolve with gateway token only and rejects dispatcher token" do
     ModelRoute.create!(
       name: "openrouter-api",
       compartment: "lab",
@@ -56,8 +56,7 @@ class ModelRouteResolutionTest < PlacementsTest
     assert_error 401, "unauthorized"
 
     post "/v1/inference/resolve", params: body, headers: headers(@env.fetch("BROKER_DISPATCHER_TOKEN"))
-    assert_response :ok
-    assert_equal "openrouter-api", response.parsed_body["route_name"]
+    assert_error 401, "unauthorized"
 
     post "/v1/inference/resolve", params: body, headers: headers(@gateway_token)
     assert_response :ok

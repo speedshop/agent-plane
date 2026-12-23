@@ -16,8 +16,8 @@ class CredentialsController < ApplicationController
   ].freeze
 
   before_action :set_no_store
-  before_action :authenticate_operator_or_dispatcher, except: %i[disclose]
-  before_action :authenticate_operator_only, only: %i[disclose]
+  before_action :authenticate_operator_or_dispatcher, only: %i[index introspect plan create_dynamic_secret revoke_dynamic_secret]
+  before_action :authenticate_operator_only, only: %i[create disclose]
 
   def index
     compartment = @settings.compartment
@@ -250,6 +250,18 @@ class CredentialsController < ApplicationController
       return refuse("invalid_request", 400)
     end
 
+    unless operator_authenticated?
+      sandbox_id = payload["sandbox_id"].to_s.strip
+      lease = sandbox_id.empty? ? nil : SandboxLease.find_by(sandbox_id: sandbox_id, compartment: compartment)
+      lease_matches_session = lease &&
+        SandboxLease::ACTIVE.include?(lease.status) &&
+        lease.expires_at > Time.now.to_i &&
+        [lease.session_id, lease.parent_session_id].compact.include?(payload["session_id"])
+      unless lease_matches_session
+        return refuse("sandbox_lease_required", 403, detail: "dynamic secrets require an active operator-authorized sandbox lease for the session")
+      end
+    end
+
     record, password = DynamicSecret.issue!(
       session_id: payload["session_id"],
       sandbox_id: payload["sandbox_id"],
@@ -287,6 +299,11 @@ class CredentialsController < ApplicationController
   end
 
   private
+
+  def operator_authenticated?
+    candidate = bearer_token
+    valid_operator_token?(candidate) || valid_operator_assertion?(candidate)
+  end
 
   def authenticate_operator_or_dispatcher
     candidate = bearer_token

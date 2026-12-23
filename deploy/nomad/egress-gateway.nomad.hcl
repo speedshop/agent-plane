@@ -4,12 +4,6 @@ variable "image" {
   description = "Unified Agent Plane gateway container image (pin to @sha256 digest in production)"
 }
 
-variable "allowed_hosts" {
-  type        = string
-  default     = "api.github.com,github.com"
-  description = "Comma-separated allowlist of upstream egress hosts"
-}
-
 job "egress-gateway" {
   region      = "global"
   datacenters = ["dc1"]
@@ -66,8 +60,7 @@ job "egress-gateway" {
       }
 
       env {
-        EGRESS_LISTEN_ADDR   = "0.0.0.0:8081"
-        EGRESS_ALLOWED_HOSTS = var.allowed_hosts
+        EGRESS_LISTEN_ADDR = "0.0.0.0:8081"
       }
 
       template {

@@ -1,4 +1,3 @@
-require "net/http"
 require "uri"
 
 class InferenceController < ApplicationController
@@ -6,8 +5,7 @@ class InferenceController < ApplicationController
   MAX_EGRESS_RESPONSE_BYTES = 16 * 1024 * 1024
   ROUTE_AUTH_EXPIRED_MESSAGE = "Model route authentication expired or was rejected by upstream provider. Rotate the route credential in Broker (run 'ap doctor' for details).".freeze
 
-  before_action :authenticate_gateway, except: :resolve
-  before_action :authenticate_gateway_or_dispatcher, only: :resolve
+  before_action :authenticate_gateway
 
   rescue_from InferenceCall::Forbidden do
     lease = @harness ? HarnessLease.find_by(harness_id: @harness) : nil
@@ -185,46 +183,26 @@ class InferenceController < ApplicationController
     rescue ArgumentError
       return refuse("invalid_upstream_url", 502)
     end
-    uri = URI.parse(normalized_url)
-    unless (uri.is_a?(URI::HTTP) || uri.is_a?(URI::HTTPS)) && uri.hostname.present? && !uri.userinfo
-      return refuse("invalid_upstream_url", 502)
-    end
-
-    http = Net::HTTP.new(uri.host, uri.port)
-    http.use_ssl = uri.scheme == "https"
-    http.open_timeout = 10
-    http.read_timeout = 245
-
-    upstream_req = Net::HTTP::Post.new(uri.request_uri)
-    upstream_req["Content-Type"] = "application/json"
+    forward_headers = {"Content-Type" => "application/json"}
     %w[Accept Anthropic-Version Anthropic-Beta].each do |header|
       val = request.headers[header]
-      upstream_req[header] = val if val.present?
+      forward_headers[header] = val if val.present?
     end
-    if ModelRouteResolver::ANTHROPIC_API_KEY_PROVIDERS.include?(resolved["provider"]) && upstream_req["Anthropic-Version"].blank?
-      upstream_req["Anthropic-Version"] = "2023-06-01"
-    end
-
-    raw_secret_for_redaction = nil
-    sealed_auth = resolved["sealed_auth_header"]
-    if sealed_auth.is_a?(SealedSecret)
-      sealed_auth.expose do |raw_header|
-        name, value = raw_header.split(":", 2)
-        if name.present? && value.present?
-          upstream_req[name.strip] = value.strip
-          token_part = value.strip.delete_prefix("Bearer ").strip
-          raw_secret_for_redaction = token_part if token_part.bytesize >= 8
-        end
-      end
+    if ModelRouteResolver::ANTHROPIC_API_KEY_PROVIDERS.include?(resolved["provider"]) && forward_headers["Anthropic-Version"].blank?
+      forward_headers["Anthropic-Version"] = "2023-06-01"
     end
 
-    upstream_req.body = JSON.generate(data)
-
-    upstream_resp = http.request(upstream_req)
-    resp_body = upstream_resp.body.to_s
-    if raw_secret_for_redaction.present? && resp_body.include?(raw_secret_for_redaction)
-      resp_body = resp_body.gsub(raw_secret_for_redaction, "[REDACTED]")
-    end
+    upstream_resp = BrokerUpstreamClient.request(
+      url: normalized_url,
+      method: "POST",
+      headers: forward_headers,
+      body: JSON.generate(data),
+      sealed_header_line: resolved["sealed_auth_header"],
+      allow_private_ips: resolved["allow_private_ips"] == true,
+      allow_loopback: @settings.allow_loopback_upstreams?,
+      open_timeout: 10,
+      read_timeout: 245
+    )
 
     AuditLog.record!(
       event_type: "request",
@@ -237,18 +215,21 @@ class InferenceController < ApplicationController
         harness: harness,
         model_id: model_id,
         route: resolved["route_name"],
-        status: upstream_resp.code.to_i,
+        status: upstream_resp.status,
         dual_principal: @exchanged_token.present?
       }.compact
     )
 
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Agent-Plane-Route"] = resolved["route_name"]
-    response.headers["Retry-After"] = upstream_resp["retry-after"] if upstream_resp["retry-after"].present?
-    content_type = upstream_resp["content-type"].presence || "application/json"
-    render body: resp_body, status: upstream_resp.code.to_i, content_type: content_type
-  rescue URI::InvalidURIError, SocketError, SystemCallError, IOError, Timeout::Error, OpenSSL::SSL::SSLError => e
-    Rails.logger.warn("inference egress upstream error: #{e.class}")
+    response.headers["Retry-After"] = upstream_resp.headers["retry-after"] if upstream_resp.headers["retry-after"].present?
+    content_type = upstream_resp.headers["content-type"].presence || "application/json"
+    render body: upstream_resp.body, status: upstream_resp.status, content_type: content_type
+  rescue BrokerUpstreamClient::BlockedTargetError => e
+    Rails.logger.warn("inference egress blocked target: #{e.message}")
+    refuse("upstream_not_allowed", 403)
+  rescue BrokerUpstreamClient::UpstreamError => e
+    Rails.logger.warn("inference egress upstream error: #{e.message}")
     refuse("upstream_unavailable", 502)
   end
 
@@ -273,32 +254,6 @@ class InferenceController < ApplicationController
       return refuse("gateway_exchange_required", 403)
     end
     return if candidate && @settings.gateway_token && ActiveSupport::SecurityUtils.secure_compare(candidate, @settings.gateway_token)
-
-    refuse("unauthorized", 401)
-  end
-
-  def authenticate_gateway_or_dispatcher
-    response.headers["Cache-Control"] = "no-store"
-    @settings = BrokerSettings.current
-    candidate = /\ABearer (\S+)\z/i.match(request.authorization.to_s)&.[](1)
-    if candidate&.start_with?(IdentityToken::TOKEN_PREFIX)
-      begin
-        token = IdentityTokenService.verify!(candidate, expected_audience: "broker")
-        @audit_session_id = token.session_id
-        return refuse("gateway_exchange_required", 403) unless token.dual_principal?
-        @exchanged_token = token
-        return
-      rescue IdentityTokenService::Error => e
-        response.headers["WWW-Authenticate"] = "Bearer" if e.http_status == 401
-        return refuse(e.code, e.http_status)
-      end
-    elsif candidate&.start_with?(ServiceIdentity::TOKEN_PREFIX)
-      return refuse("gateway_exchange_required", 403)
-    end
-    if candidate
-      return if @settings.gateway_token && ActiveSupport::SecurityUtils.secure_compare(candidate, @settings.gateway_token)
-      return if @settings.dispatcher_token && ActiveSupport::SecurityUtils.secure_compare(candidate, @settings.dispatcher_token)
-    end
 
     response.headers["WWW-Authenticate"] = "Bearer"
     refuse("unauthorized", 401)

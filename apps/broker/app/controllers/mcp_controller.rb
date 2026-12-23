@@ -1,5 +1,4 @@
 require "base64"
-require "net/http"
 require "uri"
 
 class McpController < ApplicationController
@@ -13,7 +12,7 @@ class McpController < ApplicationController
   before_action :set_no_store
   before_action :authenticate_dispatcher, only: %i[create_token revoke_session]
   before_action :authenticate_operator_or_dispatcher, only: %i[create_operator_token]
-  before_action :authenticate_gateway_or_dispatcher, only: %i[authorize proxy]
+  before_action :authenticate_gateway, only: %i[authorize proxy]
 
   def create_token
     payload = read_json
@@ -360,66 +359,42 @@ class McpController < ApplicationController
     )
 
     upstream_url = decision["upstream_url"].to_s.strip
-    uri = URI.parse(upstream_url)
-    unless (uri.is_a?(URI::HTTP) || uri.is_a?(URI::HTTPS)) && uri.hostname.present? && !uri.userinfo
-      return refuse("invalid_upstream_url", 502)
-    end
-
-    http = Net::HTTP.new(uri.host, uri.port)
-    http.use_ssl = uri.scheme == "https"
-    http.open_timeout = 10
-    http.read_timeout = (toolkit == McpToken::SANDBOX_TOOLKIT) ? 300 : 30
-
-    upstream_req = Net::HTTP::Post.new(uri.request_uri)
-    upstream_req["Content-Type"] = request.headers["Content-Type"].presence || "application/json"
-    upstream_req["Accept"] = "application/json, text/event-stream"
-    apply_mcp_protocol_headers(upstream_req, rpc)
+    forward_headers = {
+      "Content-Type" => request.headers["Content-Type"].presence || "application/json",
+      "Accept" => "application/json, text/event-stream"
+    }
+    apply_mcp_protocol_headers(forward_headers, rpc)
     if request.headers["Mcp-Session-Id"].present?
-      upstream_req["Mcp-Session-Id"] = request.headers["Mcp-Session-Id"]
+      forward_headers["Mcp-Session-Id"] = request.headers["Mcp-Session-Id"]
     end
-
     if decision["upstream_headers"].is_a?(Hash)
       decision["upstream_headers"].each do |header_name, header_value|
-        upstream_req[header_name] = header_value
+        forward_headers[header_name] = header_value
       end
     end
 
-    secrets_for_redaction = []
-    sealed_auth = decision["sealed_authorization"]
-    if sealed_auth.is_a?(SealedSecret)
-      sealed_auth.expose do |raw_auth|
-        upstream_req["Authorization"] = raw_auth
-        token_part = raw_auth.sub(/\A\S+\s+/, "").strip
-        secrets_for_redaction << token_part if token_part.bytesize >= 8
-      end
-    end
-    sealed_secret_headers = decision["sealed_secret_headers"]
-    if sealed_secret_headers.is_a?(SealedSecret)
-      sealed_secret_headers.expose do |raw_json|
-        JSON.parse(raw_json).each do |header_name, header_value|
-          upstream_req[header_name] = header_value
-          token_part = header_value.sub(/\A\S+\s+/, "").strip
-          secrets_for_redaction << header_value if header_value.bytesize >= 8
-          secrets_for_redaction << token_part if token_part.bytesize >= 8 && token_part != header_value
-        end
-      end
-    end
-    upstream_req.body = raw_body
-
-    upstream_resp = http.request(upstream_req)
-    resp_body = upstream_resp.body.to_s
-    secrets_for_redaction.uniq.each do |secret_val|
-      resp_body = resp_body.gsub(secret_val, "[REDACTED]") if resp_body.include?(secret_val)
-    end
+    allow_private = decision["allow_private_ips"] == true || toolkit == McpToken::SANDBOX_TOOLKIT
+    upstream_resp = BrokerUpstreamClient.request(
+      url: upstream_url,
+      method: "POST",
+      headers: forward_headers,
+      body: raw_body,
+      sealed_authorization: decision["sealed_authorization"],
+      sealed_headers: decision["sealed_secret_headers"],
+      allow_private_ips: allow_private,
+      allow_loopback: @settings.allow_loopback_upstreams?,
+      open_timeout: 10,
+      read_timeout: (toolkit == McpToken::SANDBOX_TOOLKIT) ? 300 : 30
+    )
 
     response.headers["Cache-Control"] = "no-store"
-    response.headers["Mcp-Session-Id"] = upstream_resp["mcp-session-id"] if upstream_resp["mcp-session-id"].present?
+    response.headers["Mcp-Session-Id"] = upstream_resp.headers["mcp-session-id"] if upstream_resp.headers["mcp-session-id"].present?
     response.headers["X-Agent-Plane-Allowed-Tools"] = JSON.generate(Array(decision["allowed_tools"]))
     response.headers["X-Agent-Plane-Forbidden-Tools"] = JSON.generate(Array(decision["forbidden_tools"]))
     response.headers["X-Agent-Plane-Mcp-Exposure"] = decision["exposure"] if decision["exposure"].present?
     response.headers["X-Agent-Plane-Session-Id"] = decision["session_id"] if decision["session_id"].present?
-    content_type = upstream_resp["content-type"].presence || "application/json"
-    render body: resp_body, status: upstream_resp.code.to_i, content_type: content_type
+    content_type = upstream_resp.headers["content-type"].presence || "application/json"
+    render body: upstream_resp.body, status: upstream_resp.status, content_type: content_type
   rescue McpGatewayAuthorizationService::ApprovalRequired => e
     req = e.access_request
     render json: {
@@ -444,8 +419,11 @@ class McpController < ApplicationController
   rescue GithubAppMinter::MintError => e
     Rails.logger.warn("mcp proxy github token mint failed error=#{e.message}")
     refuse("credential_mint_failed", 502)
-  rescue URI::InvalidURIError, SocketError, SystemCallError, IOError, Timeout::Error, OpenSSL::SSL::SSLError => e
-    Rails.logger.warn("mcp proxy upstream error: #{e.class}")
+  rescue BrokerUpstreamClient::BlockedTargetError => e
+    Rails.logger.warn("mcp proxy blocked target: #{e.message}")
+    refuse("upstream_not_allowed", 403)
+  rescue BrokerUpstreamClient::UpstreamError => e
+    Rails.logger.warn("mcp proxy upstream error: #{e.message}")
     refuse("upstream_unavailable", 502)
   end
 
@@ -512,7 +490,7 @@ class McpController < ApplicationController
     render json: body, status: e.http_status
   end
 
-  def authenticate_gateway_or_dispatcher
+  def authenticate_gateway
     candidate = bearer_token
     if candidate&.start_with?(IdentityToken::TOKEN_PREFIX)
       begin
@@ -531,10 +509,7 @@ class McpController < ApplicationController
       return refuse("gateway_exchange_required", 403)
     end
 
-    authorized = candidate && (
-      (@settings.gateway_token && ActiveSupport::SecurityUtils.secure_compare(@settings.gateway_token, candidate)) ||
-      ActiveSupport::SecurityUtils.secure_compare(@settings.dispatcher_token, candidate)
-    )
+    authorized = candidate && @settings.gateway_token && ActiveSupport::SecurityUtils.secure_compare(@settings.gateway_token, candidate)
     return if authorized
 
     response.headers["WWW-Authenticate"] = "Bearer"

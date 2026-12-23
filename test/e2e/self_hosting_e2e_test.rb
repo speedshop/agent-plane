@@ -120,6 +120,7 @@ class SelfHostingE2ETest < Minitest::Test
       "BROKER_DISPATCHER_TOKEN" => @dispatcher_token,
       "BROKER_PROVISIONER_TOKEN" => @broker_token,
       "BROKER_EGRESS_TOKEN" => @egress_token,
+      "BROKER_ALLOW_LOOPBACK_UPSTREAMS" => "1",
       "BROKER_GATEWAY_TOKEN" => @gateway_token,
       "BROKER_SESSION_REQUEST_LIMIT" => "100",
       "BROKER_ROUTE_ANTHROPIC_ZDR_API_KEY" => "sk-ant-zdr-real",
@@ -189,25 +190,6 @@ class SelfHostingE2ETest < Minitest::Test
     }, token: @gateway_token)
     assert_equal 403, st, "expected claude-only pass-through route to reject codex: #{r_bad.inspect}"
 
-    st, _ = broker_json("POST", "/v1/connections", {
-      name: "personal-pat",
-      kind: "static_token",
-      service: "github",
-      compartment: @compartment,
-      metadata: {unscoped: true}
-    }, token: @dispatcher_token)
-    assert_equal 201, st
-
-    st, refused = broker_json("POST", "/v1/stand_ins", {
-      sandbox_id: "sbx-self-host-1",
-      compartment: @compartment,
-      env_var: "GH_TOKEN",
-      connection_name: "personal-pat",
-      repository: @repo
-    }, token: @dispatcher_token)
-    assert_equal 422, st, "expected unscoped static token stand-in to be refused: #{refused.inspect}"
-    assert_equal "unscoped_token_disallowed", refused["error"]
-
     st, conn = broker_json("POST", "/v1/connections", {
       name: "agent-plane-gh-app",
       kind: "github_app",
@@ -218,6 +200,10 @@ class SelfHostingE2ETest < Minitest::Test
         app_id: "424242",
         installation_id: "999001",
         api_base_url: "http://127.0.0.1:#{@github_port}",
+        endpoints: {
+          api: "http://127.0.0.1:#{@github_port}",
+          git: "http://127.0.0.1:#{@github_port}"
+        },
         permissions: {contents: "write", pull_requests: "write"}
       }
     }, token: @dispatcher_token)
@@ -384,8 +370,7 @@ class SelfHostingE2ETest < Minitest::Test
     env = {
       "EGRESS_LISTEN_ADDR" => "unix://#{@egress_sock}",
       "EGRESS_BROKER_URL" => "unix://#{@broker_sock}",
-      "EGRESS_BROKER_TOKEN" => @egress_token,
-      "EGRESS_UPSTREAM_URL" => "http://127.0.0.1:#{@github_port}"
+      "EGRESS_BROKER_TOKEN" => @egress_token
     }
     pid = Process.spawn(env, self.class.egress_binary, "egress", out: log_path, err: log_path)
     @pids << pid

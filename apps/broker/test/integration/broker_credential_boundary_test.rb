@@ -20,6 +20,8 @@ class BrokerCredentialBoundaryTest < PlacementsTest
     @host_key_file.flush
 
     @servers = []
+    @env["BROKER_ALLOW_LOOPBACK_UPSTREAMS"] = "1"
+    configure
   end
 
   teardown do
@@ -284,23 +286,21 @@ class BrokerCredentialBoundaryTest < PlacementsTest
       compartment: "lab",
       kind: "static_token",
       service: "github",
-      metadata: {"scopes" => ["contents:write"]},
+      metadata: {
+        "scopes" => ["contents:write"],
+        "endpoints" => {"api" => upstream_url, "git" => upstream_url}
+      },
       secret: raw_gh_secret
     )
 
-    post "/v1/stand_ins",
-      params: JSON.generate(
-        sandbox_id: "sbx-proxy-1",
-        session_id: "sess-proxy-1",
-        env_var: "GH_TOKEN",
-        connection_name: "acme-gh-proxy",
-        repository: "acme/web-app",
-        ttl_seconds: 600
-      ),
-      headers: headers
-    assert_response :created
-    stand_in_token = response.parsed_body.fetch("token")
-    attestation = response.parsed_body.fetch("sandbox_attestation")
+    _stand_in, stand_in_token, attestation = issue_stand_in_for_test(
+      sandbox_id: "sbx-proxy-1",
+      session_id: "sess-proxy-1",
+      env_var: "GH_TOKEN",
+      connection_name: "acme-gh-proxy",
+      repository: "acme/web-app",
+      ttl_seconds: 600
+    )
 
     before_audit = AuditEntry.count
     post "/v1/stand_ins/proxy",
@@ -309,7 +309,8 @@ class BrokerCredentialBoundaryTest < PlacementsTest
         "X-Agent-Plane-Stand-In-Token" => stand_in_token,
         "X-Agent-Plane-Sandbox-Attestation" => attestation,
         "X-Agent-Plane-Repository" => "acme/web-app",
-        "X-Agent-Plane-Target-URL" => "#{upstream_url}/repos/acme/web-app/pulls",
+        "X-Agent-Plane-Target-Endpoint" => "api",
+        "X-Agent-Plane-Target-Path" => "/repos/acme/web-app/pulls",
         "X-Agent-Plane-Target-Method" => "POST",
         "X-Agent-Plane-Auth-Mode" => "bearer"
       )
@@ -327,7 +328,8 @@ class BrokerCredentialBoundaryTest < PlacementsTest
         "X-Agent-Plane-Stand-In-Token" => stand_in_token,
         "X-Agent-Plane-Sandbox-Attestation" => attestation,
         "X-Agent-Plane-Repository" => "acme/web-app",
-        "X-Agent-Plane-Target-URL" => "#{upstream_url}/acme/web-app.git/info/refs",
+        "X-Agent-Plane-Target-Endpoint" => "git",
+        "X-Agent-Plane-Target-Path" => "/acme/web-app.git/info/refs",
         "X-Agent-Plane-Target-Method" => "GET",
         "X-Agent-Plane-Auth-Mode" => "basic"
       )
@@ -343,7 +345,8 @@ class BrokerCredentialBoundaryTest < PlacementsTest
         "X-Agent-Plane-Stand-In-Token" => stand_in_token,
         "X-Agent-Plane-Sandbox-Attestation" => attestation,
         "X-Agent-Plane-Repository" => "acme/web-app",
-        "X-Agent-Plane-Target-URL" => "#{upstream_url}/repos/acme/web-app",
+        "X-Agent-Plane-Target-Endpoint" => "api",
+        "X-Agent-Plane-Target-Path" => "/repos/acme/web-app",
         "X-Agent-Plane-Target-Method" => "GET",
         "X-Agent-Plane-Auth-Mode" => "bearer"
       )

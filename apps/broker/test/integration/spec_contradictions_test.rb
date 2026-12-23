@@ -84,79 +84,49 @@ class BrokerSpecContradictionsTest < PlacementsTest
       "broker must inject MCP upstream credentials itself and never return them to the gateway"
   end
 
-  test "stand-in egress exchange records an immutable audit log entry without leaking raw secrets" do
+  test "stand-in egress proxy records an immutable audit log entry without leaking raw secrets" do
     raw_secret = "test_stand_in_audit_secret_#{SecureRandom.hex(8)}"
+    egress_token = SecureRandom.hex(32)
+    github_stub = LoopbackProvisioner.new { |_req| ["200 OK", JSON.generate(ok: true, echo: raw_secret)] }
+    @env.merge!("BROKER_EGRESS_TOKEN" => egress_token, "BROKER_ALLOW_LOOPBACK_UPSTREAMS" => "1")
+    configure
+
     Connection.create!(
       name: "acme-github-audit",
       compartment: "lab",
       kind: "static_token",
       service: "github",
-      metadata: {"scopes" => ["contents:read"]},
+      metadata: {
+        "scopes" => ["contents:read"],
+        "endpoints" => {"api" => github_stub.origin}
+      },
       secret: raw_secret
     )
-    post "/v1/stand_ins",
-      params: JSON.generate(
-        sandbox_id: "sbx-audit-check",
-        env_var: "GH_TOKEN",
-        connection_name: "acme-github-audit",
-        repository: "acme/web-app",
-        ttl_seconds: 600
-      ),
-      headers: headers
-    assert_response :created
-    stand_in_token = response.parsed_body.fetch("token")
-    sandbox_attestation = response.parsed_body.fetch("sandbox_attestation")
+    _stand_in, stand_in_token, sandbox_attestation = issue_stand_in_for_test(
+      sandbox_id: "sbx-audit-check",
+      env_var: "GH_TOKEN",
+      connection_name: "acme-github-audit",
+      repository: "acme/web-app",
+      ttl_seconds: 600
+    )
 
     before_count = AuditEntry.count
-    post "/v1/stand_ins/egress",
-      params: JSON.generate(
-        stand_in_token: stand_in_token,
-        repository: "acme/web-app",
-        sandbox_attestation: sandbox_attestation
-      ),
-      headers: headers(@gateway_token)
+    post "/v1/stand_ins/proxy",
+      headers: headers(egress_token).merge(
+        "X-Agent-Plane-Stand-In-Token" => stand_in_token,
+        "X-Agent-Plane-Sandbox-Attestation" => sandbox_attestation,
+        "X-Agent-Plane-Target-Method" => "GET",
+        "X-Agent-Plane-Target-Endpoint" => "api",
+        "X-Agent-Plane-Target-Path" => "/repos/acme/web-app"
+      )
     assert_response :ok
+    refute_includes response.body, raw_secret,
+      "broker must never disclose raw upstream credentials to the egress gateway"
     assert_operator AuditEntry.count, :>, before_count,
       "every brokered stand-in request must be recorded in AuditEntry"
     refute_includes AuditEntry.last.details_json, raw_secret
-  end
-
-  test "stand-in egress exchange does not return raw upstream secrets and records an immutable audit log entry" do
-    raw_secret = "test_stand_in_upstream_secret_#{SecureRandom.hex(8)}"
-    Connection.create!(
-      name: "acme-github",
-      compartment: "lab",
-      kind: "static_token",
-      service: "github",
-      metadata: {"scopes" => ["contents:read"]},
-      secret: raw_secret
-    )
-    post "/v1/stand_ins",
-      params: JSON.generate(
-        sandbox_id: "sbx-contradiction",
-        env_var: "GH_TOKEN",
-        connection_name: "acme-github",
-        repository: "acme/web-app",
-        ttl_seconds: 600
-      ),
-      headers: headers
-    assert_response :created
-    stand_in_token = response.parsed_body.fetch("token")
-    sandbox_attestation = response.parsed_body.fetch("sandbox_attestation")
-
-    before_count = AuditEntry.count
-    post "/v1/stand_ins/egress",
-      params: JSON.generate(
-        stand_in_token: stand_in_token,
-        repository: "acme/web-app",
-        sandbox_attestation: sandbox_attestation
-      ),
-      headers: headers(@gateway_token)
-    assert_response :ok
-    refute response.parsed_body.key?("authorization"),
-      "broker must never disclose raw upstream authorization headers to the egress gateway"
-    assert_operator AuditEntry.count, :>, before_count,
-      "every brokered stand-in request must be recorded in AuditEntry"
+  ensure
+    github_stub&.stop
   end
 
   test "SealedSecret prevents accidental JSON/string serialization and only exposes via explicit block" do
