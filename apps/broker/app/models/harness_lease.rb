@@ -130,8 +130,10 @@ class HarnessLease < ActiveRecord::Base
           "compartment" => compartment,
           "project" => project,
           "template" => resolved_template,
-          "repository" => repository
-        }.compact,
+          "repository" => repository,
+          "network" => grants.dig("sandbox", "granted", "network"),
+          "requestable" => grants.dig("sandbox", "requestable")
+        }.compact.merge(SandboxGrant.limits(settings, grants.dig("sandbox", "granted"))),
         ttl_seconds: ttl,
         max_ttl_seconds: McpToken::MAX_TTL_SECONDS,
         settings: settings

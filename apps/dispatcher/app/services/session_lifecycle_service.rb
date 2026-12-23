@@ -13,7 +13,6 @@ class SessionLifecycleService
   class GrantEscalationError < Error; end
 
   ALLOWED_ENDED_BY = %w[client session].freeze
-  DEFAULT_SANDBOX_GRANTS = %w[workspace:read workspace:write exec].freeze
 
   class << self
     def rollback_startup!(placement:, broker:, reason: "startup_failed")
@@ -999,23 +998,19 @@ class SessionLifecycleService
     end
 
     def resolve_template_sandbox_grants(placement, configuration)
-      if configuration&.catalog
-        begin
-          resolved = configuration.catalog.verify_binding!(
-            project: placement.project,
-            compartment: placement.compartment,
-            repository: placement.repository,
-            template: placement.template_name
-          )
-          if resolved.template.respond_to?(:sandbox_grants) && resolved.template.sandbox_grants.present?
-            return Array(resolved.template.sandbox_grants).map(&:to_s)
-          end
-        rescue TemplateCatalog::Error
-          nil
-        end
-      end
+      return JSON.parse(placement.sandbox_permissions_json) if placement.sandbox_permissions_json.present?
+      return SandboxGrant::WORKSPACE_PERMISSIONS unless configuration&.catalog
+      return [] unless configuration.catalog.current_revision?(placement.policy_revision)
 
-      DEFAULT_SANDBOX_GRANTS
+      resolved = configuration.catalog.verify_binding!(
+        project: placement.project,
+        compartment: placement.compartment,
+        repository: placement.repository,
+        template: placement.template_name
+      )
+      SandboxGrant.permissions(resolved.template.grants)
+    rescue TemplateCatalog::Error, JSON::ParserError
+      []
     end
 
     def revoke_session_with_body!(broker, session_id, require_confirmation:)

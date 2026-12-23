@@ -106,6 +106,9 @@ class HostedLaunch
     end
 
     @placement = claims.slice(*PLACEMENT_FIELDS)
+    if resolved && !claims["resume_from"]
+      @placement["sandbox_permissions_json"] = JSON.generate(SandboxGrant.permissions(resolved.template.grants))
+    end
     @scope_bindings = claims.slice(*SCOPE_FIELDS)
     @digest = Digest::SHA256.hexdigest(token)
   end

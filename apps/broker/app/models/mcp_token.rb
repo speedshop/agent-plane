@@ -210,6 +210,13 @@ class McpToken < ActiveRecord::Base
     JSON.parse(metadata_json)
   end
 
+  def sandbox_limits(settings)
+    pinned = if toolkit == SANDBOX_TOOLKIT && ActiveRecord::Base.connection.data_source_exists?("pinned_session_policies")
+      PinnedSessionPolicy.find_by(session_id: session_id, compartment: compartment)
+    end
+    SandboxGrant.limits(settings, sandbox_grant, pinned&.sandbox_grants&.dig("sandbox", "granted"))
+  end
+
   def sandbox_grant
     metadata
   end

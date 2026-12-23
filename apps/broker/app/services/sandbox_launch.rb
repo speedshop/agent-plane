@@ -11,6 +11,10 @@ class SandboxLaunch
     [cpus.clamp(BrokerSettings::CPU_RANGE), memory.clamp(BrokerSettings::MEMORY_RANGE)]
   end
 
+  def self.validate_bounds!(settings, cpus, memory)
+    raise LaunchAuthorization::Invalid if cpus > settings.max_cpus || memory > settings.max_memory_mib
+  end
+
   def initialize(settings)
     @settings = settings
   end
@@ -127,6 +131,7 @@ class SandboxLaunch
       if !prior && template
         effective_cpus, effective_memory_mib = self.class.profile_for(template, fallback: [launch.cpus, launch.memory_mib])
       end
+      self.class.validate_bounds!(@settings, effective_cpus, effective_memory_mib)
       if launch.resume_from
         harness = bound_harness(launch, now, prior: prior)
         raise OperationConflict if harness && harness.status != "running"
