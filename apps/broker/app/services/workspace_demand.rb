@@ -68,7 +68,7 @@ class WorkspaceDemand
     resp = http.request(req)
     return nil unless resp.code.to_i.between?(200, 299)
 
-    SandboxLease.current_workspace(harness.session_id)
+    SandboxLease.uncached { SandboxLease.current_workspace(harness.session_id) }
   rescue StandardError => e
     Rails.logger.warn("WorkspaceDemand dispatcher sync skipped harness_id=#{harness.harness_id} error=#{e.class}: #{e.message}")
     nil
