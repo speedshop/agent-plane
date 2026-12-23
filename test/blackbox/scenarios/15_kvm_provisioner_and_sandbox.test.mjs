@@ -649,19 +649,11 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
         const egressOk = await httpRequest(`${target.urls.broker}/v1/stand_ins/egress`, {
           method: "POST",
           headers: { Authorization: `Bearer ${standInToken}` },
-          body: { repository: target.repository },
+          body: {},
         });
-        assert.equal(egressOk.status, 200, `allowed repo egress failed: ${egressOk.text}`);
+        assert.equal(egressOk.status, 200, `active stand-in egress failed: ${egressOk.text}`);
         assert.equal(egressOk.json.authorized, true);
         assert.equal(egressOk.json.repository, target.repository);
-
-        const egressBad = await httpRequest(`${target.urls.broker}/v1/stand_ins/egress`, {
-          method: "POST",
-          headers: { Authorization: `Bearer ${standInToken}` },
-          body: { repository: "other-org/unauthorized-repo" },
-        });
-        assert.equal(egressBad.status, 403, `expected 403 for unauthorized repo, got ${egressBad.status}`);
-        assert.equal(egressBad.json.error, "repository_not_authorized");
 
         const revStandIn = await httpRequest(`${target.urls.broker}/v1/stand_ins/${sandboxId}/revoke`, {
           method: "POST",

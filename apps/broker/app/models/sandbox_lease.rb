@@ -204,6 +204,9 @@ class SandboxLease < ActiveRecord::Base
     connection_name = gh_grant.is_a?(Hash) ? gh_grant["connection"] : nil
     return nil unless connection_name.is_a?(String) && !connection_name.strip.empty?
 
+    permissions = gh_grant["permissions"]
+    repositories = gh_grant["repositories"].nil? ? (repository.present? ? [repository] : nil) : gh_grant["repositories"]
+
     ttl = [[expires_at - now, StandIn::MIN_TTL_SECONDS].max, settings.max_lease_seconds].min
     _stand_in, raw_token = StandIn.issue!(
       sandbox_id: sandbox_id,
@@ -211,6 +214,8 @@ class SandboxLease < ActiveRecord::Base
       env_var: "GH_TOKEN",
       connection_name: connection_name,
       repository: repository,
+      repositories: repositories,
+      permissions: permissions,
       ttl_seconds: ttl,
       max_ttl_seconds: settings.max_lease_seconds
     )

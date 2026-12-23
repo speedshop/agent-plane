@@ -251,10 +251,10 @@ class SelfHostingE2ETest < Minitest::Test
       "Authorization" => "Basic #{basic}",
       "X-Agent-Plane-Sandbox-Attestation" => sandbox_attestation
     }, "nope")
-    assert_equal 403, eg_bad_status, "cross-repo egress request must be refused"
+    assert_equal 403, eg_bad_status, "upstream token repository scope must refuse cross-repo access"
 
     mint_reqs = @github_mutex.synchronize { @github_requests.select { |r| r[:kind] == :mint } }
-    refute_empty mint_reqs
+    assert_equal 1, mint_reqs.size, "expected minted token to be cached and reused across egress requests"
     assert_equal ["agent-plane"], mint_reqs.first[:body]["repositories"]
     assert_equal "424242", mint_reqs.first[:jwt_claims]["iss"]
 
@@ -425,10 +425,22 @@ class SelfHostingE2ETest < Minitest::Test
       end
       claims = JSON.parse(decode_b64url(p))
       parsed = JSON.parse(body)
-      @github_mutex.synchronize { @github_requests << {kind: :mint, jwt_claims: claims, body: parsed} }
+      @github_mutex.synchronize do
+        @github_minted_repos = parsed["repositories"]
+        @github_requests << {kind: :mint, jwt_claims: claims, body: parsed}
+      end
       write_http(conn, 201, {token: "ghs_minted_for_agent_plane", expires_at: (Time.now.utc + 3600).iso8601})
     else
-      @github_mutex.synchronize { @github_requests << {kind: :upstream, path: path, auth: headers["authorization"]} }
+      allowed_repos = @github_mutex.synchronize do
+        @github_requests << {kind: :upstream, path: path, auth: headers["authorization"]}
+        @github_minted_repos
+      end
+      if allowed_repos.is_a?(Array) && !allowed_repos.empty?
+        repo_segment = path.sub(%r{\A/}, "").split("/")[1].to_s.sub(/\.git\z/, "")
+        unless allowed_repos.include?(repo_segment)
+          return write_http(conn, 403, {message: "Resource not accessible by integration"})
+        end
+      end
       write_http(conn, 200, {ok: true, path: path, received_auth: headers["authorization"]})
     end
   rescue => e

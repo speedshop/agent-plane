@@ -13,17 +13,27 @@ class GithubAppMinter
 
   class MintError < StandardError; end
 
-  def self.mint!(connection, repository: nil, permissions: nil, now: Time.now.to_i)
-    new(connection).mint!(repository: repository, permissions: permissions, now: now)
+  def self.mint!(connection, repository: nil, repositories: nil, permissions: nil, now: Time.now.to_i)
+    new(connection).mint!(repository: repository, repositories: repositories, permissions: permissions, now: now)
   end
 
-  def self.strictly_single_repo_scoped?(credential, expected_repository)
-    return false unless credential.is_a?(Hash)
-    return false unless expected_repository.is_a?(String) && !expected_repository.strip.empty?
-    return false unless credential[:repository_selection] == "selected"
+  def self.resolve_repository_names(repository: nil, repositories: nil)
+    list = if repositories.is_a?(Array)
+      repositories
+    elsif repository.is_a?(String) && !repository.strip.empty?
+      [repository]
+    else
+      []
+    end
 
-    granted = credential[:granted_repositories]
-    granted.is_a?(Array) && granted.length == 1 && granted.first.casecmp?(expected_repository)
+    list.filter_map do |entry|
+      next unless entry.is_a?(String)
+
+      stripped = entry.strip
+      next if stripped.empty?
+
+      stripped.include?("/") ? stripped.split("/", 2).last : stripped
+    end.uniq
   end
 
   def self.revoke!(token:, api_base_url: DEFAULT_API_BASE_URL)
@@ -105,7 +115,11 @@ class GithubAppMinter
     @connection = connection
   end
 
-  def mint!(repository: nil, permissions: nil, now: Time.now.to_i)
+  def effective_permissions(override = nil)
+    resolve_permissions(override, app_config[:permissions])
+  end
+
+  def mint!(repository: nil, repositories: nil, permissions: nil, now: Time.now.to_i)
     config = app_config
     raise MintError, "missing installation_id" if config[:installation_id].to_s.strip.empty?
 
@@ -121,10 +135,10 @@ class GithubAppMinter
     api_base_url = config.fetch(:api_base_url)
     uri = self.class.send(:build_uri, api_base_url, "/app/installations/#{installation_id}/access_tokens")
 
-    effective_permissions = resolve_permissions(permissions, config[:permissions])
-    repo_names = resolve_repositories(repository)
+    effective_perms = resolve_permissions(permissions, config[:permissions])
+    repo_names = self.class.resolve_repository_names(repository: repository, repositories: repositories)
 
-    body = {"permissions" => effective_permissions}
+    body = {"permissions" => effective_perms}
     body["repositories"] = repo_names unless repo_names.empty?
 
     request = Net::HTTP::Post.new(uri)
@@ -151,7 +165,7 @@ class GithubAppMinter
       repositories: repo_names,
       granted_repositories: granted_repositories,
       repository_selection: repository_selection,
-      permissions: parsed["permissions"].is_a?(Hash) ? parsed["permissions"] : effective_permissions,
+      permissions: parsed["permissions"].is_a?(Hash) ? parsed["permissions"] : effective_perms,
       api_base_url: api_base_url
     }
   rescue JSON::ParserError
@@ -203,13 +217,6 @@ class GithubAppMinter
     raise MintError, "invalid permissions" unless chosen.is_a?(Hash) && !chosen.empty?
 
     chosen
-  end
-
-  def resolve_repositories(repository)
-    return [] if repository.nil? || repository.strip.empty?
-
-    repo_name = repository.include?("/") ? repository.split("/", 2).last : repository
-    [repo_name]
   end
 
   def extract_granted_repositories(raw_repos)

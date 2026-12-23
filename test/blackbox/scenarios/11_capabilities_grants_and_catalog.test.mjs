@@ -1133,17 +1133,16 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         assert.equal(swapOk.json.authorization, undefined, "broker must never return raw PAT to gateways");
         assert.ok(!swapOk.text.includes(realPat), "raw PAT must not appear in broker egress response");
 
-        const swapWrongRepo = await httpRequest(`${target.urls.broker}/v1/stand_ins/egress`, {
+        const swapNoRepo = await httpRequest(`${target.urls.broker}/v1/stand_ins/egress`, {
           method: "POST",
           headers: dispHeaders,
           body: {
             stand_in_token: si1.json.token,
-            repository: "other-org/other-repo",
             sandbox_attestation: si1.json.sandbox_attestation,
           },
         });
-        assert.equal(swapWrongRepo.status, 403);
-        assert.equal(swapWrongRepo.json?.error, "repository_not_authorized");
+        assert.equal(swapNoRepo.status, 200);
+        assert.equal(swapNoRepo.json?.repository, target.repository);
 
         const revSi1 = await httpRequest(`${target.urls.broker}/v1/stand_ins/${sbId}/revoke`, {
           method: "POST",

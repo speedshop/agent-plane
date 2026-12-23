@@ -10,6 +10,9 @@ class StandIn < ActiveRecord::Base
   DEFAULT_TTL_SECONDS = 3600
   MIN_TTL_SECONDS = 1
   MAX_TTL_SECONDS = 86_400
+  MINTED_TOKEN_REFRESH_BUFFER_SECONDS = 60
+  INSTALLATION_WIDE_REPOSITORIES = %w[all *].freeze
+  VALID_PERMISSION_LEVELS = %w[none read write admin].freeze
 
   class UnscopedTokenDisallowed < StandardError; end
 
@@ -29,6 +32,8 @@ class StandIn < ActiveRecord::Base
 
   validate :validate_compartment
   validate :validate_repository
+  validate :validate_permissions
+  validate :validate_repositories
 
   def self.digest(token)
     return nil unless token.is_a?(String) && !token.empty? && token.valid_encoding?
@@ -36,7 +41,7 @@ class StandIn < ActiveRecord::Base
     Digest::SHA256.hexdigest(token)
   end
 
-  def self.issue!(sandbox_id:, compartment:, env_var:, connection_name:, repository: nil, session_id: nil, ttl_seconds: nil, max_ttl_seconds: MAX_TTL_SECONDS)
+  def self.issue!(sandbox_id:, compartment:, env_var:, connection_name:, repository: nil, repositories: nil, permissions: nil, session_id: nil, ttl_seconds: nil, max_ttl_seconds: MAX_TTL_SECONDS)
     connection = Connection.resolve!(name: connection_name, compartment: compartment)
     raise UnscopedTokenDisallowed, "unscoped personal tokens cannot be issued as sandbox stand-ins" if connection.unscoped_for_sandbox?
 
@@ -54,7 +59,7 @@ class StandIn < ActiveRecord::Base
     end
 
     raw_token = "#{TOKEN_PREFIX}#{SecureRandom.hex(32)}"
-    stand_in = create!(
+    attrs = {
       token_digest: digest(raw_token),
       sandbox_id: sandbox_id,
       session_id: resolved_session_id,
@@ -63,7 +68,11 @@ class StandIn < ActiveRecord::Base
       connection_name: connection_name,
       repository: repository,
       expires_at: Time.current + ttl.seconds
-    )
+    }
+    stand_in = new(attrs)
+    stand_in.repositories = repositories unless repositories.nil?
+    stand_in.permissions = permissions unless permissions.nil?
+    stand_in.save!
 
     [stand_in, raw_token]
   end
@@ -152,10 +161,77 @@ class StandIn < ActiveRecord::Base
     !revoked? && !expired?(at: at)
   end
 
-  def repository_allowed?(target_repository)
-    return true if repository.nil?
+  def permissions
+    return nil if permissions_json.blank?
 
-    target_repository.is_a?(String) && target_repository.casecmp?(repository)
+    JSON.parse(permissions_json)
+  rescue JSON::ParserError
+    nil
+  end
+
+  def permissions=(value)
+    @permissions_invalid = false
+    if value.nil?
+      self.permissions_json = nil
+      return
+    end
+
+    if value.is_a?(Hash) && !value.empty? && value.all? { |k, v| valid_permission_entry?(k, v) }
+      normalized = value.each_with_object({}) { |(k, v), acc| acc[k.to_s.strip] = v.to_s.strip.downcase }
+      self.permissions_json = JSON.generate(normalized)
+    else
+      @permissions_invalid = true
+      self.permissions_json = nil
+    end
+  end
+
+  def repositories
+    return nil if repositories_json.nil?
+
+    JSON.parse(repositories_json)
+  rescue JSON::ParserError
+    nil
+  end
+
+  def repositories=(value)
+    @repositories_invalid = false
+    if value.nil?
+      self.repositories_json = nil
+      return
+    end
+
+    if value.is_a?(String) && INSTALLATION_WIDE_REPOSITORIES.include?(value.strip.downcase)
+      self.repositories_json = "[]"
+      return
+    end
+
+    if value.is_a?(Array)
+      if value.empty? || (value.length == 1 && value.first.is_a?(String) && INSTALLATION_WIDE_REPOSITORIES.include?(value.first.strip.downcase))
+        self.repositories_json = "[]"
+      elsif value.all? { |entry| valid_github_repository?(entry) }
+        self.repositories_json = JSON.generate(value.map(&:strip).uniq)
+      else
+        @repositories_invalid = true
+        self.repositories_json = nil
+      end
+      return
+    end
+
+    @repositories_invalid = true
+    self.repositories_json = nil
+  end
+
+  def effective_repositories
+    return repositories unless repositories_json.nil?
+
+    repository.present? ? [repository] : []
+  end
+
+  def reusable_minted_token(buffer_seconds: MINTED_TOKEN_REFRESH_BUFFER_SECONDS, now: Time.current)
+    return nil if minted_token.blank? || minted_token_expires_at.nil?
+    return nil if minted_token_expires_at <= now + buffer_seconds.seconds
+
+    minted_token
   end
 
   def resolve_connection!
@@ -163,7 +239,7 @@ class StandIn < ActiveRecord::Base
   end
 
   def to_api_hash
-    {
+    hash = {
       "sandbox_id" => sandbox_id,
       "session_id" => session_id,
       "compartment" => compartment,
@@ -175,6 +251,9 @@ class StandIn < ActiveRecord::Base
       "revoked_at" => revoked_at&.utc&.iso8601,
       "created_at" => created_at&.utc&.iso8601
     }
+    hash["repositories"] = repositories unless repositories_json.nil?
+    hash["permissions"] = permissions unless permissions_json.nil?
+    hash
   end
 
   def as_json(_options = nil)
@@ -194,17 +273,31 @@ class StandIn < ActiveRecord::Base
   def validate_repository
     return if repository.nil?
 
-    unless repository.is_a?(String) && repository.valid_encoding?
-      errors.add(:repository, "is invalid")
-      return
-    end
+    errors.add(:repository, "must be owner/repo") unless valid_github_repository?(repository)
+  end
 
-    owner, repo = repository.split("/", 2)
-    valid = owner && repo &&
+  def validate_permissions
+    errors.add(:permissions_json, "must be a non-empty map of GitHub permissions") if @permissions_invalid
+  end
+
+  def validate_repositories
+    errors.add(:repositories_json, "must be an array of owner/repo or 'all'") if @repositories_invalid
+  end
+
+  def valid_github_repository?(value)
+    return false unless value.is_a?(String) && value.valid_encoding?
+
+    owner, repo = value.strip.split("/", 2)
+    !!(owner && repo &&
       owner.bytesize <= 39 &&
       BrokerSettings::GITHUB_OWNER.match?(owner) &&
       BrokerSettings::GITHUB_REPO.match?(repo) &&
-      !%w[. ..].include?(repo)
-    errors.add(:repository, "must be owner/repo") unless valid
+      !%w[. ..].include?(repo))
+  end
+
+  def valid_permission_entry?(key, value)
+    k = key.is_a?(String) || key.is_a?(Symbol) ? key.to_s.strip : nil
+    v = value.is_a?(String) || value.is_a?(Symbol) ? value.to_s.strip.downcase : nil
+    !!(k && !k.empty? && /\A[a-z0-9_]+\z/.match?(k) && v && VALID_PERMISSION_LEVELS.include?(v))
   end
 end
