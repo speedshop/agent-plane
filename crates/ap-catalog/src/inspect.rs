@@ -1239,6 +1239,24 @@ fn validate_template(
                                             "{rel} grants.mcp.{tk}.upstream_url must be a valid URL (got {url:?})"
                                         ));
                                     }
+                                    if let Some(exp_val) = entry.get(YamlValue::String("exposure".to_owned()))
+                                        && !exp_val.is_null()
+                                    {
+                                        match exp_val.as_str().map(|s| s.trim().to_ascii_lowercase()) {
+                                            Some(ref s) if s == "direct" || s == "progressive" => {}
+                                            _ => errors.push(format!(
+                                                "{rel} grants.mcp.{tk}.exposure must be 'direct' or 'progressive'"
+                                            )),
+                                        }
+                                    }
+                                    if let Some(direct_val) = entry.get(YamlValue::String("direct".to_owned()))
+                                        && !direct_val.is_null()
+                                        && !direct_val.is_bool()
+                                    {
+                                        errors.push(format!(
+                                            "{rel} grants.mcp.{tk}.direct must be a boolean"
+                                        ));
+                                    }
                                     for field in ["granted", "requestable"] {
                                         for action in yaml_string_list(entry, field) {
                                             if FORBIDDEN_CEILING_ACTIONS.contains(&action.as_str())

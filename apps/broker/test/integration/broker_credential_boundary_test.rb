@@ -473,6 +473,123 @@ class BrokerCredentialBoundaryTest < PlacementsTest
     refute_includes response.body, nr_api_key
   end
 
+  test "POST /v1/mcp/authorize and /v1/mcp/proxy return progressive exposure by default for external MCPs and direct for opt-out or plane toolkits" do
+    upstream_url = start_local_upstream do |_req|
+      [200, {"Content-Type" => "application/json"}, JSON.generate(jsonrpc: "2.0", id: 1, result: {tools: []})]
+    end
+
+    @env.merge!(
+      "BROKER_HOST_KEY_FILE" => @host_key_file.path,
+      "BROKER_PI_MODEL" => "claude-opus-4-6",
+      "BROKER_SESSION_REQUEST_LIMIT" => "100",
+      "BROKER_GATEWAY_TOKEN" => @gateway_token,
+      "BROKER_SANDBOX_CAPABILITY_SECRET" => SecureRandom.hex(32)
+    )
+    configure
+
+    Connection.create!(
+      name: "ext-sentry",
+      compartment: "lab",
+      kind: "static_token",
+      service: "sentry",
+      secret: "sentry-secret-token-12345"
+    )
+    Connection.create!(
+      name: "ext-small",
+      compartment: "lab",
+      kind: "static_token",
+      service: "small",
+      secret: "small-secret-token-12345"
+    )
+
+    session_id = "sess-exposure-modes"
+    PinnedSessionPolicy.pin!(
+      session_id: session_id,
+      project: "demo",
+      compartment: "lab",
+      repository: "acme/demo",
+      template_name: "dev",
+      policy_revision: "rev-exposure",
+      resolved_grants: {
+        "mcp" => {
+          "sentry" => {
+            "connection" => "ext-sentry",
+            "upstream_url" => upstream_url,
+            "granted" => ["list_*"],
+            "forbidden" => ["delete_*"]
+          },
+          "small" => {
+            "connection" => "ext-small",
+            "upstream_url" => upstream_url,
+            "granted" => ["ping"],
+            "exposure" => "direct"
+          }
+        }
+      }
+    )
+
+    post "/v1/mcp/tokens",
+      params: JSON.generate(
+        session_id: session_id,
+        toolkit: "sandbox",
+        upstream_url: upstream_url,
+        allowed_tools: ["exec"]
+      ),
+      headers: headers
+    assert_response :created
+    sandbox_token = response.parsed_body.fetch("token")
+
+    _svc, svc_token = ServiceIdentity.register!(
+      service_id: "mcp-gateway-exposure",
+      service_kind: "mcp-gateway",
+      compartment: "lab",
+      allowed_audiences: ["broker"]
+    )
+    _tok, session_token = IdentityTokenService.issue!(
+      identity_type: "session",
+      identity_id: session_id,
+      session_id: session_id,
+      audience: "mcp-gateway-exposure",
+      compartment: "lab"
+    )
+
+    post "/v1/tokens/exchange",
+      params: JSON.generate(session_token: session_token, target_audience: "broker"),
+      headers: headers(svc_token)
+    assert_response :created
+    exchanged = response.parsed_body.fetch("token")
+
+    post "/v1/mcp/authorize",
+      params: JSON.generate(server: "sentry", method: "tools/list"),
+      headers: headers(exchanged)
+    assert_response :ok
+    assert_equal "progressive", response.parsed_body["exposure"]
+
+    post "/v1/mcp/authorize",
+      params: JSON.generate(server: "small", method: "tools/list"),
+      headers: headers(exchanged)
+    assert_response :ok
+    assert_equal "direct", response.parsed_body["exposure"]
+
+    post "/v1/mcp/authorize",
+      params: JSON.generate(server: "sandbox", method: "tools/list", mcp_token: sandbox_token),
+      headers: headers(exchanged)
+    assert_response :ok
+    assert_equal "direct", response.parsed_body["exposure"]
+
+    post "/v1/mcp/proxy",
+      params: JSON.generate(jsonrpc: "2.0", id: 1, method: "tools/list"),
+      headers: headers(exchanged).merge("X-Agent-Plane-Toolkit" => "sentry")
+    assert_response :ok
+    assert_equal "progressive", response.headers["X-Agent-Plane-Mcp-Exposure"]
+
+    post "/v1/mcp/proxy",
+      params: JSON.generate(jsonrpc: "2.0", id: 2, method: "tools/list"),
+      headers: headers(exchanged).merge("X-Agent-Plane-Toolkit" => "small")
+    assert_response :ok
+    assert_equal "direct", response.headers["X-Agent-Plane-Mcp-Exposure"]
+  end
+
   private
 
   def start_local_upstream(&block)
