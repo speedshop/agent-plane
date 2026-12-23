@@ -30,9 +30,11 @@ class SandboxLaunch
     else
       claims.slice(*configuration.launch_bindings.keys) == configuration.launch_bindings
     end
+    cpu_range = configuration.catalog ? SandboxGrant::CPU_RANGE : SandboxGrant::LEGACY_CPUS
+    memory_range = configuration.catalog ? SandboxGrant::MEMORY_RANGE : SandboxGrant::LEGACY_MEMORY
     unless bindings_valid &&
         valid_id?(@operation_id) && OperatorJws.valid_window?(@issued_at, @expires_at, max_seconds: 300) &&
-        integer_in?(cpus, 1..4) && integer_in?(memory, 256..4096) && integer_in?(lifetime, 1..3600)
+        integer_in?(cpus, cpu_range) && integer_in?(memory, memory_range) && integer_in?(lifetime, 1..3600)
       raise OperatorJws::Invalid
     end
     @placement = claims.slice(*SandboxOperation::PLACEMENT_BINDINGS).freeze

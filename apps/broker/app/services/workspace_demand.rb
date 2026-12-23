@@ -187,6 +187,7 @@ class WorkspaceDemand
   def reserve(prior, now)
     resolved = resolve_project
     cpus, memory = SandboxLaunch.profile_for(resolved&.template)
+    SandboxLaunch.validate_bounds!(@settings, cpus, memory)
     id = SecureRandom.hex(16)
     net_policy = resolved&.template&.sandbox_network_policy
     surface_auth = if resolved&.template || EnrolledSurface.active.for_compartment(@harness.compartment).exists?

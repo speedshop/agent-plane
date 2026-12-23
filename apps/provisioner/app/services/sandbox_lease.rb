@@ -82,7 +82,8 @@ class SandboxLease < SignedLease
     end
     raise Invalid unless claims.values_at("jti", "sub").all? { |value| valid_id?(value) }
     raise Invalid unless valid_repository?(claims["repository"], workspace: claims["workspace"])
-    raise Invalid unless integer_between?(claims["cpus"], 1, 64) && integer_between?(claims["memory_mib"], 256, 131_072)
+    raise Invalid unless integer_between?(claims["cpus"], SandboxGrant::CPU_RANGE.min, SandboxGrant::CPU_RANGE.max) &&
+      integer_between?(claims["memory_mib"], SandboxGrant::MEMORY_RANGE.min, SandboxGrant::MEMORY_RANGE.max)
 
     verify_window(claims, 3600)
   end

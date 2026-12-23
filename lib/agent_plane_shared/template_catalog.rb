@@ -97,18 +97,8 @@ class TemplateCatalog
     end
 
     def sandbox_memory_mib
-      raw = grants.dig("sandbox", "granted", "memory")
-      return raw if raw.is_a?(Integer) && raw >= 1
-      return nil unless raw.is_a?(String)
-
-      match = /\A\s*(\d+)\s*(GiB|G|MiB|M)\s*\z/i.match(raw)
-      return nil unless match
-
-      amount = match[1].to_i
-      return nil unless amount >= 1
-
-      unit = match[2].downcase
-      unit.start_with?("g") ? amount * 1024 : amount
+      value = SandboxGrant.memory_mib(grants.dig("sandbox", "granted", "memory"))
+      value if value&.positive?
     end
 
     def propose_catalog_change_granted?
