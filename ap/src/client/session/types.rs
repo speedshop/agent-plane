@@ -51,8 +51,11 @@ impl Selection {
     pub(super) fn validate(&self) -> Result<()> {
         ensure!(
             ap_catalog::harnesses::supports_interface(self.harness.name(), self.interface.name()),
-            "unsupported --interface {} for {}",
-            self.interface.name(),
+            "--interface must be {} for {}",
+            ap_catalog::harnesses::find_harness(self.harness.name())
+                .context("unsupported harness")?
+                .supported_interfaces
+                .join(" or "),
             self.harness.name()
         );
         ensure!(
