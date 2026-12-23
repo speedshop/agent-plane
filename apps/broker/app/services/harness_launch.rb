@@ -14,7 +14,7 @@ class HarnessLaunch
   end
 
   def call(token)
-    claims, resolved, pinned = verify(token, "ap-host+jwt", [CLAIMS, ON_DEMAND], 300, allow_template: true, return_resolved: true)
+    claims, resolved, pinned, selection = verify(token, "ap-host+jwt", [CLAIMS, ON_DEMAND], 300, allow_template: true, return_resolved: true)
     harness, interface, model = claims.values_at("harness", "interface", "model_id")
     seconds = claims["lease_seconds"]
     model_allowed = if @settings.catalog
@@ -39,7 +39,7 @@ class HarnessLaunch
       refresh_previous_harness!(claims.fetch("session_id"), claims["resume_from"])
     end
 
-    lease = reserve(claims, Digest::SHA256.hexdigest(token), resolved: resolved, pinned: pinned)
+    lease = reserve(claims, Digest::SHA256.hexdigest(token), resolved:, pinned:, selection:)
     return lease unless lease.status == "reserved"
 
     if lease.expires_at <= Time.now.to_i
@@ -132,6 +132,7 @@ class HarnessLaunch
       return return_resolved ? [claims, nil, pinned] : claims
     end
 
+    selection = nil
     resolved = @settings.authorize_catalog_binding!(
       project: claims["project"],
       compartment: claims["compartment"],
@@ -141,8 +142,12 @@ class HarnessLaunch
       harness: claims["harness"],
       model_id: claims["model_id"],
       thinking_level: claims["thinking_level"]
-    )
-    return_resolved ? [claims, resolved, nil] : claims
+    ) do |catalog, binding, inputs|
+      if return_resolved
+        selection = HarnessModelSelection.resolve(@settings, catalog, binding, claims, inputs)
+      end
+    end
+    return_resolved ? [claims, resolved, nil, selection] : claims
   rescue CompactJws::Invalid
     raise LaunchAuthorization::Invalid
   end
@@ -153,7 +158,7 @@ class HarnessLaunch
     PinnedSessionPolicy.find_by(session_id: session_id)
   end
 
-  def reserve(claims, digest, resolved: nil, pinned: nil)
+  def reserve(claims, digest, resolved:, pinned:, selection:)
     template = resolved&.template
     if template.nil? && @settings.catalog
       template_name = pinned&.template_name || claims["template"]
@@ -220,6 +225,7 @@ class HarnessLaunch
           resolved_grants: resolved&.template&.grants || {}
         )
       end
+      lease.model_selection = selection || previous&.model_selection
       route_key = InferenceCall::ROUTES[lease.harness]
       lease.inference_digest = nil
       base_request_limit = resolved ? resolved.template.request_limit : previous&.request_limit

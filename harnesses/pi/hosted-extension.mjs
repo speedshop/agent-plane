@@ -3,6 +3,8 @@ import { createConnection } from 'node:net';
 import { resolve, sep } from 'node:path';
 import { createSandboxClient, sandboxToolFields, sandboxToolOptionalIntFields, shellOutput } from './sandbox.mjs';
 
+import { modelApi, modelDescriptor } from './model-profiles.mjs';
+
 const SKILLS_ROOT = '/config/skills';
 
 function readConfigSkillFile(rawPath) {
@@ -40,13 +42,13 @@ export function hostedExtension(config, token, CustomEditor, { mcpClient, mcpToo
     : undefined;
   return pi => {
     const fetch = globalThis.fetch;
-    const isAnthropicModel = id => typeof id === 'string' && id.startsWith('claude-');
+    const profiles = config.modelProfiles ?? {};
     const openaiBaseUrl = config.modelUrl.replace(/\/+$/, '');
     const anthropicBaseUrl = openaiBaseUrl.replace(/\/v1$/, '');
     const anthropicUrl = `${anthropicBaseUrl}/v1/messages`;
     const openaiUrl = `${openaiBaseUrl}/chat/completions`;
     const allowedUrls = new Set([anthropicUrl, openaiUrl]);
-    const isAnthropic = isAnthropicModel(config.modelId);
+    const isAnthropic = modelApi(config.modelId, profiles[config.modelId]) === 'anthropic';
     const baseUrl = isAnthropic ? anthropicBaseUrl : openaiBaseUrl;
     globalThis.fetch = (input, init) => {
       const rawUrl = input instanceof Request ? input.url : String(input);
@@ -108,33 +110,26 @@ export function hostedExtension(config, token, CustomEditor, { mcpClient, mcpToo
         : cleanUrl;
       return fetch(target, input instanceof Request ? undefined : { ...init, headers, body, redirect: 'error' });
     };
-    const modelDescriptor = (id, { adaptiveThinking = false } = {}) => ({
-      id, name: id, input: ['text', 'image'], reasoning: true,
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      contextWindow: 1000000, maxTokens: 65536,
-      ...(adaptiveThinking ? { compat: { forceAdaptiveThinking: true } } : {}),
-    });
     pi.registerProvider('agent-plane', {
       name: 'Agent Plane',
       baseUrl,
       api: isAnthropic ? 'anthropic-messages' : 'openai-completions',
       apiKey: 'unused-local-bridge-placeholder',
-      models: [modelDescriptor(config.modelId, { adaptiveThinking: isAnthropic })],
+      models: [modelDescriptor(config.modelId, profiles[config.modelId])],
     });
-    pi.registerProvider('agent-plane-openai', {
-      name: 'Agent Plane OpenAI',
-      baseUrl: openaiBaseUrl,
-      api: 'openai-completions',
-      apiKey: 'unused-local-bridge-placeholder',
-      models: [modelDescriptor('__dynamic_openai__')],
-    });
-    pi.registerProvider('agent-plane-anthropic', {
-      name: 'Agent Plane Anthropic',
-      baseUrl: anthropicBaseUrl,
-      api: 'anthropic-messages',
-      apiKey: 'unused-local-bridge-placeholder',
-      models: [modelDescriptor('__dynamic_anthropic__', { adaptiveThinking: true })],
-    });
+    for (const api of ['openai', 'anthropic']) {
+      const anthropic = api === 'anthropic';
+      const models = Object.entries(profiles)
+        .filter(([id, profile]) => modelApi(id, profile) === api)
+        .map(([id, profile]) => modelDescriptor(id, profile, api));
+      pi.registerProvider(`agent-plane-${api}`, {
+        name: anthropic ? 'Agent Plane Anthropic' : 'Agent Plane OpenAI',
+        baseUrl: anthropic ? anthropicBaseUrl : openaiBaseUrl,
+        api: anthropic ? 'anthropic-messages' : 'openai-completions',
+        apiKey: 'unused-local-bridge-placeholder',
+        models: [...models, modelDescriptor(`__dynamic_${api}__`, undefined, api)],
+      });
+    }
 
     pi.on('session_before_switch', () => ({ cancel: true }));
     pi.on('session_before_fork', () => ({ cancel: true }));

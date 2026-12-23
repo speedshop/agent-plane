@@ -64,6 +64,7 @@ function loadSession() {
     sandbox: session.sandbox,
     sandboxMcpUrl,
     modelId: session.model_id,
+    modelProfiles: session.model_profiles ?? {},
     modelUrl,
     mcpUrl,
     mcpServers,
