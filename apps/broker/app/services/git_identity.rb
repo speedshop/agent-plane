@@ -2,12 +2,12 @@ class GitIdentity
   APP_SLUG = /\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z/
   BOT_USER_ID = /\A\d{1,20}\z/
 
-  def self.for_workspace(settings:, lease:)
-    new(settings: settings, lease: lease).build
+  def self.for_workspace(lease:, author:)
+    new(lease:, author:).build
   end
 
-  def initialize(settings:, lease:)
-    @settings = settings
+  def initialize(lease:, author:)
+    @author = author
     @lease = lease
   end
 
@@ -24,21 +24,7 @@ class GitIdentity
   private
 
   def resolve_author
-    catalog = @settings.catalog
-    return nil unless catalog
-
-    resolved = resolve_catalog_project(catalog)
-    return nil unless resolved&.git_author
-
-    TemplateCatalog.parse_git_identity(resolved.git_author)
-  rescue TemplateCatalog::Error
-    nil
-  end
-
-  def resolve_catalog_project(catalog)
-    catalog.resolve_project(project: @lease.project, repository: @lease.repository, visibility: "private")
-  rescue TemplateCatalog::UnmatchedRepository
-    catalog.resolve_project(project: @lease.project, repository: @lease.repository, visibility: "public")
+    TemplateCatalog.parse_git_identity(@author) if @author.present?
   rescue TemplateCatalog::Error
     nil
   end

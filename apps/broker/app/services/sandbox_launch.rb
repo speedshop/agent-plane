@@ -116,6 +116,7 @@ class SandboxLaunch
           repository: launch.repository,
           policy_revision: launch.resolved&.policy_revision || launch.policy_revision,
           template_name: launch.resolved&.template&.name || launch.template,
+          resolved: launch.resolved,
           resolved_grants: launch.resolved&.template&.grants || {}
         )
       end
@@ -127,7 +128,11 @@ class SandboxLaunch
       effective_repository = prior&.repository || launch.repository
       effective_cpus = prior&.cpus || launch.cpus
       effective_memory_mib = prior&.memory_mib || launch.memory_mib
-      template = launch.resolved&.template
+      template = if prior
+        WorkspaceBinding.for_session(@settings, prior, pinned: launch.pinned_policy)
+      else
+        WorkspaceBinding.from_resolved(launch.resolved)
+      end
       if !prior && template
         effective_cpus, effective_memory_mib = self.class.profile_for(template, fallback: [launch.cpus, launch.memory_mib])
       end
@@ -157,7 +162,7 @@ class SandboxLaunch
         session_id: launch.session_id, workspace_id: workspace_id, resume_from: launch.resume_from,
         snapshot_build: launch.snapshot_build?,
         operation_id: launch.operation_id, sandbox_id: sandbox_id, launch_digest: launch.digest,
-        project: effective_project, compartment: effective_compartment, policy_revision: launch.policy_revision,
+        project: effective_project, compartment: effective_compartment, policy_revision: template&.policy_revision || launch.policy_revision,
         repository: effective_repository, runtime_id: selected_runtime_id, provisioner_url: @settings.provisioner_uri.to_s,
         cpus: effective_cpus, memory_mib: effective_memory_mib, status: "reserved", expires_at: now + launch.lease_seconds
       ).sign!(
@@ -165,18 +170,10 @@ class SandboxLaunch
         now,
         launch.command,
         network: net_policy,
-        setup_script: resolve_project_script(launch, :setup_script),
-        resume_script: resolve_project_script(launch, :resume_script),
+        workspace_binding: template,
         surfaces: surface_auth&.[](:include_in_lease) ? surface_auth[:surfaces] : nil,
         tier: surface_auth&.[](:include_in_lease) ? surface_auth[:tier] : nil
       )
     end
-  end
-
-  def resolve_project_script(launch, field)
-    return launch.resolved.public_send(field) if launch.resolved
-    return nil unless launch.pinned_policy
-
-    @settings.catalog&.projects&.[](launch.project)&.public_send(field)
   end
 end

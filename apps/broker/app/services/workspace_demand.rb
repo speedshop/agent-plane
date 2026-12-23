@@ -150,7 +150,7 @@ class WorkspaceDemand
   def check_startup_breaker!
     failures = SandboxLease.consecutive_startup_failures(
       @harness.session_id,
-      policy_revision: effective_policy_revision
+      setup_digest: workspace_binding&.setup_digest
     )
     return if failures.size < MAX_CONSECUTIVE_STARTUP_FAILURES
 
@@ -158,8 +158,8 @@ class WorkspaceDemand
     raise StartupFailed, detail
   end
 
-  def effective_policy_revision
-    @settings.catalog&.resolved_revision || @harness.policy_revision
+  def workspace_binding
+    @workspace_binding ||= WorkspaceBinding.for_session(@settings, @harness)
   end
 
   def check_scope!(lease)
@@ -185,18 +185,18 @@ class WorkspaceDemand
   end
 
   def reserve(prior, now)
-    resolved = resolve_project
-    cpus, memory = SandboxLaunch.profile_for(resolved&.template)
+    template = workspace_binding
+    cpus, memory = prior ? [prior.cpus, prior.memory_mib] : SandboxLaunch.profile_for(template)
     SandboxLaunch.validate_bounds!(@settings, cpus, memory)
     id = SecureRandom.hex(16)
-    net_policy = resolved&.template&.sandbox_network_policy
-    surface_auth = if resolved&.template || EnrolledSurface.active.for_compartment(@harness.compartment).exists?
+    net_policy = template&.sandbox_network_policy
+    surface_auth = if !prior && (template || EnrolledSurface.active.for_compartment(@harness.compartment).exists?)
       SurfacePlacementAuthorizer.authorize(
         settings: @settings,
         compartment: @harness.compartment,
         project: @harness.project,
         repository: @harness.repository,
-        template: resolved&.template,
+        template: template,
         workload: "sandbox",
         cpus: cpus,
         memory_mib: memory,
@@ -205,11 +205,9 @@ class WorkspaceDemand
     end
     lease = SandboxLease.new(@harness.attributes.slice("project", "compartment", "repository",
       "runtime_id", "provisioner_url", "session_id"))
-    if surface_auth && surface_auth[:surfaces].any?
-      lease.runtime_id = surface_auth[:runtime_id]
-    end
+    lease.runtime_id = prior&.runtime_id || surface_auth&.fetch(:runtime_id) || @settings.runtime_id
     lease.assign_attributes(bound_harness_id: @harness.harness_id, workspace_id: prior&.workspace_id || id,
-      policy_revision: effective_policy_revision,
+      policy_revision: template&.policy_revision || @harness.policy_revision,
       resume_from: prior&.sandbox_id, sandbox_id: id, operation_id: SecureRandom.hex(16),
       launch_digest: @digest,
       cpus: cpus, memory_mib: memory, status: "reserved", expires_at: now + @harness.workspace_seconds)
@@ -221,36 +219,11 @@ class WorkspaceDemand
       now,
       nil,
       network: net_policy,
-      setup_script: resolved&.setup_script,
-      resume_script: resolved&.resume_script,
+      workspace_binding: template,
       scratch_git_url: scratch&.scratch_git_url,
       git_ref: scratch&.git_ref,
       surfaces: surface_auth&.[](:include_in_lease) ? surface_auth[:surfaces] : nil,
       tier: surface_auth&.[](:include_in_lease) ? surface_auth[:tier] : nil
     )
-  end
-
-  def resolve_project
-    catalog = @settings.catalog
-    return nil unless catalog
-
-    template_name = @harness.template.presence
-    begin
-      catalog.resolve_project(
-        project: @harness.project,
-        repository: @harness.repository,
-        visibility: "private",
-        template: template_name
-      )
-    rescue TemplateCatalog::UnmatchedRepository
-      catalog.resolve_project(
-        project: @harness.project,
-        repository: @harness.repository,
-        visibility: "public",
-        template: template_name
-      )
-    rescue TemplateCatalog::Error
-      nil
-    end
   end
 end

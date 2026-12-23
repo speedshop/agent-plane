@@ -6,7 +6,7 @@ class PinnedSessionPolicy < ActiveRecord::Base
 
   IMMUTABLE_COLUMNS = %w[
     session_id compartment project repository policy_revision
-    template_name resolved_grants_json sandbox_grants_json pinned_at
+    template_name resolved_grants_json sandbox_grants_json workspace_context pinned_at
   ].freeze
 
   validates :session_id, presence: true, uniqueness: true
@@ -14,7 +14,7 @@ class PinnedSessionPolicy < ActiveRecord::Base
   validate :pinned_fields_immutable, on: :update
   validate :spent_approvals_monotonic, on: :update
 
-  def self.pin!(session_id:, compartment:, project:, repository:, policy_revision:, template_name: nil, resolved_grants: {}, sandbox_grants: nil)
+  def self.pin!(session_id:, compartment:, project:, repository:, policy_revision:, template_name: nil, resolved_grants: {}, sandbox_grants: nil, resolved: nil)
     existing = find_by(session_id: session_id)
     return existing if existing
 
@@ -28,6 +28,10 @@ class PinnedSessionPolicy < ActiveRecord::Base
       repository: repository,
       policy_revision: policy_revision,
       template_name: template_name,
+      workspace_context: resolved && {
+        "setup_script" => resolved.setup_script, "resume_script" => resolved.resume_script,
+        "git_author" => resolved.git_author, "source" => resolved.source
+      },
       resolved_grants_json: JSON.generate(grants_hash),
       sandbox_grants_json: JSON.generate(sb_grants),
       spent_approvals_json: "[]",

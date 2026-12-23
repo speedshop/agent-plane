@@ -22,7 +22,12 @@ class SandboxLease < ActiveRecord::Base
     end
   end
 
-  def sign!(settings, now, command, network: nil, setup_script: nil, resume_script: nil, scratch_git_url: nil, git_ref: nil, surfaces: nil, tier: nil)
+  def sign!(settings, now, command, workspace_binding: nil, network: nil, setup_script: nil, resume_script: nil, scratch_git_url: nil, git_ref: nil, surfaces: nil, tier: nil)
+    if workspace_binding
+      setup_script = workspace_binding.setup_script
+      resume_script = workspace_binding.resume_script
+      self.setup_digest = workspace_binding.setup_digest
+    end
     claims = {"aud" => runtime_id, "jti" => operation_id, "sub" => sandbox_id, "iat" => now, "exp" => expires_at,
       "repository" => repository, "cpus" => cpus, "memory_mib" => memory_mib}
     claims["network"] = SandboxNetworkPolicy.validate!(network) unless network.nil?
@@ -37,8 +42,8 @@ class SandboxLease < ActiveRecord::Base
         "project" => project, "compartment" => compartment, "token_sha256" => Digest::SHA256.hexdigest(token)}
       workspace_claims["scratch_git_url"] = scratch_git_url if scratch_git_url.present?
       workspace_claims["git_ref"] = git_ref if git_ref.present?
-      git = GitIdentity.for_workspace(settings: settings, lease: self)
-      if (stand_in_token = issue_git_stand_in(settings, now))
+      git = GitIdentity.for_workspace(lease: self, author: workspace_binding&.git_author)
+      if (stand_in_token = issue_git_stand_in(settings, now, workspace_binding))
         git ||= {}
         git["stand_in_token"] = stand_in_token
         claims["egress_attestation"] = sign_egress_attestation(settings, now)
@@ -50,7 +55,7 @@ class SandboxLease < ActiveRecord::Base
       claims["scratch_git_url"] = scratch_git_url if scratch_git_url.present?
       claims["git_ref"] = git_ref if git_ref.present?
       claims["snapshot"] = {"project" => project, "compartment" => compartment, "build" => snapshot_build?}
-      if (stand_in_token = issue_git_stand_in(settings, now))
+      if (stand_in_token = issue_git_stand_in(settings, now, workspace_binding))
         claims["git"] = {"stand_in_token" => stand_in_token}
         claims["egress_attestation"] = sign_egress_attestation(settings, now)
       end
@@ -68,8 +73,8 @@ class SandboxLease < ActiveRecord::Base
     nil
   end
 
-  def self.consecutive_startup_failures(session, policy_revision:)
-    leases = where(session_id: session, policy_revision: policy_revision)
+  def self.consecutive_startup_failures(session, setup_digest:)
+    leases = where(session_id: session, setup_digest: setup_digest)
       .where.not(workspace_id: nil)
       .order(Arel.sql("created_at DESC, rowid DESC"))
       .to_a
@@ -187,20 +192,8 @@ class SandboxLease < ActiveRecord::Base
     value.encode(Encoding::UTF_8)
   end
 
-  def issue_git_stand_in(settings, now)
-    catalog = settings.catalog
-    return nil unless catalog
-
-    resolved = begin
-      catalog.resolve_project(project: project, repository: repository, visibility: "private")
-    rescue TemplateCatalog::UnmatchedRepository
-      catalog.resolve_project(project: project, repository: repository, visibility: "public")
-    rescue TemplateCatalog::Error
-      nil
-    end
-    return nil unless resolved&.template
-
-    gh_grant = resolved.template.grants.is_a?(Hash) ? resolved.template.grants.dig("env", "GH_TOKEN") : nil
+  def issue_git_stand_in(settings, now, workspace_binding)
+    gh_grant = workspace_binding&.grants&.dig("env", "GH_TOKEN")
     connection_name = gh_grant.is_a?(Hash) ? gh_grant["connection"] : nil
     return nil unless connection_name.is_a?(String) && !connection_name.strip.empty?
 

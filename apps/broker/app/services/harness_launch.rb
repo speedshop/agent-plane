@@ -219,6 +219,7 @@ class HarnessLaunch
           repository: lease.repository,
           policy_revision: resolved&.policy_revision || lease.policy_revision,
           template_name: resolved&.template&.name || lease.template,
+          resolved: resolved,
           resolved_grants: resolved&.template&.grants || {}
         )
       end
