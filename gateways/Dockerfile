@@ -27,7 +27,11 @@ ENTRYPOINT ["/ap-gateway", "preview"]
 FROM scratch-base AS openapi
 ENTRYPOINT ["/ap-gateway", "openapi"]
 
-FROM scratch-base AS stdio
+FROM mirror.gcr.io/library/alpine:3.21@sha256:a8560b36e8b8210634f77d9f7f9efd7ffa463e380b75e2e74aff4511df3ef88c AS stdio
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=build /ap-gateway /ap-gateway
+COPY --from=build --chown=1000:1000 /sockets /tmp
+USER 1000:1000
 ENTRYPOINT ["/ap-gateway", "stdio"]
 
 FROM scratch-base AS graphql
