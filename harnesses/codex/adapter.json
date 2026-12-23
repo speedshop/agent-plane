@@ -1,6 +1,7 @@
 {
   "harness": "codex",
   "display_name": "Codex",
+  "package_version": "0.177.4",
   "order": 3,
   "adapter_protocol": "ap-adapter-v1",
   "runs_outside_sandbox": true,

@@ -1,6 +1,7 @@
 {
   "harness": "claude",
   "display_name": "Claude Code",
+  "package_version": "2.1.334",
   "order": 2,
   "adapter_protocol": "ap-adapter-v1",
   "runs_outside_sandbox": true,

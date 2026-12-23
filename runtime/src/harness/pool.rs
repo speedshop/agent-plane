@@ -174,9 +174,9 @@ async fn run_one_slot(
         .arg(&image)
         .args([
             "--cpus",
-            "2",
+            &ap_catalog::harnesses::CPUS.to_string(),
             "--mem",
-            "1536",
+            &ap_catalog::harnesses::MEMORY_MIB.to_string(),
             "--storage",
             "2",
             "--overlay",
@@ -209,11 +209,20 @@ async fn run_one_slot(
     ] {
         vm.args([
             "--mount-socket",
-            &format!("{}:/run/agent-plane/{name}.sock", sockets_dir.join(name).display()),
+            &format!(
+                "{}:/run/agent-plane/{name}.sock",
+                sockets_dir.join(name).display()
+            ),
         ]);
     }
     let mut child = vm
-        .args(["--", "/boot-ap/ap-harness-guest", "pool", harness, interface])
+        .args([
+            "--",
+            "/boot-ap/ap-harness-guest",
+            "pool",
+            harness,
+            interface,
+        ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

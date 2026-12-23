@@ -1,11 +1,6 @@
 class HarnessLease < SignedLease
   PLACEMENT = %w[aud compartment cpus exp harness iat interface jti memory_mib model_id project sandbox_id sealed session_id sub].freeze
-  INTERFACES = {
-    "pi" => %w[tui rpc].freeze,
-    "claude" => %w[tui stream-json].freeze,
-    "codex" => %w[tui rpc stream-json].freeze,
-    "agy" => %w[tui rpc stream-json].freeze
-  }.freeze
+  INTERFACES = HarnessProfile::INTERFACES
   MODEL_ID = /\A[!-~]{1,200}\z/
   MIN_SEALED_BYTES = 80
   MAX_SEALED_BYTES = 393_216
@@ -22,7 +17,7 @@ class HarnessLease < SignedLease
     raise Invalid unless claims["sealed"].is_a?(String) &&
       claims["sealed"].bytesize.between?(MIN_SEALED_BYTES, MAX_SEALED_BYTES) &&
       SEALED.match?(claims["sealed"])
-    raise Invalid unless integer_between?(claims["cpus"], 1, 1) && integer_between?(claims["memory_mib"], 1536, 1536)
+    raise Invalid unless claims["cpus"].eql?(HarnessProfile::CPUS) && claims["memory_mib"].eql?(HarnessProfile::MEMORY_MIB)
 
     verify_window(claims, 3600)
   end

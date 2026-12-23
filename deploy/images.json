@@ -14,7 +14,8 @@
         "harnesses/agy/adapter.json",
         "harnesses/claude/adapter.json",
         "harnesses/codex/adapter.json",
-        "harnesses/pi/adapter.json"
+        "harnesses/pi/adapter.json",
+        "harnesses/profile.json"
       ]
     },
     "dispatcher": {
@@ -30,7 +31,8 @@
         "harnesses/agy/adapter.json",
         "harnesses/claude/adapter.json",
         "harnesses/codex/adapter.json",
-        "harnesses/pi/adapter.json"
+        "harnesses/pi/adapter.json",
+        "harnesses/profile.json"
       ]
     },
     "provisioner": {
@@ -41,7 +43,12 @@
       "context": ".",
       "watch_paths": [
         "apps/provisioner",
-        "lib/agent_plane_shared"
+        "lib/agent_plane_shared",
+        "harnesses/agy/adapter.json",
+        "harnesses/claude/adapter.json",
+        "harnesses/codex/adapter.json",
+        "harnesses/pi/adapter.json",
+        "harnesses/profile.json"
       ]
     },
     "ap-catalog": {
@@ -54,7 +61,8 @@
         "harnesses/agy/adapter.json",
         "harnesses/claude/adapter.json",
         "harnesses/codex/adapter.json",
-        "harnesses/pi/adapter.json"
+        "harnesses/pi/adapter.json",
+        "harnesses/profile.json"
       ]
     },
     "mcp-gateway": {

@@ -754,9 +754,19 @@ pub fn run_credential_plan(opts: CredentialPlanOptions<'_>) -> Result<ExitCode> 
         return Ok(ExitCode::SUCCESS);
     }
 
-    let template_path = resolve_template_path(opts.template, opts.catalog)?;
-    let doc = load_yaml_file(&template_path)
-        .with_context(|| format!("reading template {}", template_path.display()))?;
+    let template_path = Path::new(opts.template);
+    let doc = if template_path.is_file() {
+        load_yaml_file(template_path)
+            .with_context(|| format!("reading template {}", template_path.display()))?
+    } else {
+        let root = opts.catalog.unwrap_or_else(|| Path::new("."));
+        let template = ap_catalog::loader::load_template_for_plan(
+            root.to_str().context("catalog path must be UTF-8")?,
+            opts.template,
+        )
+        .map_err(|error| anyhow::anyhow!("loading catalog: {}", error.message))?;
+        serde_yaml_ng::to_value(template)?
+    };
     let mapping = doc
         .as_mapping()
         .context("template YAML root must be a mapping")?;
@@ -946,25 +956,6 @@ pub fn run_credential_plan(opts: CredentialPlanOptions<'_>) -> Result<ExitCode> 
     };
     write_stdout(&rendered)?;
     Ok(ExitCode::SUCCESS)
-}
-
-fn resolve_template_path(template: &str, catalog: Option<&Path>) -> Result<PathBuf> {
-    let direct = PathBuf::from(template);
-    if direct.is_file() {
-        return Ok(direct);
-    }
-    let root = catalog.unwrap_or_else(|| Path::new("."));
-    for ext in ["yml", "yaml"] {
-        let candidate = root.join("templates").join(format!("{template}.{ext}"));
-        if candidate.is_file() {
-            return Ok(candidate);
-        }
-    }
-    bail!(
-        "template '{}' not found under {}",
-        template,
-        root.join("templates").display()
-    );
 }
 
 fn inspect_template_for_doctor(

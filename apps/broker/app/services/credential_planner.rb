@@ -1,5 +1,3 @@
-require "yaml"
-
 class CredentialPlanner
   class TemplateNotFound < StandardError; end
 
@@ -19,7 +17,7 @@ class CredentialPlanner
   end
 
   def plan(template_name:, template_data: nil)
-    doc = template_data || load_template_yaml(template_name)
+    doc = template_data || @settings&.catalog&.raw_templates&.[](template_name.to_s.strip)
     raise TemplateNotFound, "template '#{template_name}' not found" unless doc.is_a?(Hash)
 
     resolved_name = doc["name"].presence || template_name.to_s
@@ -66,24 +64,6 @@ class CredentialPlanner
   end
 
   private
-
-  def load_template_yaml(template_name)
-    return nil unless @settings&.catalog_path
-
-    safe_name = template_name.to_s.strip
-    return nil if safe_name.empty? || safe_name.include?("/") || safe_name.include?("..")
-
-    base = File.join(@settings.catalog_path, "templates")
-    %w[yml yaml].each do |ext|
-      path = File.join(base, "#{safe_name}.#{ext}")
-      next unless File.file?(path)
-
-      parsed = YAML.safe_load_file(path, permitted_classes: [], permitted_symbols: [], aliases: false)
-      return parsed if parsed.is_a?(Hash)
-    end
-
-    nil
-  end
 
   def extract_env_grants(env_map, providers)
     env_map.each do |env_var, entry|

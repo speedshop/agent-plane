@@ -29,6 +29,8 @@ COPY --from=catalog /usr/local/bin/ap-catalog /usr/local/bin/ap-catalog
 COPY --from=build /usr/local/bundle /usr/local/bundle
 COPY apps/broker/ .
 COPY lib/agent_plane_shared /app/lib/agent_plane_shared
+RUN --mount=type=bind,source=harnesses,target=/adapters \
+    mkdir /app/harnesses && cd /adapters && cp --parents profile.json */adapter.json /app/harnesses/
 USER broker
 EXPOSE 4060
 CMD ["bundle", "exec", "puma", "-C", "config/puma.rb"]
