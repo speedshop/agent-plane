@@ -278,10 +278,11 @@ class StandInsTest < PlacementsTest
     assert_equal 0, StandIn.count
 
     Connection.create!(name: "scoped-repos-pat", compartment: "lab", kind: "static_token", service: "github", metadata: {"repositories" => ["acme/web-app"]}, secret: "pat-scoped")
+    Connection.create!(name: "scoped-single-repo-pat", compartment: "lab", kind: "static_token", service: "github", metadata: {"repository" => "acme/web-app"}, secret: "pat-single")
     Connection.create!(name: "oauth-linear", compartment: "lab", kind: "oauth", service: "linear", secret: "oauth-tok")
     Connection.create!(name: "gh-app", compartment: "lab", kind: "github_app", service: "github")
 
-    %w[scoped-repos-pat oauth-linear gh-app].each do |conn_name|
+    %w[scoped-repos-pat scoped-single-repo-pat oauth-linear gh-app].each do |conn_name|
       post "/v1/stand_ins",
         params: JSON.generate(sandbox_id: "sbx-allowed", env_var: "API_TOKEN", connection_name: conn_name),
         headers: headers

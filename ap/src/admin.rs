@@ -417,7 +417,7 @@ pub fn run_credential(home: &Path, uid: u32, command: CredentialCommand<'_>) -> 
         CredentialCommand::Add(cred) => {
             let secret = read_secret_from_stdin("credential")?;
             let metadata = match cred.repo {
-                Some(repo) => json!({ "repository": repo }),
+                Some(repo) => json!({ "repository": repo, "repositories": [repo] }),
                 None => json!({}),
             };
 
