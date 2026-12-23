@@ -312,24 +312,26 @@ class McpGatewayAuthorizationService
     return grant["default_sandbox_id"] unless mcp_token.toolkit == McpToken::SANDBOX_TOOLKIT
 
     if ActiveRecord::Base.connection.data_source_exists?("sandbox_leases")
-      current = SandboxLease.current_workspace(mcp_token.session_id)
-      now = Time.now.to_i
-      if current && current.status == "running" && current.expires_at > now && !current.absent_at
-        return current.sandbox_id
-      end
-
-      if @settings && ActiveRecord::Base.connection.data_source_exists?("harness_leases")
-        harness = HarnessLease.where(session_id: mcp_token.session_id, status: HarnessLease::ACTIVE)
+      harness = if @settings && ActiveRecord::Base.connection.data_source_exists?("harness_leases")
+        HarnessLease.where(session_id: mcp_token.session_id, status: HarnessLease::ACTIVE)
           .where.not(workspace_seconds: nil)
           .order(id: :desc)
           .first
-        if harness
-          begin
-            demanded = WorkspaceDemand.ensure_running!(@settings, harness)
-            return demanded.sandbox_id if demanded&.sandbox_id.present?
-          rescue WorkspaceDemand::StartupFailed, LaunchAuthorization::Invalid, ProvisionerClient::Unconfirmed => e
-            Rails.logger.warn("mcp sandbox workspace demand failed session_id=#{mcp_token.session_id} error=#{e.message}")
-          end
+      end
+
+      current = SandboxLease.current_workspace(mcp_token.session_id)
+      now = Time.now.to_i
+      bound_matches = harness.nil? || current&.bound_harness_id.blank? || current.bound_harness_id == harness.harness_id
+      if current && current.status == "running" && current.expires_at > now && !current.absent_at && bound_matches
+        return current.sandbox_id
+      end
+
+      if harness
+        begin
+          demanded = WorkspaceDemand.ensure_running!(@settings, harness)
+          return demanded.sandbox_id if demanded&.sandbox_id.present?
+        rescue WorkspaceDemand::StartupFailed, LaunchAuthorization::Invalid, ProvisionerClient::Unconfirmed => e
+          Rails.logger.warn("mcp sandbox workspace demand failed session_id=#{mcp_token.session_id} error=#{e.message}")
         end
       end
     end

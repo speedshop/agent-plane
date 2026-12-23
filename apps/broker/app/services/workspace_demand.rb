@@ -21,11 +21,17 @@ class WorkspaceDemand
     current = SandboxLease.current_workspace(harness.session_id)
     now = Time.now.to_i
     if current && current.status == "running" && current.expires_at > now && !current.absent_at
-      return current
+      if current.bound_harness_id.blank? || current.bound_harness_id == harness.harness_id
+        return current
+      end
+      current.inspect_placement!(settings)
+      if current.status == "running" && current.expires_at > Time.now.to_i && !current.absent_at
+        return current
+      end
     end
 
     after = current&.sandbox_id || "new"
-    proof = mint_proof(settings, harness, after: after, issued: now)
+    proof = mint_proof(settings, harness, after: after, issued: Time.now.to_i)
     lease = request_via_dispatcher(settings, harness, proof) || new(settings, harness, proof).call
 
     deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + wait_timeout
