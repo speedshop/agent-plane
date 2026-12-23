@@ -140,8 +140,7 @@ class HarnessLaunch
       repository: claims["repository"],
       template: claims["template"],
       harness: claims["harness"],
-      model_id: claims["model_id"],
-      thinking_level: claims["thinking_level"]
+      model_id: claims["model_id"]
     ) do |catalog, binding, inputs|
       if return_resolved
         selection = HarnessModelSelection.resolve(@settings, catalog, binding, claims, inputs)

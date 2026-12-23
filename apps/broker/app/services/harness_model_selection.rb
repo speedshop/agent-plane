@@ -2,19 +2,28 @@ class HarnessModelSelection
   MAX_PROFILE_BYTES = 32 * 1024
 
   def self.resolve(settings, catalog, resolved, claims, inputs)
+    selected = claims.fetch("model_id")
+    if catalog.models.empty? && !inputs.key?(:discovered_models)
+      live = ModelDiscovery.new(settings).discover(compartment: resolved.compartment)
+      inputs = {active_routes: live["routes"], discovered_models: live["models"]}
+    end
     options = inputs.merge(resolved:, harness: claims.fetch("harness"), models_dev: ModelsDevCatalog.default)
+    validation = if catalog.models.empty? && Array(inputs[:discovered_models]).none? { |m| m["id"] == selected }
+      options.except(:discovered_models)
+    else
+      options
+    end
     selection = catalog.validate_model_selection(
-      **options, model_id: claims.fetch("model_id"), thinking_level: claims["thinking_level"]
+      **validation, model_id: selected, thinking_level: claims["thinking_level"]
     )
     result = selection.slice("thinking_level")
     return result unless claims["harness"] == "pi"
 
     models = catalog.discover_models(**options).fetch("models")
-    selected = selection.fetch("model")
     route = selection["route"]
     primary = models.find { |m| m["id"] == selected && m["route"] == route } ||
       {"id" => selected, "route" => route}
-    entries = (catalog.models + Array(inputs[:discovered_models])).index_by { |m| m.values_at("id", "route") }
+    entries = (Array(inputs[:discovered_models]) + catalog.models).index_by { |m| m.values_at("id", "route") }
     profiles = {}
     remaining = MAX_PROFILE_BYTES
     [primary, *models].each do |model|
