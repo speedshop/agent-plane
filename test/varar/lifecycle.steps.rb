@@ -207,19 +207,12 @@ module LifecycleSteps
       id: "LIFECYCLE-HARNESS-SUSPEND-AND-WAKE",
       spec: "spec/7_session-lifecycle.md#session-lifecycle",
       sentences: [
-        "**Hosted harness (head):** A hosted harness stays running while a client pane is attached to it.",
-        "Once no client is attached and the session has been idle past its configured harness idle-suspend threshold, the dispatcher closes the session's identity and requests that the provisioner stop the hosted harness while keeping its conversation state on disk.",
-        "On the next invocation or attach request, the dispatcher opens a fresh session identity and restarts the hosted harness from its saved conversation state and transcript."
+        "**Hosted harness (head):** An active invocation or terminal input keeps a hosted harness active.",
+        "Once the harness has been idle past its configured threshold, even with a pane attached, the dispatcher closes the session's identity and requests that the provisioner stop the hosted harness while keeping its conversation state on disk.",
+        "On the next invocation, terminal input or attach request, the dispatcher opens a fresh session identity and restarts the hosted harness from its saved conversation state and transcript."
       ],
-      status: :implemented,
-      files: [
-        "apps/dispatcher/app/services/session_lifecycle_service.rb",
-        "apps/dispatcher/app/models/hosted_placement.rb",
-        "apps/dispatcher/app/controllers/sessions_controller.rb",
-        "apps/dispatcher/app/controllers/session_invocations_controller.rb",
-        "apps/dispatcher/test/integration/lifecycle_recovery_suspend_cleanup_test.rb"
-      ],
-      note: "Hosted harnesses track attached_clients_count, stay running while any client pane is attached, suspend when detached past harness_idle_suspend_seconds with identity closed and state preserved, and restart with a fresh session identity on next invocation or attach."
+      status: :todo,
+      note: "Track terminal activity and wake an idle attached pane on input. An attached pane currently prevents suspension."
     ),
     Rule.new(
       id: "LIFECYCLE-ARCHIVE-AND-LRU-EVICTION",
