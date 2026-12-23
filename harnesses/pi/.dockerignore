@@ -5,6 +5,7 @@
 !launch.mjs
 !run-pi.mjs
 !hosted-extension.mjs
+!model-profiles.mjs
 !sandbox.mjs
 
 !mcp.mjs
