@@ -74,7 +74,10 @@ class SurfaceSnapshotsAndLifecycleTest < ActionDispatch::IntegrationTest
       build_sandbox_id: "build-1"
     )
     assert_equal "current", snap1.status
-    assert_equal snap1.snapshot_id, SurfaceSnapshotService.current_for(surface_id: "exedev", project: "demo", runtime: "exedev").snapshot_id
+    assert_equal snap1.snapshot_id, SurfaceSnapshotService.current_for(surface_id: "exedev", project: "demo", compartment: "personal", runtime: "exedev").snapshot_id
+    assert_nil SurfaceSnapshotService.current_for(surface_id: "exedev", project: "demo", compartment: "other", runtime: "exedev")
+    svc.seal_and_publish!(surface: surface, project: "demo", compartment: "other", runtime: "exedev", build_sandbox_id: "other-build")
+    assert_equal "current", snap1.reload.status
 
     pinned_sb = ManagedSandbox.create!(
       sandbox_id: SecureRandom.hex(16),
@@ -143,6 +146,7 @@ class SurfaceSnapshotsAndLifecycleTest < ActionDispatch::IntegrationTest
       "cpus" => 1,
       "memory_mib" => 1024,
       "snapshot" => {"project" => "demo", "compartment" => "personal", "build" => true},
+      "resume_script" => "exit 1",
       "network" => {"mode" => "public", "allow_hosts" => [], "allow_patterns" => [], "allow_private" => [], "deny_cidrs" => []}
     })
 
@@ -150,9 +154,11 @@ class SurfaceSnapshotsAndLifecycleTest < ActionDispatch::IntegrationTest
       params: JSON.generate({"lease" => build_lease}),
       headers: {"Authorization" => "Bearer #{BROKER_TOKEN}", "Content-Type" => "application/json"}
     assert_response :ok
+    scope = JSON.parse(File.read(File.join(@state_dir, "scope-#{build_id}.json")))
+    assert_equal({"project" => "demo", "compartment" => "personal"}, scope)
     published_id = response.parsed_body["snapshot_id"]
     assert published_id.present?
-    assert_equal published_id, SurfaceSnapshotService.current_for(surface_id: "exedev", project: "demo", runtime: "exedev").snapshot_id
+    assert_equal published_id, SurfaceSnapshotService.current_for(surface_id: "exedev", project: "demo", compartment: "personal", runtime: "exedev").snapshot_id
     assert File.exist?(File.join(@state_dir, "egress-#{build_id}.json")), "egress_policy must be invoked for non-none network"
   end
 
@@ -177,6 +183,7 @@ class SurfaceSnapshotsAndLifecycleTest < ActionDispatch::IntegrationTest
 
       result = case method
       when "create"
+        File.write(File.join(STATE_DIR, "scope-\#{sb_id}.json"), JSON.generate(params.slice("project", "compartment")))
         FileUtils.mkdir_p(sb_dir)
         File.write(File.join(sb_dir, "state"), "running")
         {"sandbox_id" => sb_id, "state" => "running"}

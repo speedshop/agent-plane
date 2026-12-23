@@ -1,10 +1,11 @@
 # frozen_string_literal: true
 
 class SurfaceSnapshotService
-  def self.current_for(surface_id:, project:, runtime:)
+  def self.current_for(surface_id:, project:, compartment:, runtime:)
     SurfaceSnapshot.find_by(
       surface_id: surface_id.to_s,
       project: project.to_s,
+      compartment: compartment.to_s,
       runtime: runtime.to_s,
       status: "current"
     )
@@ -28,6 +29,7 @@ class SurfaceSnapshotService
       SurfaceSnapshot.where(
         surface_id: surface.id,
         project: project.to_s,
+        compartment: compartment.to_s,
         runtime: runtime.to_s,
         status: "current"
       ).update_all(status: "superseded", updated_at: now)
