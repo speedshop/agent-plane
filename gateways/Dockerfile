@@ -27,6 +27,12 @@ ENTRYPOINT ["/ap-gateway", "preview"]
 FROM scratch-base AS openapi
 ENTRYPOINT ["/ap-gateway", "openapi"]
 
+FROM scratch-base AS stdio
+ENTRYPOINT ["/ap-gateway", "stdio"]
+
+FROM scratch-base AS graphql
+ENTRYPOINT ["/ap-gateway", "graphql"]
+
 FROM ghcr.io/agentgateway/agentgateway:v1.8.1@sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695 AS model
 COPY --from=build /ap-gateway /ap-gateway
 COPY model/config.yaml /app/ap/config.yaml

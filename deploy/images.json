@@ -98,6 +98,40 @@
         "gateways/go.sum"
       ]
     },
+    "mcp-stdio": {
+      "image": "agent-plane/mcp-stdio",
+      "kind": "service",
+      "host": "work-vm",
+      "dockerfile": "gateways/Dockerfile",
+      "context": "gateways",
+      "target": "stdio",
+      "watch_paths": [
+        "deploy/images.json",
+        "gateways/stdio",
+        "gateways/internal",
+        "gateways/cmd",
+        "gateways/Dockerfile",
+        "gateways/go.mod",
+        "gateways/go.sum"
+      ]
+    },
+    "mcp-graphql": {
+      "image": "agent-plane/mcp-graphql",
+      "kind": "service",
+      "host": "work-vm",
+      "dockerfile": "gateways/Dockerfile",
+      "context": "gateways",
+      "target": "graphql",
+      "watch_paths": [
+        "deploy/images.json",
+        "gateways/graphql",
+        "gateways/internal",
+        "gateways/cmd",
+        "gateways/Dockerfile",
+        "gateways/go.mod",
+        "gateways/go.sum"
+      ]
+    },
     "egress-gateway": {
       "image": "agent-plane/egress-gateway",
       "kind": "service",
