@@ -4,7 +4,7 @@ class WorkspaceBinding < Data.define(:name, :grants, :setup_script, :resume_scri
   def self.from_resolved(resolved)
     return unless resolved
 
-    new(resolved.template.name, resolved.template.grants, resolved.setup_script, resolved.resume_script,
+    new(resolved.template.name, PinnedSessionPolicy.extract_sandbox_grants(resolved.template.grants), resolved.setup_script, resolved.resume_script,
       resolved.git_author, resolved.policy_revision)
   end
 
@@ -26,7 +26,7 @@ class WorkspaceBinding < Data.define(:name, :grants, :setup_script, :resume_scri
 
     context = pinned.workspace_context || {}
     current = declared_binding(settings.catalog, pinned) unless context["source"] == "rule"
-    new(pinned.template_name, pinned.resolved_grants,
+    new(pinned.template_name, pinned.sandbox_grants,
       current ? current.setup_script : context["setup_script"],
       current ? current.resume_script : context["resume_script"],
       pinned.workspace_context ? context["git_author"] : current&.git_author,
