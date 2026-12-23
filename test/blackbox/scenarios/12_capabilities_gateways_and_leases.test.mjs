@@ -986,7 +986,7 @@ describe("12: Capabilities — Launch Verification, Policy Pinning, Leases, MCP 
         );
         fs.writeFileSync(
           path.join(validCat, "projects.yml"),
-          "default_template: web-dev\nprojects:\n  - name: acme/web-app\n    compartment: acme\n    default_template: web-dev\n",
+          "default_template: web-dev\nprojects:\n  - name: acme/web-app\n    default_template: web-dev\n",
           "utf8"
         );
         fs.writeFileSync(

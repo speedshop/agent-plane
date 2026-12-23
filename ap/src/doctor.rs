@@ -760,19 +760,11 @@ pub fn run_credential_plan(opts: CredentialPlanOptions<'_>) -> Result<ExitCode> 
             .with_context(|| format!("reading template {}", template_path.display()))?
     } else {
         let root = opts.catalog.unwrap_or_else(|| Path::new("."));
-        let snapshot = ap_catalog::loader::load_catalog(
+        let template = ap_catalog::loader::load_template_for_plan(
             root.to_str().context("catalog path must be UTF-8")?,
-            "HEAD",
-            ap_catalog::loader::LoadOptions::default(),
+            opts.template,
         )
         .map_err(|error| anyhow::anyhow!("loading catalog: {}", error.message))?;
-        let template = snapshot.raw_templates.get(opts.template).with_context(|| {
-            format!(
-                "template '{}' not found under {}",
-                opts.template,
-                root.display()
-            )
-        })?;
         serde_yaml_ng::to_value(template)?
     };
     let mapping = doc

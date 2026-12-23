@@ -39,11 +39,11 @@ impl Default for LoadOptions {
     }
 }
 
-pub fn load_catalog(
+fn catalog_loader(
     path: &str,
     revision: &str,
     options: LoadOptions,
-) -> Result<CatalogSnapshot, CatalogError> {
+) -> Result<Loader, CatalogError> {
     let path_obj = Path::new(path);
     if !path_obj.is_dir() {
         return Err(CatalogError::invalid_catalog(format!(
@@ -65,13 +65,44 @@ pub fn load_catalog(
         revision.to_owned()
     };
 
-    let loader = Loader {
+    Ok(Loader {
         path: path_obj.to_path_buf(),
         canonical_root,
         git,
-        resolved_revision: resolved_revision.clone(),
+        resolved_revision,
         options,
-    };
+    })
+}
+
+pub fn load_template_for_plan(path: &str, name: &str) -> Result<JsonValue, CatalogError> {
+    let loader = catalog_loader(path, "HEAD", LoadOptions::default())?;
+    for relpath in loader.list_template_files()? {
+        if Path::new(&relpath)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            == Some(name)
+        {
+            let composed = loader.load_composed_yaml(&relpath, &mut Vec::new(), true)?;
+            return serde_json::to_value(composed)
+                .map_err(|error| CatalogError::invalid_catalog(error.to_string()));
+        }
+    }
+    load_catalog(path, &loader.resolved_revision, LoadOptions::default())?
+        .raw_templates
+        .remove(name)
+        .ok_or_else(|| {
+            CatalogError::invalid_catalog(format!("template '{name}' not found under {path}"))
+        })
+}
+
+pub fn load_catalog(
+    path: &str,
+    revision: &str,
+    options: LoadOptions,
+) -> Result<CatalogSnapshot, CatalogError> {
+    let loader = catalog_loader(path, revision, options)?;
+    let git = loader.git;
+    let resolved_revision = loader.resolved_revision.clone();
 
     let routes = match loader.read_catalog_file("routes.yml", false)? {
         None => BTreeMap::new(),
