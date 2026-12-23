@@ -82,6 +82,10 @@ class SessionTranscriptsApiTest < ActionDispatch::IntegrationTest
       assert_response :ok
       assert_equal [1], response.parsed_body["entries"].map { |e| e["sequence"] }
 
+      get "#{path}?view=messages", headers: AUTH
+      assert_response :ok
+      assert_equal [["user", secret_phrase], ["assistant", "ack"]], response.parsed_body["entries"].map { |e| e.values_at("role", "content") }
+
       HostedPlacement.where(session_id: SESSION_ID).update_all(status: "exited")
       get path, headers: AUTH
       assert_response :ok
@@ -228,6 +232,11 @@ class SessionTranscriptsApiTest < ActionDispatch::IntegrationTest
       assert_equal "anthropic/claude-sonnet-4-5", body.dig("session", "model")
       assert_equal 120, body.dig("session", "usage", "input_tokens")
       assert_equal 45, body.dig("session", "usage", "output_tokens")
+
+      get "/v1/sessions/#{SESSION_ID}/transcript?view=messages&after=0", headers: AUTH
+      assert_response :ok
+      assert_equal ["Running git status.All clean.", "Ship it", "Done!"], response.parsed_body["entries"].pluck("content")
+      refute_includes response.body, "tool_calls"
 
       entries = body["entries"]
       assert_equal 5, entries.size
