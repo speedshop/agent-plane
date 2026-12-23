@@ -17,7 +17,7 @@ class WorkspaceDemand
     "v1.#{issued}.#{after}.#{signature}"
   end
 
-  def self.ensure_running!(settings, harness)
+  def self.ensure_running!(settings, harness, wait_timeout: 90, poll_interval: 0.5)
     current = SandboxLease.current_workspace(harness.session_id)
     now = Time.now.to_i
     if current && current.status == "running" && current.expires_at > now && !current.absent_at
@@ -26,7 +26,17 @@ class WorkspaceDemand
 
     after = current&.sandbox_id || "new"
     proof = mint_proof(settings, harness, after: after, issued: now)
-    new(settings, harness, proof).call
+    lease = new(settings, harness, proof).call
+
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + wait_timeout
+    while lease.status == "starting" && Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+      sleep(poll_interval)
+      lease.inspect_placement!(settings)
+    end
+    if lease.status == "exited" && lease.workspace_ready == false
+      raise StartupFailed, lease.failure_detail.presence || "workspace failed to start"
+    end
+    lease
   end
 
   def initialize(settings, harness, proof)

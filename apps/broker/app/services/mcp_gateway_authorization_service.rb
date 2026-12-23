@@ -314,7 +314,7 @@ class McpGatewayAuthorizationService
     if ActiveRecord::Base.connection.data_source_exists?("sandbox_leases")
       current = SandboxLease.current_workspace(mcp_token.session_id)
       now = Time.now.to_i
-      if current && SandboxLease::ACTIVE.include?(current.status) && current.expires_at > now && !current.absent_at
+      if current && current.status == "running" && current.expires_at > now && !current.absent_at
         return current.sandbox_id
       end
 
