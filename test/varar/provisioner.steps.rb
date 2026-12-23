@@ -81,12 +81,31 @@ module ProvisionerSteps
       note: "CONTRADICTION: ManagedSandboxesController#wake wakes a suspended ManagedSandbox without verifying a signed broker compute lease."
     ),
     Rule.new(
+      id: "PROV-HOSTED-LEASE-RENEWAL",
+      spec: "spec/3_provisioner.md#provisioner",
+      sentences: [
+        "The broker renews one-hour compute leases for active hosted harnesses and their active workspaces before expiry, including during a single long invocation or command.",
+        "If renewal stops, the runtime stops work at the last confirmed expiry.",
+        "Renewal preserves session budgets, explicit time limits and the original deadlines of standalone commands."
+      ],
+      status: :todo,
+      note: "Keep active work running with bounded, renewable leases and retain an expiry for abandoned work."
+    ),
+    Rule.new(
+      id: "PROV-HOSTED-HARNESS-IDLE",
+      spec: "spec/3_provisioner.md#provisioner",
+      sentences: [
+        "A hosted harness suspends after its own idle threshold even with a pane attached, closing its session identity and keeping its conversation state until woken or archived."
+      ],
+      status: :todo,
+      note: "An idle attached pane still prevents suspension."
+    ),
+    Rule.new(
       id: "PROV-SUSPEND-WAKE-LIFECYCLE",
       spec: "spec/3_provisioner.md#provisioner",
       sentences: [
         "It stops, suspends, wakes, and deletes sandboxes and hosted harnesses independently and releases their resources.",
-        "Suspend and wake are available where the sandbox runtime supports them: suspending a sandbox stops the sandbox to free CPU and memory while keeping its disk on the compute surface with no live identity on disk (without stopping an attached hosted harness); waking opens a fresh sandbox identity, starts the sandbox from its saved disk, starts any declared services, runs the project's resume script, and reopens the sandbox endpoint.",
-        "A hosted harness stops on its own idle threshold once no client is attached, closing its session identity and keeping its conversation state until woken or archived."
+        "Suspend and wake are available where the sandbox runtime supports them: suspending a sandbox stops the sandbox to free CPU and memory while keeping its disk on the compute surface with no live identity on disk (without stopping an attached hosted harness); waking opens a fresh sandbox identity, starts the sandbox from its saved disk, starts any declared services, runs the project's resume script, and reopens the sandbox endpoint."
       ],
       status: :implemented,
       files: [
