@@ -378,21 +378,38 @@ class McpController < ApplicationController
       upstream_req["Mcp-Session-Id"] = request.headers["Mcp-Session-Id"]
     end
 
-    raw_secret_for_redaction = nil
+    if decision["upstream_headers"].is_a?(Hash)
+      decision["upstream_headers"].each do |header_name, header_value|
+        upstream_req[header_name] = header_value
+      end
+    end
+
+    secrets_for_redaction = []
     sealed_auth = decision["sealed_authorization"]
     if sealed_auth.is_a?(SealedSecret)
       sealed_auth.expose do |raw_auth|
         upstream_req["Authorization"] = raw_auth
         token_part = raw_auth.sub(/\A\S+\s+/, "").strip
-        raw_secret_for_redaction = token_part if token_part.bytesize >= 8
+        secrets_for_redaction << token_part if token_part.bytesize >= 8
+      end
+    end
+    sealed_secret_headers = decision["sealed_secret_headers"]
+    if sealed_secret_headers.is_a?(SealedSecret)
+      sealed_secret_headers.expose do |raw_json|
+        JSON.parse(raw_json).each do |header_name, header_value|
+          upstream_req[header_name] = header_value
+          token_part = header_value.sub(/\A\S+\s+/, "").strip
+          secrets_for_redaction << header_value if header_value.bytesize >= 8
+          secrets_for_redaction << token_part if token_part.bytesize >= 8 && token_part != header_value
+        end
       end
     end
     upstream_req.body = raw_body
 
     upstream_resp = http.request(upstream_req)
     resp_body = upstream_resp.body.to_s
-    if raw_secret_for_redaction.present? && resp_body.include?(raw_secret_for_redaction)
-      resp_body = resp_body.gsub(raw_secret_for_redaction, "[REDACTED]")
+    secrets_for_redaction.uniq.each do |secret_val|
+      resp_body = resp_body.gsub(secret_val, "[REDACTED]") if resp_body.include?(secret_val)
     end
 
     response.headers["Cache-Control"] = "no-store"
