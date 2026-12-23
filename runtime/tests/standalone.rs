@@ -1624,6 +1624,15 @@ fn expired_ready_workspace_has_one_terminal_result_and_can_be_recovered() {
         sleep(Duration::from_millis(100));
     }
     assert_eq!(server.request(TOKEN, None, 200)["status"], "running");
+    let result = workspace_tool(
+        &server,
+        ID,
+        TOOL_TOKEN,
+        "bash",
+        json!({"command":"pwd"}),
+        200,
+    );
+    assert_eq!(result["exit_code"], 0);
     let gate_path = job(&server).join("gate");
     let gate_start = Instant::now();
     loop {

@@ -849,7 +849,11 @@ pub fn enter(entry: &Path, args: impl Iterator<Item = OsString>) -> Result<()> {
     #[cfg(target_os = "linux")]
     if args.len() == 2 && args[0] == "watch-lease" {
         let role = args[1].to_str().context("invalid engine role")?;
-        ensure!(matches!(role, VMM | CLI), "invalid engine role");
+        ensure!(
+            matches!(role, VMM | CLI)
+                || (0..TOOL_SLOTS).any(|slot| CliRoles::tool(slot).worker == role),
+            "invalid engine role"
+        );
         return watch_parent(entry.parent().context("missing job directory")?, role);
     }
     let boot = args.len() == 3 && args[0] == "_boot-vm-owned";
@@ -992,15 +996,26 @@ pub fn enter(entry: &Path, args: impl Iterator<Item = OsString>) -> Result<()> {
         } else {
             if op == "exec" && is_workspace {
                 roles = CliRoles::free_tool(job)?;
+                if job.join("renewable").is_file() {
+                    ensure!(SystemTime::now() < deadline, "workspace lease expired");
+                    return run_guarded_cli(
+                        job,
+                        gate,
+                        entry,
+                        &roles,
+                        &args,
+                        SystemTime::now() + TOOL_CLI_GUARD_TIMEOUT,
+                    );
+                }
             }
             cli_deadline(op, is_workspace, SystemTime::now(), deadline)
         };
-        return run_guarded_cli(job, gate, entry, &roles, &args, deadline.min(limit));
+        return run_guarded_cli(job, gate, entry, &roles, &args, limit);
     }
     let role = if boot { VMM } else { &roles.worker };
     ProcessIdentity::publish(job, role)?;
     #[cfg(target_os = "linux")]
-    if (boot || harness) && job.join("renewable").is_file() {
+    if (boot || harness || tool_slot.is_some()) && job.join("renewable").is_file() {
         arm_watch(entry, role)?;
     } else {
         arm_timer(claim.exp)?;
