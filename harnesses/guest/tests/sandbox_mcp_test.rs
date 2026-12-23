@@ -637,3 +637,106 @@ fn sandbox_mcp_preserves_output_over_16kib_with_redaction_and_forwards_read_offs
     assert!(status.success());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn sandbox_mcp_reads_confined_skill_files_and_blocks_escapes() {
+    let dir = temp_dir("stdio-skills");
+    let sock = dir.join("sandbox.sock");
+    let token_path = dir.join("session.token");
+    let skills_dir = dir.join("skills");
+    let outside_secret = dir.join("outside.txt");
+    fs::write(&token_path, format!("{TEST_TOKEN}\n")).unwrap();
+    fs::write(&outside_secret, "TOP_SECRET_HOST_FILE").unwrap();
+    fs::create_dir_all(skills_dir.join("gtd-context/references")).unwrap();
+    fs::write(
+        skills_dir.join("gtd-context/references/profile.md"),
+        "Home timezone: Asia/Tokyo\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside_secret, skills_dir.join("gtd-context/escape.md")).unwrap();
+
+    start_mock_sandbox(sock.clone(), TEST_TOKEN);
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ap-harness-guest"))
+        .args([
+            "sandbox-mcp",
+            "--socket",
+            sock.to_str().unwrap(),
+            "--token-path",
+            token_path.to_str().unwrap(),
+            "--skills-dir",
+            skills_dir.to_str().unwrap(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut rpc = |msg: Value| -> Value {
+        writeln!(stdin, "{msg}").unwrap();
+        stdin.flush().unwrap();
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    };
+
+    let list = rpc(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }));
+    let has_read_skill = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["name"] == "read_skill");
+    assert!(has_read_skill, "expected read_skill tool in tools/list: {list}");
+
+    let rel = rpc(json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": { "name": "read_skill", "arguments": { "path": "gtd-context/references/profile.md" } }
+    }));
+    assert_eq!(rel["result"]["isError"], false, "got: {rel}");
+    assert!(rel["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Asia/Tokyo"));
+
+    let abs_path = skills_dir.join("gtd-context/references/profile.md");
+    let via_read = rpc(json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": { "name": "read", "arguments": { "path": abs_path.to_str().unwrap() } }
+    }));
+    assert_eq!(via_read["result"]["isError"], false, "got: {via_read}");
+    assert!(via_read["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Asia/Tokyo"));
+
+    let traversal = rpc(json!({
+        "jsonrpc": "2.0",
+        "id": 4,
+        "method": "tools/call",
+        "params": { "name": "read_skill", "arguments": { "path": "../outside.txt" } }
+    }));
+    assert_eq!(traversal["result"]["isError"], true, "got: {traversal}");
+    assert!(!traversal.to_string().contains("TOP_SECRET_HOST_FILE"));
+
+    let symlink_escape = rpc(json!({
+        "jsonrpc": "2.0",
+        "id": 5,
+        "method": "tools/call",
+        "params": { "name": "read_skill", "arguments": { "path": "gtd-context/escape.md" } }
+    }));
+    assert_eq!(symlink_escape["result"]["isError"], true, "got: {symlink_escape}");
+    assert!(!symlink_escape.to_string().contains("TOP_SECRET_HOST_FILE"));
+
+    drop(stdin);
+    let status = child.wait().unwrap();
+    assert!(status.success());
+    let _ = fs::remove_dir_all(&dir);
+}

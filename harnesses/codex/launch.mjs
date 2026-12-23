@@ -16,7 +16,7 @@ function normalizeReasoningEffort(raw) {
 
 const mode = parseLaunchMode('Codex');
 
-function buildConfigToml(modelUrl, enableSandboxMcp, mcpUrl, mcpServers) {
+function buildConfigToml(modelUrl, enableSandboxMcp, mcpUrl, mcpServers, skillsDir) {
   const lines = [
     'approval_policy = "never"',
     'sandbox_mode = "danger-full-access"',
@@ -40,11 +40,14 @@ function buildConfigToml(modelUrl, enableSandboxMcp, mcpUrl, mcpServers) {
     'wire_api = "responses"',
   );
   if (enableSandboxMcp) {
+    const sandboxArgs = skillsDir
+      ? ['sandbox-mcp', '--skills-dir', skillsDir]
+      : ['sandbox-mcp'];
     lines.push(
       '',
       '[mcp_servers.sandbox]',
       'command = "/boot-ap/ap-harness-guest"',
-      'args = ["sandbox-mcp"]',
+      `args = ${JSON.stringify(sandboxArgs)}`,
       'tool_timeout_sec = 600',
     );
   }
@@ -92,20 +95,32 @@ for (const entry of readdirSync(codexSkillsDir)) {
   }
   rmSync(entryPath, { recursive: true, force: true });
 }
-if (existsSync('/config/skills') && readdirSync('/config/skills').length > 0) {
+const hasTemplateSkills = existsSync('/config/skills') && readdirSync('/config/skills').length > 0;
+if (hasTemplateSkills) {
   for (const entry of readdirSync('/config/skills').sort()) {
     cpSync(join('/config/skills', entry), join(codexSkillsDir, entry), { recursive: true });
   }
 }
 writeFileSync(
   join(codexStateDir, 'config.toml'),
-  buildConfigToml(session.modelUrl, hasSandboxToken, session.mcpUrl, session.mcpServers),
+  buildConfigToml(
+    session.modelUrl,
+    hasSandboxToken,
+    session.mcpUrl,
+    session.mcpServers,
+    hasTemplateSkills ? codexSkillsDir : null,
+  ),
   { mode: 0o600 },
 );
 
 const agentsParts = [
   loadRuntimeBrief({ sandbox: session.sandbox, harness: 'codex' }),
 ];
+if (hasTemplateSkills) {
+  agentsParts.push(
+    'Template skills are mounted on the harness host rather than inside the sandbox workspace. Use `sandbox/read_skill` (or `sandbox/read` with the skill path) to read any skill `SKILL.md` or `references/*.md` file.',
+  );
+}
 if (session.project || session.repository) {
   const ctx = ['<workspace_context>'];
   if (session.project) ctx.push(`Project: ${session.project}`);
