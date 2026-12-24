@@ -44,9 +44,11 @@ class ModelRoute < ActiveRecord::Base
 
   def secret=(value)
     @invalid_secret = false
+    @oauth_secret = false
     if value.nil?
       self.secret_digest = nil
     elsif value.is_a?(String) && !value.empty? && value.valid_encoding?
+      @oauth_secret = ModelRouteEndpoints.oauth_credential?(value)
       self.secret_digest = Digest::SHA256.hexdigest(value)
     else
       @invalid_secret = true
@@ -181,6 +183,8 @@ class ModelRoute < ActiveRecord::Base
   def validate_billing_rules
     if billing == "api_key" && secret_digest.blank?
       errors.add(:secret_digest, "is required for api_key routes")
+    elsif billing == "api_key" && @oauth_secret && !ModelRouteEndpoints.google_vertex?(name, provider)
+      errors.add(:secret_digest, "cannot be an OAuth token for api_key routes")
     elsif billing == "subscription" && secret_digest.present?
       errors.add(:secret_digest, "is not allowed for subscription routes")
     end

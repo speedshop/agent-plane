@@ -141,12 +141,34 @@ class ModelRouteResolver
       next if route["status"] == "revoked" || route["active"] == false
 
       auth_mode = determine_auth_mode(route)
-      next unless %w[oauth_egress first_party_passthrough].include?(auth_mode)
-
       entry_name = "route:#{route_name}"
       next if name_filter && !name_filter.include?(entry_name) && !name_filter.include?(route_name)
 
       provider = (route["provider"] || route["inference_provider"] || route_name).to_s
+
+      if auth_mode == "api_key" && !google_vertex?(route_name, provider)
+        raw_api_key = read_raw_api_key_secret(route_name, provider, provider_aliases: ModelDiscovery::PROVIDER_ENV_ALIASES)
+        if raw_api_key && ModelRouteEndpoints.oauth_credential?(raw_api_key)
+          entries << {
+            "name" => entry_name,
+            "provider" => provider,
+            "kind" => "route_api_key",
+            "status" => "issue",
+            "expired" => false,
+            "missing_scopes" => [],
+            "over_privileged_scopes" => [],
+            "actual_scopes" => [],
+            "required_scopes" => [],
+            "introspection_checked" => true,
+            "introspection_error" => "oauth_token_not_allowed",
+            "findings" => ["route '#{route_name}' api_key credential is an OAuth token/JWT; configure a provider API key or remove the secret"]
+          }
+        end
+        next
+      end
+
+      next unless %w[oauth_egress first_party_passthrough].include?(auth_mode)
+
       raw = read_oauth_secret(route_name, provider)
       next unless raw
 
@@ -450,10 +472,7 @@ class ModelRouteResolver
     end
 
     if auth_mode == "api_key"
-      key = read_secret_value(
-        file_keys: ["BROKER_ROUTE_#{env_slug(name)}_API_KEY_FILE", "BROKER_#{env_slug(provider)}_API_KEY_FILE"],
-        value_keys: ["BROKER_ROUTE_#{env_slug(name)}_API_KEY", "BROKER_#{env_slug(provider)}_API_KEY"]
-      )
+      key = resolve_api_key_secret(name, provider, provider_aliases: ModelDiscovery::PROVIDER_ENV_ALIASES)
       return nil unless key
 
       if ANTHROPIC_API_KEY_PROVIDERS.include?(provider)

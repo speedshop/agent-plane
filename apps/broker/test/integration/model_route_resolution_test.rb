@@ -369,6 +369,59 @@ class ModelRouteResolutionTest < PlacementsTest
     end
   end
 
+  test "refuses OAuth JWTs and OAuth tokens on api_key routes during resolution, dynamic route construction, and credential introspection" do
+    jwt_header = Base64.urlsafe_encode64(JSON.generate(alg: "RS256", typ: "JWT"), padding: false)
+    jwt_payload = Base64.urlsafe_encode64(JSON.generate(sub: "chatgpt-user", exp: Time.now.to_i + 3600), padding: false)
+    oauth_jwt = "#{jwt_header}.#{jwt_payload}.fakesignature"
+
+    ModelRoute.create!(
+      name: "openai-api",
+      compartment: "lab",
+      provider: "openai",
+      billing: "api_key",
+      priority: 10,
+      secret: "sk-valid-digest-seed"
+    )
+
+    @env.merge!("BROKER_ROUTE_OPENAI_API_API_KEY" => oauth_jwt)
+    configure
+
+    post_resolve(harness: "pi", model_id: "gpt-5.4")
+    assert_response :ok
+    assert_equal "openai-api", response.parsed_body["route_name"]
+    assert_equal false, response.parsed_body["credential_configured"]
+
+    internal = ModelRouteResolver.new(BrokerSettings.current).resolve_internal!(
+      harness: "pi",
+      model_id: "gpt-5.4"
+    )
+    assert_nil internal["sealed_auth_header"]
+
+    assert_raises(ArgumentError) do
+      InferenceRoute::Dynamic.new(
+        route: "chat/completions",
+        model_id: "gpt-5.4",
+        resolved: {
+          "route_name" => "openai-api",
+          "provider" => "openai",
+          "auth_mode" => "api_key",
+          "upstream_url" => "https://api.openai.com/v1/chat/completions",
+          "auth_header" => "Authorization: Bearer #{oauth_jwt}"
+        }
+      )
+    end
+
+    post "/v1/credentials/introspect",
+      params: JSON.generate({}),
+      headers: headers(@env.fetch("BROKER_DISPATCHER_TOKEN"))
+    assert_response :ok
+    entry = response.parsed_body.fetch("credentials").find { |c| c["name"] == "route:openai-api" }
+    refute_nil entry
+    assert_equal "issue", entry["status"]
+    assert_equal "oauth_token_not_allowed", entry["introspection_error"]
+    assert_equal false, response.parsed_body["healthy"]
+  end
+
   private
 
   def post_resolve(payload_hash)

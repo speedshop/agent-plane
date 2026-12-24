@@ -329,4 +329,27 @@ class ModelRoutesTest < PlacementsTest
       assert_equal false, server2["secret_configured"]
     end
   end
+
+  test "rejects OAuth JWTs, sk-ant-oat tokens, and OAuth JSON bundles when creating api_key routes" do
+    jwt_header = Base64.urlsafe_encode64(JSON.generate(alg: "RS256", typ: "JWT"), padding: false)
+    jwt_payload = Base64.urlsafe_encode64(JSON.generate(sub: "chatgpt-user", exp: Time.now.to_i + 3600), padding: false)
+    oauth_jwt = "#{jwt_header}.#{jwt_payload}.fakesignature"
+
+    [
+      ["openai-jwt", "openai", oauth_jwt],
+      ["anthropic-oat", "anthropic", "sk-ant-oat01-test-#{SecureRandom.hex(8)}"],
+      ["openai-bundle", "openai", JSON.generate(tokens: {access_token: oauth_jwt, refresh_token: "rt_test"})]
+    ].each do |name, provider, bad_secret|
+      post "/v1/routes",
+        params: JSON.generate(
+          name: name,
+          provider: provider,
+          billing: "api_key",
+          secret: bad_secret
+        ),
+        headers: headers
+      assert_error 422, "invalid_route"
+      assert_nil ModelRoute.find_by(name: name)
+    end
+  end
 end
