@@ -62,6 +62,9 @@ class InferenceRoute
         @auth_header_name = header_name.strip.freeze
         @auth_header_value = header_value.strip.freeze
         @secret = @auth_header_value.delete_prefix("Bearer ").freeze
+        if auth_mode == "api_key" && !ModelRouteEndpoints.google_vertex?(route_name, provider) && ModelRouteEndpoints.oauth_credential?(@secret)
+          raise ArgumentError, "OAuth token cannot be used on an api_key route"
+        end
       end
       @digest = Digest::SHA256.hexdigest(JSON.generate([
         route,

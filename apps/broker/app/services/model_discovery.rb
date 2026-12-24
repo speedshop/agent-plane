@@ -800,15 +800,7 @@ class ModelDiscovery
   end
 
   def resolve_api_key(name, provider)
-    return google_vertex_credential(name, provider) if google_vertex?(name, provider)
-
-    provider_keys = [provider, *Array(PROVIDER_ENV_ALIASES[provider])].compact
-    file_keys = ["BROKER_ROUTE_#{env_slug(name)}_API_KEY_FILE"] +
-      provider_keys.map { |candidate| "BROKER_#{env_slug(candidate)}_API_KEY_FILE" }
-    value_keys = ["BROKER_ROUTE_#{env_slug(name)}_API_KEY"] +
-      provider_keys.map { |candidate| "BROKER_#{env_slug(candidate)}_API_KEY" }
-
-    read_secret_value(file_keys: file_keys, value_keys: value_keys)
+    resolve_api_key_secret(name, provider, provider_aliases: PROVIDER_ENV_ALIASES)
   end
 
   def resolve_codex_models_url(name, route)

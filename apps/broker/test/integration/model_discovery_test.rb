@@ -881,6 +881,109 @@ class ModelDiscoveryTest < PlacementsTest
     assert_equal %w[low medium high], inkling["thinking_levels"]
   end
 
+  test "rejects OAuth JWTs, Anthropic OAuth tokens, and OAuth JSON bundles on api_key routes during discovery and route listing" do
+    jwt_header = Base64.urlsafe_encode64(JSON.generate(alg: "RS256", typ: "JWT"), padding: false)
+    jwt_payload = Base64.urlsafe_encode64(JSON.generate(sub: "chatgpt-user", exp: Time.now.to_i + 3600), padding: false)
+    oauth_jwt = "#{jwt_header}.#{jwt_payload}.fakesignature"
+    anthropic_oauth = "sk-ant-oat01-test-#{SecureRandom.hex(8)}"
+    oauth_json = JSON.generate(tokens: {access_token: oauth_jwt, refresh_token: "rt_test"})
+
+    hits = Hash.new(0)
+    upstream = start_stub_server do |path, _req_headers|
+      hits[path] += 1
+      case path
+      when "/openai/v1/models"
+        [400, JSON.generate(error: {message: "Bad Request"})]
+      when "/anthropic/v1/models"
+        [401, JSON.generate(error: {message: "Unauthorized"})]
+      when "/openai-json/v1/models"
+        [400, JSON.generate(error: {message: "Bad Request"})]
+      when "/codex/models"
+        [200, JSON.generate(models: [{"slug" => "gpt-5.4-codex"}])]
+      else
+        [404, JSON.generate(error: "not_found")]
+      end
+    end
+
+    FileUtils.mkdir_p(File.join(@catalog_dir, "templates"))
+    File.write(File.join(@catalog_dir, "routes.yml"), <<~YAML)
+      openai:
+        provider: openai
+        billing: api_key
+        priority: 10
+        allowed_harnesses: [pi, codex]
+      openai-json:
+        provider: openai
+        billing: api_key
+        priority: 15
+        allowed_harnesses: [pi, codex]
+      anthropic-api:
+        provider: anthropic
+        billing: api_key
+        priority: 20
+        allowed_harnesses: [pi, claude]
+      chatgpt:
+        provider: openai
+        auth_mode: oauth_egress
+        billing: subscription
+        priority: 5
+        allowed_harnesses: [pi, codex]
+    YAML
+    File.write(File.join(@catalog_dir, "templates/default.yml"), <<~YAML)
+      name: default
+      scope: reusable
+      inference_policy: unrestricted
+      harness: pi
+      model: gpt-5.4-codex
+      model_set: ["*"]
+    YAML
+    File.write(File.join(@catalog_dir, "projects.yml"), <<~YAML)
+      default_template: default
+      projects:
+        - name: scratch
+          compartment: lab
+          inference_policy: unrestricted
+          repositories: []
+          default_template: default
+    YAML
+    git(@catalog_dir, "init", "-b", "main")
+    git(@catalog_dir, "config", "user.name", "Test")
+    git(@catalog_dir, "config", "user.email", "test@example.com")
+    git(@catalog_dir, "add", ".")
+    git(@catalog_dir, "commit", "-m", "oauth isolation catalog")
+    rev = git(@catalog_dir, "rev-parse", "HEAD").strip
+
+    @env.merge!(
+      "BROKER_CATALOG_PATH" => @catalog_dir,
+      "BROKER_POLICY_REVISION" => rev,
+      "BROKER_ROUTE_OPENAI_API_KEY" => oauth_jwt,
+      "BROKER_ROUTE_OPENAI_MODELS_URL" => "#{upstream}/openai/v1/models",
+      "BROKER_ROUTE_OPENAI_JSON_API_KEY" => oauth_json,
+      "BROKER_ROUTE_OPENAI_JSON_MODELS_URL" => "#{upstream}/openai-json/v1/models",
+      "BROKER_ROUTE_ANTHROPIC_API_API_KEY" => anthropic_oauth,
+      "BROKER_ROUTE_ANTHROPIC_API_MODELS_URL" => "#{upstream}/anthropic/v1/models",
+      "BROKER_ROUTE_CHATGPT_OAUTH_TOKEN" => oauth_jwt,
+      "BROKER_ROUTE_CHATGPT_MODELS_URL" => "#{upstream}/codex/models"
+    )
+    configure
+
+    get "/v1/models/discover", headers: headers
+    assert_response :ok
+
+    assert_equal 0, hits["/openai/v1/models"], "api_key route must not send an OAuth JWT upstream"
+    assert_equal 0, hits["/openai-json/v1/models"], "api_key route must not send an OAuth JSON bundle upstream"
+    assert_equal 0, hits["/anthropic/v1/models"], "api_key route must not send an sk-ant-oat token upstream"
+    assert_equal 1, hits["/codex/models"], "oauth_egress route must continue to use its OAuth JWT"
+
+    get "/v1/routes", headers: headers
+    assert_response :ok
+    listed_names = response.parsed_body.fetch("routes").map { |r| r["name"] }
+    assert_includes listed_names, "chatgpt"
+    refute_includes listed_names, "openai"
+    refute_includes listed_names, "openai-json"
+    refute_includes listed_names, "anthropic-api"
+  end
+
   def git(dir, *args)
     out, err, status = Open3.capture3("git", "-C", dir, *args)
     raise "git #{args.join(" ")} failed: #{err}" unless status.success?
