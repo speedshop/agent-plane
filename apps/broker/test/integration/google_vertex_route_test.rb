@@ -47,6 +47,114 @@ class GoogleVertexRouteTest < PlacementsTest
     end
   end
 
+  test "Pi discovers Neon on a later Vertex publisher page and resolves it with the same ADC exchange" do
+    token = "test-vertex-#{SecureRandom.hex(12)}"
+    oauth_requests = []
+    pages = [
+      {publisherModels: [{name: "publishers/google/models/gemini-embedding-001"},
+        {name: "publishers/google/models/imagen-4.0-generate-001"}], nextPageToken: "next+/="},
+      {publisherModels: [{name: "publishers/google/models/gemini-4-neon"},
+        {name: "publishers/other/models/gemini-other"}, {name: "publishers/google/models/gemini-4-neon"}]}
+    ]
+
+    with_stub_oauth_server(tokens: [{access_token: token, expires_in: 600}], requests: oauth_requests) do |token_url|
+      with_stub_vertex_upstream(responses: pages.map { |page| {page: page} }) do |origin, captured|
+        configure_vertex_catalog(
+          default_model: "gemini-4-neon",
+          extra_env: {
+            "BROKER_ROUTE_GOOGLE_VERTEX_API_KEY" => @adc_json,
+            "BROKER_ROUTE_GOOGLE_VERTEX_BASE_URL" => "#{origin}#{VERTEX_BASE_PATH}",
+            "GOOGLE_OAUTH_TOKEN_URL" => token_url
+          }
+        )
+
+        get "/v1/models/discover", headers: headers
+        assert_response :ok
+        assert_equal [{"id" => "gemini-4-neon", "route" => "google-vertex", "source" => "live", "harnesses" => %w[pi codex]}],
+          response.parsed_body.fetch("models")
+        refute_includes response.body, token
+        refute_includes response.body, @refresh_token
+        assert_equal 2, captured.size
+        captured.each do |request|
+          assert_equal "/v1beta1/publishers/google/models", request[:uri].path
+          assert_equal "Bearer #{token}", request[:authorization]
+          assert_equal "test-project", request[:user_project]
+        end
+        assert_equal "next+/=", URI.decode_www_form(captured.last[:uri].query).to_h["pageToken"]
+
+        post "/v1/inference/resolve",
+          params: JSON.generate(harness: "pi", model_id: "gemini-4-neon", compartment: "acme"),
+          headers: headers(@gateway_token)
+        assert_response :ok
+        assert_equal "google-vertex", response.parsed_body["route_name"]
+        assert_equal "google/gemini-4-neon", response.parsed_body["upstream_model"]
+        assert_equal "#{origin}#{VERTEX_CHAT_PATH}", response.parsed_body["upstream_url"]
+        assert_equal 1, oauth_requests.size
+      end
+    end
+  end
+
+  test "Vertex discovery honors explicit model list URLs and OAuth token credentials" do
+    token = "test-vertex-#{SecureRandom.hex(12)}"
+    with_stub_vertex_upstream(responses: [{page: {data: [{id: "gemini-3.8-flash"}]}}]) do |origin, captured|
+      configure_vertex_catalog(
+        default_model: "gemini-3.8-flash",
+        extra_env: {
+          "BROKER_ROUTE_GOOGLE_VERTEX_OAUTH_TOKEN" => token,
+          "BROKER_ROUTE_GOOGLE_VERTEX_BASE_URL" => "#{origin}#{VERTEX_BASE_PATH}",
+          "BROKER_ROUTE_GOOGLE_VERTEX_MODELS_URL" => "#{origin}/custom/models"
+        }
+      )
+
+      get "/v1/models/discover", headers: headers
+      assert_response :ok
+      assert_equal ["gemini-3.8-flash"], response.parsed_body.fetch("models").pluck("id")
+      assert_equal "/custom/models", captured.first[:uri].path
+      assert_equal "Bearer #{token}", captured.first[:authorization]
+    end
+  end
+
+  test "Vertex keeps the complete model list on a repeated page token and never publishes partial results" do
+    complete = {publisherModels: [{name: "publishers/google/models/gemini-4-neon@001"}]}
+    partial = {publisherModels: [{name: "publishers/google/models/gemini-3.8-flash"}], nextPageToken: "repeat"}
+    with_stub_vertex_upstream(responses: [complete, partial, partial].map { |page| {page: page} }) do |origin, captured|
+      configure_vertex_catalog(
+        default_model: "gemini-4-neon",
+        extra_env: {
+          "BROKER_ROUTE_GOOGLE_VERTEX_API_KEY" => "test-vertex-#{SecureRandom.hex(12)}",
+          "BROKER_ROUTE_GOOGLE_VERTEX_BASE_URL" => "#{origin}#{VERTEX_BASE_PATH}"
+        }
+      )
+
+      get "/v1/models/discover", headers: headers
+      assert_response :ok
+      assert_equal ["gemini-4-neon"], response.parsed_body.fetch("models").pluck("id")
+      travel 6.minutes do
+        get "/v1/models/discover", headers: headers
+        assert_response :ok
+        assert_equal 3, captured.size
+        assert_equal ["gemini-4-neon"], response.parsed_body.fetch("models").pluck("id")
+      end
+    end
+  end
+
+  test "Vertex never sends unsupported credential JSON as a bearer token" do
+    with_stub_vertex_upstream(responses: [{page: {publisherModels: []}}]) do |origin, captured|
+      configure_vertex_catalog(
+        default_model: "gemini-4-neon",
+        extra_env: {
+          "BROKER_ROUTE_GOOGLE_VERTEX_API_KEY" => JSON.generate(type: "unknown"),
+          "BROKER_ROUTE_GOOGLE_VERTEX_BASE_URL" => "#{origin}#{VERTEX_BASE_PATH}"
+        }
+      )
+
+      get "/v1/models/discover", headers: headers
+      assert_response :ok
+      assert_empty response.parsed_body.fetch("models")
+      assert_empty captured
+    end
+  end
+
   test "exchanges authorized_user ADC for cached OAuth2 token, prefixes google/ model, and streams Vertex chat/completions" do
     token_1 = "test-vertex-access-1-#{SecureRandom.hex(12)}"
     token_2 = "test-vertex-access-2-#{SecureRandom.hex(12)}"
@@ -197,7 +305,7 @@ class GoogleVertexRouteTest < PlacementsTest
 
   private
 
-  def configure_vertex_catalog(default_model:, models_yaml:, extra_env: {})
+  def configure_vertex_catalog(default_model:, models_yaml: nil, extra_env: {})
     FileUtils.rm_rf(@catalog_dir)
     @catalog_dir = Dir.mktmpdir("ap-broker-vertex-catalog-")
     FileUtils.mkdir_p(File.join(@catalog_dir, "templates"))
@@ -209,7 +317,7 @@ class GoogleVertexRouteTest < PlacementsTest
         inference_policies: [zero_data_retention, unrestricted]
         allowed_harnesses: [pi, codex]
     YAML
-    File.write(File.join(@catalog_dir, "models.yml"), models_yaml)
+    File.write(File.join(@catalog_dir, "models.yml"), models_yaml) if models_yaml
     File.write(File.join(@catalog_dir, "templates/default.yml"), <<~YAML)
       name: default
       scope: reusable
@@ -357,6 +465,14 @@ class GoogleVertexRouteTest < PlacementsTest
           next unless head.end_with?("\r\n\r\n")
           request_line = head.lines.first.to_s.strip
           actual_path = request_line.split(" ")[1]
+          if spec.key?(:page)
+            raise "expected GET" unless request_line.start_with?("GET ")
+            captured << {uri: URI.parse(actual_path), user_project: head[/^x-goog-user-project: ([^\r\n]+)/i, 1],
+              authorization: head[/^authorization: ([^\r\n]+)/i, 1]}
+            body = JSON.generate(spec[:page])
+            socket.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: #{body.bytesize}\r\nConnection: close\r\n\r\n#{body}")
+            next
+          end
           raise "wrong path: #{actual_path.inspect} != #{spec[:expected_path].inspect}" unless actual_path == spec[:expected_path]
 
           actual_auth = head[/^authorization: ([^\r\n]+)/i, 1]
@@ -376,7 +492,7 @@ class GoogleVertexRouteTest < PlacementsTest
     end
 
     Timeout.timeout(10) { yield "http://127.0.0.1:#{port}", captured }
-    thread.join(5)
+    thread.join(5) if captured.size == responses.size
     raise error if error
   ensure
     thread&.kill
