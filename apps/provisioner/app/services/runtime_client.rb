@@ -185,7 +185,7 @@ class RuntimeClient
       return failure(:invalid_runtime_response)
     end
   rescue AgentPlaneShared::HttpClient::Error => error
-    failure(:runtime_unavailable, context: "method=#{method} path=#{path} kind=#{kind} id=#{resource_id}", exception: error)
+    failure(:runtime_unavailable, context: "method=#{method} path=#{url} kind=#{kind} id=#{resource_id}", exception: error)
   end
 
   def queued_response(resource_id, id_key)
