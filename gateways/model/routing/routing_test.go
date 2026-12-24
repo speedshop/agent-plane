@@ -246,6 +246,56 @@ func TestRetriesWinningRouteOn429WithoutFailingOver(t *testing.T) {
 	}
 }
 
+func TestRelayPreservesRetryAfterAndFailsFastOnQuotaExhaustion(t *testing.T) {
+	var primaryHits atomic.Int32
+
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/inference/egress" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		primaryHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Retry-After", "175876")
+		w.Header().Set("X-Agent-Plane-Route", "chatgpt")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, `{"error":{"type":"usage_limit_reached","message":"The usage limit has been reached","resets_in_seconds":175875}}`)
+	}))
+	defer broker.Close()
+
+	handler, err := routing.NewHandler(routing.Config{
+		BrokerURL:   broker.URL,
+		BrokerToken: testBrokerToken,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw := httptest.NewServer(handler)
+	defer gw.Close()
+
+	payload := `{"model":"gpt-5.4","input":"hello"}`
+	req, _ := http.NewRequest(http.MethodPost, gw.URL+"/v1/route/responses", strings.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Agent-Plane-Harness", "codex")
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("expected 429, got %d: %s", resp.StatusCode, string(body))
+	}
+	if resp.Header.Get("Retry-After") != "175876" {
+		t.Fatalf("expected Retry-After header 175876, got %q", resp.Header.Get("Retry-After"))
+	}
+	if primaryHits.Load() != 1 {
+		t.Fatalf("expected quota exhaustion to fail fast with 1 attempt, got %d", primaryHits.Load())
+	}
+}
+
 func TestFailClosedOnRouteNotAllowedAndHostAuth(t *testing.T) {
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

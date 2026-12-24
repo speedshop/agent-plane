@@ -6,11 +6,12 @@ class InferenceStream
   class Revoked < Interrupted; end
 
   class RateLimited < StandardError
-    attr_reader :retry_after
+    attr_reader :retry_after, :classification
 
-    def initialize(retry_after: nil)
+    def initialize(retry_after: nil, classification: nil)
       super("upstream rate limited (429)")
       @retry_after = retry_after
+      @classification = classification
     end
   end
 
@@ -54,6 +55,7 @@ class InferenceStream
   IDLE_TIMEOUT = 120
   KEEPALIVE = ": keepalive\n\n"
   MAX_RESPONSE = 16 * 1024 * 1024
+  MAX_ERROR_BODY_BYTES = 4096
   RAILS_THREADS = ENV.fetch("RAILS_MAX_THREADS", "5")
   THREADS = [RAILS_THREADS, ENV["PUMA_MAX_THREADS"] || ENV["MAX_THREADS"] || RAILS_THREADS].map { |n| Integer(n, 10) }.min
   SLOTS = SizedQueue.new([1, (THREADS - 1) / 2].max)
@@ -77,6 +79,7 @@ class InferenceStream
     @outcome = "interrupted"
     @rate_limited = false
     @retry_after = nil
+    @rate_limit_details = nil
     @auth_rejected = false
     @events_emitted = false
   end
@@ -84,6 +87,7 @@ class InferenceStream
   def harness_id = @call.harness_id
   def rate_limited? = @rate_limited
   def retry_after = @retry_after
+  def rate_limit_details = @rate_limit_details
   def auth_rejected? = @auth_rejected
 
   CODEX_RESPONSES_DISALLOWED_FIELDS = %w[
@@ -434,31 +438,28 @@ class InferenceStream
       session.guard = method(:guard)
       rejected_status = nil
       rejected_ct = nil
+      rejected_headers = nil
       rejected_body = +""
       stream = session.post(@provider.url, json: data, stream: true)
       stream.request.on(:response_started) do |response|
         next if response.is_a?(HTTPX::ErrorResponse)
         @last_activity = monotonic_now
-        if response.status == 429 && !@events_emitted
-          retry_after_header = response.headers["retry-after"]
-          Rails.logger.warn("inference upstream_rate_limited session_id=#{@call.session_id} request=#{@call.id} attempt=#{attempt} retry_after=#{retry_after_header.inspect}")
-          raise RateLimited.new(retry_after: retry_after_header)
-        end
         ct = response.headers["content-type"].to_s.split(";").first.to_s.strip
         valid_ct = ct == "text/event-stream" ||
           ((@provider.codex_responses_upstream? || @provider.wire_protocol == :codex_responses) && ct.empty?)
         unless response.status == 200 && valid_ct
           rejected_status = response.status
           rejected_ct = ct
+          rejected_headers = response.headers
         end
       end
       begin
         stream.each do |chunk|
           @last_activity = monotonic_now
           if rejected_status
-            remaining = 512 - rejected_body.bytesize
+            remaining = MAX_ERROR_BODY_BYTES - rejected_body.bytesize
             rejected_body << chunk.to_s.byteslice(0, remaining) if remaining > 0
-            break if rejected_body.bytesize >= 512
+            break if rejected_body.bytesize >= MAX_ERROR_BODY_BYTES
             next
           end
           @parser.feed(chunk) do |event|
@@ -472,10 +473,25 @@ class InferenceStream
       rescue HTTPX::HTTPError => err
         rejected_status ||= err.response&.status
         rejected_ct ||= err.response&.headers&.[]("content-type").to_s.split(";").first.to_s.strip
+        rejected_headers ||= err.response&.headers
+        if rejected_body.empty? && err.response
+          rejected_body << err.response.body.to_s.byteslice(0, MAX_ERROR_BODY_BYTES)
+        end
         raise unless rejected_status
       end
+      if rejected_status == 429 && !@events_emitted
+        classification = retry_policy.classify_429(headers: rejected_headers, body: rejected_body)
+        Rails.logger.warn(
+          "inference upstream_rate_limited session_id=#{@call.session_id} request=#{@call.id} " \
+          "route=#{@provider.route_name} attempt=#{attempt} retryable=#{classification.retryable?} " \
+          "error_type=#{classification.error_type.inspect} reset_after_s=#{classification.reset_after_seconds.inspect} " \
+          "resets_at=#{classification.resets_at.inspect} retry_after=#{classification.retry_after_header.inspect}"
+        )
+        raise RateLimited.new(retry_after: classification.retry_after_header, classification: classification)
+      end
       if rejected_status
-        safe_body = @provider.disclosed_in?(rejected_body) ? "[redacted]" : rejected_body.encode(Encoding::UTF_8, invalid: :replace, undef: :replace).gsub(/\s+/, " ").strip
+        log_snippet = rejected_body.byteslice(0, 512)
+        safe_body = @provider.disclosed_in?(rejected_body) ? "[redacted]" : log_snippet.encode(Encoding::UTF_8, invalid: :replace, undef: :replace).gsub(/\s+/, " ").strip
         Rails.logger.warn("inference upstream_rejected session_id=#{@call.session_id} request=#{@call.id} status=#{rejected_status} content_type=#{rejected_ct.inspect} url=#{@provider.url.inspect} model=#{@provider.model.inspect} body=#{safe_body.inspect}")
         if rejected_status == 401 && !@events_emitted && !auth_retried && @provider.codex_responses_upstream?
           refreshed = ModelRouteResolver.new(@settings).refresh_oauth_auth_header(
@@ -502,7 +518,8 @@ class InferenceStream
       if err.retry_after == :auth_refresh
         retry
       end
-      if !@events_emitted && retry_policy.retryable?(attempt)
+      classification = err.classification
+      if !@events_emitted && (classification.nil? || classification.retryable?) && retry_policy.retryable?(attempt)
         delay = retry_policy.compute_delay(attempt: attempt, retry_after: err.retry_after)
         Rails.logger.info("inference retry_429 session_id=#{@call.session_id} request=#{@call.id} attempt=#{attempt + 1}/#{retry_policy.max_retries} delay_s=#{delay.round(4)}")
         sleep_with_guard(delay)
@@ -512,6 +529,7 @@ class InferenceStream
       end
       @rate_limited = true
       @retry_after = err.retry_after
+      @rate_limit_details = build_rate_limit_details(classification)
       @outcome = "rate_limited" unless @events.closed?
     end
   rescue Revoked
@@ -526,6 +544,21 @@ class InferenceStream
     end
   ensure
     @events.close
+  end
+
+  def build_rate_limit_details(classification)
+    details = {
+      route: @provider.route_name,
+      message: RateLimitRetry.format_message(route: @provider.route_name, classification: classification)
+    }
+    return details unless classification
+
+    details[:reason] = classification.error_type if classification.error_type
+    if !classification.reset_after_seconds.nil?
+      details[:retry_after_seconds] = classification.reset_after_seconds.ceil
+    end
+    details[:resets_at] = classification.resets_at if classification.resets_at
+    details
   end
 
   def resolve_ip_families(url)
