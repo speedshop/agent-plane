@@ -28,7 +28,7 @@ class HostedPlacement < ActiveRecord::Base
 
   scope :confirmed, -> { where.not(harness_id: nil) }
 
-  def self.reserve!(launch, bindings, registry: {})
+  def self.reserve!(launch, bindings, registry: {}, allow_harness_change: false)
     attributes = launch.placement
     session = where(broker_id: bindings.fetch("broker_id"), session_id: attributes.fetch("session_id"))
 
@@ -46,7 +46,9 @@ class HostedPlacement < ActiveRecord::Base
         if previous.template_name.present? && attributes["template_name"].present? && previous.template_name != attributes["template_name"]
           raise OperatorJws::Invalid
         end
-        unless previous.harness == attributes["harness"] && previous.model_id == attributes["model_id"] &&
+        harness_and_model_ok = allow_harness_change ||
+          (previous.harness == attributes["harness"] && previous.model_id == attributes["model_id"])
+        unless harness_and_model_ok &&
             previous.sandbox_id.nil? == attributes["sandbox_id"].nil? && previous.workspace_seconds == attributes["workspace_seconds"]
           raise OperatorJws::Invalid
         end
@@ -385,6 +387,18 @@ class HostedPlacement < ActiveRecord::Base
       end
 
       self
+    end
+  end
+
+  def close_for_handoff!(identity_closed_at: nil)
+    with_lock do
+      raise Conflict unless latest_confirmed == self
+      raise Conflict if status == "stopping" || ended? || archived?
+
+      now = Time.current
+      close_attrs = {identity_closed_at: identity_closed_at || now, harness_state: "exited"}
+      close_attrs[:status] = "exited" unless TERMINAL_STATUSES.include?(status)
+      update!(close_attrs)
     end
   end
 

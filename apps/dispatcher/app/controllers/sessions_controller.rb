@@ -1,7 +1,7 @@
 class SessionsController < OperatorController
   PAGE_SIZE = 100
   INDEX_QUERY_KEYS = %w[after compartment project].freeze
-  HANDOFF_BODY_KEYS = %w[target_harness model thinking_level confirm_broker_closure].freeze
+  HANDOFF_BODY_KEYS = %w[target_harness model thinking_level confirm_broker_closure launch].freeze
   RECOVER_BODY_KEYS = %w[target_harness model thinking_level reason confirm_broker_closure].freeze
   SANDBOX_RECOVER_BODY_KEYS = %w[reason interrupted_command needs_workspace preserved_disk_session_id snapshot_id confirm_broker_closure].freeze
   SANDBOX_SUSPEND_BODY_KEYS = %w[reason confirm_broker_closure].freeze
@@ -279,14 +279,33 @@ class SessionsController < OperatorController
       thinking_level: body["thinking_level"]
     )
 
+    launch = nil
+    launch_token = nil
+    launch_bindings = nil
+    if body["launch"].is_a?(String) && !body["launch"].strip.empty?
+      launch_token = body["launch"]
+      launch = HostedLaunch.new(launch_token, configuration)
+      unless launch.handoff &&
+          launch.placement["session_id"] == @placement.session_id &&
+          launch.placement["harness"] == target_harness &&
+          launch.placement["model_id"] == resolved_model_id &&
+          launch.placement["resume_from"] == @placement.harness_id
+        raise OperatorJws::Invalid
+      end
+      launch_bindings = bindings.merge(launch.scope_bindings)
+    end
+
     confirm_closure = body.key?("confirm_broker_closure") ? (body["confirm_broker_closure"] == true) : true
     result = SessionLifecycleService.recover_or_handoff_harness!(
       placement: @placement,
-      broker: confirm_closure ? broker : nil,
+      broker: (confirm_closure || launch) ? broker : nil,
       target_harness: target_harness,
       model_id: resolved_model_id,
       mode: :handoff,
-      require_broker_confirmation: confirm_closure
+      require_broker_confirmation: confirm_closure,
+      launch: launch,
+      launch_token: launch_token,
+      bindings: launch_bindings
     )
 
     render json: result.fetch("response")

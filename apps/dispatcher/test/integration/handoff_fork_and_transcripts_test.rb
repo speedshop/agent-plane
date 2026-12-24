@@ -187,6 +187,107 @@ class HandoffForkAndTranscriptsTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "hands off a hosted on-demand workspace session with signed launch token, launching new harness in broker while preserving workspace" do
+    with_broker do
+      @catalog_dir = Dir.mktmpdir("ap-disp-handoff-hosted-catalog-")
+      write_catalog(@catalog_dir, allowed_harnesses: %w[claude codex])
+      configure(
+        @broker_url,
+        "DISPATCHER_CATALOG_PATH" => @catalog_dir,
+        "DISPATCHER_POLICY_REVISION" => "rev-1"
+      )
+
+      placement = HostedPlacement.create!(
+        owner: "operator",
+        broker_id: "test-broker",
+        operation_id: "4" * 32,
+        launch_digest: "0" * 64,
+        project: "test-project",
+        compartment: "test-compartment",
+        policy_revision: "rev-1",
+        repository: "owner/repo",
+        template_name: "default",
+        session_id: SOURCE_SESSION_ID,
+        harness: "claude",
+        interface: "stream-json",
+        model_id: "anthropic/claude-opus-4-6",
+        sandbox_id: nil,
+        workspace_seconds: 3600,
+        harness_id: SOURCE_HARNESS_ID,
+        status: "running"
+      )
+
+      SandboxOperation.create!(
+        owner: "operator",
+        broker_id: "test-broker",
+        operation_id: "5" * 32,
+        launch_digest: "1" * 64,
+        project: "test-project",
+        compartment: "test-compartment",
+        policy_revision: "rev-1",
+        repository: "owner/repo",
+        session_id: SOURCE_SESSION_ID,
+        sandbox_id: SOURCE_SANDBOX_ID,
+        status: "running"
+      )
+
+      now = Time.now.to_i
+      launch_token = sign({
+        "aud" => "test-broker",
+        "compartment" => "test-compartment",
+        "exp" => now + 300,
+        "handoff" => true,
+        "harness" => "codex",
+        "iat" => now,
+        "interface" => "rpc",
+        "jti" => "6" * 32,
+        "lease_seconds" => 3600,
+        "model_id" => "openai/gpt-5.4",
+        "policy_revision" => "rev-1",
+        "project" => "test-project",
+        "repository" => "owner/repo",
+        "resume_from" => SOURCE_HARNESS_ID,
+        "sandbox_id" => nil,
+        "session_id" => SOURCE_SESSION_ID,
+        "template" => "default",
+        "workspace_seconds" => 3600
+      }, header: {alg: "EdDSA", typ: "ap-host+jwt"})
+
+      broker_harness_id = "e2" * 16
+      reply 200, {"status" => "revoked"}
+      reply 200, {"harness_id" => broker_harness_id, "status" => "running"}
+
+      post "/v1/sessions/#{SOURCE_SESSION_ID}/handoff",
+        params: {target_harness: "codex", model: "openai/gpt-5.4", launch: launch_token},
+        headers: AUTH,
+        as: :json
+      assert_response :ok
+
+      handoff = response.parsed_body
+      assert_equal SOURCE_SESSION_ID, handoff["session_id"]
+      assert_equal "codex", handoff["harness"]
+      assert_equal broker_harness_id, handoff["harness_id"]
+      assert_equal SOURCE_SANDBOX_ID, handoff["sandbox_id"]
+      assert_equal "running", handoff["status"]
+
+      broker_reqs = []
+      broker_reqs << @broker_requests.pop(true) until @broker_requests.empty?
+      assert_equal [["POST", "/v1/sessions/#{SOURCE_SESSION_ID}/revoke"], ["POST", "/v1/harnesses"]],
+        broker_reqs.map { |r| r.first(2) }
+      assert_equal({"launch" => launch_token}, JSON.parse(broker_reqs.last[3]))
+
+      latest = HostedPlacement.where(session_id: SOURCE_SESSION_ID).order(:id).last
+      assert_equal broker_harness_id, latest.harness_id
+      assert_equal "codex", latest.harness
+      assert_equal "claude", latest.handed_off_from_harness
+      assert_nil latest.sandbox_id
+      assert_equal 3600, latest.workspace_seconds
+      assert_equal SOURCE_SANDBOX_ID, latest.effective_sandbox_id
+      assert latest.workspace_demand_allowed?(latest.slice(*HostedPlacement::SCOPE_FIELDS))
+      assert_equal "exited", placement.reload.status
+    end
+  end
+
   test "forks a session into a fresh isolated session with nil sandbox_endpoint_id and re-encrypted seeded transcript" do
     with_broker do
       source = create_running_session(

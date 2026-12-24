@@ -3,14 +3,14 @@ require "digest"
 class HostedLaunch
   CLAIMS = %w[aud compartment exp harness iat interface jti lease_seconds model_id policy_revision project repository resume_from sandbox_id session_id].freeze
   DEMAND_CLAIMS = (CLAIMS + %w[workspace_seconds]).sort.freeze
-  OPTIONAL_CLAIMS = %w[args git_ref template thinking_level].freeze
+  OPTIONAL_CLAIMS = %w[args git_ref handoff template thinking_level].freeze
   SCRATCH_REF = /\Arefs\/scratch\/[A-Za-z0-9._-]{1,128}\z/
   SUSPEND_CLAIMS = %w[aud compartment exp iat policy_revision project repository session_id sub].freeze
   MODEL_ID = %r{\A[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,199}\z}
   PLACEMENT_FIELDS = %w[harness interface model_id sandbox_id resume_from session_id workspace_seconds].freeze
   SCOPE_FIELDS = %w[project compartment policy_revision repository].freeze
 
-  attr_reader :operation_id, :digest, :placement, :scope_bindings, :model_resolution
+  attr_reader :operation_id, :digest, :placement, :scope_bindings, :model_resolution, :handoff
 
   def initialize(token, configuration)
     claims = OperatorJws.verify_session!(
@@ -54,6 +54,13 @@ class HostedLaunch
         raise OperatorJws::Invalid
       end
     end
+
+    if claims.key?("handoff")
+      unless (claims["handoff"] == true || claims["handoff"] == false) && (!claims["handoff"] || claims["resume_from"].present?)
+        raise OperatorJws::Invalid
+      end
+    end
+    @handoff = claims["handoff"] == true
 
     if claims.key?("workspace_seconds")
       duration = claims.fetch("workspace_seconds")
@@ -129,8 +136,8 @@ class HostedLaunch
     end
   end
 
-  def self.start_with_rollback!(launch:, launch_token:, bindings:, registry:, broker:)
-    placement = HostedPlacement.reserve!(launch, bindings, registry: registry)
+  def self.start_with_rollback!(launch:, launch_token:, bindings:, registry:, broker:, allow_harness_change: false)
+    placement = HostedPlacement.reserve!(launch, bindings, registry: registry, allow_harness_change: allow_harness_change)
     begin
       placement.record_result!(broker.launch_harness(launch_token))
     rescue BrokerClient::Unconfirmed, BrokerClient::RequestRejected, HostedPlacement::Conflict => error
