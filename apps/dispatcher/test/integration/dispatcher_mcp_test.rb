@@ -91,7 +91,8 @@ class DispatcherMcpTest < ActionDispatch::IntegrationTest
       session_id: personal_session.session_id,
       input_tokens: 1200,
       output_tokens: 300,
-      cost_usd_micros: 4500
+      cost_usd_micros: 4500,
+      request_count: 7
     )
 
     all_tools = %w[
@@ -130,6 +131,7 @@ class DispatcherMcpTest < ActionDispatch::IntegrationTest
     res = call_tool(headers, "get_session", {"session_id" => personal_session.session_id})
     assert_equal "puma/puma", res["project"]
     assert_equal 1200, res.dig("usage", "input_tokens")
+    assert_equal 7, res.dig("usage", "requests")
 
     err = call_tool_expect_error(headers, "get_session", {"session_id" => other_session.session_id})
     assert_equal "not_found", err["error"]
@@ -143,6 +145,7 @@ class DispatcherMcpTest < ActionDispatch::IntegrationTest
 
     res = call_tool(headers, "get_usage", {"project" => "puma/puma"})
     assert_equal 4500, res.dig("usage", "cost_usd_micros")
+    assert_equal 7, res.dig("usage", "requests")
 
     res = call_tool(headers, "start_session", {"project" => "puma/puma", "prompt" => "Run tests"})
     started_id = res.fetch("session_id")

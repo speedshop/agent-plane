@@ -13,6 +13,7 @@ class SessionLifecycleService
   class GrantEscalationError < Error; end
 
   ALLOWED_ENDED_BY = %w[client session].freeze
+  STALE_STARTING_SECONDS = 300
 
   class << self
     def rollback_startup!(placement:, broker:, reason: "startup_failed")
@@ -50,6 +51,7 @@ class SessionLifecycleService
         harness_state: "failed",
         updated_at: now
       }
+      update_attrs[:status] = "failed" if placement.status == "starting"
       unless sandbox_ids.empty?
         update_attrs[:sandbox_identity_closed_at] = now
         update_attrs[:sandbox_state] = "released"
@@ -530,8 +532,21 @@ class SessionLifecycleService
 
       latest_ids = scope.group(:session_id).pluck(Arel.sql("MAX(id)"))
       placements = scope.where(id: latest_ids).to_a
-      stopping_placements = placements.select { |p| p.status == "stopping" && p.transitional? }
-      HostedPlacement.reconcile_transitional!(stopping_placements, broker: broker)
+      stale_cutoff = now - STALE_STARTING_SECONDS.seconds
+      transitional_placements = placements.select do |p|
+        next false unless p.transitional?
+
+        p.status == "stopping" || (p.status == "starting" && (p.updated_at || p.created_at) <= stale_cutoff)
+      end
+      HostedPlacement.reconcile_transitional!(transitional_placements, broker: broker)
+
+      placements.each do |p|
+        next unless p.status == "starting" && p.harness_id.blank?
+        last_ts = p.updated_at || p.created_at
+        next unless last_ts && last_ts <= stale_cutoff
+
+        p.update_columns(status: "failed", harness_state: "failed", updated_at: now)
+      end
       active_keys = if placements.empty?
         Set.new
       else
