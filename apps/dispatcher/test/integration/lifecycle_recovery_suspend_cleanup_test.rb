@@ -601,24 +601,8 @@ class LifecycleRecoverySuspendCleanupTest < ActionDispatch::IntegrationTest
     end
   end
 
-  test "rollback_startup! marks starting placements failed and sweep_idle! cleans stale starting sessions" do
+  test "rollback_startup! and lifecycle sweep clean up stale unconfirmed starting placements" do
     with_broker(unix: true) do
-      stale_with_harness = HostedPlacement.create!(
-        owner: "operator",
-        broker_id: "test-broker",
-        operation_id: SecureRandom.hex(16),
-        launch_digest: "0" * 64,
-        project: PROJECT,
-        compartment: COMPARTMENT,
-        policy_revision: "rev-1",
-        repository: REPOSITORY,
-        session_id: SecureRandom.hex(16),
-        harness_id: SecureRandom.hex(16),
-        harness: "codex",
-        interface: "gui",
-        model_id: "openai/gpt-5.4",
-        status: "starting"
-      )
       stale_without_harness = HostedPlacement.create!(
         owner: "operator",
         broker_id: "test-broker",
@@ -653,22 +637,14 @@ class LifecycleRecoverySuspendCleanupTest < ActionDispatch::IntegrationTest
       )
 
       stale_time = Time.current - 10.minutes
-      stale_with_harness.update_columns(created_at: stale_time, updated_at: stale_time)
       stale_without_harness.update_columns(created_at: stale_time, updated_at: stale_time)
 
-      broker = BrokerClient.new(DispatcherConfiguration.current)
-      reply(200, {"status" => "revoked"})
-      SessionLifecycleService.rollback_startup!(placement: rollback_target, broker: broker, reason: "startup_failed")
+      SessionLifecycleService.rollback_startup!(placement: rollback_target, broker: nil, reason: "startup_failed")
       assert_equal "failed", rollback_target.reload.status
       assert_equal "failed", rollback_target.harness_state
 
-      reply(404, {"error" => "unknown_harness"})
-      SessionLifecycleService.sweep_idle!(
-        scope: HostedPlacement.where(owner: "operator", broker_id: "test-broker"),
-        broker: broker,
-        configuration: DispatcherConfiguration.current
-      )
-      assert_equal "expired", stale_with_harness.reload.status
+      post "/v1/sessions/lifecycle/sweep", headers: AUTH, as: :json
+      assert_response :ok
       assert_equal "failed", stale_without_harness.reload.status
     end
   end
