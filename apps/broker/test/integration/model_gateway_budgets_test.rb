@@ -65,7 +65,7 @@ class ModelGatewayBudgetsTest < PlacementsTest
 
         call = InferenceCall.sole
         assert_equal [600, 500, 100, "completed"], call.values_at(:input_tokens, :output_tokens, :cache_read_tokens, :outcome)
-        # OpenAI prompt_tokens (600) includes cached_tokens (100): 500*2.5 + 100*0.25 + 500*10 = 6275 micros.
+        # VENDOR: OpenAI prompt_tokens (600) includes cached_tokens (100): 500*2.5 + 100*0.25 + 500*10 = 6275 micros.
         assert_equal 6275, call.cost_usd_micros
 
         report = reported.pop(true)
