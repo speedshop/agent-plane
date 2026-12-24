@@ -33,7 +33,19 @@ fn nomad_allocation_owns_the_only_supervisor_across_runtime_restart() {
     queue(&server, &lease, 202);
     queue(&server, &lease, 202);
     server.request(TOKEN, None, 202);
-    queue(&server, &server.sign(&workload(2, 1, 512)), 503);
+    let (cap_code, cap_body) = server.http_response(
+        "runtime.sock",
+        TOKEN,
+        "POST",
+        "/v1/nomad/sandboxes",
+        &json!({"lease": server.sign(&workload(2, 1, 512))}).to_string(),
+    );
+    assert_eq!(cap_code, 503, "{cap_body}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&cap_body).ok(),
+        Some(json!({"error": "capacity_exhausted"})),
+        "capacity exhaustion must return structured capacity_exhausted JSON: {cap_body}"
+    );
     assert!(!allocate(&server, "../invalid").wait().unwrap().success());
     assert!(!server.events.join("invocations").exists());
     let mut owner = allocate(&server, ID);

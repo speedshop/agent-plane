@@ -330,7 +330,8 @@ class McpGatewayAuthorizationService
         begin
           demanded = WorkspaceDemand.ensure_running!(@settings, harness)
           return demanded.sandbox_id if demanded&.sandbox_id.present?
-        rescue WorkspaceDemand::StartupFailed, LaunchAuthorization::Invalid, ProvisionerClient::Unconfirmed => e
+        rescue WorkspaceDemand::StartupFailed, LaunchAuthorization::Invalid, ProvisionerClient::Unconfirmed,
+               ProvisionerClient::CapacityExhausted, NomadDispatch::CapacityExhausted => e
           Rails.logger.warn("mcp sandbox workspace demand failed session_id=#{mcp_token.session_id} error=#{e.message}")
         end
       end

@@ -174,6 +174,8 @@ class RuntimeClient
       end
     elsif upstream.status == 404 && sandbox_show && @configuration.nomad? && upstream.body.empty?
       return Response.new(404, JSON.generate(error: :unknown_sandbox), "application/json")
+    elsif upstream.status == 503 && capacity_exhausted_body?(upstream.body)
+      return Response.new(503, JSON.generate(error: :capacity_exhausted), "application/json")
     elsif (400..599).cover?(upstream.status)
       return rejection(upstream.status) if bounded
 
@@ -192,6 +194,14 @@ class RuntimeClient
 
   def rejection(status)
     Response.new(status, JSON.generate(error: :runtime_rejected), "application/json")
+  end
+
+  def capacity_exhausted_body?(body)
+    return false unless ascii_json_body?(body)
+
+    JSON.parse(body, allow_comments: false, allow_duplicate_key: false, max_nesting: 2) == {"error" => "capacity_exhausted"}
+  rescue JSON::ParserError
+    false
   end
 
   def failure(error)

@@ -375,21 +375,21 @@ impl Reservations {
         max_cpus: u32,
         max_memory_mib: u32,
         supervisor: &Path,
-    ) -> Result<Option<File>, StatusCode> {
+    ) -> Result<Option<File>, crate::ApiError> {
         let job = Path::new("jobs").join(lease.sub);
         let digest: [u8; 32] = Sha256::digest(signed.as_bytes()).into();
         if let Some(existing) = self.operations.get(lease.jti) {
             return if *existing == digest {
                 Ok(None)
             } else {
-                Err(StatusCode::CONFLICT)
+                Err(StatusCode::CONFLICT.into())
             };
         }
         if lease::now().map_err(internal)? >= lease.exp {
-            return Err(StatusCode::FORBIDDEN);
+            return Err(StatusCode::FORBIDDEN.into());
         }
         if job.try_exists().map_err(internal)? {
-            return Err(StatusCode::CONFLICT);
+            return Err(StatusCode::CONFLICT.into());
         }
         self.reap();
         let mut cpus = u32::from(lease.cpus);
@@ -399,7 +399,7 @@ impl Reservations {
             memory_mib = memory_mib.saturating_add(live.claim.memory_mib);
         }
         if cpus > max_cpus || memory_mib > max_memory_mib {
-            return Err(StatusCode::SERVICE_UNAVAILABLE);
+            return Err(crate::ApiError::CapacityExhausted);
         }
         let pending = TempDir::new_in("pending").map_err(internal)?;
         let claim = Claim {

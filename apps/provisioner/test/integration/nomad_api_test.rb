@@ -317,6 +317,36 @@ class NomadApiTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "preserves structured 503 capacity_exhausted from runtime without caching it" do
+    configure(@socket_path, surface: "nomad")
+    sandbox_token = sign(claims)
+    harness_token = sign_harness
+    serve(
+      [503, {error: "capacity_exhausted"}],
+      [202, ""],
+      [503, {error: "capacity_exhausted"}],
+      [503, {error: "other_failure"}]
+    )
+
+    submit(NOMAD_SANDBOXES, sandbox_token)
+    assert_response :service_unavailable
+    assert_equal({"error" => "capacity_exhausted"}, response.parsed_body)
+    assert_nil SandboxOperation.sole.response_status
+
+    submit(NOMAD_SANDBOXES, sandbox_token)
+    assert_response :accepted
+    assert_equal({"sandbox_id" => SANDBOX_ID, "status" => "queued"}, response.parsed_body)
+
+    submit(NOMAD_HARNESSES, harness_token)
+    assert_response :service_unavailable
+    assert_equal({"error" => "capacity_exhausted"}, response.parsed_body)
+    assert_nil HarnessOperation.sole.response_status
+
+    submit(NOMAD_HARNESSES, harness_token)
+    assert_response :service_unavailable
+    assert_equal({"error" => "runtime_rejected"}, response.parsed_body)
+  end
+
   private
 
   def sandbox_profiles
