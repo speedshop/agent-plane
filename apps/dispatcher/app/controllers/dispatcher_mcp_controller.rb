@@ -592,7 +592,7 @@ class DispatcherMcpController < ActionController::API
       "input_tokens" => records.sum(:input_tokens),
       "output_tokens" => records.sum(:output_tokens),
       "cost_usd_micros" => records.sum(:cost_usd_micros),
-      "requests" => records.count
+      "requests" => records.sum(:request_count)
     }
   end
 

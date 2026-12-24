@@ -71,8 +71,8 @@ class RuntimeClient
 
     content_type = upstream.content_type
     Response.new(upstream.status, upstream.body, (content_type == "application/json") ? content_type : "text/plain")
-  rescue AgentPlaneShared::HttpClient::Error
-    failure(:runtime_unavailable)
+  rescue AgentPlaneShared::HttpClient::Error => error
+    failure(:runtime_unavailable, context: "op=tools sandbox_id=#{sandbox_id}", exception: error)
   end
 
   def create_harness(lease, harness_id:)
@@ -95,8 +95,8 @@ class RuntimeClient
     Response.new(200, reply.body, "application/json")
   rescue JSON::ParserError
     failure(:invalid_runtime_response)
-  rescue AgentPlaneShared::HttpClient::Error
-    failure(:runtime_unavailable)
+  rescue AgentPlaneShared::HttpClient::Error => error
+    failure(:runtime_unavailable, context: "op=renew #{key}=#{id}", exception: error)
   end
 
   def suspend_harness(lease, harness_id:)
@@ -116,8 +116,8 @@ class RuntimeClient
 
     content_type = upstream.content_type
     Response.new(upstream.status, upstream.body, (content_type == "application/json") ? content_type : "text/plain")
-  rescue AgentPlaneShared::HttpClient::Error
-    failure(:runtime_unavailable)
+  rescue AgentPlaneShared::HttpClient::Error => error
+    failure(:runtime_unavailable, context: "op=pane harness_id=#{harness_id}", exception: error)
   end
 
   def connect_preview(body, preview_id:)
@@ -184,8 +184,8 @@ class RuntimeClient
     else
       return failure(:invalid_runtime_response)
     end
-  rescue AgentPlaneShared::HttpClient::Error
-    failure(:runtime_unavailable)
+  rescue AgentPlaneShared::HttpClient::Error => error
+    failure(:runtime_unavailable, context: "method=#{method} path=#{url} kind=#{kind} id=#{resource_id}", exception: error)
   end
 
   def queued_response(resource_id, id_key)
@@ -204,8 +204,11 @@ class RuntimeClient
     false
   end
 
-  def failure(error)
-    Rails.logger.warn("Host runtime request failed: #{error}")
+  def failure(error, context: nil, exception: nil)
+    parts = ["Host runtime request failed: #{error}"]
+    parts << context if context
+    parts << "error=#{exception.class}: #{exception.message}" if exception
+    Rails.logger.warn(parts.join(" "))
     Response.new(502, JSON.generate(error: error), "application/json")
   end
 

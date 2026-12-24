@@ -13,6 +13,7 @@ class SessionLifecycleService
   class GrantEscalationError < Error; end
 
   ALLOWED_ENDED_BY = %w[client session].freeze
+  STALE_STARTING_SECONDS = 300
 
   class << self
     def rollback_startup!(placement:, broker:, reason: "startup_failed")
@@ -532,6 +533,11 @@ class SessionLifecycleService
       placements = scope.where(id: latest_ids).to_a
       stopping_placements = placements.select { |p| p.status == "stopping" && p.transitional? }
       HostedPlacement.reconcile_transitional!(stopping_placements, broker: broker)
+
+      stale_cutoff = now - STALE_STARTING_SECONDS.seconds
+      HostedPlacement.where(broker_id: configuration.broker_id, status: "starting", harness_id: nil)
+        .where("COALESCE(updated_at, created_at) <= ?", stale_cutoff)
+        .update_all(status: "failed", harness_state: "failed", updated_at: now)
       active_keys = if placements.empty?
         Set.new
       else

@@ -601,6 +601,51 @@ class LifecycleRecoverySuspendCleanupTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "rollback_startup! and lifecycle sweep clean up stale unconfirmed starting placements" do
+    with_broker(unix: true) do
+      stale_without_harness = HostedPlacement.create!(
+        owner: "operator",
+        broker_id: "test-broker",
+        operation_id: SecureRandom.hex(16),
+        launch_digest: "0" * 64,
+        project: PROJECT,
+        compartment: COMPARTMENT,
+        policy_revision: "rev-1",
+        repository: REPOSITORY,
+        session_id: SecureRandom.hex(16),
+        harness_id: nil,
+        harness: "claude",
+        interface: "gui",
+        model_id: "anthropic/claude-opus-4-6",
+        status: "starting"
+      )
+      fresh_without_harness = HostedPlacement.create!(
+        owner: "operator",
+        broker_id: "test-broker",
+        operation_id: SecureRandom.hex(16),
+        launch_digest: "0" * 64,
+        project: PROJECT,
+        compartment: COMPARTMENT,
+        policy_revision: "rev-1",
+        repository: REPOSITORY,
+        session_id: SecureRandom.hex(16),
+        harness_id: nil,
+        harness: "codex",
+        interface: "gui",
+        model_id: "openai/gpt-5.4",
+        status: "starting"
+      )
+
+      stale_time = Time.current - 10.minutes
+      stale_without_harness.update_columns(created_at: stale_time, updated_at: stale_time)
+
+      post "/v1/sessions/lifecycle/sweep", headers: AUTH, as: :json
+      assert_response :ok
+      assert_equal "failed", stale_without_harness.reload.status
+      assert_equal "starting", fresh_without_harness.reload.status
+    end
+  end
+
   private
 
   def cleanup_records!
