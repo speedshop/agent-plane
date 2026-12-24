@@ -107,6 +107,9 @@ class InferenceRoute
         result["anthropic-beta"] = CLAUDE_OAUTH_BETA
         result["user-agent"] = CLAUDE_OAUTH_USER_AGENT
       end
+      if @codex_responses_upstream
+        result.merge!(ChatgptOauthAuth.codex_attribution_headers(@secret))
+      end
       result[@auth_header_name] = @auth_header_value if @auth_header_name
       result
     end

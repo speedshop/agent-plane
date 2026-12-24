@@ -30,9 +30,9 @@ class ModelDiscovery
   VERTEX_MAX_PAGES = 10
   GOOGLE_PROVIDERS = %w[google google-api].freeze
   ANTHROPIC_VERSION = "2023-06-01".freeze
-  CODEX_VERSION = HarnessProfile::ADAPTERS.fetch("codex").fetch("package_version")
+  CODEX_VERSION = ChatgptOauthAuth::CODEX_VERSION
   CODEX_MODELS_URL = "https://chatgpt.com/backend-api/codex/models?client_version=#{CODEX_VERSION}".freeze
-  CODEX_USER_AGENT = "codex_cli_rs/#{CODEX_VERSION}".freeze
+  CODEX_USER_AGENT = ChatgptOauthAuth::CODEX_USER_AGENT
 
   NON_CHAT_PATTERNS = [
     /\Awhisper(?:[-_.]|\z)/i,
@@ -440,9 +440,8 @@ class ModelDiscovery
     if codex
       {
         "Authorization" => "Bearer #{api_key}",
-        "Accept" => "application/json",
-        "User-Agent" => CODEX_USER_AGENT
-      }
+        "Accept" => "application/json"
+      }.merge(ChatgptOauthAuth.codex_attribution_headers(api_key))
     elsif ANTHROPIC_PROVIDERS.include?(provider)
       {
         "x-api-key" => api_key,

@@ -7,6 +7,11 @@ require "uri"
 class ChatgptOauthAuth
   DEFAULT_TOKEN_URL = "https://auth.openai.com/oauth/token"
   DEFAULT_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
+  CODEX_VERSION = HarnessProfile::ADAPTERS.fetch("codex").fetch("package_version").freeze
+  CODEX_ORIGINATOR = "codex_cli_rs".freeze
+  CODEX_USER_AGENT = "#{CODEX_ORIGINATOR}/#{CODEX_VERSION}".freeze
+  OPENAI_AUTH_CLAIM = "https://api.openai.com/auth".freeze
+  ACCOUNT_ID_PATTERN = /\A[\x21-\x7E]{1,128}\z/
   REFRESH_MARGIN_SECONDS = 300
   CONNECT_TIMEOUT_SECONDS = 5
   READ_TIMEOUT_SECONDS = 10
@@ -128,21 +133,49 @@ class ChatgptOauthAuth
       }
     end
 
-    def decode_jwt_exp(token)
+    def decode_jwt_payload(token)
       return nil unless token.is_a?(String)
 
-      parts = token.split(".")
-      return nil unless parts.length == 3
+      parts = token.split(".", -1)
+      return nil unless parts.length == 3 && parts.none?(&:empty?)
 
       payload_b64 = parts[1]
       padded = payload_b64 + ("=" * ((4 - (payload_b64.length % 4)) % 4))
       decoded = Base64.urlsafe_decode64(padded)
       payload = JSON.parse(decoded, max_nesting: 10)
-      return nil unless payload.is_a?(Hash) && payload["exp"].is_a?(Numeric)
+      payload.is_a?(Hash) ? payload : nil
+    rescue ArgumentError, JSON::ParserError, EncodingError
+      nil
+    end
+
+    def decode_jwt_exp(token)
+      payload = decode_jwt_payload(token)
+      return nil unless payload && payload["exp"].is_a?(Numeric)
 
       payload["exp"].to_i
-    rescue ArgumentError, JSON::ParserError
-      nil
+    end
+
+    def extract_account_id(token)
+      payload = decode_jwt_payload(token)
+      return nil unless payload
+
+      auth = payload[OPENAI_AUTH_CLAIM]
+      return nil unless auth.is_a?(Hash)
+
+      account_id = auth["chatgpt_account_id"]
+      return nil unless account_id.is_a?(String) && ACCOUNT_ID_PATTERN.match?(account_id)
+
+      account_id
+    end
+
+    def codex_attribution_headers(token)
+      headers = {
+        "originator" => CODEX_ORIGINATOR,
+        "user-agent" => CODEX_USER_AGENT
+      }
+      account_id = extract_account_id(token)
+      headers["chatgpt-account-id"] = account_id if account_id
+      headers
     end
 
     def clear_cache!
