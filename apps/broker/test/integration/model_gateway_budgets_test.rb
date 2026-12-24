@@ -65,7 +65,8 @@ class ModelGatewayBudgetsTest < PlacementsTest
 
         call = InferenceCall.sole
         assert_equal [600, 500, 100, "completed"], call.values_at(:input_tokens, :output_tokens, :cache_read_tokens, :outcome)
-        assert_operator call.cost_usd_micros, :>, 0
+        # OpenAI prompt_tokens (600) includes cached_tokens (100): 500*2.5 + 100*0.25 + 500*10 = 6275 micros.
+        assert_equal 6275, call.cost_usd_micros
 
         report = reported.pop(true)
         assert_equal "/v1/sessions/#{lease.session_id}/usage", report[:path]
@@ -97,6 +98,36 @@ class ModelGatewayBudgetsTest < PlacementsTest
         assert_equal call.cost_usd_micros, body["cost_usd_micros"]
         assert_equal 1000, body.dig("limits", "token_budget")
         assert_equal 5_000_000, body.dig("limits", "spend_budget_usd_micros")
+
+        get "/v1/sessions/#{lease.session_id}/inference_calls"
+        assert_response :unauthorized
+
+        get "/v1/sessions/#{lease.session_id}/inference_calls",
+          headers: {"Authorization" => "Bearer #{@env["BROKER_DISPATCHER_TOKEN"]}"}
+        assert_response :ok
+        calls_body = response.parsed_body
+        assert_equal lease.session_id, calls_body["session_id"]
+        assert_equal 1, calls_body["calls"].size
+        first_call = calls_body["calls"].first
+        assert_equal 1, first_call["number"]
+        assert_equal "chat/completions", first_call["route"]
+        assert_equal "gpt-5", first_call["model_id"]
+        assert_equal 600, first_call["input_tokens"]
+        assert_equal 500, first_call["output_tokens"]
+        assert_equal 100, first_call["cache_read_tokens"]
+        assert_equal true, first_call["input_includes_cache_read"]
+        assert_equal 6275, first_call["cost_usd_micros"]
+        assert_equal "completed", first_call["outcome"]
+        assert first_call["finished_at"].present?
+
+        get "/v1/sessions/#{lease.session_id}/inference_calls?after_number=1",
+          headers: {"Authorization" => "Bearer #{@env["BROKER_DISPATCHER_TOKEN"]}"}
+        assert_response :ok
+        assert_equal [], response.parsed_body["calls"]
+
+        get "/v1/sessions/#{lease.session_id}/inference_calls?after_number=bad",
+          headers: {"Authorization" => "Bearer #{@env["BROKER_DISPATCHER_TOKEN"]}"}
+        assert_response :bad_request
 
         post_exchange(lease, route: "chat/completions", model: "gpt-5")
         assert_response 429

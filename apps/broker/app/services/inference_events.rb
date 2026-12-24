@@ -216,13 +216,19 @@ class InferenceEvents
     return unless usage.is_a?(Hash)
     input = usage["prompt_tokens"] || usage["input_tokens"] || usage["promptTokenCount"]
     output = usage["completion_tokens"] || usage["output_tokens"] || usage["candidatesTokenCount"]
-    cache_read = usage["cache_read_input_tokens"] ||
-      usage["cachedContentTokenCount"] ||
+    anthropic_cache = usage["cache_read_input_tokens"]
+    inclusive_cache = usage["cachedContentTokenCount"] ||
       (usage["prompt_tokens_details"]["cached_tokens"] if usage["prompt_tokens_details"].is_a?(Hash)) ||
       (usage["input_tokens_details"]["cached_tokens"] if usage["input_tokens_details"].is_a?(Hash))
+    cache_read = anthropic_cache || inclusive_cache
     @usage[:input_tokens] = input if valid?(input)
     @usage[:output_tokens] = output if valid?(output)
     @usage[:cache_read_tokens] = cache_read if valid?(cache_read)
+    if !anthropic_cache.nil?
+      @usage[:input_includes_cache_read] = false
+    elsif !inclusive_cache.nil? || usage.key?("prompt_tokens") || usage.key?("promptTokenCount")
+      @usage[:input_includes_cache_read] = true
+    end
   end
 
   def valid?(value)

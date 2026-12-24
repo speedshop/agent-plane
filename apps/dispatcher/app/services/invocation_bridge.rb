@@ -516,14 +516,21 @@ class InvocationBridge
             saw_completion = true
             with_db_connection do
               if payload["usage"].is_a?(Hash)
-                deltas = extract_usage_deltas(payload["usage"])
-                if deltas.values.any?(&:positive?)
-                  SessionUsage.record_delta!(
-                    owner: placement.owner,
-                    broker_id: placement.broker_id,
-                    session_id: placement.session_id,
-                    deltas: deltas
-                  )
+                existing_usage = SessionUsage.find_by(
+                  owner: placement.owner,
+                  broker_id: placement.broker_id,
+                  session_id: placement.session_id
+                )
+                unless existing_usage && existing_usage.request_count.positive?
+                  deltas = extract_usage_deltas(payload["usage"])
+                  if deltas.values.any?(&:positive?)
+                    SessionUsage.record_delta!(
+                      owner: placement.owner,
+                      broker_id: placement.broker_id,
+                      session_id: placement.session_id,
+                      deltas: deltas
+                    )
+                  end
                 end
               end
 

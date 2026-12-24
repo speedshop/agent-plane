@@ -104,6 +104,47 @@ class SessionAttachmentsAndUsageApiTest < ActionDispatch::IntegrationTest
 
       post path, params: {input_tokens: 10, extra: 1}, headers: AUTH, as: :json
       assert_response :bad_request
+
+      calls_path = "/v1/sessions/#{SESSION_ID}/usage/calls"
+      get calls_path
+      assert_response :unauthorized
+
+      get "#{calls_path}?after_number=bad", headers: AUTH
+      assert_response :bad_request
+
+      broker_calls_payload = {
+        "session_id" => SESSION_ID,
+        "calls" => [
+          {
+            "number" => 2,
+            "route" => "responses",
+            "model_id" => "gpt-6.3-astra",
+            "input_tokens" => 120_000,
+            "output_tokens" => 1_500,
+            "cache_read_tokens" => 100_000,
+            "input_includes_cache_read" => true,
+            "cost_usd_micros" => 90_000,
+            "outcome" => "completed",
+            "finished_at" => "2026-12-24T12:00:00.000Z"
+          }
+        ]
+      }
+      reply(200, broker_calls_payload)
+      get "#{calls_path}?after_number=1", headers: AUTH
+      assert_response :ok
+      assert_equal broker_calls_payload, response.parsed_body
+      method, target = @broker_requests.pop(true)
+      assert_equal "GET", method
+      assert_equal "/v1/sessions/#{SESSION_ID}/inference_calls?after_number=1", target
+
+      reply(404, {"error" => "unknown_session"})
+      get calls_path, headers: AUTH
+      assert_response :ok
+      assert_equal({"session_id" => SESSION_ID, "calls" => []}, response.parsed_body)
+
+      reply(503, {"error" => "unavailable"})
+      get calls_path, headers: AUTH
+      assert_response :bad_gateway
     end
   end
 

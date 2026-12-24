@@ -32,6 +32,50 @@ class SessionsController < ApplicationController
     render json: record.as_api_json(limits: limits)
   end
 
+  def inference_calls
+    query_keys = request.query_parameters.keys
+    return refuse("invalid_request", 400) unless (query_keys - ["after_number"]).empty?
+
+    after_number = 0
+    if request.query_parameters.key?("after_number")
+      raw_after = request.query_parameters["after_number"].to_s
+      return refuse("invalid_request", 400) unless /\A\d{1,9}\z/.match?(raw_after)
+      after_number = raw_after.to_i
+    end
+
+    session_id = request.path_parameters.fetch(:session_id)
+    lease = HarnessLease.where(session_id: session_id).order(:id).last
+    usage_record = SessionUsage.find_by(session_id: session_id)
+    has_calls = InferenceCall.where(session_id: session_id).exists?
+    return refuse("unknown_session", 404, session_id: session_id) unless lease || usage_record || has_calls
+
+    calls = InferenceCall.where(session_id: session_id)
+      .where("number > ?", after_number)
+      .where.not(finished_at: nil)
+      .order(:number)
+      .filter_map do |call|
+        in_tok = call.input_tokens.to_i
+        out_tok = call.output_tokens.to_i
+        cache_tok = call.cache_read_tokens.to_i
+        next if in_tok <= 0 && out_tok <= 0 && cache_tok <= 0 && call.cost_usd_micros.to_i <= 0
+
+        {
+          "number" => call.number,
+          "route" => call.route,
+          "model_id" => call.model_id,
+          "input_tokens" => in_tok,
+          "output_tokens" => out_tok,
+          "cache_read_tokens" => cache_tok,
+          "input_includes_cache_read" => call.route != "messages",
+          "cost_usd_micros" => call.cost_usd_micros.to_i,
+          "outcome" => call.outcome,
+          "finished_at" => call.finished_at&.utc&.iso8601(3)
+        }
+      end
+
+    render json: {"session_id" => session_id, "calls" => calls}
+  end
+
   def policy
     return refuse("invalid_request", 400) unless request.query_string.empty?
 
