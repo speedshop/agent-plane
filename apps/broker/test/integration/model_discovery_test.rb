@@ -298,7 +298,7 @@ class ModelDiscoveryTest < PlacementsTest
 
     codex_requests = []
     codex_url = start_stub_server do |path, req_headers|
-      codex_requests << {path: path, auth: req_headers["authorization"]}
+      codex_requests << {path: path, headers: req_headers}
       [200, JSON.generate({
         "models" => [
           {"slug" => "gpt-6.3-astra", "visibility" => "list", "supported_in_api" => true},
@@ -371,7 +371,10 @@ class ModelDiscoveryTest < PlacementsTest
       models = result["models"]
 
       assert_equal 1, codex_requests.size
-      assert_equal "Bearer oauth-test-chatgpt", codex_requests.first[:auth]
+      assert_equal "Bearer oauth-test-chatgpt", codex_requests.first[:headers]["authorization"]
+      assert_equal "codex_cli_rs", codex_requests.first[:headers]["originator"]
+      assert_equal ModelDiscovery::CODEX_USER_AGENT, codex_requests.first[:headers]["user-agent"]
+      assert_nil codex_requests.first[:headers]["chatgpt-account-id"]
       assert models.any? { |m| m["id"] == "gpt-6.3-astra" && m["route"] == "chatgpt" && m["source"] == "live" }
       refute models.any? { |m| m["id"] == "gpt-5.4-mini" && m["route"] == "chatgpt" }, "chatgpt must not claim models absent from codex/models"
       refute models.any? { |m| m["id"] == "gpt-hidden" && m["route"] == "chatgpt" }
@@ -531,7 +534,9 @@ class ModelDiscoveryTest < PlacementsTest
   end
 
   test "discovers per-model thinking_levels from codex supported_reasoning_levels and structured models.dev reasoning_options" do
-    codex_url = start_stub_server do |_path, _headers|
+    codex_headers = nil
+    codex_url = start_stub_server do |_path, req_headers|
+      codex_headers = req_headers
       [200, JSON.generate(models: [
         {
           slug: "gpt-6.3-astra",
@@ -631,14 +636,25 @@ class ModelDiscoveryTest < PlacementsTest
             default_template: default
       YAML
 
+      jwt_header = Base64.urlsafe_encode64(JSON.generate(alg: "RS256", typ: "JWT"), padding: false)
+      jwt_claims = Base64.urlsafe_encode64(
+        JSON.generate(sub: "discovery-user", "https://api.openai.com/auth" => {"chatgpt_account_id" => "acct_discovery_99"}),
+        padding: false
+      )
+      codex_jwt = "#{jwt_header}.#{jwt_claims}.sig"
+
       env = @env.merge(
         "BROKER_CATALOG_PATH" => dir,
         "BROKER_CATALOG_REVISION" => "local",
         "BROKER_ROUTE_CHATGPT_MODELS_URL" => codex_url,
-        "BROKER_ROUTE_CHATGPT_OAUTH_TOKEN" => "oauth-test-token"
+        "BROKER_ROUTE_CHATGPT_OAUTH_TOKEN" => codex_jwt
       )
       settings = BrokerSettings.new(env)
       result = ModelDiscovery.new(settings, env: env, models_dev: models_dev).discover(compartment: "lab")
+
+      assert_equal "codex_cli_rs", codex_headers["originator"]
+      assert_equal ChatgptOauthAuth::CODEX_USER_AGENT, codex_headers["user-agent"]
+      assert_equal "acct_discovery_99", codex_headers["chatgpt-account-id"]
 
       astra = result["models"].find { |m| m["id"] == "gpt-6.3-astra" && m["route"] == "chatgpt" }
       assert astra, "expected gpt-6.3-astra on chatgpt route"

@@ -429,11 +429,92 @@ class ChatgptOauthRouteTest < PlacementsTest
     end
   end
 
+  test "sends codex attribution headers (originator, user-agent, chatgpt-account-id) on codex responses and translated chat/completions" do
+    account_id = "acct_codex_12345"
+    access_token = build_jwt(
+      exp: Time.now.to_i + 3600,
+      sub: "codex-attr-user",
+      extra_claims: {"https://api.openai.com/auth" => {"chatgpt_account_id" => account_id}}
+    )
+    sse_ok = codex_sse_ok("attributed reply")
+    captured = []
+
+    with_stub_codex_upstream(
+      responses: [
+        {expected_auth: "Bearer #{access_token}", status: 200, content_type: "text/event-stream", body: sse_ok},
+        {expected_auth: "Bearer #{access_token}", status: 200, content_type: "text/event-stream", body: sse_ok}
+      ],
+      captured: captured
+    ) do |origin|
+      configure_chatgpt_catalog(
+        extra_env: {
+          "BROKER_ROUTE_CHATGPT_OAUTH_TOKEN" => access_token,
+          "BROKER_ROUTE_CHATGPT_BASE_URL" => origin
+        }
+      )
+
+      codex_lease = launch_harness(model_id: "gpt-5.4", harness: "codex")
+      t1 = exchange_ticket(codex_lease, route: "responses", model: "gpt-5.4")
+      invoke_responses(t1, model: "gpt-5.4")
+      assert_response :ok
+
+      pi_lease = launch_harness(model_id: "gpt-5.4", harness: "pi")
+      t2 = exchange_ticket(pi_lease, route: "chat/completions", model: "gpt-5.4")
+      invoke_chat_completions(t2, model: "gpt-5.4")
+      assert_response :ok
+
+      assert_equal 2, captured.size
+      captured.each do |req|
+        assert_equal "codex_cli_rs", req[:headers]["originator"]
+        assert_equal ModelDiscovery::CODEX_USER_AGENT, req[:headers]["user-agent"]
+        assert_equal account_id, req[:headers]["chatgpt-account-id"]
+      end
+    end
+  end
+
+  test "omits chatgpt-account-id cleanly for opaque tokens, JWTs without account_id, or invalid account_id values" do
+    opaque_token = "opaque-codex-token-#{SecureRandom.hex(8)}"
+    jwt_no_account = build_jwt(exp: Time.now.to_i + 3600, sub: "no-acct-user")
+    jwt_invalid_account = build_jwt(
+      exp: Time.now.to_i + 3600,
+      sub: "bad-acct-user",
+      extra_claims: {"https://api.openai.com/auth" => {"chatgpt_account_id" => "bad id\r\nInjected: 1"}}
+    )
+    sse_ok = codex_sse_ok("ok")
+
+    [opaque_token, jwt_no_account, jwt_invalid_account].each do |token|
+      captured = []
+      with_stub_codex_upstream(
+        responses: [
+          {expected_auth: "Bearer #{token}", status: 200, content_type: "text/event-stream", body: sse_ok}
+        ],
+        captured: captured
+      ) do |origin|
+        configure_chatgpt_catalog(
+          extra_env: {
+            "BROKER_ROUTE_CHATGPT_OAUTH_TOKEN" => token,
+            "BROKER_ROUTE_CHATGPT_BASE_URL" => origin
+          }
+        )
+
+        lease = launch_harness(model_id: "gpt-5.4", harness: "codex")
+        ticket = exchange_ticket(lease, route: "responses", model: "gpt-5.4")
+        invoke_responses(ticket, model: "gpt-5.4")
+        assert_response :ok
+
+        assert_equal 1, captured.size
+        assert_equal "codex_cli_rs", captured[0][:headers]["originator"]
+        assert_equal ModelDiscovery::CODEX_USER_AGENT, captured[0][:headers]["user-agent"]
+        assert_nil captured[0][:headers]["chatgpt-account-id"]
+      end
+    end
+  end
+
   private
 
-  def build_jwt(exp:, sub: "user")
+  def build_jwt(exp:, sub: "user", extra_claims: {})
     header = Base64.urlsafe_encode64(JSON.generate(alg: "RS256", typ: "JWT"), padding: false)
-    claims = Base64.urlsafe_encode64(JSON.generate(sub: sub, exp: exp, iat: exp - 3600), padding: false)
+    claims = Base64.urlsafe_encode64(JSON.generate({sub: sub, exp: exp, iat: exp - 3600}.merge(extra_claims)), padding: false)
     sig = Base64.urlsafe_encode64("signature-#{SecureRandom.hex(8)}", padding: false)
     "#{header}.#{claims}.#{sig}"
   end
