@@ -1,3 +1,4 @@
+require "base64"
 require "net/http"
 require "uri"
 
@@ -372,6 +373,7 @@ class McpController < ApplicationController
     upstream_req = Net::HTTP::Post.new(uri.request_uri)
     upstream_req["Content-Type"] = request.headers["Content-Type"].presence || "application/json"
     upstream_req["Accept"] = "application/json, text/event-stream"
+    apply_mcp_protocol_headers(upstream_req, rpc)
     if request.headers["Mcp-Session-Id"].present?
       upstream_req["Mcp-Session-Id"] = request.headers["Mcp-Session-Id"]
     end
@@ -448,6 +450,29 @@ class McpController < ApplicationController
   end
 
   private
+
+  def apply_mcp_protocol_headers(upstream, rpc)
+    params = rpc["params"]
+    return unless params.is_a?(Hash) && params["_meta"].is_a?(Hash)
+
+    version = params["_meta"]["io.modelcontextprotocol/protocolVersion"]
+    method = rpc["method"]
+    return unless version.is_a?(String) && version.match?(/\A\d{4}-\d{2}-\d{2}\z/) && version >= "2026-07-28"
+    return unless method.match?(%r{\A[a-zA-Z0-9_./-]{1,128}\z})
+
+    upstream["Mcp-Protocol-Version"] = version
+    upstream["Mcp-Method"] = method
+    name = case method
+    when "tools/call", "prompts/get" then params["name"]
+    when "resources/read" then params["uri"]
+    end
+    return unless name.is_a?(String)
+
+    if name.match?(/[^\x20-\x7e]/) || name != name.strip || (name.start_with?("=?base64?") && name.end_with?("?="))
+      name = "=?base64?#{Base64.strict_encode64(name)}?="
+    end
+    upstream["Mcp-Name"] = name
+  end
 
   def authorize_with_exchanged_token(payload)
     %w[server toolkit tool tool_name method session_id mcp_token arguments_sha256].each do |field|

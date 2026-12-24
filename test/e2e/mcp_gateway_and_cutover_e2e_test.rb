@@ -227,6 +227,52 @@ class McpGatewayAndCutoverE2ETest < Minitest::Test
     assert_equal "globex", resolved.dig("project", "compartment")
   end
 
+  STATELESS_META = {
+    "io.modelcontextprotocol/protocolVersion" => "2026-07-28",
+    "io.modelcontextprotocol/clientInfo" => {"name" => "calendar-client", "version" => "1"},
+    "io.modelcontextprotocol/clientCapabilities" => {}
+  }.freeze
+
+  def test_stateless_discovery_keeps_protocol_context_for_progressive_tools
+    status, connection = broker_json("POST", "/v1/connections", {
+      name: "acme-calendar", kind: "static_token", service: "calendar",
+      compartment: @compartment, secret: SecureRandom.hex(32)
+    }, token: @dispatcher_token)
+    assert_equal 201, status, connection.inspect
+    status, issued = broker_json("POST", "/v1/mcp/tokens", {
+      session_id: SecureRandom.hex(16), compartment: @compartment, toolkit: "calendar",
+      connection_name: "acme-calendar", upstream_url: "http://127.0.0.1:#{@upstream_port}/calendar",
+      allowed_tools: %w[list_calendars], forbidden_tools: %w[delete_event], ttl_seconds: 300
+    }, token: @dispatcher_token)
+    assert_equal 201, status
+    token = issued.fetch("token")
+    request = lambda do |id, method, params = {}|
+      meta = method == "tools/call" ? STATELESS_META.merge("progressToken" => id) : STATELESS_META
+      mcp_rpc("calendar", token, {jsonrpc: "2.0", id: id, method: method, params: params.merge(_meta: meta)})
+    end
+
+    status, discovery = request.call(1, "server/discover")
+    assert_equal 200, status
+    assert_equal ["2026-07-28"], discovery.dig("result", "supportedVersions")
+    status, wrappers = request.call(2, "tools/list")
+    assert_equal 200, status
+    assert_includes wrappers.dig("result", "tools").map { |tool| tool["name"] }, "search_tools"
+
+    status, search = request.call(3, "tools/call", name: "search_tools", arguments: {query: "calendar"})
+    assert_equal 200, status, search.inspect
+    assert_includes search.dig("result", "content", 0, "text"), "list_calendars"
+    refute_includes search.dig("result", "content", 0, "text"), "delete_event"
+    status, description = request.call(4, "tools/call", name: "describe_tool", arguments: {name: "list_calendars"})
+    assert_equal 200, status
+    assert_includes description.dig("result", "content", 0, "text"), "list_calendars"
+    status, calendars = request.call(5, "tools/call", name: "call_tool", arguments: {name: "list_calendars", arguments: {}})
+    assert_equal 200, status, calendars.inspect
+    assert_equal "calendar list", calendars.dig("result", "content", 0, "text")
+    status, = request.call(6, "tools/call", name: "call_tool", arguments: {name: "delete_event"})
+    assert_equal 403, status
+    assert_equal %w[server/discover tools/list tools/call], @upstream_mutex.synchronize { @upstream_calls.map { |call| call[:method] } }
+  end
+
   private
 
   def mcp_rpc(toolkit, token, payload)
@@ -287,6 +333,8 @@ class McpGatewayAndCutoverE2ETest < Minitest::Test
     req = JSON.parse(body)
     @upstream_mutex.synchronize { @upstream_calls << {method: req["method"], auth: headers["authorization"]} }
 
+    return serve_calendar(conn, headers, req) if line.start_with?("POST /calendar ")
+
     result = case req["method"]
     when "tools/list"
       {tools: [{name: "get_issue"}, {name: "list_projects"}, {name: "delete_org"}]}
@@ -300,6 +348,27 @@ class McpGatewayAndCutoverE2ETest < Minitest::Test
     write_http(conn, 500, {error: e.message}) rescue nil
   ensure
     conn.close rescue nil
+  end
+
+  def serve_calendar(conn, headers, req)
+    method = req.fetch("method")
+    unless req.dig("params", "_meta") == STATELESS_META
+      return write_http(conn, 400, {error: "Missing Mcp-Session-Id header"})
+    end
+    if method != "server/discover" && (headers["mcp-protocol-version"] != "2026-07-28" ||
+        headers["mcp-method"] != method || headers["mcp-name"] != req.dig("params", "name"))
+      return write_http(conn, 400, {error: "MCP headers do not match the forwarded request"})
+    end
+    result = case method
+    when "server/discover"
+      {supportedVersions: ["2026-07-28"], capabilities: {tools: {}}}
+    when "tools/list"
+      {tools: [{name: "list_calendars"}, {name: "delete_event"}]}
+    when "tools/call"
+      return write_http(conn, 400, {error: "wrong tool"}) unless req.dig("params", "name") == "list_calendars"
+      {content: [{type: "text", text: "calendar list"}]}
+    end
+    write_http(conn, 200, {jsonrpc: "2.0", id: req["id"], result: result})
   end
 
   def build_git_catalog!(dir)
