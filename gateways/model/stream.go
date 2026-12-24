@@ -106,9 +106,8 @@ func stream(w http.ResponseWriter, response *http.Response, err error, p protoco
 	}
 	defer response.Body.Close()
 	if response.StatusCode != 200 || strings.TrimSpace(strings.SplitN(response.Header.Get("Content-Type"), ";", 2)[0]) != "text/event-stream" {
-		if routing.IsRouteAuthExpired(response) {
-			log.Printf("stream route auth expired route=%s status=%d", p.route, response.StatusCode)
-			routing.WriteRouteAuthExpired(w, p.route)
+		if routing.WriteUpstreamRejection(w, response, p.route) {
+			log.Printf("stream upstream structured rejection route=%s status=%d", p.route, response.StatusCode)
 			return
 		}
 		log.Printf("stream upstream rejected route=%s status=%d content_type=%q", p.route, response.StatusCode, response.Header.Get("Content-Type"))
@@ -197,9 +196,8 @@ func collectMessagesJSON(w http.ResponseWriter, response *http.Response, err err
 	}
 	defer response.Body.Close()
 	if response.StatusCode != 200 || strings.TrimSpace(strings.SplitN(response.Header.Get("Content-Type"), ";", 2)[0]) != "text/event-stream" {
-		if routing.IsRouteAuthExpired(response) {
-			log.Printf("stream route auth expired route=%s status=%d", p.route, response.StatusCode)
-			routing.WriteRouteAuthExpired(w, p.route)
+		if routing.WriteUpstreamRejection(w, response, p.route) {
+			log.Printf("stream upstream structured rejection route=%s status=%d", p.route, response.StatusCode)
 			return
 		}
 		log.Printf("stream upstream rejected route=%s status=%d content_type=%q", p.route, response.StatusCode, response.Header.Get("Content-Type"))

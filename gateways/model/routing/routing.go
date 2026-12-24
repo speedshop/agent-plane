@@ -236,7 +236,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	const maxRateLimitRetries = 2
+	const maxRateLimitRetryWait = 5 * time.Second
 	for attempt := 0; attempt < maxRateLimitRetries && resp.StatusCode == http.StatusTooManyRequests; attempt++ {
+		if !shouldRetryDynamic429(resp, maxRateLimitRetryWait) {
+			break
+		}
 		delay := parseRetryAfterDelay(resp.Header.Get("Retry-After"), attempt)
 		_ = resp.Body.Close()
 
@@ -326,6 +330,40 @@ func (h *Handler) forwardViaBroker(ctx context.Context, incoming *http.Request, 
 	}
 
 	return PostBrokerWithRetry(ctx, h.brokerEgressClient, h.resolver.brokerURL+"/v1/inference/egress", body, bearer, headers, -1, 0)
+}
+
+func shouldRetryDynamic429(resp *http.Response, maxWait time.Duration) bool {
+	if resp == nil || resp.StatusCode != http.StatusTooManyRequests {
+		return false
+	}
+	rawRetryAfter := strings.TrimSpace(resp.Header.Get("Retry-After"))
+	if rawRetryAfter != "" {
+		if secs, err := time.ParseDuration(rawRetryAfter + "s"); err == nil && secs > maxWait {
+			return false
+		}
+	}
+	if resp.Body == nil {
+		return true
+	}
+	snippet, err := io.ReadAll(io.LimitReader(resp.Body, maxRateLimitBodyBytes))
+	resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{
+		Reader: io.MultiReader(bytes.NewReader(snippet), resp.Body),
+		Closer: resp.Body,
+	}
+	if err != nil {
+		return true
+	}
+	rl := parseRateLimitBody(snippet, rawRetryAfter)
+	if rl.NonRetryable {
+		return false
+	}
+	if rl.RetryAfterSeconds != nil && time.Duration(*rl.RetryAfterSeconds)*time.Second > maxWait {
+		return false
+	}
+	return true
 }
 
 func parseRetryAfterDelay(raw string, attempt int) time.Duration {
@@ -454,6 +492,9 @@ func relayResponse(w http.ResponseWriter, resp *http.Response, routeName string)
 		w.Header().Set("Content-Type", contentType)
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	if retryAfter := sanitizeRetryAfterHeader(resp.Header.Get("Retry-After")); retryAfter != "" {
+		w.Header().Set("Retry-After", retryAfter)
+	}
 	if routeName != "" {
 		w.Header().Set("X-Agent-Plane-Route", routeName)
 	}

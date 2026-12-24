@@ -328,7 +328,13 @@ class InferenceController < ApplicationController
     unless upstream.open(data)
       if upstream.rate_limited?
         response.headers["Retry-After"] = upstream.retry_after.to_s if upstream.retry_after.present?
-        return refuse("upstream_rate_limited", 429)
+        details = upstream.rate_limit_details || {}
+        return refuse(
+          "upstream_rate_limited",
+          429,
+          message: details[:message],
+          extra: details.slice(:reason, :route, :retry_after_seconds, :resets_at).compact
+        )
       end
       if upstream.auth_rejected?
         return refuse("route_auth_expired", 401, message: ROUTE_AUTH_EXPIRED_MESSAGE)
@@ -360,8 +366,10 @@ class InferenceController < ApplicationController
     end
   end
 
-  def refuse(error, status, message: nil)
+  def refuse(error, status, message: nil, extra: nil)
     Rails.logger.warn("inference refused harness_id=#{@harness || "unknown"} error=#{error}")
+    audit_details = {error: error, harness_id: @harness, status: status}
+    audit_details.merge!(extra) if extra.is_a?(Hash) && !extra.empty?
     AuditLog.record!(
       event_type: "refusal",
       session_id: resolved_audit_session_id,
@@ -369,10 +377,11 @@ class InferenceController < ApplicationController
       capability: "inference",
       action: action_name,
       outcome: "refused",
-      details: {error: error, harness_id: @harness, status: status}
+      details: audit_details
     )
     payload = {error: error}
     payload[:message] = message if message.present?
+    payload.merge!(extra) if extra.is_a?(Hash) && !extra.empty?
     render json: payload, status: status
   end
 

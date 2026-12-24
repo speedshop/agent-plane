@@ -175,6 +175,131 @@ class OrderedRoutesAndRateLimitRetryTest < PlacementsTest
     end
   end
 
+  test "fails fast without retrying on 429 usage_limit_reached and surfaces safe reset info" do
+    route_b_hits = 0
+    route_a_hits = 0
+    quota_body = JSON.generate(
+      error: {
+        type: "usage_limit_reached",
+        message: "The usage limit has been reached; private-secret-marker",
+        plan_type: "pro",
+        resets_at: 1798322468,
+        eligible_promo: nil,
+        limit_window_minutes: 10080,
+        resets_in_seconds: 175875
+      }
+    )
+
+    with_multi_response_upstream([
+      {
+        status: "429 Too Many Requests",
+        headers: {
+          "Content-Type" => "application/json",
+          "x-codex-primary-used-percent" => "100",
+          "x-codex-primary-reset-after-seconds" => "175876",
+          "x-codex-primary-reset-at" => "1798322468"
+        },
+        body: quota_body
+      }
+    ], on_request: -> { route_a_hits += 1 }) do |route_a_url|
+      with_multi_response_upstream([
+        {status: "200 OK", headers: {"Content-Type" => "text/event-stream"}, body: "data: [DONE]\n\n"}
+      ], on_request: -> { route_b_hits += 1 }) do |route_b_url|
+        configure_two_template_catalog(
+          route_a_url: route_a_url,
+          route_b_url: route_b_url,
+          extra_env: {
+            "BROKER_429_MAX_RETRIES" => "4",
+            "BROKER_429_BASE_DELAY_SECONDS" => "0.5",
+            "BROKER_429_MAX_DELAY_SECONDS" => "2.0"
+          }
+        )
+
+        lease = launch_harness(
+          project: "acme/app",
+          compartment: "acme",
+          repository: "acme/app",
+          template: "prefer-a",
+          harness: "pi",
+          interface: "rpc",
+          model_id: "shared-model"
+        )
+
+        ticket = exchange_ticket(lease, route: "chat/completions", model: "shared-model")
+        invoke_stream(ticket, route: "chat/completions", model: "shared-model")
+
+        assert_response :too_many_requests
+        assert_equal 1, route_a_hits, "quota exhaustion must fail fast without retrying"
+        assert_equal 0, route_b_hits, "quota exhaustion must never spill to route-b"
+        assert_equal "upstream_rate_limited", response.parsed_body["error"]
+        assert_equal "usage_limit_reached", response.parsed_body["reason"]
+        assert_equal "route-a", response.parsed_body["route"]
+        assert_equal "175876", response.headers["Retry-After"]
+        assert_equal 175876, response.parsed_body["retry_after_seconds"]
+        assert_equal 1798322468, response.parsed_body["resets_at"]
+        assert_includes response.parsed_body["message"].to_s, "usage_limit_reached"
+        refute_includes response.body, "private-secret-marker"
+        assert_equal "rate_limited", InferenceCall.sole.outcome
+      end
+    end
+  end
+
+  test "fails fast without retrying on 429 insufficient_quota and on Retry-After far beyond retry budget" do
+    route_a_hits = 0
+    with_multi_response_upstream([
+      {
+        status: "429 Too Many Requests",
+        headers: {"Content-Type" => "application/json"},
+        body: JSON.generate(error: {type: "insufficient_quota", message: "raw billing secret"})
+      },
+      {
+        status: "429 Too Many Requests",
+        headers: {"Content-Type" => "application/json", "Retry-After" => "3600"},
+        body: JSON.generate(error: {type: "rate_limit_error", message: "try again in an hour"})
+      }
+    ], on_request: -> { route_a_hits += 1 }) do |route_a_url|
+      with_multi_response_upstream([]) do |route_b_url|
+        configure_two_template_catalog(
+          route_a_url: route_a_url,
+          route_b_url: route_b_url,
+          extra_env: {
+            "BROKER_429_MAX_RETRIES" => "3",
+            "BROKER_429_BASE_DELAY_SECONDS" => "0.1",
+            "BROKER_429_MAX_DELAY_SECONDS" => "0.2"
+          }
+        )
+
+        lease = launch_harness(
+          project: "acme/app",
+          compartment: "acme",
+          repository: "acme/app",
+          template: "prefer-a",
+          harness: "pi",
+          interface: "rpc",
+          model_id: "shared-model"
+        )
+
+        ticket1 = exchange_ticket(lease, route: "chat/completions", model: "shared-model")
+        invoke_stream(ticket1, route: "chat/completions", model: "shared-model")
+
+        assert_response :too_many_requests
+        assert_equal 1, route_a_hits, "insufficient_quota must fail fast without retrying"
+        assert_equal "upstream_rate_limited", response.parsed_body["error"]
+        assert_equal "insufficient_quota", response.parsed_body["reason"]
+        refute_includes response.body, "raw billing secret"
+
+        ticket2 = exchange_ticket(lease, route: "chat/completions", model: "shared-model")
+        invoke_stream(ticket2, route: "chat/completions", model: "shared-model")
+
+        assert_response :too_many_requests
+        assert_equal 2, route_a_hits, "long Retry-After beyond retry budget must fail fast without retrying"
+        assert_equal "upstream_rate_limited", response.parsed_body["error"]
+        assert_equal "3600", response.headers["Retry-After"]
+        assert_equal 3600, response.parsed_body["retry_after_seconds"]
+      end
+    end
+  end
+
   private
 
   def configure_two_template_catalog(route_a_url:, route_b_url:, extra_env: {})
