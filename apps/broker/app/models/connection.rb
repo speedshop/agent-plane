@@ -22,6 +22,7 @@ class Connection < ActiveRecord::Base
     authorization
     connection
     content-length
+    cookie
     host
     proxy-authorization
     transfer-encoding
@@ -164,14 +165,58 @@ class Connection < ActiveRecord::Base
     JSON.parse(metadata_json)
   end
 
-  def upstream_headers
-    raw = metadata["upstream_headers"]
+  def self.valid_static_upstream_header?(name, value)
+    name.is_a?(String) &&
+      HEADER_NAME_FORMAT.match?(name) &&
+      !DISALLOWED_STATIC_UPSTREAM_HEADERS.include?(name.downcase) &&
+      value.is_a?(String) &&
+      !value.empty? &&
+      value.valid_encoding? &&
+      !value.include?("\r") &&
+      !value.include?("\n") &&
+      !value.include?("\0")
+  end
+
+  def self.validate_static_upstream_headers_hash(hdrs)
+    return "upstream_headers must be an object" unless hdrs.is_a?(Hash)
+
+    hdrs.each do |k, v|
+      if !k.is_a?(String) || !HEADER_NAME_FORMAT.match?(k) || DISALLOWED_STATIC_UPSTREAM_HEADERS.include?(k.downcase)
+        return "upstream_headers contains invalid or disallowed header name"
+      end
+      if !v.is_a?(String) || v.empty? || !v.valid_encoding? || v.include?("\r") || v.include?("\n") || v.include?("\0")
+        return "upstream_headers values must be non-empty single-line strings"
+      end
+    end
+    nil
+  end
+
+  def self.extract_static_upstream_headers(raw)
     return {} unless raw.is_a?(Hash)
 
     raw.each_with_object({}) do |(k, v), out|
-      next unless k.is_a?(String) && v.is_a?(String)
-      out[k] = v
+      out[k] = v if valid_static_upstream_header?(k, v)
     end
+  end
+
+  def self.merge_static_upstream_headers(*sources)
+    merged = {}
+    key_by_lower = {}
+    sources.each do |raw|
+      extract_static_upstream_headers(raw).each do |k, v|
+        lower = k.downcase
+        if (existing = key_by_lower[lower])
+          merged.delete(existing)
+        end
+        key_by_lower[lower] = k
+        merged[k] = v
+      end
+    end
+    merged
+  end
+
+  def upstream_headers
+    self.class.extract_static_upstream_headers(metadata["upstream_headers"])
   end
 
   def metadata=(value)
@@ -257,20 +302,9 @@ class Connection < ActiveRecord::Base
 
   def validate_upstream_header_metadata(parsed)
     if parsed.key?("upstream_headers")
-      hdrs = parsed["upstream_headers"]
-      unless hdrs.is_a?(Hash)
-        errors.add(:metadata_json, "upstream_headers must be an object")
+      if (err = self.class.validate_static_upstream_headers_hash(parsed["upstream_headers"]))
+        errors.add(:metadata_json, err)
         return
-      end
-      hdrs.each do |k, v|
-        if !k.is_a?(String) || !HEADER_NAME_FORMAT.match?(k) || DISALLOWED_STATIC_UPSTREAM_HEADERS.include?(k.downcase)
-          errors.add(:metadata_json, "upstream_headers contains invalid or disallowed header name")
-          return
-        end
-        if !v.is_a?(String) || v.empty? || v.include?("\r") || v.include?("\n")
-          errors.add(:metadata_json, "upstream_headers values must be non-empty single-line strings")
-          return
-        end
       end
     end
 

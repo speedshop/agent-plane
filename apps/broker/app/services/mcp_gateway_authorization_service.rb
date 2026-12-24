@@ -116,13 +116,17 @@ class McpGatewayAuthorizationService
     else
       upstream_url = McpToken.env_upstream_url(server) || mcp_token&.upstream_url || mcp_grant["upstream_url"]
       connection_name = mcp_token&.connection_name || mcp_grant["connection"]
+      upstream_headers = Connection.merge_static_upstream_headers(
+        mcp_token&.upstream_headers,
+        mcp_grant["upstream_headers"]
+      )
 
       if connection_name.present? && ActiveRecord::Base.connection.data_source_exists?("connections")
         connection = Connection.active.find_by(name: connection_name, compartment: exchanged_token.compartment)
         connection ||= Connection.active.find_by(name: connection_name, compartment: @settings.compartment) if @settings
         if connection
           upstream_url ||= connection.metadata["upstream_url"]
-          upstream_headers = connection.upstream_headers
+          upstream_headers = Connection.merge_static_upstream_headers(upstream_headers, connection.upstream_headers)
           authorization, secret_headers = resolve_upstream_credentials!(connection)
         end
       end

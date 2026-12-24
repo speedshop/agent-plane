@@ -320,3 +320,117 @@ fn mcp_grant_exposure_validates_and_normalizes_direct_opt_out() {
     assert_eq!(inspect["ok"], true);
     assert_eq!(inspect["result"]["ok"], false, "expected inspect to reject invalid exposure: {inspect}");
 }
+
+#[test]
+fn mcp_grant_upstream_headers_validates_and_rejects_disallowed_or_malformed_headers() {
+    let mut client = StdioClient::spawn();
+    let tmp = tempfile::tempdir().unwrap();
+    let write = |dir: &Path, rel: &str, content: &str| {
+        let p = dir.join(rel);
+        if let Some(parent) = p.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(&p, content).unwrap();
+    };
+
+    write(
+        tmp.path(),
+        "routes.yml",
+        "openai:\n  inference_provider: openai\n  billing: api_key\n  inference_policies: [unrestricted]\n  priority: 10\n",
+    );
+    write(
+        tmp.path(),
+        "projects.yml",
+        "demo:\n  compartment: lab\n  default_template: good\n  repositories: [acme/demo]\n",
+    );
+    write(
+        tmp.path(),
+        "templates/good.yml",
+        "name: good\nscope: reusable\nharnesses: [pi]\ngrants:\n  inference:\n    policy: unrestricted\n    routes: [openai]\n    models: [gpt-6.3-astra]\n    default:\n      model: gpt-6.3-astra\n  mcp:\n    datadog:\n      connection: acme-datadog\n      upstream_url: https://mcp.datadoghq.com/api/unstable/mcp-server/mcp\n      upstream_headers:\n        X-Datadog-MCP-Toolsets: all\n      granted: [\"*\"]\n",
+    );
+
+    let inspect = client.call("inspect", json!({ "dir": tmp.path().to_str().unwrap() }));
+    assert_eq!(inspect["ok"], true, "inspect rpc failed: {inspect}");
+    assert_eq!(inspect["result"]["ok"], true, "expected valid upstream_headers to pass inspect: {inspect}");
+
+    let load = client.call(
+        "load",
+        json!({ "path": tmp.path().to_str().unwrap(), "revision": "v1" }),
+    );
+    assert_eq!(load["ok"], true, "expected valid upstream_headers to load: {load}");
+    assert_eq!(
+        load["result"]["templates"]["good"]["grants"]["mcp"]["datadog"]["upstream_headers"]["X-Datadog-MCP-Toolsets"],
+        "all"
+    );
+
+    let bad_cases = [
+        ("Authorization: Bearer leaked", "Authorization"),
+        ("Cookie: session=abc", "Cookie"),
+        ("Host: evil.example", "Host"),
+        ("Proxy-Authorization: Basic abc", "Proxy-Authorization"),
+        ("Bad Header: ok", "Bad Header"),
+        ("X-Empty: \"\"", "X-Empty"),
+        ("X-Crlf: \"ok\\r\\nInjected: yes\"", "X-Crlf"),
+    ];
+
+    for (header_yaml, label) in bad_cases {
+        let bad_tmp = tempfile::tempdir().unwrap();
+        write(
+            bad_tmp.path(),
+            "routes.yml",
+            "openai:\n  inference_provider: openai\n  billing: api_key\n  inference_policies: [unrestricted]\n  priority: 10\n",
+        );
+        write(
+            bad_tmp.path(),
+            "projects.yml",
+            "demo:\n  compartment: lab\n  default_template: bad\n  repositories: [acme/demo]\n",
+        );
+        write(
+            bad_tmp.path(),
+            "templates/bad.yml",
+            &format!(
+                "name: bad\nscope: reusable\nharnesses: [pi]\ngrants:\n  inference:\n    policy: unrestricted\n    routes: [openai]\n    models: [gpt-6.3-astra]\n    default:\n      model: gpt-6.3-astra\n  mcp:\n    datadog:\n      connection: acme-datadog\n      upstream_headers:\n        {header_yaml}\n      granted: [\"*\"]\n"
+            ),
+        );
+
+        let bad_inspect = client.call("inspect", json!({ "dir": bad_tmp.path().to_str().unwrap() }));
+        assert_eq!(bad_inspect["ok"], true);
+        assert_eq!(
+            bad_inspect["result"]["ok"], false,
+            "expected inspect to reject upstream_headers case {label}: {bad_inspect}"
+        );
+
+        let bad_load = client.call(
+            "load",
+            json!({ "path": bad_tmp.path().to_str().unwrap(), "revision": "v1" }),
+        );
+        assert_eq!(
+            bad_load["ok"], false,
+            "expected load to reject upstream_headers case {label}: {bad_load}"
+        );
+    }
+
+    let non_map_tmp = tempfile::tempdir().unwrap();
+    write(
+        non_map_tmp.path(),
+        "routes.yml",
+        "openai:\n  inference_provider: openai\n  billing: api_key\n  inference_policies: [unrestricted]\n  priority: 10\n",
+    );
+    write(
+        non_map_tmp.path(),
+        "projects.yml",
+        "demo:\n  compartment: lab\n  default_template: bad\n  repositories: [acme/demo]\n",
+    );
+    write(
+        non_map_tmp.path(),
+        "templates/bad.yml",
+        "name: bad\nscope: reusable\nharnesses: [pi]\ngrants:\n  inference:\n    policy: unrestricted\n    routes: [openai]\n    models: [gpt-6.3-astra]\n    default:\n      model: gpt-6.3-astra\n  mcp:\n    datadog:\n      connection: acme-datadog\n      upstream_headers: [not-a-map]\n      granted: [\"*\"]\n",
+    );
+    let non_map_inspect = client.call("inspect", json!({ "dir": non_map_tmp.path().to_str().unwrap() }));
+    assert_eq!(non_map_inspect["result"]["ok"], false, "expected inspect to reject non-mapping upstream_headers: {non_map_inspect}");
+    let non_map_load = client.call(
+        "load",
+        json!({ "path": non_map_tmp.path().to_str().unwrap(), "revision": "v1" }),
+    );
+    assert_eq!(non_map_load["ok"], false, "expected load to reject non-mapping upstream_headers: {non_map_load}");
+}
