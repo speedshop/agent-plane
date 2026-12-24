@@ -153,13 +153,15 @@ class SessionIdentityRevocation
         @settings.lease_key,
         type: "ap-harness-suspend+jwt"
       )
-      harness_ids << lease.harness_id if client.suspend_harness(lease, grant) == "suspended"
+      observed = client.suspend_harness(lease, grant)
+      if HarnessLease::TERMINAL.include?(observed)
+        lease.confirm!(observed)
+        harness_ids << lease.harness_id
+      end
     rescue ProvisionerClient::Unconfirmed, ProvisionerClient::Rejected => error
       Rails.logger.warn("session_identity stop_harness skipped session_id=#{session_id} harness_id=#{lease.harness_id} error=#{error.class}")
     end
 
-    HarnessLease.where(harness_id: harness_ids, status: HarnessLease::ACTIVE)
-      .update_all(status: "suspended", signed_lease: nil, updated_at: now)
     harness_ids
   end
 

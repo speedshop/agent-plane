@@ -1061,6 +1061,48 @@ class HarnessesTest < PlacementsTest
     end
   end
 
+  test "authorized cross-harness handoff launches replacement harness on same session and wakes preserved workspace disk" do
+    @env.merge!("BROKER_MAX_MEMORY_MIB" => "4096", "BROKER_MAX_CPUS" => "4")
+    configure
+    provider_status("running")
+    place(hosted("workspace_seconds" => 300))
+    assert_response :ok
+    first = HarnessLease.sole
+    @provider.requests.pop(true)
+
+    demand(first, first.token(BrokerSettings.current, "demand"))
+    assert_response :ok
+    first_ws = SandboxLease.current_workspace(@session_id)
+    assert_not_nil first_ws
+    @provider.requests.pop(true)
+
+    first.update_columns(status: "suspended")
+    first_ws.update_columns(status: "suspended")
+
+    place(hosted("resume_from" => first.harness_id, "harness" => "claude", "interface" => "stream-json",
+      "model_id" => "claude-test", "workspace_seconds" => 300))
+    assert_error 403, "launch_not_authorized"
+
+    provider_status("running")
+    place(hosted("resume_from" => first.harness_id, "harness" => "claude", "interface" => "stream-json",
+      "model_id" => "claude-test", "workspace_seconds" => 300, "handoff" => true))
+    assert_response :ok
+    replacement_id = response.parsed_body.fetch("harness_id")
+    refute_equal first.harness_id, replacement_id
+    replacement = HarnessLease.find_by!(harness_id: replacement_id)
+    assert_equal "claude", replacement.harness
+    assert_equal "claude-test", replacement.model_id
+    assert_equal @session_id, replacement.session_id
+    @provider.requests.pop(true)
+
+    demand(replacement, replacement.token(BrokerSettings.current, "demand"), after: first_ws.sandbox_id)
+    assert_response :ok
+    assert_equal first_ws.sandbox_id, response.parsed_body.fetch("resume_from")
+    woken = SandboxLease.find_by!(sandbox_id: response.parsed_body.fetch("sandbox_id"))
+    assert_equal first_ws.workspace_id, woken.workspace_id
+    assert_equal replacement.harness_id, woken.bound_harness_id
+  end
+
   private
 
   def model_ticket(lease, server, scheme)

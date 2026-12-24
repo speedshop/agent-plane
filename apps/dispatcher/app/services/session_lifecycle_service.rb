@@ -236,7 +236,10 @@ class SessionLifecycleService
       model_id: nil,
       mode: :handoff,
       reason: nil,
-      require_broker_confirmation: true
+      require_broker_confirmation: true,
+      launch: nil,
+      launch_token: nil,
+      bindings: nil
     )
       raise HostedPlacement::Conflict, "Session is ended or archived" if placement.ended? || placement.archived?
 
@@ -250,11 +253,34 @@ class SessionLifecycleService
         require_confirmation: require_broker_confirmation
       )
 
-      replaced = placement.handoff!(
-        target_harness: target_harness,
-        model_id: model_id,
-        identity_closed_at: now
-      )
+      replaced = if launch && launch_token && bindings
+        placement.close_for_handoff!(identity_closed_at: now)
+
+        replacement = HostedPlacement.reserve!(
+          launch,
+          bindings,
+          registry: {
+            "handed_off_from_harness" => previous_harness,
+            "sandbox_endpoint_id" => placement.sandbox_endpoint_id,
+            "sandbox_state" => placement.sandbox_state,
+            "sandbox_suspended_at" => placement.sandbox_suspended_at,
+            "sandbox_identity_closed_at" => placement.sandbox_identity_closed_at,
+            "last_sandbox_activity_at" => placement.last_sandbox_activity_at,
+            "harness_state" => "running",
+            "last_harness_activity_at" => now,
+            "attached_clients_count" => placement.attached_clients_count.to_i
+          },
+          allow_harness_change: true
+        )
+        replacement.record_result!(broker.launch_harness(launch_token))
+        replacement.reload
+      else
+        placement.handoff!(
+          target_harness: target_harness,
+          model_id: model_id,
+          identity_closed_at: now
+        )
+      end
 
       transcript_message = if mode == :recover
         "Recovered hosted harness #{previous_harness} -> #{target_harness} (#{reason || "harness_lost"})"
@@ -300,7 +326,8 @@ class SessionLifecycleService
           "previous_harness_id" => previous_harness_id,
           "harness_id" => replaced.harness_id,
           "model_id" => replaced.model_id,
-          "sandbox_id" => replaced.sandbox_id,
+          "status" => replaced.status,
+          "sandbox_id" => replaced.effective_sandbox_id,
           "sandbox_endpoint_id" => replaced.sandbox_endpoint_id,
           "closure_confirmed" => closure_confirmed,
           "transcript_entries" => transcript_count

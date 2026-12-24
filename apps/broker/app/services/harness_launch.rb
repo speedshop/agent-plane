@@ -3,7 +3,7 @@ class HarnessLaunch
   MODEL_ID = %r{\A[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,199}\z}
   CLAIMS = %w[aud compartment exp harness iat interface jti lease_seconds model_id policy_revision project repository resume_from sandbox_id session_id].freeze
   ON_DEMAND = (CLAIMS + %w[workspace_seconds]).sort.freeze
-  OPTIONAL_CLAIMS = %w[git_ref template thinking_level].freeze
+  OPTIONAL_CLAIMS = %w[git_ref handoff template thinking_level].freeze
   SUSPEND = %w[aud compartment exp iat policy_revision project repository session_id sub].freeze
   CPU = HarnessProfile::CPUS
   MEMORY = HarnessProfile::MEMORY_MIB
@@ -118,6 +118,7 @@ class HarnessLaunch
         (!claims.key?("template") || (allow_template && claims["template"].is_a?(String) && !claims["template"].strip.empty?)) &&
         (!claims.key?("thinking_level") || (allow_template && claims["thinking_level"].is_a?(String) && !claims["thinking_level"].strip.empty?)) &&
         (!claims.key?("git_ref") || (allow_template && claims["git_ref"].is_a?(String) && ScratchSnapshot::REF_PATTERN.match?(claims["git_ref"]))) &&
+        (!claims.key?("handoff") || (allow_template && (claims["handoff"] == true || claims["handoff"] == false) && (!claims["handoff"] || claims["resume_from"].present?))) &&
         claims["aud"] == @settings.broker_id &&
         claims["iat"].is_a?(Integer) && claims["exp"].is_a?(Integer) && (1..window).cover?(claims["exp"] - claims["iat"])
       raise LaunchAuthorization::Invalid
@@ -128,6 +129,23 @@ class HarnessLaunch
           [pinned.project, pinned.compartment, pinned.repository, pinned.policy_revision] &&
           (claims["template"].nil? || claims["template"] == pinned.template_name)
         raise LaunchAuthorization::Invalid
+      end
+      if claims["handoff"] == true && type == "ap-host+jwt"
+        selection = nil
+        resolved = @settings.authorize_catalog_binding!(
+          project: pinned.project,
+          compartment: pinned.compartment,
+          policy_revision: pinned.policy_revision,
+          repository: pinned.repository,
+          template: pinned.template_name,
+          harness: claims["harness"],
+          model_id: claims["model_id"]
+        ) do |catalog, binding, inputs|
+          if return_resolved
+            selection = HarnessModelSelection.resolve(@settings, catalog, binding, claims, inputs)
+          end
+        end
+        return return_resolved ? [claims, resolved, pinned, selection] : claims
       end
       return return_resolved ? [claims, nil, pinned] : claims
     end
@@ -268,10 +286,13 @@ class HarnessLaunch
       else
         HarnessLease.authorized(@settings).exists?(id: previous.id)
       end
+      handoff = claims["handoff"] == true
+      harness_and_model_ok = handoff ||
+        (previous.harness == claims["harness"] && previous.model_id == claims["model_id"])
       unless previous_authorized &&
           [previous.project, previous.compartment, previous.repository] == claims.values_at("project", "compartment", "repository") &&
-          previous.harness == claims["harness"] &&
-          previous.model_id == claims["model_id"] && previous.sandbox_id.nil? == claims["sandbox_id"].nil? &&
+          harness_and_model_ok &&
+          previous.sandbox_id.nil? == claims["sandbox_id"].nil? &&
           previous.workspace_seconds == claims["workspace_seconds"]
         raise LaunchAuthorization::Invalid
       end
