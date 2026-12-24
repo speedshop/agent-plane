@@ -2571,6 +2571,138 @@ fi
 }
 
 #[test]
+fn standalone_oom_kill_surfaces_cgroup_oom_instead_of_failed_to_start() {
+    let (_dir, vm) = engine(&format!(
+        r#"
+if test "$1:$2" = machine:exec; then
+  for last do :; done
+  if test "$last" = .agents/setup; then
+    printf 'low 0\nhigh 0\nmax 1\noom 1\noom_kill 1\noom_group_kill 0\n' >"$events/memory.events"
+    kill -9 "$(cat vm.pid)" 2>/dev/null || true
+    printf 'connection reset by peer\n' >&2
+    exit 1
+  fi
+fi
+{WORKSPACE_ENGINE}"#
+    ));
+    let dir = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+    let events_file = vm.parent().unwrap().join("memory.events");
+    fs::write(
+        &events_file,
+        "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\noom_group_kill 0\n",
+    )
+    .unwrap();
+    let events_for_child = events_file.clone();
+    let server = Server::with_start(
+        json!({"host_id":"lab","smolvm":vm}),
+        dir,
+        move |dir| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_ap-runtime"));
+            command
+                .arg(dir.path())
+                .env("AP_RUNTIME_CGROUP_MEMORY_EVENTS", &events_for_child);
+            let mut child = command.spawn().unwrap();
+            for _ in 0..500 {
+                assert!(child.try_wait().unwrap().is_none());
+                if UnixStream::connect(dir.path().join("runtime.sock")).is_ok() {
+                    return child;
+                }
+                sleep(Duration::from_millis(10));
+            }
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("runtime did not start");
+        },
+    );
+    let mut data = workload(1, 1, 2048);
+    data["snapshot"] = json!({"project":"demo","compartment":"personal","build":false});
+    data["setup_script"] = json!("echo setup");
+    server.request(TOKEN, Some(&server.sign(&data)), 200);
+    let result = server.wait_for(&format!("{:032x}", 1));
+    assert_eq!(result["exit_code"], 125);
+    let stderr = result["stderr"].as_str().unwrap();
+    assert!(
+        stderr.contains("out-of-memory") && stderr.contains("oom_kill") && stderr.contains("2048 MiB"),
+        "expected cgroup OOM message with guest memory limit, got: {stderr:?}"
+    );
+}
+
+#[test]
+fn standalone_unexpected_vm_stop_surfaces_vm_stopped_instead_of_failed_to_start() {
+    let (_dir, vm) = engine(&format!(
+        r#"
+if test "$1:$2" = machine:exec; then
+  for last do :; done
+  if test "$last" = .agents/setup; then
+    kill -9 "$(cat vm.pid)" 2>/dev/null || true
+    exit 1
+  fi
+fi
+{WORKSPACE_ENGINE}"#
+    ));
+    let server = Server::new(vm);
+    let mut data = workload(1, 1, 2048);
+    data["snapshot"] = json!({"project":"demo","compartment":"personal","build":false});
+    data["setup_script"] = json!("echo setup");
+    server.request(TOKEN, Some(&server.sign(&data)), 200);
+    let result = server.wait_for(&format!("{:032x}", 1));
+    assert_eq!(result["exit_code"], 125);
+    let stderr = result["stderr"].as_str().unwrap();
+    assert!(
+        stderr != "sandbox failed to start" && stderr.contains("stopped unexpectedly"),
+        "expected VM stopped message instead of generic startup error, got: {stderr:?}"
+    );
+}
+
+#[test]
+fn machine_run_oom_kill_surfaces_cgroup_oom() {
+    let (_dir, vm) = engine(
+        r#"
+printf 'low 0\nhigh 0\nmax 1\noom 1\noom_kill 1\noom_group_kill 0\n' >"$events/memory.events"
+exit 137
+"#,
+    );
+    let dir = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+    let events_file = vm.parent().unwrap().join("memory.events");
+    fs::write(
+        &events_file,
+        "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\noom_group_kill 0\n",
+    )
+    .unwrap();
+    let events_for_child = events_file.clone();
+    let server = Server::with_start(
+        json!({"host_id":"lab","smolvm":vm}),
+        dir,
+        move |dir| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_ap-runtime"));
+            command
+                .arg(dir.path())
+                .env("AP_RUNTIME_CGROUP_MEMORY_EVENTS", &events_for_child);
+            let mut child = command.spawn().unwrap();
+            for _ in 0..500 {
+                assert!(child.try_wait().unwrap().is_none());
+                if UnixStream::connect(dir.path().join("runtime.sock")).is_ok() {
+                    return child;
+                }
+                sleep(Duration::from_millis(10));
+            }
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("runtime did not start");
+        },
+    );
+    let data = workload(1, 1, 2048);
+    server.request(TOKEN, Some(&server.sign(&data)), 200);
+    let result = server.wait_for(&format!("{:032x}", 1));
+    assert_eq!(result["exit_code"], 125);
+    let stderr = result["stderr"].as_str().unwrap();
+    assert!(
+        stderr.contains("out-of-memory") && stderr.contains("oom_kill") && stderr.contains("2048 MiB"),
+        "expected cgroup OOM message from machine::run, got: {stderr:?}"
+    );
+}
+
+#[test]
 #[ignore = "requires AP_SMOLVM and outbound HTTPS"]
 fn standalone_public_repository_survives_runtime_restart() {
     let mut server = Server::new(real_engine());

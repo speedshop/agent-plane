@@ -1,3 +1,4 @@
+pub mod cgroup;
 pub mod egress;
 pub mod harness_adapter;
 pub mod lease;

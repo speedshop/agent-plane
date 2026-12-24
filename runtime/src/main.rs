@@ -9,7 +9,7 @@ mod reservations;
 mod snapshot;
 mod workspace;
 
-use ap_runtime::{egress, harness_adapter, lease, scripts};
+use ap_runtime::{cgroup, egress, harness_adapter, lease, scripts};
 
 use anyhow::{Context, Result, ensure};
 use axum::{
@@ -297,14 +297,16 @@ fn start(runtime: &Runtime, allocation: Allocation<'_>, body: Launch) -> Result<
                 .map_err(internal)
                 .map_err(Into::into);
         }
-        let mut child = Command::new(&runtime.executable)
-            .args([".", "supervise", id])
+        let mut cmd = Command::new(&runtime.executable);
+        cmd.args([".", "supervise", id])
             .env_clear()
             .stdin(Stdio::piped())
             .stdout(Stdio::from(lock))
-            .process_group(0)
-            .spawn()
-            .map_err(internal)?;
+            .process_group(0);
+        if let Some(cgroup_events) = env::var_os("AP_RUNTIME_CGROUP_MEMORY_EVENTS") {
+            cmd.env("AP_RUNTIME_CGROUP_MEMORY_EVENTS", cgroup_events);
+        }
+        let mut child = cmd.spawn().map_err(internal)?;
         let mut input = child
             .stdin
             .take()
@@ -333,6 +335,8 @@ async fn supervise(mut config: Config, key: VerifyingKey, id: &str, signed: Stri
     let runtime_dir = env::current_dir()?;
     let job = runtime_dir.join("jobs").join(id);
     let claim = Claim::read(&job)?;
+    let oom_baseline = cgroup::OomBaseline::capture();
+    let mut lease_memory_mib: Option<u32> = None;
     let start = async {
         ensure!(claim.matches(&signed), "lease does not match its claim");
         if cfg!(target_os = "linux")
@@ -346,6 +350,7 @@ async fn supervise(mut config: Config, key: VerifyingKey, id: &str, signed: Stri
         }
         let lease = Lease::verify(&signed, &key, &config.host_id).await?;
         ensure!(lease.sub == id, "lease does not match job");
+        lease_memory_mib = Some(lease.memory_mib);
         let _sandbox_egress = if let (Some(upstream_url), Some(attestation)) = (
             config.egress_gateway_url.as_deref(),
             lease.egress_attestation.as_deref(),
@@ -410,7 +415,18 @@ async fn supervise(mut config: Config, key: VerifyingKey, id: &str, signed: Stri
             eprintln!("workload {id}: {error}");
             if lease::now()? >= Claim::read(&job)?.exp {
                 Completion::exited(Output::failure("compute lease expired"))
+            } else if oom_baseline
+                .as_ref()
+                .is_some_and(cgroup::OomBaseline::oom_killed)
+            {
+                let reason = match lease_memory_mib {
+                    Some(mib) => cgroup::oom_message(mib),
+                    None => "sandbox killed by out-of-memory (cgroup oom_kill)".to_owned(),
+                };
+                Completion::exited(Output::failure(&reason))
             } else if let Some(failure) = error.downcast_ref::<workspace::PrepareFailure>() {
+                Completion::exited(Output::failure(&failure.to_string()))
+            } else if let Some(failure) = error.downcast_ref::<workspace::VmFailure>() {
                 Completion::exited(Output::failure(&failure.to_string()))
             } else {
                 Completion::exited(Output::failure("sandbox failed to start"))

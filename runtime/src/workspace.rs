@@ -98,6 +98,17 @@ impl std::fmt::Display for PrepareFailure {
 
 impl std::error::Error for PrepareFailure {}
 
+#[derive(Debug)]
+pub(crate) struct VmFailure(pub(crate) String);
+
+impl std::fmt::Display for VmFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for VmFailure {}
+
 #[derive(Deserialize, Serialize)]
 #[serde(
     tag = "tool",
@@ -361,7 +372,9 @@ pub async fn standalone(
             Ok::<_, anyhow::Error>((commit, output))
         }
         .await;
-        ensure!(engine::vm_live(job)?, "sandbox stopped before shutdown");
+        if !engine::vm_live(job)? {
+            return Err(VmFailure("sandbox VM stopped unexpectedly".to_owned()).into());
+        }
         guest.stop().await?;
         let (commit, output) = work?;
         if lease.command.is_none() && output.exit_code == 0 {
@@ -419,10 +432,9 @@ pub async fn run(
                 !ending(job)? && SystemTime::now() < deadline,
                 "workspace lease ended"
             );
-            ensure!(
-                engine::vm_live(job)?,
-                "workspace VM stopped before readiness"
-            );
+            if !engine::vm_live(job)? {
+                return Err(VmFailure("workspace VM stopped before readiness".to_owned()).into());
+            }
             mark(job, "ready")?;
         }
         tokio::select! {
@@ -445,10 +457,9 @@ pub async fn run(
 async fn wait_for_suspend(guest: &Guest) -> Result<()> {
     loop {
         sleep(Duration::from_millis(250)).await;
-        ensure!(
-            engine::vm_live(&guest.job)?,
-            "workspace VM stopped unexpectedly"
-        );
+        if !engine::vm_live(&guest.job)? {
+            return Err(VmFailure("workspace VM stopped unexpectedly".to_owned()).into());
+        }
         if guest.job.join("suspend").try_exists()? {
             let _idle = guest.busy.write().await;
             match timeout(Duration::from_secs(5), guest.trim()).await {
