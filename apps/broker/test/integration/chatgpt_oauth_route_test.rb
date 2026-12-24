@@ -15,6 +15,7 @@ class ChatgptOauthRouteTest < PlacementsTest
     HarnessLease.delete_all
     OauthRouteToken.delete_all if defined?(OauthRouteToken) && ActiveRecord::Base.connection.data_source_exists?("oauth_route_tokens")
     ChatgptOauthAuth.clear_cache! if defined?(ChatgptOauthAuth)
+    CodexTurnStateStore.clear! if defined?(CodexTurnStateStore)
 
     @catalog_dir = Dir.mktmpdir("ap-broker-chatgpt-oauth-catalog-")
     @host_key_file = Tempfile.create("broker-chatgpt-host-key")
@@ -35,6 +36,7 @@ class ChatgptOauthRouteTest < PlacementsTest
 
   teardown do
     ChatgptOauthAuth.clear_cache! if defined?(ChatgptOauthAuth)
+    CodexTurnStateStore.clear! if defined?(CodexTurnStateStore)
     OauthRouteToken.delete_all if defined?(OauthRouteToken) && ActiveRecord::Base.connection.data_source_exists?("oauth_route_tokens")
     RegisteredCredential.delete_all
     Connection.delete_all
@@ -269,6 +271,164 @@ class ChatgptOauthRouteTest < PlacementsTest
     refute_includes response.body, "rt_healthy_"
   end
 
+  test "preserves or defaults prompt_cache_key and replays sticky session_id and x-codex-turn-state headers without cross-session leakage" do
+    access_token = build_jwt(exp: Time.now.to_i + 3600, sub: "sticky-cache-user")
+    sse_ok = codex_sse_ok("cached reply")
+    captured = []
+
+    with_stub_codex_upstream(
+      responses: [
+        {
+          expected_auth: "Bearer #{access_token}",
+          status: 200,
+          content_type: "text/event-stream",
+          headers: {"x-codex-turn-state" => "gAAAAAB_turn_state_1"},
+          body: sse_ok
+        },
+        {
+          expected_auth: "Bearer #{access_token}",
+          status: 200,
+          content_type: "text/event-stream",
+          headers: {"x-codex-turn-state" => "gAAAAAB_turn_state_2"},
+          body: sse_ok
+        },
+        {
+          expected_auth: "Bearer #{access_token}",
+          status: 200,
+          content_type: "text/event-stream",
+          headers: {"x-codex-turn-state" => "invalid with spaces"},
+          body: sse_ok
+        },
+        {
+          expected_auth: "Bearer #{access_token}",
+          status: 200,
+          content_type: "text/event-stream",
+          headers: {"x-codex-turn-state" => "x" * 2048},
+          body: sse_ok
+        },
+        {
+          expected_auth: "Bearer #{access_token}",
+          status: 200,
+          content_type: "text/event-stream",
+          body: sse_ok
+        },
+        {
+          expected_auth: "Bearer #{access_token}",
+          status: 200,
+          content_type: "text/event-stream",
+          headers: {"x-codex-turn-state" => "gAAAAAB_other_session"},
+          body: sse_ok
+        }
+      ],
+      captured: captured
+    ) do |origin|
+      configure_chatgpt_catalog(
+        extra_env: {
+          "BROKER_ROUTE_CHATGPT_OAUTH_TOKEN" => access_token,
+          "BROKER_ROUTE_CHATGPT_BASE_URL" => origin
+        }
+      )
+
+      codex_lease = launch_harness(model_id: "gpt-5.4", harness: "codex")
+      pi_lease = launch_harness(model_id: "gpt-5.4", harness: "pi")
+
+      t1 = exchange_ticket(codex_lease, route: "responses", model: "gpt-5.4")
+      invoke_responses(t1, model: "gpt-5.4")
+      assert_response :ok
+
+      t2 = exchange_ticket(codex_lease, route: "responses", model: "gpt-5.4")
+      invoke_responses(t2, model: "gpt-5.4", extra_body: {prompt_cache_key: "explicit-codex-key"})
+      assert_response :ok
+
+      t3 = exchange_ticket(codex_lease, route: "responses", model: "gpt-5.4")
+      invoke_responses(t3, model: "gpt-5.4", extra_body: {prompt_cache_key: "   "})
+      assert_response :ok
+
+      t4 = exchange_ticket(codex_lease, route: "responses", model: "gpt-5.4")
+      invoke_responses(t4, model: "gpt-5.4")
+      assert_response :ok
+
+      t5 = exchange_ticket(codex_lease, route: "responses", model: "gpt-5.4")
+      invoke_responses(t5, model: "gpt-5.4")
+      assert_response :ok
+
+      t6 = exchange_ticket(pi_lease, route: "chat/completions", model: "gpt-5.4")
+      invoke_chat_completions(t6, model: "gpt-5.4", extra_body: {prompt_cache_key: "explicit-pi-key"})
+      assert_response :ok
+
+      assert_equal 6, captured.size
+
+      assert_equal codex_lease.session_id, captured[0][:body]["prompt_cache_key"]
+      assert_equal codex_lease.session_id, captured[0][:headers]["session_id"]
+      assert_nil captured[0][:headers]["x-codex-turn-state"]
+
+      assert_equal "explicit-codex-key", captured[1][:body]["prompt_cache_key"]
+      assert_equal codex_lease.session_id, captured[1][:headers]["session_id"]
+      assert_equal "gAAAAAB_turn_state_1", captured[1][:headers]["x-codex-turn-state"]
+
+      assert_equal codex_lease.session_id, captured[2][:body]["prompt_cache_key"]
+      assert_equal "gAAAAAB_turn_state_2", captured[2][:headers]["x-codex-turn-state"]
+
+      assert_equal "gAAAAAB_turn_state_2", captured[3][:headers]["x-codex-turn-state"]
+      assert_equal "gAAAAAB_turn_state_2", captured[4][:headers]["x-codex-turn-state"]
+
+      assert_equal "explicit-pi-key", captured[5][:body]["prompt_cache_key"]
+      assert_equal pi_lease.session_id, captured[5][:headers]["session_id"]
+      assert_nil captured[5][:headers]["x-codex-turn-state"], "must not leak x-codex-turn-state across sessions"
+    end
+  end
+
+  test "chat/completions translated to codex responses defaults prompt_cache_key to session_id and replays x-codex-turn-state" do
+    access_token = build_jwt(exp: Time.now.to_i + 3600, sub: "pi-sticky-user")
+    sse_ok = codex_sse_ok("pi cached reply")
+    captured = []
+
+    with_stub_codex_upstream(
+      responses: [
+        {
+          expected_auth: "Bearer #{access_token}",
+          status: 200,
+          content_type: "text/event-stream",
+          headers: {"x-codex-turn-state" => "gAAAAAB_pi_turn_1"},
+          body: sse_ok
+        },
+        {
+          expected_auth: "Bearer #{access_token}",
+          status: 200,
+          content_type: "text/event-stream",
+          body: sse_ok
+        }
+      ],
+      captured: captured
+    ) do |origin|
+      configure_chatgpt_catalog(
+        extra_env: {
+          "BROKER_ROUTE_CHATGPT_OAUTH_TOKEN" => access_token,
+          "BROKER_ROUTE_CHATGPT_BASE_URL" => origin
+        }
+      )
+
+      pi_lease = launch_harness(model_id: "gpt-5.4", harness: "pi")
+
+      t1 = exchange_ticket(pi_lease, route: "chat/completions", model: "gpt-5.4")
+      invoke_chat_completions(t1, model: "gpt-5.4")
+      assert_response :ok
+
+      t2 = exchange_ticket(pi_lease, route: "chat/completions", model: "gpt-5.4")
+      invoke_chat_completions(t2, model: "gpt-5.4", extra_body: {prompt_cache_key: pi_lease.session_id})
+      assert_response :ok
+
+      assert_equal 2, captured.size
+      assert_equal pi_lease.session_id, captured[0][:body]["prompt_cache_key"]
+      assert_equal pi_lease.session_id, captured[0][:headers]["session_id"]
+      assert_nil captured[0][:headers]["x-codex-turn-state"]
+
+      assert_equal pi_lease.session_id, captured[1][:body]["prompt_cache_key"]
+      assert_equal pi_lease.session_id, captured[1][:headers]["session_id"]
+      assert_equal "gAAAAAB_pi_turn_1", captured[1][:headers]["x-codex-turn-state"]
+    end
+  end
+
   private
 
   def build_jwt(exp:, sub: "user")
@@ -349,7 +509,7 @@ class ChatgptOauthRouteTest < PlacementsTest
     configure
   end
 
-  def launch_harness(model_id:)
+  def launch_harness(model_id:, harness: "codex")
     now = Time.now.to_i
     claims = {
       "aud" => "lab-broker",
@@ -359,7 +519,7 @@ class ChatgptOauthRouteTest < PlacementsTest
       "compartment" => "acme",
       "repository" => "acme/app",
       "policy_revision" => @rev,
-      "harness" => "codex",
+      "harness" => harness,
       "interface" => "rpc",
       "model_id" => model_id,
       "lease_seconds" => 900,
@@ -388,9 +548,15 @@ class ChatgptOauthRouteTest < PlacementsTest
     response.parsed_body.fetch("ticket")
   end
 
-  def invoke_responses(ticket, model:)
+  def invoke_responses(ticket, model:, extra_body: {})
     post "/v1/inference/responses",
-      params: JSON.generate(model: model, stream: true, input: "hello"),
+      params: JSON.generate({model: model, stream: true, input: "hello"}.merge(extra_body)),
+      headers: headers(@gateway_token).merge("X-Agent-Plane-Ticket" => ticket)
+  end
+
+  def invoke_chat_completions(ticket, model:, extra_body: {})
+    post "/v1/inference/chat/completions",
+      params: JSON.generate({model: model, stream: true, messages: [{role: "user", content: "hello"}]}.merge(extra_body)),
       headers: headers(@gateway_token).merge("X-Agent-Plane-Ticket" => ticket)
   end
 
@@ -441,7 +607,7 @@ class ChatgptOauthRouteTest < PlacementsTest
     end
   end
 
-  def with_stub_codex_upstream(responses:)
+  def with_stub_codex_upstream(responses:, captured: nil)
     server = TCPServer.new("127.0.0.1", 0)
     port = server.local_address.ip_port
     error = nil
@@ -462,14 +628,22 @@ class ChatgptOauthRouteTest < PlacementsTest
           actual_auth = head[/^authorization: ([^\r\n]+)/i, 1]
           raise "wrong auth: #{actual_auth.inspect} != #{spec[:expected_auth].inspect}" unless actual_auth == spec[:expected_auth]
 
+          parsed_headers = head.scan(/^([A-Za-z0-9_-]+): ([^\r\n]+)/).to_h { |k, v| [k.downcase, v] }
           length = Integer(head[/content-length: (\d+)/i, 1] || "0")
-          socket.read(length) if length > 0
+          raw_body = length > 0 ? socket.read(length) : ""
+          if captured
+            captured << {
+              headers: parsed_headers,
+              body: raw_body.empty? ? nil : JSON.parse(raw_body)
+            }
+          end
 
           status = spec[:status] || 200
           reason = status == 200 ? "OK" : (status == 401 ? "Unauthorized" : "Error")
           ct = spec[:content_type] || "text/event-stream"
           body = spec[:body].to_s
-          socket.write("HTTP/1.1 #{status} #{reason}\r\nContent-Type: #{ct}\r\nContent-Length: #{body.bytesize}\r\nConnection: close\r\n\r\n#{body}")
+          extra_headers = (spec[:headers] || {}).map { |k, v| "#{k}: #{v}\r\n" }.join
+          socket.write("HTTP/1.1 #{status} #{reason}\r\nContent-Type: #{ct}\r\n#{extra_headers}Content-Length: #{body.bytesize}\r\nConnection: close\r\n\r\n#{body}")
         ensure
           socket.close
         end

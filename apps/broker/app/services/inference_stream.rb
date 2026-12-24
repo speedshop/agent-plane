@@ -248,7 +248,22 @@ class InferenceStream
     if !data["instructions"].is_a?(String) || data["instructions"].strip.empty?
       data["instructions"] = "You are a helpful assistant."
     end
+    ensure_codex_prompt_cache_key!(data)
     data
+  end
+
+  def ensure_codex_prompt_cache_key!(payload, source: payload)
+    candidate = source["prompt_cache_key"]
+    key = if candidate.is_a?(String) && !candidate.strip.empty?
+      candidate.strip
+    elsif @call.session_id.present?
+      @call.session_id.to_s
+    end
+    if key
+      payload["prompt_cache_key"] = key
+    else
+      payload.delete("prompt_cache_key")
+    end
   end
 
   def translate_codex_responses_request(data)
@@ -323,6 +338,7 @@ class InferenceStream
       end
     end
 
+    ensure_codex_prompt_cache_key!(payload, source: data)
     payload
   end
 
@@ -430,6 +446,12 @@ class InferenceStream
     begin
       headers = {"Accept" => "text/event-stream", "Accept-Encoding" => "identity", "Connection" => "close"}
       headers.merge!(@provider.headers)
+      if @provider.codex_responses_upstream?
+        headers["session_id"] = @call.session_id if @call.session_id.present?
+        if (turn_state = CodexTurnStateStore.fetch(@call.session_id))
+          headers["x-codex-turn-state"] = turn_state
+        end
+      end
       session = Transport.new(headers: headers, connection_class: Connection, http1_class: BoundedHttp1, debug: Logger.new(nil),
         ip_families: resolve_ip_families(@provider.url),
         ssl: {alpn_protocols: ["http/1.1"]},
@@ -447,7 +469,11 @@ class InferenceStream
         ct = response.headers["content-type"].to_s.split(";").first.to_s.strip
         valid_ct = ct == "text/event-stream" ||
           ((@provider.codex_responses_upstream? || @provider.wire_protocol == :codex_responses) && ct.empty?)
-        unless response.status == 200 && valid_ct
+        if response.status == 200 && valid_ct
+          if @provider.codex_responses_upstream?
+            CodexTurnStateStore.write(@call.session_id, response.headers["x-codex-turn-state"])
+          end
+        else
           rejected_status = response.status
           rejected_ct = ct
           rejected_headers = response.headers
