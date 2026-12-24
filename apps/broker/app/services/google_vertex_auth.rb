@@ -54,7 +54,7 @@ class GoogleVertexAuth
       return :not_authorized_user unless credential.start_with?("{")
 
       data = JSON.parse(credential, max_nesting: 10)
-      return :not_authorized_user unless data.is_a?(Hash) && data["type"] == "authorized_user"
+      return nil unless data.is_a?(Hash) && data["type"] == "authorized_user"
 
       client_id = non_empty(data["client_id"])
       client_secret = non_empty(data["client_secret"])
@@ -67,7 +67,7 @@ class GoogleVertexAuth
         refresh_token: refresh_token
       }
     rescue JSON::ParserError
-      :not_authorized_user
+      nil
     end
 
     def resolve_token_url(env)

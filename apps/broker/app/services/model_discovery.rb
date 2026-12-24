@@ -27,6 +27,7 @@ class ModelDiscovery
   }.freeze
 
   ANTHROPIC_PROVIDERS = %w[anthropic].freeze
+  VERTEX_MAX_PAGES = 10
   GOOGLE_PROVIDERS = %w[google google-api].freeze
   ANTHROPIC_VERSION = "2023-06-01".freeze
   CODEX_VERSION = HarnessProfile::ADAPTERS.fetch("codex").fetch("package_version")
@@ -298,7 +299,12 @@ class ModelDiscovery
       if !cached.nil?
         results[name] = cached unless cached.empty? && codex_route
       else
-        targets << {name: name, provider: provider, models_url: models_url, api_key: credential, codex: codex_route, cache_key: cache_key}
+        target = {name: name, provider: provider, models_url: models_url, api_key: credential, codex: codex_route, cache_key: cache_key}
+        if google_vertex?(name, provider)
+          base = configured_upstream(name, provider, route)
+          target[:vertex_project] = base.to_s[%r{/projects/([a-zA-Z0-9.-]+)/locations/}, 1]
+        end
+        targets << target
       end
     end
 
@@ -339,6 +345,64 @@ class ModelDiscovery
     uri = URI.parse(target[:models_url])
     return nil unless uri.is_a?(URI::HTTP) || uri.is_a?(URI::HTTPS)
 
+    if google_vertex?(target[:name], target[:provider])
+      return nil unless uri.is_a?(URI::HTTPS) || %w[127.0.0.1 ::1 localhost].include?(uri.hostname)
+      return nil if uri.userinfo || uri.fragment
+
+      return fetch_vertex_models(uri, target)
+    end
+
+    headers = build_headers(target[:provider], target[:api_key], codex: target[:codex])
+    parsed = fetch_models_page(uri, target, headers)
+    extract_upstream_models(parsed, target[:provider], codex: target[:codex])
+  rescue StandardError => error
+    Rails.logger.warn("model discovery failed route=#{target[:name]} provider=#{target[:provider]} error=#{error.class}")
+    nil
+  end
+
+  def fetch_vertex_models(uri, target)
+    token = GoogleVertexAuth.resolve_bearer_token(target[:api_key], env: @env)
+    return nil unless token
+
+    headers = {"Authorization" => "Bearer #{token}", "Accept" => "application/json"}
+    headers["x-goog-user-project"] = target[:vertex_project] if target[:vertex_project]
+    query = URI.decode_www_form(uri.query.to_s).to_h
+    entries = []
+    tokens = {}
+    VERTEX_MAX_PAGES.times do |index|
+      page = fetch_models_page(uri, target, headers)
+      return nil unless page.is_a?(Hash)
+      return extract_upstream_models(page, target[:provider]) if index.zero? && !page.key?("publisherModels")
+
+      models = page["publisherModels"]
+      return nil unless models.is_a?(Array)
+
+      entries.concat(models.filter_map { |model| vertex_chat_model(model) })
+
+      next_token = page["nextPageToken"]
+      if next_token.nil? || next_token == ""
+        result = extract_upstream_models({"data" => entries}, target[:provider])
+        Rails.logger.info("model discovery route=#{target[:name]} count=#{result.size}")
+        return result
+      end
+      return nil unless next_token.is_a?(String) && !tokens[next_token]
+
+      tokens[next_token] = true
+      uri.query = URI.encode_www_form(query.merge("pageToken" => next_token))
+    end
+    nil
+  end
+
+  def vertex_chat_model(model)
+    return unless model.is_a?(Hash) && model["name"].is_a?(String)
+
+    id = model["name"][%r{\Apublishers/google/models/(gemini-[^/@]+)(?:@\d+)?\z}, 1]
+    return if !id || id.match?(/-(?:embedding|tts|live|image|transcribe)(?:-|$)/)
+
+    {"id" => id}
+  end
+
+  def fetch_models_page(uri, target, headers)
     http = Net::HTTP.new(uri.host, uri.port)
     http.use_ssl = uri.scheme == "https"
     http.open_timeout = CONNECT_TIMEOUT_SECONDS
@@ -346,7 +410,7 @@ class ModelDiscovery
     http.write_timeout = READ_TIMEOUT_SECONDS if http.respond_to?(:write_timeout=)
 
     request = Net::HTTP::Get.new(uri.request_uri)
-    build_headers(target[:provider], target[:api_key], codex: target[:codex]).each { |k, v| request[k] = v }
+    headers.each { |k, v| request[k] = v }
 
     body = +"".b
     status = nil
@@ -367,11 +431,7 @@ class ModelDiscovery
 
     return nil unless body.force_encoding(Encoding::UTF_8).valid_encoding?
 
-    parsed = JSON.parse(body, allow_comments: false, max_nesting: 16)
-    extract_upstream_models(parsed, target[:provider], codex: target[:codex])
-  rescue StandardError => error
-    Rails.logger.warn("model discovery failed route=#{target[:name]} provider=#{target[:provider]} error=#{error.class}")
-    nil
+    JSON.parse(body, allow_comments: false, max_nesting: 16)
   end
 
   def build_headers(provider, api_key, codex: false)
@@ -716,7 +776,10 @@ class ModelDiscovery
     return nil unless secure && uri.hostname.present? && !uri.userinfo && !uri.fragment
 
     clean_path = uri.path.chomp("/")
-    uri.path = if GOOGLE_PROVIDERS.include?(provider) && clean_path.match?(%r{/v1beta(?:/openai(?:/chat/completions)?)?$})
+    uri.path = if google_vertex?(name, provider)
+      uri.query = URI.encode_www_form(pageSize: 100, fields: "nextPageToken,publisherModels(name)")
+      "/v1beta1/publishers/google/models"
+    elsif GOOGLE_PROVIDERS.include?(provider) && clean_path.match?(%r{/v1beta(?:/openai(?:/chat/completions)?)?$})
       clean_path.sub(%r{/v1beta.*$}, "/v1beta/models")
     elsif clean_path.empty?
       "/v1/models"
@@ -737,25 +800,15 @@ class ModelDiscovery
   end
 
   def resolve_api_key(name, provider)
+    return google_vertex_credential(name, provider) if google_vertex?(name, provider)
+
     provider_keys = [provider, *Array(PROVIDER_ENV_ALIASES[provider])].compact
     file_keys = ["BROKER_ROUTE_#{env_slug(name)}_API_KEY_FILE"] +
       provider_keys.map { |candidate| "BROKER_#{env_slug(candidate)}_API_KEY_FILE" }
     value_keys = ["BROKER_ROUTE_#{env_slug(name)}_API_KEY"] +
       provider_keys.map { |candidate| "BROKER_#{env_slug(candidate)}_API_KEY" }
 
-    file_keys.each do |key|
-      path = non_empty(@env[key])
-      next unless path && File.file?(path)
-      value = File.read(path).strip
-      return value unless value.empty?
-    end
-
-    value_keys.each do |key|
-      value = non_empty(@env[key])
-      return value if value
-    end
-
-    nil
+    read_secret_value(file_keys: file_keys, value_keys: value_keys)
   end
 
   def resolve_codex_models_url(name, route)
@@ -780,18 +833,6 @@ class ModelDiscovery
     value_keys = ["BROKER_ROUTE_#{env_slug(name)}_OAUTH_TOKEN"] +
       provider_keys.map { |candidate| "BROKER_#{env_slug(candidate)}_OAUTH_TOKEN" }
 
-    file_keys.each do |key|
-      path = non_empty(@env[key])
-      next unless path && File.file?(path)
-      value = File.read(path).strip
-      return value unless value.empty?
-    end
-
-    value_keys.each do |key|
-      value = non_empty(@env[key])
-      return value if value
-    end
-
-    nil
+    read_secret_value(file_keys: file_keys, value_keys: value_keys)
   end
 end
