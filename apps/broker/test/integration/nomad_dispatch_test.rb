@@ -411,8 +411,8 @@ class NomadDispatchTest < PlacementsTest
       assert_nil job["ParameterizedJob"]
       assert_equal id, job.fetch("Meta").fetch("placement")
       resources = job.fetch("TaskGroups").first.fetch("Tasks").first.fetch("Resources")
-      assert_operator NomadDispatch::SANDBOX_VMM_OVERHEAD_MIB, :>=, 256,
-        "sandbox cgroup headroom must reserve at least 256 MiB for VMM overhead"
+      assert_operator NomadDispatch::SANDBOX_VMM_OVERHEAD_MIB, :>=, 1024,
+        "sandbox cgroup headroom must reserve at least 1024 MiB for libkrun VMM + ap-runtime + host page cache overhead"
       expected_min_mem = [memory_mib, NomadDispatch::SANDBOX_MIN_MEMORY_MIB].min
       expected_max_mem = memory_mib + NomadDispatch::SANDBOX_VMM_OVERHEAD_MIB
       assert_equal({"CPU" => NomadDispatch::SANDBOX_MIN_CPU_MHZ, "MemoryMB" => expected_min_mem, "MemoryMaxMB" => expected_max_mem}, resources)

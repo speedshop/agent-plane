@@ -168,6 +168,7 @@ pub async fn run(job: &Path, config: &crate::Config, lease: Lease) -> Result<Out
         clone_urls.auth_base.unwrap_or_default(),
         clone_urls.github_url,
     ]);
+    let oom_baseline = crate::cgroup::OomBaseline::capture();
     let mut child = self::command(job, &config.smolvm).args(&args).spawn()?;
 
     let mut input = child.stdin.take().context("missing stdin")?;
@@ -185,7 +186,15 @@ pub async fn run(job: &Path, config: &crate::Config, lease: Lease) -> Result<Out
             }
             let stderr = stderr?;
             let text = String::from_utf8_lossy(&stderr);
+            let oom_killed = oom_baseline
+                .as_ref()
+                .is_some_and(crate::cgroup::OomBaseline::oom_killed);
             let Some((_, guest_errors)) = text.split_once("ap:guest-ready\n") else {
+                if oom_killed {
+                    return Ok(Output::failure(&crate::cgroup::oom_message(
+                        lease.memory_mib,
+                    )));
+                }
                 return Ok(Output::failure("sandbox failed to start"));
             };
             sent?;
@@ -193,10 +202,18 @@ pub async fn run(job: &Path, config: &crate::Config, lease: Lease) -> Result<Out
                 Some(tok) if !tok.is_empty() => s.replace(tok, "[REDACTED]"),
                 _ => s,
             };
+            let mut final_stderr = redact(guest_errors.to_owned());
+            if !status.success() && oom_killed {
+                let note = crate::cgroup::oom_message(lease.memory_mib);
+                if !final_stderr.is_empty() && !final_stderr.ends_with('\n') {
+                    final_stderr.push('\n');
+                }
+                final_stderr.push_str(&note);
+            }
             Ok(Output {
                 exit_code: status.code().unwrap_or(125),
                 stdout: redact(String::from_utf8_lossy(&stdout?).into_owned()),
-                stderr: redact(guest_errors.to_owned()),
+                stderr: final_stderr,
             })
         }
     }
