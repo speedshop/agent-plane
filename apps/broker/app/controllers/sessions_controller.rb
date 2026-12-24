@@ -414,6 +414,17 @@ class SessionsController < ApplicationController
       next unless allowed_tools.is_a?(Array) && !allowed_tools.empty?
 
       forbidden_tools = entry["forbidden"] if entry["forbidden"].is_a?(Array)
+      token_metadata = {}
+      if entry["exposure"].is_a?(String) && !entry["exposure"].strip.empty?
+        token_metadata["exposure"] = entry["exposure"].strip.downcase
+      elsif entry["direct"] == true
+        token_metadata["exposure"] = "direct"
+      elsif entry["direct"] == false
+        token_metadata["exposure"] = "progressive"
+      end
+      if entry["upstream_headers"].is_a?(Hash) && !entry["upstream_headers"].empty?
+        token_metadata["upstream_headers"] = entry["upstream_headers"]
+      end
       McpToken.issue!(
         session_id: pinned.session_id,
         compartment: pinned.compartment,
@@ -422,6 +433,7 @@ class SessionsController < ApplicationController
         upstream_url: upstream_url,
         allowed_tools: allowed_tools,
         forbidden_tools: forbidden_tools,
+        metadata: token_metadata.empty? ? nil : token_metadata,
         ttl_seconds: @settings.max_lease_seconds,
         max_ttl_seconds: @settings.max_lease_seconds
       )

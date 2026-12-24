@@ -4,6 +4,7 @@ use crate::loader::{
 use crate::starlark_policy::{self, PolicyViolation, RuleSource};
 use crate::types::{
     ALLOWED_SCOPES, FORBIDDEN_CEILING_ACTIONS, SUPPORTED_HARNESSES, valid_config_file_dest_path,
+    valid_static_upstream_header_name, valid_static_upstream_header_value,
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -1238,6 +1239,40 @@ fn validate_template(
                                         errors.push(format!(
                                             "{rel} grants.mcp.{tk}.upstream_url must be a valid URL (got {url:?})"
                                         ));
+                                    }
+                                    if let Some(hdrs_val) =
+                                        entry.get(YamlValue::String("upstream_headers".to_owned()))
+                                        && !hdrs_val.is_null()
+                                    {
+                                        match hdrs_val.as_mapping() {
+                                            Some(hdrs_map) => {
+                                                for (hk, hv) in hdrs_map {
+                                                    let Some(hname) = hk.as_str() else {
+                                                        errors.push(format!(
+                                                            "{rel} grants.mcp.{tk}.upstream_headers keys must be strings"
+                                                        ));
+                                                        continue;
+                                                    };
+                                                    if !valid_static_upstream_header_name(hname) {
+                                                        errors.push(format!(
+                                                            "{rel} grants.mcp.{tk}.upstream_headers contains invalid or disallowed header name {hname:?}"
+                                                        ));
+                                                    }
+                                                    match hv.as_str() {
+                                                        Some(hval)
+                                                            if valid_static_upstream_header_value(
+                                                                hval,
+                                                            ) => {}
+                                                        _ => errors.push(format!(
+                                                            "{rel} grants.mcp.{tk}.upstream_headers.{hname} must be a non-empty single-line string"
+                                                        )),
+                                                    }
+                                                }
+                                            }
+                                            None => errors.push(format!(
+                                                "{rel} grants.mcp.{tk}.upstream_headers must be a mapping"
+                                            )),
+                                        }
                                     }
                                     if let Some(exp_val) = entry.get(YamlValue::String("exposure".to_owned()))
                                         && !exp_val.is_null()

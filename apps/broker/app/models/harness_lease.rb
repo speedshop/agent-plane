@@ -271,6 +271,9 @@ class HarnessLease < ActiveRecord::Base
         elsif entry["direct"] == false
           token_metadata["exposure"] = "progressive"
         end
+        if entry["upstream_headers"].is_a?(Hash) && !entry["upstream_headers"].empty?
+          token_metadata["upstream_headers"] = entry["upstream_headers"]
+        end
         _record, raw_token = McpToken.issue!(
           session_id: session_id,
           compartment: compartment,

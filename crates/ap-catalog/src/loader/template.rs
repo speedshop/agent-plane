@@ -2,7 +2,8 @@ use super::{normalize_string_list, opt_str, validate_optional_script};
 use crate::network_policy::{default_policy, parse_network_policy};
 use crate::types::{
     ALLOWED_SCOPES, CatalogError, SUPPORTED_HARNESSES, Template, fnmatch, valid_catalog_rel_path,
-    valid_config_file_dest_path,
+    valid_config_file_dest_path, valid_static_upstream_header_name,
+    valid_static_upstream_header_value,
 };
 use serde_json::{Map as JsonMap, Value as JsonValue, json};
 use std::collections::{BTreeMap, HashSet};
@@ -657,6 +658,32 @@ fn validate_template_grants(
                     }
                     if let Some(exp) = explicit_exposure {
                         entry_map.insert("exposure".to_owned(), JsonValue::String(exp));
+                    }
+                    if let Some(hdrs_val) = entry_map.get("upstream_headers")
+                        && !hdrs_val.is_null()
+                    {
+                        let Some(hdrs_map) = hdrs_val.as_object() else {
+                            return Err(CatalogError::invalid_catalog(format!(
+                                "Template {template_name} grants.mcp.{toolkit}.upstream_headers must be a mapping"
+                            )));
+                        };
+                        for (hname, hv) in hdrs_map {
+                            if !valid_static_upstream_header_name(hname) {
+                                return Err(CatalogError::invalid_catalog(format!(
+                                    "Template {template_name} grants.mcp.{toolkit}.upstream_headers contains invalid or disallowed header name {hname:?}"
+                                )));
+                            }
+                            let Some(hval) = hv.as_str() else {
+                                return Err(CatalogError::invalid_catalog(format!(
+                                    "Template {template_name} grants.mcp.{toolkit}.upstream_headers.{hname} must be a non-empty single-line string"
+                                )));
+                            };
+                            if !valid_static_upstream_header_value(hval) {
+                                return Err(CatalogError::invalid_catalog(format!(
+                                    "Template {template_name} grants.mcp.{toolkit}.upstream_headers.{hname} must be a non-empty single-line string"
+                                )));
+                            }
+                        }
                     }
                 }
             }

@@ -211,6 +211,10 @@ class McpToken < ActiveRecord::Base
     JSON.parse(metadata_json)
   end
 
+  def upstream_headers
+    Connection.extract_static_upstream_headers(metadata["upstream_headers"])
+  end
+
   def sandbox_limits(settings)
     pinned = if toolkit == SANDBOX_TOOLKIT && ActiveRecord::Base.connection.data_source_exists?("pinned_session_policies")
       PinnedSessionPolicy.find_by(session_id: session_id, compartment: compartment)
@@ -349,7 +353,15 @@ class McpToken < ActiveRecord::Base
     end
 
     parsed = JSON.parse(metadata_json, allow_duplicate_key: false, max_nesting: 8)
-    errors.add(:metadata_json, "must be a JSON object") unless parsed.is_a?(Hash)
+    unless parsed.is_a?(Hash)
+      errors.add(:metadata_json, "must be a JSON object")
+      return
+    end
+    if parsed.key?("upstream_headers") && !parsed["upstream_headers"].nil?
+      if (err = Connection.validate_static_upstream_headers_hash(parsed["upstream_headers"]))
+        errors.add(:metadata_json, err)
+      end
+    end
   rescue JSON::ParserError
     errors.add(:metadata_json, "must be valid JSON")
   end

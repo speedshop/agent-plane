@@ -49,6 +49,28 @@ pub const FORBIDDEN_CEILING_ACTIONS: &[&str] = &[
     "disclose_static_credential",
 ];
 
+pub const DISALLOWED_STATIC_UPSTREAM_HEADERS: &[&str] = &[
+    "authorization",
+    "connection",
+    "content-length",
+    "cookie",
+    "host",
+    "proxy-authorization",
+    "transfer-encoding",
+];
+
+pub fn valid_static_upstream_header_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !DISALLOWED_STATIC_UPSTREAM_HEADERS.contains(&name.to_ascii_lowercase().as_str())
+}
+
+pub fn valid_static_upstream_header_value(value: &str) -> bool {
+    !value.is_empty() && !value.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CatalogError {
     pub kind: String,
