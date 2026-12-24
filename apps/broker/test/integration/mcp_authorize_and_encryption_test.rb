@@ -196,6 +196,48 @@ class McpAuthorizeAndEncryptionTest < PlacementsTest
     assert_equal "oauth_refresh_token_v2_rotated", persisted["refresh_token"]
   end
 
+  test "oauth start and token exchange include RFC 8707 resource from upstream_url" do
+    captured_requests = []
+    issued_tokens = [
+      {
+        "access_token" => "aws_access_token_v1",
+        "refresh_token" => "aws_refresh_token_v1",
+        "token_type" => "Bearer",
+        "expires_in" => 3600
+      }
+    ]
+    token_url = start_mock_oauth_server(captured_requests, issued_tokens)
+
+    post "/v1/connections",
+      params: JSON.generate(
+        name: "acme-aws-mcp",
+        kind: "oauth",
+        service: "aws",
+        metadata: {
+          "client_id" => "arn:aws:signin:us-east-1::external-client/dcr/test",
+          "authorization_url" => "https://us-east-1.oauth.signin.aws/v1/authorize",
+          "token_url" => token_url,
+          "redirect_uri" => "http://127.0.0.1:64756/callback",
+          "upstream_url" => "https://aws-mcp.us-east-1.api.aws/mcp"
+        }
+      ),
+      headers: headers
+    assert_response :created
+
+    post "/v1/connections/acme-aws-mcp/oauth/start", params: "{}", headers: headers
+    assert_response :ok
+    start_body = response.parsed_body
+    auth_uri = URI.parse(start_body.fetch("authorization_url"))
+    params = URI.decode_www_form(auth_uri.query).to_h
+    assert_equal "https://aws-mcp.us-east-1.api.aws/mcp", params["resource"]
+
+    post "/v1/connections/acme-aws-mcp/oauth/callback",
+      params: JSON.generate(code: "aws-code-123", state: start_body.fetch("state")),
+      headers: headers
+    assert_response :ok
+    assert_equal "https://aws-mcp.us-east-1.api.aws/mcp", captured_requests.first["resource"]
+  end
+
   test "issues toolkit-scoped MCP tokens and enforces authorization, tool policy, toolkit binding, and revocation" do
     captured_requests = []
     issued_tokens = [

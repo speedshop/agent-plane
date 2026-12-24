@@ -63,6 +63,7 @@ class OauthConnectionManager
     query_params << ["client_id", config[:client_id]]
     query_params << ["redirect_uri", effective_redirect_uri] if effective_redirect_uri.present?
     query_params << ["scope", effective_scope] if effective_scope.present?
+    query_params << ["resource", config[:resource]] if config[:resource].present?
     query_params << ["state", state]
     query_params << ["code_challenge", code_challenge]
     query_params << ["code_challenge_method", "S256"]
@@ -104,6 +105,7 @@ class OauthConnectionManager
     form["redirect_uri"] = effective_redirect_uri if effective_redirect_uri.present?
     client_secret = secret_data["client_secret"].presence || config[:client_secret]
     form["client_secret"] = client_secret if client_secret.present?
+    form["resource"] = config[:resource] if config[:resource].present?
 
     token_response = exchange_token!(config[:token_url], form)
     token_data = build_token_record(token_response, now: now, fallback_refresh_token: nil)
@@ -142,6 +144,7 @@ class OauthConnectionManager
     }
     client_secret = secret_data["client_secret"].presence || config[:client_secret]
     form["client_secret"] = client_secret if client_secret.present?
+    form["resource"] = config[:resource] if config[:resource].present?
 
     token_response = exchange_token!(config[:token_url], form)
     token_data = build_token_record(token_response, now: now, fallback_refresh_token: refresh_token)
@@ -183,7 +186,8 @@ class OauthConnectionManager
       authorization_url: authorization_url,
       token_url: token_url,
       redirect_uri: meta["redirect_uri"],
-      scope: meta["scope"] || meta["scopes"]
+      scope: meta["scope"] || meta["scopes"],
+      resource: (meta["resource"].presence || meta["upstream_url"].presence)
     }
   end
 
