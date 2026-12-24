@@ -282,7 +282,10 @@ pub struct Receipt {
 
 type ApiResult = Result<Json<Receipt>, StatusCode>;
 
-pub async fn launch(State(runtime): State<Arc<Runtime>>, Json(body): Json<Launch>) -> ApiResult {
+pub async fn launch(
+    State(runtime): State<Arc<Runtime>>,
+    Json(body): Json<Launch>,
+) -> Result<Json<Receipt>, crate::ApiError> {
     let grant = Grant::verify(&body.lease, &runtime.key, &runtime.config.host_id)
         .await
         .map_err(|_| StatusCode::FORBIDDEN)?;
@@ -297,7 +300,9 @@ pub async fn launch(State(runtime): State<Arc<Runtime>>, Json(body): Json<Launch
         kind: Kind::Harness(&grant.session_id),
     };
     start(&runtime, allocation, body)?;
-    status(State(runtime), RoutePath(grant.sub)).await
+    status(State(runtime), RoutePath(grant.sub))
+        .await
+        .map_err(Into::into)
 }
 
 fn job_for(id: &str) -> Result<PathBuf, StatusCode> {

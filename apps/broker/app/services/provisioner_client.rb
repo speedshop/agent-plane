@@ -5,6 +5,7 @@ class ProvisionerClient
 
   class Unconfirmed < StandardError; end
   class Absent < Unconfirmed; end
+  class CapacityExhausted < StandardError; end
 
   class Rejected < Unconfirmed
     attr_reader :status, :error_code
@@ -230,6 +231,7 @@ class ProvisionerClient
     unless reply.status == 200
       error_code = extract_error_code(reply.to_s)
       Rails.logger.warn("provisioner request failed method=#{method} status=#{reply.status} error=#{error_code || "unknown"}")
+      raise CapacityExhausted, "provisioner capacity exhausted" if reply.status == 503 && error_code == "capacity_exhausted"
       raise Rejected.new(reply.status, error_code) if (400..499).cover?(reply.status)
       raise Unconfirmed
     end

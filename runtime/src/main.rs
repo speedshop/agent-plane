@@ -17,7 +17,7 @@ use axum::{
     extract::{DefaultBodyLimit, Path, Request, State},
     http::{StatusCode, header::AUTHORIZATION},
     middleware::{self, Next},
-    response::Response,
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
 use ed25519_dalek::{VerifyingKey, pkcs8::DecodePublicKey};
@@ -144,6 +144,30 @@ struct Sandbox {
     output: Option<Output>,
 }
 
+pub(crate) enum ApiError {
+    Status(StatusCode),
+    CapacityExhausted,
+}
+
+impl From<StatusCode> for ApiError {
+    fn from(status: StatusCode) -> Self {
+        Self::Status(status)
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Status(status) => status.into_response(),
+            Self::CapacityExhausted => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(serde_json::json!({"error": "capacity_exhausted"})),
+            )
+                .into_response(),
+        }
+    }
+}
+
 type ApiResult = Result<Json<Sandbox>, StatusCode>;
 
 fn internal(error: impl std::fmt::Display) -> StatusCode {
@@ -227,7 +251,10 @@ async fn cancel(
     Ok(response)
 }
 
-async fn launch(State(runtime): State<Arc<Runtime>>, Json(body): Json<Launch>) -> ApiResult {
+async fn launch(
+    State(runtime): State<Arc<Runtime>>,
+    Json(body): Json<Launch>,
+) -> Result<Json<Sandbox>, ApiError> {
     let lease = Lease::verify(&body.lease, &runtime.key, &runtime.config.host_id)
         .await
         .map_err(|_| StatusCode::FORBIDDEN)?;
@@ -254,7 +281,7 @@ async fn launch(State(runtime): State<Arc<Runtime>>, Json(body): Json<Launch>) -
     Ok(response)
 }
 
-fn start(runtime: &Runtime, allocation: Allocation<'_>, body: Launch) -> Result<(), StatusCode> {
+fn start(runtime: &Runtime, allocation: Allocation<'_>, body: Launch) -> Result<(), ApiError> {
     let id = allocation.sub;
     let exp = allocation.exp;
     let lock = runtime.reservations.lock().map_err(internal)?.reserve(
@@ -266,7 +293,9 @@ fn start(runtime: &Runtime, allocation: Allocation<'_>, body: Launch) -> Result<
     )?;
     if let Some(lock) = lock {
         if runtime.config.nomad {
-            return nomad::queue(id, lock, body.lease, exp).map_err(internal);
+            return nomad::queue(id, lock, body.lease, exp)
+                .map_err(internal)
+                .map_err(Into::into);
         }
         let mut child = Command::new(&runtime.executable)
             .args([".", "supervise", id])

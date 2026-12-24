@@ -81,6 +81,16 @@ class NomadCapacityAndResumeTest < PlacementsTest
       "Broker should purge unplaceable dispatched job"
   end
 
+  test "provisioner 503 capacity_exhausted surfaces as 503 capacity_exhausted instead of 502 provisioner_unconfirmed" do
+    @provider.replies << ->(_) { ["503 Service Unavailable", JSON.generate(error: "capacity_exhausted")] }
+    place_harness(harness_launch)
+    assert_error 503, "capacity_exhausted"
+
+    @provider.replies << ->(_) { ["503 Service Unavailable", JSON.generate(error: "capacity_exhausted")] }
+    submit(launch)
+    assert_error 503, "capacity_exhausted"
+  end
+
   test "BUG-002: brand-new harness launch rejects suspended status from provisioner instead of returning 200 suspended" do
     @env.delete("BROKER_NOMAD_FILE")
     configure

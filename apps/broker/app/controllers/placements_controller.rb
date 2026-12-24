@@ -30,7 +30,7 @@ class PlacementsController < ApplicationController
     refuse("capacity_exhausted", 409)
   end
 
-  rescue_from NomadDispatch::CapacityExhausted do
+  rescue_from NomadDispatch::CapacityExhausted, ProvisionerClient::CapacityExhausted do
     refuse("capacity_exhausted", 503)
   end
 
