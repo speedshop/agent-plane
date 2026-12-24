@@ -51,7 +51,6 @@ class SessionLifecycleService
         harness_state: "failed",
         updated_at: now
       }
-      update_attrs[:status] = "failed" if placement.status == "starting" && placement.harness_id.blank?
       unless sandbox_ids.empty?
         update_attrs[:sandbox_identity_closed_at] = now
         update_attrs[:sandbox_state] = "released"

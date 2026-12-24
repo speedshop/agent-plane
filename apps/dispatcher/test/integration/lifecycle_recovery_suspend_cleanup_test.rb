@@ -619,7 +619,7 @@ class LifecycleRecoverySuspendCleanupTest < ActionDispatch::IntegrationTest
         model_id: "anthropic/claude-opus-4-6",
         status: "starting"
       )
-      rollback_target = HostedPlacement.create!(
+      fresh_without_harness = HostedPlacement.create!(
         owner: "operator",
         broker_id: "test-broker",
         operation_id: SecureRandom.hex(16),
@@ -639,13 +639,10 @@ class LifecycleRecoverySuspendCleanupTest < ActionDispatch::IntegrationTest
       stale_time = Time.current - 10.minutes
       stale_without_harness.update_columns(created_at: stale_time, updated_at: stale_time)
 
-      SessionLifecycleService.rollback_startup!(placement: rollback_target, broker: nil, reason: "startup_failed")
-      assert_equal "failed", rollback_target.reload.status
-      assert_equal "failed", rollback_target.harness_state
-
       post "/v1/sessions/lifecycle/sweep", headers: AUTH, as: :json
       assert_response :ok
       assert_equal "failed", stale_without_harness.reload.status
+      assert_equal "starting", fresh_without_harness.reload.status
     end
   end
 
