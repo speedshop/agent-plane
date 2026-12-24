@@ -88,6 +88,7 @@ Rails.application.routes.draw do
     post "access_requests/:request_id/decide", to: "access_requests#decide",
       constraints: {request_id: /[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}/}
     get "sessions/:session_id/usage", to: "sessions#usage", constraints: {session_id: /[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}/}
+    get "sessions/:session_id/inference_calls", to: "sessions#inference_calls", constraints: {session_id: /[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}/}
     get "sessions/:session_id/policy", to: "sessions#policy", constraints: {session_id: /[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}/}
     post "sessions/:session_id/wake", to: "sessions#wake", constraints: {session_id: /[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}/}
     post "sessions/:session_id/replace", to: "sessions#replace", constraints: {session_id: /[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}/}

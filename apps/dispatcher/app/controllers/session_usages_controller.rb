@@ -32,6 +32,26 @@ class SessionUsagesController < SessionResourcesController
     render json: record ? record.as_api_json : SessionUsage.empty_json(session_id)
   end
 
+  def calls
+    query_keys = request.query_parameters.keys
+    return render_error("invalid_request", 400) unless (query_keys - ["after_number"]).empty?
+
+    after_number = 0
+    if request.query_parameters.key?("after_number")
+      raw_after = request.query_parameters["after_number"].to_s
+      return render_error("invalid_request", 400) unless /\A\d{1,9}\z/.match?(raw_after)
+      after_number = raw_after.to_i
+    end
+
+    record = SessionUsage.find_by(owner: @owner, broker_id: configuration.broker_id, session_id: session_id)
+    return render_error("unknown_session", 404) unless session_readable?(session_id, has_records: !record.nil?)
+
+    result = broker.session_inference_calls(session_id: session_id, after_number: after_number)
+    render json: result || {"session_id" => session_id, "calls" => []}
+  rescue BrokerClient::Unconfirmed
+    render_error("broker_unavailable", 502)
+  end
+
   private
 
   def authenticate_operator_or_broker

@@ -182,11 +182,17 @@ class InferenceStream
       input_tokens = usage_attrs[:input_tokens]
       output_tokens = usage_attrs[:output_tokens]
       cache_read_tokens = usage_attrs[:cache_read_tokens].to_i
+      input_includes_cache_read = if usage_attrs.key?(:input_includes_cache_read)
+        usage_attrs[:input_includes_cache_read]
+      else
+        @call.route != "messages"
+      end
       pricing = ModelPricing.new(model_id: @call.model_id, settings: @settings, route_pricing: @provider.pricing)
       cost_usd_micros = pricing.cost_usd_micros(
         input_tokens: input_tokens,
         output_tokens: output_tokens,
-        cache_read_tokens: cache_read_tokens
+        cache_read_tokens: cache_read_tokens,
+        input_includes_cache_read: input_includes_cache_read
       )
       @call.update!(
         finished_at: Time.now,

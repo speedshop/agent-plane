@@ -259,6 +259,17 @@ class BrokerClient
     Rails.logger.warn("Hosted lease renewal unconfirmed for harness #{placement.harness_id}")
   end
 
+  def session_inference_calls(session_id:, after_number: nil)
+    path = "/v1/sessions/#{CGI.escape(session_id.to_s)}/inference_calls"
+    path = "#{path}?after_number=#{after_number.to_i}" if after_number && after_number.to_i.positive?
+    uri = @uri.merge(path)
+    status, body = exchange(:get, uri, max_nesting: 6, timeout: {connect_timeout: 2, total_request_timeout: 10})
+    return nil if status == 404
+    raise Unconfirmed unless status == 200 && body.is_a?(Hash) && body["calls"].is_a?(Array)
+
+    body
+  end
+
   def revoke_session(session_id)
     uri = @uri.merge("/v1/sessions/#{CGI.escape(session_id.to_s)}/revoke")
     status, body = exchange(:post, uri, max_nesting: 6, timeout: {connect_timeout: 2, total_request_timeout: 10})

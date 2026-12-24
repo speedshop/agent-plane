@@ -37,14 +37,15 @@ class ModelPricing
     @configured_cost || {}
   end
 
-  def cost_usd_micros(input_tokens:, output_tokens:, cache_read_tokens: 0)
+  def cost_usd_micros(input_tokens:, output_tokens:, cache_read_tokens: 0, input_includes_cache_read: false)
     in_tok = [input_tokens.to_i, 0].max
     out_tok = [output_tokens.to_i, 0].max
     cache_tok = [cache_read_tokens.to_i, 0].max
     return 0 if in_tok.zero? && out_tok.zero? && cache_tok.zero?
 
+    uncached_in_tok = input_includes_cache_read ? [in_tok - cache_tok, 0].max : in_tok
     total_micros = (
-      BigDecimal(in_tok) * BigDecimal(@rates.fetch(:input_per_million_usd_micros)) +
+      BigDecimal(uncached_in_tok) * BigDecimal(@rates.fetch(:input_per_million_usd_micros)) +
       BigDecimal(out_tok) * BigDecimal(@rates.fetch(:output_per_million_usd_micros)) +
       BigDecimal(cache_tok) * BigDecimal(@rates.fetch(:cache_read_per_million_usd_micros))
     ) / BigDecimal(1_000_000)

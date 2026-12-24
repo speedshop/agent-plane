@@ -245,6 +245,59 @@ class InvocationBridgeTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "does not double-count invocation_complete usage when broker already recorded request usage" do
+    with_fake_harness do |script_path, _capture_dir|
+      with_broker do
+        configure(
+          "http://127.0.0.1:1",
+          "DISPATCHER_HARNESS_BRIDGE_CMD" => "node #{script_path}"
+        )
+
+        session_id = "f" * 32
+        harness_id = "e" * 32
+        operation_id = "d" * 32
+        create_running_session(
+          session_id: session_id,
+          harness_id: harness_id,
+          operation_id: operation_id,
+          harness: "codex",
+          model_id: "gpt-6.3-astra"
+        )
+        SessionUsage.record_delta!(
+          owner: "operator",
+          broker_id: "test-broker",
+          session_id: session_id,
+          deltas: {
+            "input_tokens" => 50_000,
+            "output_tokens" => 1_000,
+            "cache_read_tokens" => 40_000,
+            "cost_usd_micros" => 45_000,
+            "request_count" => 3
+          }
+        )
+
+        post "/v1/sessions/#{session_id}/invocations",
+          params: {prompt: "hello", model: "gpt-6.3-astra"},
+          headers: AUTH,
+          as: :json
+        assert_response :created
+
+        wait_until(timeout: 10.0) do
+          get "/v1/sessions/#{session_id}/state", headers: AUTH
+          response.parsed_body.dig("current", "state") == "finished"
+        end
+
+        get "/v1/sessions/#{session_id}/usage", headers: AUTH
+        assert_response :ok
+        assert_equal 50_000, response.parsed_body["input_tokens"]
+        assert_equal 1_000, response.parsed_body["output_tokens"]
+        assert_equal 40_000, response.parsed_body["cache_read_tokens"]
+        assert_equal 45_000, response.parsed_body["cost_usd_micros"]
+        assert_equal 3, response.parsed_body["request_count"]
+      end
+    end
+  end
+
   test "delivers raw user prompts verbatim without expanding $skill mentions" do
     with_fake_harness do |script_path, capture_dir|
       with_broker do

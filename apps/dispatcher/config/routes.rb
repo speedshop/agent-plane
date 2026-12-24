@@ -44,7 +44,9 @@ Rails.application.routes.draw do
         get :export
       end
       resource :state, only: %i[show create], controller: "session_states"
-      resource :usage, only: %i[show create], controller: "session_usages"
+      resource :usage, only: %i[show create], controller: "session_usages" do
+        get :calls
+      end
       resources :attachments, only: :create, controller: "session_attachments"
       resources :sandboxes, controller: "session_sandboxes", only: %i[index create], param: :sandbox_id,
         constraints: {session_id: /[0-9a-f]{32}/, sandbox_id: /[0-9a-f]{32}/} do
