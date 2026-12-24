@@ -489,12 +489,20 @@ fn discover_oauth_metadata(http: &Client, mcp_url: &str) -> Result<OauthDiscover
         resource_meta_url = extract_bearer_param(www, "resource_metadata");
     }
 
+    let parsed_mcp = reqwest::Url::parse(mcp_url).with_context(|| format!("invalid URL: {mcp_url}"))?;
+    let mcp_path = parsed_mcp.path().trim_end_matches('/');
+
     let mut auth_server: Option<String> = None;
-    let prm_candidates = [
-        resource_meta_url,
-        Some(format!("{origin}/.well-known/oauth-protected-resource")),
-    ];
-    for candidate in prm_candidates.into_iter().flatten() {
+    let mut prm_candidates = Vec::new();
+    if let Some(rm) = resource_meta_url {
+        prm_candidates.push(rm);
+    }
+    if !mcp_path.is_empty() {
+        prm_candidates.push(format!("{origin}/.well-known/oauth-protected-resource{mcp_path}"));
+    }
+    prm_candidates.push(format!("{origin}/.well-known/oauth-protected-resource"));
+
+    for candidate in prm_candidates {
         if let Ok(resp) = http.get(&candidate).send()
             && resp.status().is_success()
             && let Ok(doc) = resp.json::<Value>()
@@ -509,11 +517,8 @@ fn discover_oauth_metadata(http: &Client, mcp_url: &str) -> Result<OauthDiscover
         }
     }
 
-    let auth_base = auth_server.unwrap_or(origin);
-    let as_urls = [
-        format!("{auth_base}/.well-known/oauth-authorization-server"),
-        format!("{auth_base}/.well-known/openid-configuration"),
-    ];
+    let auth_base = auth_server.unwrap_or_else(|| origin.clone());
+    let as_urls = oauth_metadata_candidates(&auth_base, &origin)?;
     for as_url in as_urls {
         if let Ok(resp) = http.get(&as_url).send()
             && resp.status().is_success()
@@ -535,6 +540,41 @@ fn discover_oauth_metadata(http: &Client, mcp_url: &str) -> Result<OauthDiscover
     }
 
     bail!("could not discover OAuth authorization server metadata for {mcp_url}");
+}
+
+fn oauth_metadata_candidates(auth_base: &str, mcp_origin: &str) -> Result<Vec<String>> {
+    let auth_origin = url_origin(auth_base)?;
+    let parsed_auth =
+        reqwest::Url::parse(auth_base).with_context(|| format!("invalid URL: {auth_base}"))?;
+    let auth_path = parsed_auth.path().trim_end_matches('/');
+
+    let mut urls = Vec::new();
+    let mut push_unique = |candidate: String| {
+        if !urls.contains(&candidate) {
+            urls.push(candidate);
+        }
+    };
+
+    if !auth_path.is_empty() {
+        push_unique(format!(
+            "{auth_origin}/.well-known/oauth-authorization-server{auth_path}"
+        ));
+        push_unique(format!("{auth_base}/.well-known/oauth-authorization-server"));
+        push_unique(format!(
+            "{auth_origin}/.well-known/openid-configuration{auth_path}"
+        ));
+        push_unique(format!("{auth_base}/.well-known/openid-configuration"));
+    }
+
+    push_unique(format!("{auth_origin}/.well-known/oauth-authorization-server"));
+    push_unique(format!("{auth_origin}/.well-known/openid-configuration"));
+
+    if mcp_origin != auth_origin {
+        push_unique(format!("{mcp_origin}/.well-known/oauth-authorization-server"));
+        push_unique(format!("{mcp_origin}/.well-known/openid-configuration"));
+    }
+
+    Ok(urls)
 }
 
 fn register_dynamic_client(
