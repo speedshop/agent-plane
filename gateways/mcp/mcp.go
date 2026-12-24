@@ -78,9 +78,18 @@ type rpcEnvelope struct {
 	Params  json.RawMessage `json:"params,omitempty"`
 }
 
+// PROTOCOL: SEP-2575 carries negotiation on each stateless request. Only copy
+// the protocol fields when synthesizing a different upstream request.
+type protocolMeta struct {
+	Version      string          `json:"io.modelcontextprotocol/protocolVersion,omitempty"`
+	ClientInfo   json.RawMessage `json:"io.modelcontextprotocol/clientInfo,omitempty"`
+	Capabilities json.RawMessage `json:"io.modelcontextprotocol/clientCapabilities,omitempty"`
+}
+
 type toolCallParams struct {
 	Name      string          `json:"name"`
 	Arguments json.RawMessage `json:"arguments,omitempty"`
+	Meta      protocolMeta    `json:"_meta,omitzero"`
 }
 
 // NewHandler builds a fail-closed Streamable HTTP MCP gateway handler that
@@ -224,13 +233,13 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.handleReadToolOutput(w, env, callParams.Arguments, sessionKey)
 			return
 		case searchToolsName:
-			h.handleSearchTools(w, r, env, callParams.Arguments, sessionKey, toolkit, callerToken, exchangedToken)
+			h.handleSearchTools(w, r, env, callParams, sessionKey, toolkit, callerToken, exchangedToken)
 			return
 		case describeToolName:
-			h.handleDescribeTool(w, r, env, callParams.Arguments, sessionKey, toolkit, callerToken, exchangedToken)
+			h.handleDescribeTool(w, r, env, callParams, sessionKey, toolkit, callerToken, exchangedToken)
 			return
 		case callToolName:
-			rewritten, innerName, unwrapErr := unwrapCallTool(env, callParams.Arguments)
+			rewritten, innerName, unwrapErr := unwrapCallTool(env, callParams)
 			if unwrapErr != nil {
 				writeMCPToolResult(w, env.ID, unwrapErr.Error(), true)
 				return

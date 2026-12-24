@@ -199,13 +199,20 @@ func (h *handler) authorizeToolkit(r *http.Request, toolkit, method, callerToken
 	return decision, http.StatusOK, nil
 }
 
-func (h *handler) fetchUpstreamTools(r *http.Request, sessionKey, toolkit, callerToken, exchangedToken string) ([]cachedTool, int, error) {
+func (h *handler) fetchUpstreamTools(r *http.Request, sessionKey, toolkit, callerToken, exchangedToken string, meta protocolMeta) ([]cachedTool, int, error) {
 	cacheKey := sessionKey + ":" + toolkit
 	if tools, ok := h.toolCache.Get(cacheKey); ok {
 		return tools, http.StatusOK, nil
 	}
 
-	listReqPayload := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	listReq := map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+	if meta.Version != "" {
+		listReq["params"] = map[string]any{"_meta": meta}
+	}
+	listReqPayload, err := json.Marshal(listReq)
+	if err != nil {
+		return nil, http.StatusBadGateway, err
+	}
 	proxyReq, err := h.buildProxyRequest(r, listReqPayload, toolkit, callerToken, exchangedToken, false)
 	if err != nil {
 		return nil, http.StatusBadGateway, err
@@ -291,7 +298,7 @@ func parseToolsListSSE(raw []byte) ([]cachedTool, error) {
 	return nil, fmt.Errorf("no tools/list payload in SSE stream")
 }
 
-func (h *handler) handleSearchTools(w http.ResponseWriter, r *http.Request, env rpcEnvelope, argsRaw json.RawMessage, sessionKey, toolkit, callerToken, exchangedToken string) {
+func (h *handler) handleSearchTools(w http.ResponseWriter, r *http.Request, env rpcEnvelope, call toolCallParams, sessionKey, toolkit, callerToken, exchangedToken string) {
 	decision, status, err := h.authorizeToolkit(r, toolkit, "tools/list", callerToken, exchangedToken)
 	if err != nil {
 		http.Error(w, strings.ToLower(http.StatusText(status)), status)
@@ -302,8 +309,8 @@ func (h *handler) handleSearchTools(w http.ResponseWriter, r *http.Request, env 
 		Query string `json:"query"`
 		Limit int    `json:"limit"`
 	}
-	if len(argsRaw) > 0 {
-		_ = json.Unmarshal(argsRaw, &args)
+	if len(call.Arguments) > 0 {
+		_ = json.Unmarshal(call.Arguments, &args)
 	}
 	limit := args.Limit
 	if limit <= 0 {
@@ -313,7 +320,7 @@ func (h *handler) handleSearchTools(w http.ResponseWriter, r *http.Request, env 
 		limit = maxSearchLimit
 	}
 
-	upstreamTools, status, err := h.fetchUpstreamTools(r, sessionKey, toolkit, callerToken, exchangedToken)
+	upstreamTools, status, err := h.fetchUpstreamTools(r, sessionKey, toolkit, callerToken, exchangedToken, call.Meta)
 	if err != nil {
 		http.Error(w, strings.ToLower(http.StatusText(status)), status)
 		return
@@ -352,7 +359,7 @@ func (h *handler) handleSearchTools(w http.ResponseWriter, r *http.Request, env 
 	writeMCPToolResult(w, env.ID, sb.String(), false)
 }
 
-func (h *handler) handleDescribeTool(w http.ResponseWriter, r *http.Request, env rpcEnvelope, argsRaw json.RawMessage, sessionKey, toolkit, callerToken, exchangedToken string) {
+func (h *handler) handleDescribeTool(w http.ResponseWriter, r *http.Request, env rpcEnvelope, call toolCallParams, sessionKey, toolkit, callerToken, exchangedToken string) {
 	decision, status, err := h.authorizeToolkit(r, toolkit, "tools/list", callerToken, exchangedToken)
 	if err != nil {
 		http.Error(w, strings.ToLower(http.StatusText(status)), status)
@@ -362,7 +369,7 @@ func (h *handler) handleDescribeTool(w http.ResponseWriter, r *http.Request, env
 	var args struct {
 		Name string `json:"name"`
 	}
-	if err := json.Unmarshal(argsRaw, &args); err != nil || strings.TrimSpace(args.Name) == "" {
+	if err := json.Unmarshal(call.Arguments, &args); err != nil || strings.TrimSpace(args.Name) == "" {
 		writeMCPToolResult(w, env.ID, "name is required", true)
 		return
 	}
@@ -372,7 +379,7 @@ func (h *handler) handleDescribeTool(w http.ResponseWriter, r *http.Request, env
 		return
 	}
 
-	upstreamTools, status, err := h.fetchUpstreamTools(r, sessionKey, toolkit, callerToken, exchangedToken)
+	upstreamTools, status, err := h.fetchUpstreamTools(r, sessionKey, toolkit, callerToken, exchangedToken, call.Meta)
 	if err != nil {
 		http.Error(w, strings.ToLower(http.StatusText(status)), status)
 		return
@@ -387,12 +394,12 @@ func (h *handler) handleDescribeTool(w http.ResponseWriter, r *http.Request, env
 	writeMCPToolResult(w, env.ID, fmt.Sprintf("tool not found or not permitted: %s", name), true)
 }
 
-func unwrapCallTool(env rpcEnvelope, argsRaw json.RawMessage) ([]byte, string, error) {
+func unwrapCallTool(env rpcEnvelope, call toolCallParams) ([]byte, string, error) {
 	var args struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
 	}
-	if err := json.Unmarshal(argsRaw, &args); err != nil {
+	if err := json.Unmarshal(call.Arguments, &args); err != nil {
 		return nil, "", fmt.Errorf("invalid call_tool arguments")
 	}
 	innerName := strings.TrimSpace(args.Name)
@@ -411,10 +418,7 @@ func unwrapCallTool(env rpcEnvelope, argsRaw json.RawMessage) ([]byte, string, e
 	rewritten := map[string]any{
 		"jsonrpc": "2.0",
 		"method":  "tools/call",
-		"params": map[string]any{
-			"name":      innerName,
-			"arguments": innerArgs,
-		},
+		"params":  toolCallParams{Name: innerName, Arguments: innerArgs, Meta: call.Meta},
 	}
 	if len(env.ID) > 0 {
 		rewritten["id"] = env.ID
