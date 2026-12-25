@@ -93,10 +93,12 @@ class ShareTranscriptTest < PlacementsTest
             thinking: low
     YAML
 
+    gateway_token = SecureRandom.hex(32)
     @env.merge!(
       "BROKER_CATALOG_PATH" => @catalog_dir,
       "BROKER_HOST_KEY_FILE" => @host_key_file,
-      "BROKER_COMPARTMENT" => "personal"
+      "BROKER_COMPARTMENT" => "personal",
+      "BROKER_GATEWAY_TOKEN" => gateway_token
     )
     configure
 
@@ -117,7 +119,7 @@ class ShareTranscriptTest < PlacementsTest
         method: "tools/call",
         tool_name: "share_transcript"
       ),
-      headers: dispatcher_headers
+      headers: headers(gateway_token)
     assert_response :ok
     assert_equal true, response.parsed_body["authorized"]
     assert_equal ["share_transcript"], response.parsed_body["allowed_tools"]
@@ -129,7 +131,7 @@ class ShareTranscriptTest < PlacementsTest
         method: "tools/call",
         tool_name: "read_transcript"
       ),
-      headers: dispatcher_headers
+      headers: headers(gateway_token)
     assert_response :forbidden
     assert_equal "tool_not_granted", response.parsed_body["error"]
 

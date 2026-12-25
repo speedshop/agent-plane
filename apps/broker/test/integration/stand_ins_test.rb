@@ -29,7 +29,7 @@ class StandInsTest < PlacementsTest
   end
 
   test "proxies stand-in requests without leaking secrets and fails closed when backing connection is revoked" do
-    raw_secret = "ghp_secret_value_#{SecureRandom.hex(8)}"
+    raw_secret = "broker-github-value-#{SecureRandom.hex(8)}"
     captured_auth = nil
     github_stub = LoopbackProvisioner.new do |req|
       captured_auth = req.headers["authorization"]
@@ -149,6 +149,7 @@ class StandInsTest < PlacementsTest
 
   test "mints downscoped GitHub App installation tokens on proxy, caches them, and revokes on sandbox revocation" do
     rsa_key = OpenSSL::PKey::RSA.generate(2048)
+    minted_prefix = "test-minted-#{SecureRandom.hex(6)}"
     mint_requests = []
     revoke_requests = []
     api_requests = []
@@ -156,7 +157,7 @@ class StandInsTest < PlacementsTest
       if req.method == "POST" && req.path == "/app/installations/999001/access_tokens"
         mint_requests << req.body
         ["201 Created", JSON.generate(
-          token: "ghs_minted_token_#{mint_requests.size}_abcdef123456",
+          token: "#{minted_prefix}-#{mint_requests.size}",
           expires_at: 1.hour.from_now.utc.iso8601,
           permissions: {"contents" => "write", "pull_requests" => "write"}
         )]
@@ -208,12 +209,12 @@ class StandInsTest < PlacementsTest
     assert_equal 1, mint_requests.size, "expected minted GitHub App token to be cached"
     assert_equal ["puma-ghsa-1234"], mint_requests.first["repositories"]
     assert_equal 2, api_requests.size
-    assert_equal "Bearer ghs_minted_token_1_abcdef123456", api_requests.first[:auth]
+    assert_equal "Bearer #{minted_prefix}-1", api_requests.first[:auth]
 
     post "/v1/stand_ins/sbx-ghapp-1/revoke", headers: headers
     assert_response :ok
     assert_equal 1, revoke_requests.size
-    assert_equal "Bearer ghs_minted_token_1_abcdef123456", revoke_requests.first
+    assert_equal "Bearer #{minted_prefix}-1", revoke_requests.first
   ensure
     github_stub&.stop
   end

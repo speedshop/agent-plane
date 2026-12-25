@@ -408,7 +408,7 @@ class BrokerEgressSecurityTest < PlacementsTest
       compartment: "lab",
       kind: "static_token",
       service: "ynab",
-      secret: "ynab-secret-1234567890"
+      secret: "test-ynab-value-#{SecureRandom.hex(4)}"
     )
     _ynab_rec, ynab_tok = McpToken.issue!(
       session_id: "sess-plane-sec",
@@ -440,7 +440,7 @@ class BrokerEgressSecurityTest < PlacementsTest
   end
 
   test "BrokerUpstreamClient rejects path traversal and redacts secrets cleanly in binary response bodies" do
-    secret = "ghs_binary_secret_9876543210"
+    secret = "FAKE-binary-#{SecureRandom.hex(8)}"
     binary_stub = TCPServer.new("127.0.0.1", 0)
     port = binary_stub.addr[1]
     thread = Thread.new do
