@@ -98,7 +98,8 @@ class ShareTranscriptTest < PlacementsTest
       "BROKER_CATALOG_PATH" => @catalog_dir,
       "BROKER_HOST_KEY_FILE" => @host_key_file,
       "BROKER_COMPARTMENT" => "personal",
-      "BROKER_GATEWAY_TOKEN" => gateway_token
+      "BROKER_GATEWAY_TOKEN" => gateway_token,
+      "BROKER_SESSION_REQUEST_LIMIT" => "100"
     )
     configure
 
