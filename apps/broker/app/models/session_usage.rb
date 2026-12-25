@@ -1,6 +1,6 @@
 class SessionUsage < ActiveRecord::Base
   validates :session_id, presence: true, uniqueness: true
-  validates :request_count, :input_tokens, :output_tokens, :cache_read_tokens, :total_tokens, :cost_usd_micros,
+  validates :request_count, :input_tokens, :output_tokens, :cache_read_tokens, :cache_creation_tokens, :total_tokens, :cost_usd_micros,
     numericality: {only_integer: true, greater_than_or_equal_to: 0}
 
   def self.for_session(session_id)
@@ -10,15 +10,17 @@ class SessionUsage < ActiveRecord::Base
       input_tokens: 0,
       output_tokens: 0,
       cache_read_tokens: 0,
+      cache_creation_tokens: 0,
       total_tokens: 0,
       cost_usd_micros: 0
     )
   end
 
-  def self.record_call!(session_id:, input_tokens:, output_tokens:, cache_read_tokens: 0, cost_usd_micros: 0, request_count: 1)
+  def self.record_call!(session_id:, input_tokens:, output_tokens:, cache_read_tokens: 0, cache_creation_tokens: 0, cost_usd_micros: 0, request_count: 1)
     in_tok = [input_tokens.to_i, 0].max
     out_tok = [output_tokens.to_i, 0].max
     cache_tok = [cache_read_tokens.to_i, 0].max
+    cache_write_tok = [cache_creation_tokens.to_i, 0].max
     cost = [cost_usd_micros.to_i, 0].max
     req = [request_count.to_i, 0].max
 
@@ -29,6 +31,7 @@ class SessionUsage < ActiveRecord::Base
         record.input_tokens += in_tok
         record.output_tokens += out_tok
         record.cache_read_tokens += cache_tok
+        record.cache_creation_tokens += cache_write_tok
         record.total_tokens += (in_tok + out_tok)
         record.cost_usd_micros += cost
         record.save!
@@ -55,6 +58,7 @@ class SessionUsage < ActiveRecord::Base
       "input_tokens" => input_tokens,
       "output_tokens" => output_tokens,
       "cache_read_tokens" => cache_read_tokens,
+      "cache_creation_tokens" => cache_creation_tokens,
       "total_tokens" => total_tokens,
       "cost_usd_micros" => cost_usd_micros,
       "cost_usd" => cost_usd

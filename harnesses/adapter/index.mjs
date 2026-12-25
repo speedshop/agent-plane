@@ -325,12 +325,19 @@ function extractTextOutput(value) {
   return String(value);
 }
 
-function normalizeUsage(raw) {
+function normalizeUsage(raw, extraCostUsd) {
   if (!raw || typeof raw !== 'object') return undefined;
   const inputTokens = raw.input_tokens ?? raw.inputTokens ?? raw.prompt_tokens ?? raw.input;
   const outputTokens = raw.output_tokens ?? raw.outputTokens ?? raw.completion_tokens ?? raw.output;
   const totalTokens = raw.total_tokens ?? raw.totalTokens;
-  const cachedTokens = raw.cache_read_input_tokens ?? raw.cached_input_tokens ?? raw.cacheRead;
+  const inclusiveCachedTokens = raw.cached_input_tokens ?? raw.cachedInputTokens;
+  const disjointCacheReadTokens = raw.cache_read_input_tokens ?? raw.cache_read_tokens ?? raw.cacheReadTokens ?? raw.cacheRead;
+  const cacheCreationTokens =
+    raw.cache_creation_input_tokens ?? raw.cache_creation_tokens ?? raw.cache_write_tokens ?? raw.cacheWriteTokens ?? raw.cacheWrite;
+  const rawCostUsd =
+    raw.cost_usd ??
+    (raw.cost && typeof raw.cost === 'object' ? (raw.cost.total ?? raw.cost.amount) : undefined) ??
+    extraCostUsd;
 
   const usage = {};
   if (typeof inputTokens === 'number') usage.input_tokens = inputTokens;
@@ -340,7 +347,17 @@ function normalizeUsage(raw) {
   } else if (typeof inputTokens === 'number' && typeof outputTokens === 'number') {
     usage.total_tokens = inputTokens + outputTokens;
   }
-  if (typeof cachedTokens === 'number') usage.cached_input_tokens = cachedTokens;
+  if (typeof inclusiveCachedTokens === 'number') {
+    usage.cached_input_tokens = inclusiveCachedTokens;
+  } else if (typeof disjointCacheReadTokens === 'number') {
+    usage.cache_read_tokens = disjointCacheReadTokens;
+  }
+  if (typeof cacheCreationTokens === 'number') {
+    usage.cache_creation_input_tokens = cacheCreationTokens;
+  }
+  if (typeof rawCostUsd === 'number' && Number.isFinite(rawCostUsd) && rawCostUsd > 0) {
+    usage.cost_usd = rawCostUsd;
+  }
 
   return Object.keys(usage).length > 0 ? usage : undefined;
 }
@@ -361,6 +378,15 @@ function addUsageTotals(acc, usage) {
   }
   if (typeof usage.cached_input_tokens === 'number') {
     next.cached_input_tokens = (next.cached_input_tokens ?? 0) + usage.cached_input_tokens;
+  }
+  if (typeof usage.cache_read_tokens === 'number') {
+    next.cache_read_tokens = (next.cache_read_tokens ?? 0) + usage.cache_read_tokens;
+  }
+  if (typeof usage.cache_creation_input_tokens === 'number') {
+    next.cache_creation_input_tokens = (next.cache_creation_input_tokens ?? 0) + usage.cache_creation_input_tokens;
+  }
+  if (typeof usage.cost_usd === 'number') {
+    next.cost_usd = Number(((next.cost_usd ?? 0) + usage.cost_usd).toFixed(12));
   }
   return Object.keys(next).length > 0 ? next : undefined;
 }
@@ -712,7 +738,7 @@ export function createAdapter(harness) {
           });
           events.push({ type: 'state_change', state: 'failed' });
         } else {
-          const usage = normalizeUsage(ev.usage);
+          const usage = normalizeUsage(ev.usage, ev.total_cost_usd);
           events.push({
             type: 'invocation_complete',
             ...(usage ? { usage } : {}),

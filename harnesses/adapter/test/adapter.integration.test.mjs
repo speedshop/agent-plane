@@ -1094,15 +1094,23 @@ test('ejects hardcoded GUI_TOOLS and unwraps arbitrary attached client MCP tools
   );
 });
 
-test('CLI: Pi RPC aggregates assistant message usage ({ input, output, cacheRead, totalTokens }) onto invocation_complete', () => {
+test('CLI: Pi RPC aggregates assistant message usage ({ input, output, cacheRead, cacheWrite, totalTokens, cost }) onto invocation_complete', () => {
   const events = runAdapterCli('pi', [
     { type: 'agent_start' },
     {
       type: 'message_end',
       message: {
         role: 'assistant',
+        content: [{ type: 'text', text: 'Step 1' }],
+        usage: { input: 10, output: 5, cacheRead: 2, cacheWrite: 4, totalTokens: 15, cost: { total: 0.001 } },
+      },
+    },
+    {
+      type: 'message_end',
+      message: {
+        role: 'assistant',
         content: [{ type: 'text', text: 'Done' }],
-        usage: { input: 10, output: 5, cacheRead: 2, totalTokens: 15 },
+        usage: { input: 20, output: 10, cacheRead: 8, cacheWrite: 6, totalTokens: 30, cost: { total: 0.002 } },
       },
     },
     { type: 'agent_end', messages: [] },
@@ -1111,6 +1119,59 @@ test('CLI: Pi RPC aggregates assistant message usage ({ input, output, cacheRead
   const complete = events.find(e => e.type === 'invocation_complete');
   assert.deepEqual(complete, {
     type: 'invocation_complete',
-    usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15, cached_input_tokens: 2 },
+    usage: {
+      input_tokens: 30,
+      output_tokens: 15,
+      total_tokens: 45,
+      cache_read_tokens: 10,
+      cache_creation_input_tokens: 10,
+      cost_usd: 0.003,
+    },
+  });
+});
+
+test('CLI: Claude result preserves cache_read_tokens, cache_creation_input_tokens, and total_cost_usd without conflating OpenAI cached_input_tokens', () => {
+  const claudeEvents = runAdapterCli('claude', [
+    {
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      total_cost_usd: 0.0125,
+      usage: {
+        input_tokens: 1000,
+        output_tokens: 200,
+        cache_read_input_tokens: 500,
+        cache_creation_input_tokens: 2000,
+      },
+    },
+  ]);
+
+  assert.deepEqual(claudeEvents.find(e => e.type === 'invocation_complete'), {
+    type: 'invocation_complete',
+    usage: {
+      input_tokens: 1000,
+      output_tokens: 200,
+      total_tokens: 1200,
+      cache_read_tokens: 500,
+      cache_creation_input_tokens: 2000,
+      cost_usd: 0.0125,
+    },
+  });
+
+  const codexEvents = runAdapterCli('codex', [
+    {
+      type: 'turn.completed',
+      usage: { input_tokens: 1000, cached_input_tokens: 500, output_tokens: 200 },
+    },
+  ]);
+
+  assert.deepEqual(codexEvents.find(e => e.type === 'invocation_complete'), {
+    type: 'invocation_complete',
+    usage: {
+      input_tokens: 1000,
+      output_tokens: 200,
+      total_tokens: 1200,
+      cached_input_tokens: 500,
+    },
   });
 });

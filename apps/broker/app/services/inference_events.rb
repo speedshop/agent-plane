@@ -221,9 +221,11 @@ class InferenceEvents
       (usage["prompt_tokens_details"]["cached_tokens"] if usage["prompt_tokens_details"].is_a?(Hash)) ||
       (usage["input_tokens_details"]["cached_tokens"] if usage["input_tokens_details"].is_a?(Hash))
     cache_read = anthropic_cache || inclusive_cache
+    cache_creation = usage["cache_creation_input_tokens"]
     @usage[:input_tokens] = input if valid?(input)
     @usage[:output_tokens] = output if valid?(output)
     @usage[:cache_read_tokens] = cache_read if valid?(cache_read)
+    @usage[:cache_creation_tokens] = cache_creation if valid?(cache_creation)
     if !anthropic_cache.nil?
       @usage[:input_includes_cache_read] = false
     elsif !inclusive_cache.nil? || usage.key?("prompt_tokens") || usage.key?("promptTokenCount")
