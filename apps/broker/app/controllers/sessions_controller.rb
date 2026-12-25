@@ -57,7 +57,8 @@ class SessionsController < ApplicationController
         in_tok = call.input_tokens.to_i
         out_tok = call.output_tokens.to_i
         cache_tok = call.cache_read_tokens.to_i
-        next if in_tok <= 0 && out_tok <= 0 && cache_tok <= 0 && call.cost_usd_micros.to_i <= 0
+        cache_create_tok = call.cache_creation_tokens.to_i
+        next if in_tok <= 0 && out_tok <= 0 && cache_tok <= 0 && cache_create_tok <= 0 && call.cost_usd_micros.to_i <= 0
 
         {
           "number" => call.number,
@@ -66,6 +67,7 @@ class SessionsController < ApplicationController
           "input_tokens" => in_tok,
           "output_tokens" => out_tok,
           "cache_read_tokens" => cache_tok,
+          "cache_creation_tokens" => cache_create_tok,
           "input_includes_cache_read" => call.route != "messages",
           "cost_usd_micros" => call.cost_usd_micros.to_i,
           "outcome" => call.outcome,

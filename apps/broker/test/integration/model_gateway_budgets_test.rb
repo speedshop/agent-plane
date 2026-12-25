@@ -235,6 +235,104 @@ class ModelGatewayBudgetsTest < PlacementsTest
     end
   end
 
+  test "extracts Anthropic cache_creation_input_tokens and prices claude-haiku-5-5 accurately" do
+    anthropic_stream = [
+      "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_2\",\"usage\":{\"input_tokens\":1000,\"cache_read_input_tokens\":2000,\"cache_creation_input_tokens\":4000}}}\n\n",
+      "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n",
+      "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1000}}\n\n",
+      "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+    ].join
+
+    with_stub_upstream(anthropic_stream, expected_path: "/v1/messages") do |base_url|
+      configure_catalog(
+        base_url: base_url,
+        default_harness: "claude",
+        default_model: "claude-haiku-5-5",
+        routes_yaml: <<~YAML,
+          anthropic-api:
+            provider: anthropic
+            billing: api_key
+            priority: 10
+            base_url: #{base_url}
+            inference_policies: [unrestricted]
+            allowed_harnesses: [claude]
+        YAML
+        models_yaml: <<~YAML,
+          models:
+            - id: claude-haiku-5-5
+              route: anthropic-api
+              harnesses: [claude]
+        YAML
+        extra_env: {
+          "BROKER_ROUTE_ANTHROPIC_API_API_KEY" => @anthropic_key
+        }
+      )
+
+      lease = launch_harness(harness: "claude", interface: "stream-json", model_id: "claude-haiku-5-5")
+      ticket = exchange_ticket(lease, route: "messages", model: "claude-haiku-5-5")
+      invoke_stream(ticket, route: "messages", model: "claude-haiku-5-5")
+      assert_response :ok
+
+      call = InferenceCall.sole
+      assert_equal [1000, 1000, 2000, 4000], [call.input_tokens, call.output_tokens, call.cache_read_tokens, call.cache_creation_tokens]
+      assert_equal 1120, call.cost_usd_micros
+
+      get "/v1/sessions/#{lease.session_id}/inference_calls",
+        headers: {"Authorization" => "Bearer #{@env["BROKER_DISPATCHER_TOKEN"]}"}
+      assert_response :ok
+      first_call = response.parsed_body["calls"].first
+      assert_equal 4000, first_call["cache_creation_tokens"]
+      assert_equal 1120, first_call["cost_usd_micros"]
+    end
+  end
+
+  test "prices gpt-6.3-astra with current rates and 2x long-context tier above 272k tokens" do
+    short_stream = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n" \
+      "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10000,\"completion_tokens\":1000,\"prompt_tokens_details\":{\"cached_tokens\":8000}}}\n\ndata: [DONE]\n\n"
+    long_stream = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n" \
+      "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":300000,\"completion_tokens\":1000,\"prompt_tokens_details\":{\"cached_tokens\":200000}}}\n\ndata: [DONE]\n\n"
+
+    with_stub_upstream(short_stream, expected_path: "/v1/chat/completions") do |base_url|
+      configure_catalog(
+        base_url: base_url,
+        default_harness: "pi",
+        default_model: "gpt-6.3-astra",
+        extra_env: {
+          "BROKER_ROUTE_OPENAI_API_API_KEY" => @openai_key
+        }
+      )
+
+      lease = launch_harness(harness: "pi", interface: "rpc", model_id: "gpt-6.3-astra")
+      ticket = exchange_ticket(lease, route: "chat/completions", model: "gpt-6.3-astra")
+      invoke_stream(ticket, route: "chat/completions", model: "gpt-6.3-astra")
+      assert_response :ok
+
+      assert_equal 59_200, InferenceCall.sole.cost_usd_micros
+    end
+
+    InferenceCall.delete_all
+    SessionUsage.delete_all
+    HarnessLease.delete_all
+
+    with_stub_upstream(long_stream, expected_path: "/v1/chat/completions") do |base_url|
+      configure_catalog(
+        base_url: base_url,
+        default_harness: "pi",
+        default_model: "gpt-6.3-astra",
+        extra_env: {
+          "BROKER_ROUTE_OPENAI_API_API_KEY" => @openai_key
+        }
+      )
+
+      lease = launch_harness(harness: "pi", interface: "rpc", model_id: "gpt-6.3-astra")
+      ticket = exchange_ticket(lease, route: "chat/completions", model: "gpt-6.3-astra")
+      invoke_stream(ticket, route: "chat/completions", model: "gpt-6.3-astra")
+      assert_response :ok
+
+      assert_equal 1_840_000, InferenceCall.sole.cost_usd_micros
+    end
+  end
+
   private
 
   def configure_catalog(base_url:, default_harness: "pi", default_model: "gpt-5", routes_yaml: nil, models_yaml: nil, template_budgets_yaml: "", extra_env: {})

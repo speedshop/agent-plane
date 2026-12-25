@@ -323,13 +323,20 @@ class HarnessEventNormalizer
       value.to_s
     end
 
-    def normalize_usage(raw)
+    def normalize_usage(raw, extra_cost_usd: nil)
       return nil unless raw.is_a?(Hash)
 
-      input_tokens = first_non_nil(raw["input_tokens"], raw["inputTokens"], raw["prompt_tokens"])
-      output_tokens = first_non_nil(raw["output_tokens"], raw["outputTokens"], raw["completion_tokens"])
+      input_tokens = first_non_nil(raw["input_tokens"], raw["inputTokens"], raw["prompt_tokens"], raw["input"])
+      output_tokens = first_non_nil(raw["output_tokens"], raw["outputTokens"], raw["completion_tokens"], raw["output"])
       total_tokens = first_non_nil(raw["total_tokens"], raw["totalTokens"])
-      cached_tokens = first_non_nil(raw["cache_read_input_tokens"], raw["cached_input_tokens"], raw["cacheRead"])
+      inclusive_cached = first_non_nil(raw["cached_input_tokens"], raw["cachedInputTokens"])
+      disjoint_cache_read = first_non_nil(raw["cache_read_input_tokens"], raw["cache_read_tokens"], raw["cacheReadTokens"], raw["cacheRead"])
+      cache_creation = first_non_nil(raw["cache_creation_input_tokens"], raw["cache_creation_tokens"], raw["cache_write_tokens"], raw["cacheWriteTokens"], raw["cacheWrite"])
+      raw_cost = raw["cost_usd"]
+      if raw_cost.nil? && raw["cost"].is_a?(Hash)
+        raw_cost = first_non_nil(raw["cost"]["total"], raw["cost"]["amount"])
+      end
+      raw_cost = extra_cost_usd if raw_cost.nil?
 
       usage = {}
       usage["input_tokens"] = input_tokens if input_tokens.is_a?(Numeric)
@@ -339,7 +346,13 @@ class HarnessEventNormalizer
       elsif input_tokens.is_a?(Numeric) && output_tokens.is_a?(Numeric)
         usage["total_tokens"] = input_tokens + output_tokens
       end
-      usage["cached_input_tokens"] = cached_tokens if cached_tokens.is_a?(Numeric)
+      if inclusive_cached.is_a?(Numeric)
+        usage["cached_input_tokens"] = inclusive_cached
+      elsif disjoint_cache_read.is_a?(Numeric)
+        usage["cache_read_tokens"] = disjoint_cache_read
+      end
+      usage["cache_creation_input_tokens"] = cache_creation if cache_creation.is_a?(Numeric)
+      usage["cost_usd"] = raw_cost if raw_cost.is_a?(Numeric) && raw_cost.finite? && raw_cost.positive?
 
       usage.empty? ? nil : usage
     end
@@ -627,7 +640,7 @@ class HarnessEventNormalizer
         events << {"type" => "error", "message" => (ev["error"] || ev["result"] || "Claude invocation failed").to_s}
         events << {"type" => "state_change", "state" => "failed"}
       else
-        usage = self.class.normalize_usage(ev["usage"])
+        usage = self.class.normalize_usage(ev["usage"], extra_cost_usd: ev["total_cost_usd"])
         complete = {"type" => "invocation_complete"}
         complete["usage"] = usage if usage
         events << complete

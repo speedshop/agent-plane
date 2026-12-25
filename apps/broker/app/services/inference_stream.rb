@@ -182,6 +182,7 @@ class InferenceStream
       input_tokens = usage_attrs[:input_tokens]
       output_tokens = usage_attrs[:output_tokens]
       cache_read_tokens = usage_attrs[:cache_read_tokens].to_i
+      cache_creation_tokens = usage_attrs[:cache_creation_tokens].to_i
       input_includes_cache_read = if usage_attrs.key?(:input_includes_cache_read)
         usage_attrs[:input_includes_cache_read]
       else
@@ -192,6 +193,7 @@ class InferenceStream
         input_tokens: input_tokens,
         output_tokens: output_tokens,
         cache_read_tokens: cache_read_tokens,
+        cache_creation_tokens: cache_creation_tokens,
         input_includes_cache_read: input_includes_cache_read
       )
       @call.update!(
@@ -200,6 +202,7 @@ class InferenceStream
         input_tokens: input_tokens,
         output_tokens: output_tokens,
         cache_read_tokens: cache_read_tokens,
+        cache_creation_tokens: cache_creation_tokens,
         cost_usd_micros: cost_usd_micros
       )
       session_usage = SessionUsage.record_call!(
@@ -207,6 +210,7 @@ class InferenceStream
         input_tokens: input_tokens.to_i,
         output_tokens: output_tokens.to_i,
         cache_read_tokens: cache_read_tokens,
+        cache_creation_tokens: cache_creation_tokens,
         cost_usd_micros: cost_usd_micros,
         request_count: 1
       )
