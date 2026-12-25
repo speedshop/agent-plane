@@ -26,6 +26,7 @@ export function loadTarget() {
         operator: process.env.AP_OPERATOR_TOKEN || "",
         dispatcher: process.env.AP_DISPATCHER_TOKEN || "",
         gateway: process.env.AP_GATEWAY_TOKEN || "",
+        egress: process.env.AP_EGRESS_TOKEN || "",
       },
       ap_home: process.env.AP_HOME || null,
       catalog_dir: process.env.AP_CATALOG_DIR || path.resolve(__dirname, "../fixtures/catalog"),

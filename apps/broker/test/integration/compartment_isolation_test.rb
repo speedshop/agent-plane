@@ -251,15 +251,25 @@ class CompartmentIsolationTest < PlacementsTest
     assert_response :success
     assert_equal ["acme-sentry"], JSON.parse(response.body).fetch("connections").map { |c| c["name"] }
 
-    post "/v1/stand_ins",
-      params: JSON.generate(
+    assert_raises(ActionController::RoutingError) do
+      post "/v1/stand_ins",
+        params: JSON.generate(
+          sandbox_id: SecureRandom.hex(16),
+          compartment: "globex",
+          env_var: "SENTRY_AUTH_TOKEN",
+          connection_name: "acme-sentry"
+        ),
+        headers: headers
+    end
+
+    assert_raises(Connection::NotFound) do
+      StandIn.issue!(
         sandbox_id: SecureRandom.hex(16),
         compartment: "globex",
         env_var: "SENTRY_AUTH_TOKEN",
         connection_name: "acme-sentry"
-      ),
-      headers: headers
-    assert_error 403, "compartment_not_authorized"
+      )
+    end
   end
 
   private

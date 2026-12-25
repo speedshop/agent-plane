@@ -46,8 +46,6 @@ Rails.application.routes.draw do
     post "credentials/:name/disclose", to: "credentials#disclose", constraints: {name: /[a-z0-9]+(?:-[a-z0-9]+)*/ }
     post "dynamic_secrets", to: "credentials#create_dynamic_secret"
     post "dynamic_secrets/:id/revoke", to: "credentials#revoke_dynamic_secret", constraints: {id: /[a-zA-Z0-9._-]{1,128}/}
-    post "stand_ins", to: "stand_ins#create"
-    post "stand_ins/egress", to: "stand_ins#egress"
     post "stand_ins/proxy", to: "stand_ins#proxy"
     post "stand_ins/:sandbox_id/revoke", to: "stand_ins#revoke", constraints: {sandbox_id: /[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}/}
     post "mcp/tokens", to: "mcp#create_token"

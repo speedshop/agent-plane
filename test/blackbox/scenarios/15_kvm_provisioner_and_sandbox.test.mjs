@@ -643,17 +643,14 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
             repository: target.repository,
           },
         });
-        assert.equal(standInRes.status, 201, `issue stand-in failed: ${standInRes.text}`);
-        const standInToken = standInRes.json.token;
+        assert.equal(standInRes.status, 404, `imperative POST /v1/stand_ins must be deleted, got ${standInRes.status}`);
 
-        const egressOk = await httpRequest(`${target.urls.broker}/v1/stand_ins/egress`, {
+        const legacyEgressRes = await httpRequest(`${target.urls.broker}/v1/stand_ins/egress`, {
           method: "POST",
-          headers: { Authorization: `Bearer ${standInToken}` },
+          headers: dispAuth,
           body: {},
         });
-        assert.equal(egressOk.status, 200, `active stand-in egress failed: ${egressOk.text}`);
-        assert.equal(egressOk.json.authorized, true);
-        assert.equal(egressOk.json.repository, target.repository);
+        assert.equal(legacyEgressRes.status, 404, `legacy POST /v1/stand_ins/egress must be deleted, got ${legacyEgressRes.status}`);
 
         const revStandIn = await httpRequest(`${target.urls.broker}/v1/stand_ins/${sandboxId}/revoke`, {
           method: "POST",
@@ -661,16 +658,28 @@ describe("15: Provisioner & Sandbox oaths (MCP capability, surfaces, identities,
           body: {},
         });
         assert.equal(revStandIn.status, 200);
-        const egressAfterRevoke = await httpRequest(`${target.urls.broker}/v1/stand_ins/egress`, {
+
+        const unleasedDyn = await httpRequest(`${target.urls.broker}/v1/dynamic_secrets`, {
           method: "POST",
-          headers: { Authorization: `Bearer ${standInToken}` },
-          body: { repository: target.repository },
+          headers: dispAuth,
+          body: {
+            session_id: sessionId,
+            sandbox_id: sandboxId,
+            compartment: target.compartment,
+            credential_name: "test-db",
+            provider: "vault",
+            engine: "database",
+            database: "app_test",
+            role: "readonly",
+            ttl_seconds: 60,
+          },
         });
-        assert.equal(egressAfterRevoke.status, 401);
+        assert.equal(unleasedDyn.status, 403, `expected 403 sandbox_lease_required for unleased dispatcher dynamic secret, got ${unleasedDyn.status}`);
+        assert.equal(unleasedDyn.json?.error, "sandbox_lease_required");
 
         const dynRes = await httpRequest(`${target.urls.broker}/v1/dynamic_secrets`, {
           method: "POST",
-          headers: dispAuth,
+          headers: { Authorization: `Bearer ${target.tokens.operator}` },
           body: {
             session_id: sessionId,
             sandbox_id: sandboxId,

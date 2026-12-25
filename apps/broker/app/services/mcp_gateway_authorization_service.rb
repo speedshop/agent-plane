@@ -109,18 +109,28 @@ class McpGatewayAuthorizationService
     authorization = nil
     upstream_headers = {}
     secret_headers = {}
+    allow_private_ips = false
+    allow_loopback = false
 
     if mcp_token&.plane_provided?
       upstream_url = mcp_token.upstream_url
+      expected_plane_url = McpToken.default_plane_upstream_url(mcp_token.toolkit, @settings)
+      if expected_plane_url.present? && upstream_url == expected_plane_url
+        allow_private_ips = true
+        allow_loopback = true
+      end
       authorization = mint_plane_capability_authorization(mcp_token)
     else
-      upstream_url = McpToken.env_upstream_url(server) || mcp_token&.upstream_url || mcp_grant["upstream_url"]
+      env_upstream = McpToken.env_upstream_url(server)
+      catalog_upstream = mcp_grant["upstream_url"].presence
+      upstream_url = env_upstream || mcp_token&.upstream_url || catalog_upstream
       connection_name = mcp_token&.connection_name || mcp_grant["connection"]
       upstream_headers = Connection.merge_static_upstream_headers(
         mcp_token&.upstream_headers,
         mcp_grant["upstream_headers"]
       )
 
+      connection = nil
       if connection_name.present? && ActiveRecord::Base.connection.data_source_exists?("connections")
         connection = Connection.active.find_by(name: connection_name, compartment: exchanged_token.compartment)
         connection ||= Connection.active.find_by(name: connection_name, compartment: @settings.compartment) if @settings
@@ -130,6 +140,11 @@ class McpGatewayAuthorizationService
           authorization, secret_headers = resolve_upstream_credentials!(connection)
         end
       end
+
+      allow_private_ips = env_upstream.present? ||
+        mcp_grant["allow_private_ips"] == true ||
+        (catalog_upstream.present? && upstream_url == catalog_upstream) ||
+        connection&.allow_private_ips? == true
     end
 
     AuditLog.record!(
@@ -168,6 +183,8 @@ class McpGatewayAuthorizationService
     if include_sealed_auth
       result["sealed_authorization"] = authorization.present? ? SealedSecret.new(authorization) : nil
       result["sealed_secret_headers"] = secret_headers.empty? ? nil : SealedSecret.new(JSON.generate(secret_headers))
+      result["allow_private_ips"] = true if allow_private_ips
+      result["allow_loopback"] = true if allow_loopback
     end
     result
   end

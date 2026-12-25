@@ -4,11 +4,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -18,28 +16,22 @@ import (
 const (
 	standInPrefix            = "ap_si_"
 	sandboxAttestationHeader = "X-Agent-Plane-Sandbox-Attestation"
-	maxBrokerRespLen         = 64 << 10
 	defaultTimeout           = 30 * time.Second
 )
 
-var defaultAllowedHosts = []string{"api.github.com", "github.com"}
-
 // Config configures the stand-in egress proxy handler.
+// Egress gateway holds no upstream URLs or host allowlists; the Access Broker
+// owns upstream origin pinning per Connection.
 type Config struct {
-	BrokerURL      string
-	BrokerToken    string
-	UpstreamURL    string
-	AllowedHosts   []string
-	BrokerClient   *http.Client
-	UpstreamClient *http.Client
-	Logger         *log.Logger
+	BrokerURL    string
+	BrokerToken  string
+	BrokerClient *http.Client
+	Logger       *log.Logger
 }
 
 type handler struct {
 	brokerProxyEndpoint string
 	brokerToken         string
-	upstreamBase        *url.URL
-	allowedHosts        map[string]struct{}
 	brokerClient        *http.Client
 	logger              *log.Logger
 }
@@ -50,8 +42,9 @@ type authInfo struct {
 }
 
 // NewHandler builds a fail-closed HTTP stand-in egress proxy handler that
-// forwards all requests through Access Broker /v1/stand_ins/proxy so raw
-// upstream credentials never leave Broker.
+// classifies sandbox requests into logical (endpoint, relative_path) pairs and
+// forwards them through Access Broker /v1/stand_ins/proxy so raw upstream
+// credentials and upstream origin resolution never leave the Broker.
 func NewHandler(cfg Config) (http.Handler, error) {
 	if strings.TrimSpace(cfg.BrokerURL) == "" {
 		return nil, errors.New("broker URL is required")
@@ -66,27 +59,6 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	}
 	brokerProxyEndpoint := brokerBase + "/v1/stand_ins/proxy"
 
-	var upstreamBase *url.URL
-	if strings.TrimSpace(cfg.UpstreamURL) != "" {
-		parsed, err := url.Parse(cfg.UpstreamURL)
-		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-			return nil, fmt.Errorf("invalid upstream URL: %q", cfg.UpstreamURL)
-		}
-		upstreamBase = parsed
-	}
-
-	hosts := cfg.AllowedHosts
-	if len(hosts) == 0 {
-		hosts = defaultAllowedHosts
-	}
-	allowed := make(map[string]struct{}, len(hosts))
-	for _, host := range hosts {
-		normalized := strings.ToLower(strings.TrimSpace(host))
-		if normalized != "" {
-			allowed[normalized] = struct{}{}
-		}
-	}
-
 	logger := cfg.Logger
 	if logger == nil {
 		logger = log.Default()
@@ -95,8 +67,6 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	return &handler{
 		brokerProxyEndpoint: brokerProxyEndpoint,
 		brokerToken:         cfg.BrokerToken,
-		upstreamBase:        upstreamBase,
-		allowedHosts:        allowed,
 		brokerClient:        brokerClient,
 		logger:              logger,
 	}, nil
@@ -131,16 +101,16 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	targetURL, targetHost, err := h.resolveTarget(r)
+	endpoint, targetPath, err := classifyTarget(r)
 	if err != nil {
-		h.logger.Printf("egress denied method=%s host=%s reason=target_not_allowed", r.Method, targetHost)
+		h.logger.Printf("egress denied method=%s reason=target_not_allowed", r.Method)
 		writeError(w, r, http.StatusForbidden, "forbidden")
 		return
 	}
 
 	upstreamReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, h.brokerProxyEndpoint, r.Body)
 	if err != nil {
-		h.logger.Printf("egress failed method=%s host=%s status=502 reason=build_request", r.Method, targetHost)
+		h.logger.Printf("egress failed method=%s endpoint=%s status=502 reason=build_request", r.Method, endpoint)
 		writeError(w, r, http.StatusBadGateway, "bad gateway")
 		return
 	}
@@ -152,9 +122,11 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	upstreamReq.Header.Del("X-Agent-Plane-Repository")
 	upstreamReq.Header.Del("X-Agent-Plane-Identity-Check")
 	upstreamReq.Header.Del("X-Agent-Plane-GraphQL-Upstream-Scoped")
+	upstreamReq.Header.Del("X-Agent-Plane-Target-URL")
 	upstreamReq.Header.Del(sandboxAttestationHeader)
 	upstreamReq.Header.Set("Authorization", "Bearer "+h.brokerToken)
-	upstreamReq.Header.Set("X-Agent-Plane-Target-URL", targetURL.String())
+	upstreamReq.Header.Set("X-Agent-Plane-Target-Endpoint", endpoint)
+	upstreamReq.Header.Set("X-Agent-Plane-Target-Path", targetPath)
 	upstreamReq.Header.Set("X-Agent-Plane-Target-Method", r.Method)
 	upstreamReq.Header.Set("X-Agent-Plane-Auth-Mode", auth.mode)
 	upstreamReq.Header.Set("X-Agent-Plane-Stand-In-Token", auth.token)
@@ -162,14 +134,14 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	resp, err := h.brokerClient.Do(upstreamReq)
 	if err != nil {
-		h.logger.Printf("egress failed method=%s host=%s status=502 reason=broker_unreachable", r.Method, targetHost)
+		h.logger.Printf("egress failed method=%s endpoint=%s status=502 reason=broker_unreachable", r.Method, endpoint)
 		writeError(w, r, http.StatusBadGateway, "bad gateway")
 		return
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		h.logger.Printf("egress denied method=%s host=%s status=403 reason=broker_refused", r.Method, targetHost)
+		h.logger.Printf("egress denied method=%s endpoint=%s status=403 reason=broker_refused", r.Method, endpoint)
 		writeError(w, r, http.StatusForbidden, "forbidden")
 		return
 	}
@@ -177,7 +149,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	gwhttp.CopySafeHeaders(w.Header(), resp.Header)
 	w.WriteHeader(resp.StatusCode)
 	_, _ = io.Copy(w, resp.Body)
-	h.logger.Printf("egress forwarded method=%s host=%s status=%d", r.Method, targetHost, resp.StatusCode)
+	h.logger.Printf("egress forwarded method=%s endpoint=%s status=%d", r.Method, endpoint, resp.StatusCode)
 }
 
 func writeError(w http.ResponseWriter, r *http.Request, status int, message string) {
@@ -244,38 +216,51 @@ func validStandInToken(token string) bool {
 	return !strings.ContainsAny(token, " \t\r\n")
 }
 
-func (h *handler) resolveTarget(r *http.Request) (*url.URL, string, error) {
-	if h.upstreamBase != nil {
-		target := *h.upstreamBase
-		basePath := strings.TrimRight(h.upstreamBase.Path, "/")
-		reqPath := r.URL.Path
-		if !strings.HasPrefix(reqPath, "/") {
-			reqPath = "/" + reqPath
-		}
-		if strings.EqualFold(target.Hostname(), "github.com") {
-			if rest, ok := strings.CutPrefix(reqPath, "/api/v3/"); ok {
-				target.Host = "api.github.com"
-				reqPath = "/" + rest
-			} else if reqPath == "/api/graphql" || reqPath == "/graphql" {
-				target.Host = "api.github.com"
-				reqPath = "/graphql"
-			} else if strings.HasPrefix(reqPath, "/repos/") || strings.HasPrefix(reqPath, "/search/") {
-				target.Host = "api.github.com"
-			}
-		}
-		target.Path = basePath + reqPath
-		target.RawQuery = r.URL.RawQuery
-		return &target, target.Host, nil
+func classifyTarget(r *http.Request) (string, string, error) {
+	reqPath := r.URL.EscapedPath()
+	if !strings.HasPrefix(reqPath, "/") {
+		reqPath = "/" + reqPath
 	}
 
-	if r.URL.IsAbs() && (r.URL.Scheme == "http" || r.URL.Scheme == "https") && r.URL.Host != "" {
+	if r.URL.IsAbs() {
+		if (r.URL.Scheme != "http" && r.URL.Scheme != "https") || r.URL.Host == "" {
+			return "", "", errors.New("invalid absolute target")
+		}
 		host := strings.ToLower(r.URL.Hostname())
-		if _, ok := h.allowedHosts[host]; !ok {
-			return nil, r.URL.Host, errors.New("host not allowed")
+		switch host {
+		case "api.github.com":
+			return "api", formatRelativePath(reqPath, r.URL.RawQuery), nil
+		case "github.com":
+			endpoint, rewritten := classifyGitHubPath(reqPath)
+			return endpoint, formatRelativePath(rewritten, r.URL.RawQuery), nil
+		default:
+			return "", "", errors.New("host not allowed")
 		}
-		target := *r.URL
-		return &target, target.Host, nil
 	}
 
-	return nil, r.Host, errors.New("missing upstream target")
+	endpoint, rewritten := classifyGitHubPath(reqPath)
+	return endpoint, formatRelativePath(rewritten, r.URL.RawQuery), nil
+}
+
+func classifyGitHubPath(reqPath string) (string, string) {
+	if reqPath == "/api/v3" {
+		return "api", "/"
+	}
+	if rest, ok := strings.CutPrefix(reqPath, "/api/v3/"); ok {
+		return "api", "/" + rest
+	}
+	if reqPath == "/api/graphql" || reqPath == "/graphql" {
+		return "api", "/graphql"
+	}
+	if strings.HasPrefix(reqPath, "/repos/") || strings.HasPrefix(reqPath, "/search/") {
+		return "api", reqPath
+	}
+	return "git", reqPath
+}
+
+func formatRelativePath(path, rawQuery string) string {
+	if rawQuery != "" {
+		return path + "?" + rawQuery
+	}
+	return path
 }

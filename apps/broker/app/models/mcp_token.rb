@@ -91,6 +91,15 @@ class McpToken < ActiveRecord::Base
     default_dispatcher_upstream_url(settings).sub(%r{/mcp/dispatcher\z}, "/mcp/client")
   end
 
+  def self.default_plane_upstream_url(toolkit, settings = nil)
+    case toolkit
+    when SANDBOX_TOOLKIT then default_sandbox_upstream_url(settings)
+    when CATALOG_TOOLKIT then default_catalog_upstream_url(settings)
+    when DISPATCHER_TOOLKIT then default_dispatcher_upstream_url(settings)
+    when CLIENT_TOOLKIT then default_client_upstream_url(settings)
+    end
+  end
+
   def self.issue!(session_id:, compartment:, toolkit:, connection_name: nil, upstream_url: nil, allowed_tools: nil, forbidden_tools: nil, sandbox_grant: nil, metadata: nil, renewal_operation_id: nil, ttl_seconds: nil, max_ttl_seconds: MAX_TTL_SECONDS, settings: nil)
     plane_provided = PLANE_TOOLKITS.include?(toolkit)
     unless plane_provided

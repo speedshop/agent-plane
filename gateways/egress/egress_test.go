@@ -54,7 +54,6 @@ func TestBearerStandInProxiesThroughBrokerAndNoSecretLeak(t *testing.T) {
 	h, err := egress.NewHandler(egress.Config{
 		BrokerURL:   broker.URL,
 		BrokerToken: brokerToken,
-		UpstreamURL: "https://api.github.com",
 		Logger:      log.New(&logs, "", 0),
 	})
 	if err != nil {
@@ -110,7 +109,6 @@ func TestEgressRequiresSandboxAttestation(t *testing.T) {
 	h, err := egress.NewHandler(egress.Config{
 		BrokerURL:   broker.URL,
 		BrokerToken: brokerToken,
-		UpstreamURL: "https://api.github.com",
 		Logger:      log.New(&logs, "", 0),
 	})
 	if err != nil {
@@ -180,7 +178,6 @@ func TestBasicAuthGitPushProxiesThroughBroker(t *testing.T) {
 	h, err := egress.NewHandler(egress.Config{
 		BrokerURL:   broker.URL,
 		BrokerToken: brokerToken,
-		UpstreamURL: "https://github.com",
 		Logger:      log.New(&logs, "", 0),
 	})
 	if err != nil {
@@ -234,7 +231,6 @@ func TestBrokerOverUnixSocket(t *testing.T) {
 	h, err := egress.NewHandler(egress.Config{
 		BrokerURL:   "unix://" + sockPath,
 		BrokerToken: brokerToken,
-		UpstreamURL: "https://api.github.com",
 		Logger:      log.New(io.Discard, "", 0),
 	})
 	if err != nil {
@@ -272,7 +268,6 @@ func TestFailsClosedOnBrokerRefusalUnreachableAndBadAuth(t *testing.T) {
 	h, err := egress.NewHandler(egress.Config{
 		BrokerURL:   refusingBroker.URL,
 		BrokerToken: brokerToken,
-		UpstreamURL: "https://api.github.com",
 		Logger:      log.New(&logs, "", 0),
 	})
 	if err != nil {
@@ -324,7 +319,6 @@ func TestFailsClosedOnBrokerRefusalUnreachableAndBadAuth(t *testing.T) {
 	hDead, err := egress.NewHandler(egress.Config{
 		BrokerURL:   deadURL,
 		BrokerToken: brokerToken,
-		UpstreamURL: "https://api.github.com",
 		Logger:      log.New(io.Discard, "", 0),
 	})
 	if err != nil {
@@ -380,7 +374,6 @@ func TestDoesNotFollowBrokerRedirects(t *testing.T) {
 	h, err := egress.NewHandler(egress.Config{
 		BrokerURL:   broker.URL,
 		BrokerToken: brokerToken,
-		UpstreamURL: "https://api.github.com",
 		Logger:      log.New(io.Discard, "", 0),
 	})
 	if err != nil {
@@ -452,8 +445,10 @@ func TestHealthEndpoint(t *testing.T) {
 func TestTokenSchemeStandInForGhCLI(t *testing.T) {
 	const standInToken = "ap_si_ghtoken1234567890"
 
-	var targetURL string
+	var targetEndpoint, targetPath, targetURL string
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetEndpoint = r.Header.Get("X-Agent-Plane-Target-Endpoint")
+		targetPath = r.Header.Get("X-Agent-Plane-Target-Path")
 		targetURL = r.Header.Get("X-Agent-Plane-Target-URL")
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"data":{"repository":{"milestones":{"nodes":[]}}}}`)
@@ -463,7 +458,6 @@ func TestTokenSchemeStandInForGhCLI(t *testing.T) {
 	h, err := egress.NewHandler(egress.Config{
 		BrokerURL:   broker.URL,
 		BrokerToken: "broker-egress-service-token-0123456789abcdef",
-		UpstreamURL: "https://api.github.com",
 		Logger:      log.New(io.Discard, "", 0),
 	})
 	if err != nil {
@@ -484,8 +478,11 @@ func TestTokenSchemeStandInForGhCLI(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 OK for token scheme, got %d", resp.StatusCode)
 	}
-	if !strings.HasSuffix(targetURL, "/api/graphql") {
-		t.Fatalf("expected /api/graphql target URL, got %q", targetURL)
+	if targetURL != "" {
+		t.Fatalf("expected no X-Agent-Plane-Target-URL header, got %q", targetURL)
+	}
+	if targetEndpoint != "api" || targetPath != "/graphql" {
+		t.Fatalf("expected endpoint=api path=/graphql, got endpoint=%q path=%q", targetEndpoint, targetPath)
 	}
 }
 
@@ -501,7 +498,6 @@ func TestEgressReturnsJSONErrorsForAPIEndpoints(t *testing.T) {
 	h, err := egress.NewHandler(egress.Config{
 		BrokerURL:   refusingBroker.URL,
 		BrokerToken: "broker-egress-service-token-0123456789abcdef",
-		UpstreamURL: "https://github.com",
 		Logger:      log.New(io.Discard, "", 0),
 	})
 	if err != nil {
@@ -541,6 +537,8 @@ func TestEgressForwardsWithoutPathOrGraphQLParsing(t *testing.T) {
 	var lastRepoHeader string
 	var lastIdentityHeader string
 	var lastUpstreamScopedHeader string
+	var lastTargetEndpoint string
+	var lastTargetPath string
 	var lastTargetURL string
 	var brokerHits atomic.Int32
 
@@ -549,6 +547,8 @@ func TestEgressForwardsWithoutPathOrGraphQLParsing(t *testing.T) {
 		lastRepoHeader = r.Header.Get("X-Agent-Plane-Repository")
 		lastIdentityHeader = r.Header.Get("X-Agent-Plane-Identity-Check")
 		lastUpstreamScopedHeader = r.Header.Get("X-Agent-Plane-GraphQL-Upstream-Scoped")
+		lastTargetEndpoint = r.Header.Get("X-Agent-Plane-Target-Endpoint")
+		lastTargetPath = r.Header.Get("X-Agent-Plane-Target-Path")
 		lastTargetURL = r.Header.Get("X-Agent-Plane-Target-URL")
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
@@ -559,7 +559,6 @@ func TestEgressForwardsWithoutPathOrGraphQLParsing(t *testing.T) {
 	h, err := egress.NewHandler(egress.Config{
 		BrokerURL:   broker.URL,
 		BrokerToken: "broker-egress-service-token-0123456789abcdef",
-		UpstreamURL: "https://github.com",
 		Logger:      log.New(io.Discard, "", 0),
 	})
 	if err != nil {
@@ -569,37 +568,63 @@ func TestEgressForwardsWithoutPathOrGraphQLParsing(t *testing.T) {
 	defer proxy.Close()
 
 	cases := []struct {
-		name           string
-		method         string
-		path           string
-		body           string
-		wantTargetHost string
+		name         string
+		method       string
+		path         string
+		body         string
+		wantEndpoint string
+		wantPath     string
 	}{
 		{
-			name:           "ghsa private fork rest",
-			method:         http.MethodGet,
-			path:           "/api/v3/repos/puma/puma-ghsa-1234/pulls",
-			wantTargetHost: "https://api.github.com/repos/puma/puma-ghsa-1234/pulls",
+			name:         "ghsa private fork rest",
+			method:       http.MethodGet,
+			path:         "/api/v3/repos/puma/puma-ghsa-1234/pulls",
+			wantEndpoint: "api",
+			wantPath:     "/repos/puma/puma-ghsa-1234/pulls",
 		},
 		{
-			name:           "multi-repo graphql query",
-			method:         http.MethodPost,
-			path:           "/api/graphql",
-			body:           `{"query":"query { a: repository(owner: \"puma\", name: \"puma\") { id } b: repository(owner: \"puma\", name: \"puma-ghsa-1234\") { id } }"}`,
-			wantTargetHost: "https://api.github.com/graphql",
+			name:         "multi-repo graphql query",
+			method:       http.MethodPost,
+			path:         "/api/graphql",
+			body:         `{"query":"query { a: repository(owner: \"puma\", name: \"puma\") { id } b: repository(owner: \"puma\", name: \"puma-ghsa-1234\") { id } }"}`,
+			wantEndpoint: "api",
+			wantPath:     "/graphql",
 		},
 		{
-			name:           "org search graphql query",
-			method:         http.MethodPost,
-			path:           "/api/graphql",
-			body:           `{"query":"query { search(type: ISSUE, query: \"org:puma is:pr\", first: 5) { issueCount } }"}`,
-			wantTargetHost: "https://api.github.com/graphql",
+			name:         "org search graphql query",
+			method:       http.MethodPost,
+			path:         "/api/graphql",
+			body:         `{"query":"query { search(type: ISSUE, query: \"org:puma is:pr\", first: 5) { issueCount } }"}`,
+			wantEndpoint: "api",
+			wantPath:     "/graphql",
 		},
 		{
-			name:           "user endpoint",
-			method:         http.MethodGet,
-			path:           "/api/v3/user",
-			wantTargetHost: "https://api.github.com/user",
+			name:         "user endpoint",
+			method:       http.MethodGet,
+			path:         "/api/v3/user",
+			wantEndpoint: "api",
+			wantPath:     "/user",
+		},
+		{
+			name:         "api v3 root without trailing slash",
+			method:       http.MethodGet,
+			path:         "/api/v3",
+			wantEndpoint: "api",
+			wantPath:     "/",
+		},
+		{
+			name:         "percent-encoded branch slash preserved",
+			method:       http.MethodGet,
+			path:         "/api/v3/repos/puma/puma/branches/fix%2Fsecurity-505",
+			wantEndpoint: "api",
+			wantPath:     "/repos/puma/puma/branches/fix%2Fsecurity-505",
+		},
+		{
+			name:         "percent-encoded space preserved",
+			method:       http.MethodGet,
+			path:         "/api/v3/repos/puma/puma/contents/docs/my%20file.md",
+			wantEndpoint: "api",
+			wantPath:     "/repos/puma/puma/contents/docs/my%20file.md",
 		},
 	}
 
@@ -628,8 +653,11 @@ func TestEgressForwardsWithoutPathOrGraphQLParsing(t *testing.T) {
 			if resp.StatusCode != http.StatusOK {
 				t.Fatalf("expected 200 forwarded to broker, got %d", resp.StatusCode)
 			}
-			if lastTargetURL != tc.wantTargetHost {
-				t.Fatalf("expected target URL %q, got %q", tc.wantTargetHost, lastTargetURL)
+			if lastTargetURL != "" {
+				t.Fatalf("expected no X-Agent-Plane-Target-URL header, got %q", lastTargetURL)
+			}
+			if lastTargetEndpoint != tc.wantEndpoint || lastTargetPath != tc.wantPath {
+				t.Fatalf("expected endpoint=%q path=%q, got endpoint=%q path=%q", tc.wantEndpoint, tc.wantPath, lastTargetEndpoint, lastTargetPath)
 			}
 			if lastRepoHeader != "" || lastIdentityHeader != "" || lastUpstreamScopedHeader != "" {
 				t.Fatalf("expected no repo/identity/graphql-scoped headers forwarded to broker, got repo=%q identity=%q graphql=%q",

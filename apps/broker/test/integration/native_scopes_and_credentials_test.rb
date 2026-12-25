@@ -465,7 +465,7 @@ class NativeScopesAndCredentialsTest < PlacementsTest
         role: "readonly",
         ttl_seconds: 600
       ),
-      headers: headers
+      headers: operator_headers
     assert_response :created
     created = response.parsed_body
     assert created["secret_id"].start_with?("dyn_")
@@ -490,7 +490,7 @@ class NativeScopesAndCredentialsTest < PlacementsTest
         role: "readonly",
         ttl_seconds: 600
       ),
-      headers: headers
+      headers: operator_headers
     assert_response :created
     second_id = response.parsed_body["secret_id"]
 

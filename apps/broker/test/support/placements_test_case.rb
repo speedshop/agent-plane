@@ -98,6 +98,33 @@ class PlacementsTest < ActionDispatch::IntegrationTest
     {"Authorization" => "Bearer #{authorization}", "Content-Type" => "application/json"}
   end
 
+  def issue_stand_in_for_test(sandbox_id:, env_var:, connection_name:, session_id: nil, compartment: "lab", repository: nil, repositories: nil, permissions: nil, ttl_seconds: 600)
+    stand_in, raw_token = StandIn.issue!(
+      sandbox_id: sandbox_id,
+      session_id: session_id,
+      compartment: compartment,
+      env_var: env_var,
+      connection_name: connection_name,
+      repository: repository,
+      repositories: repositories,
+      permissions: permissions,
+      ttl_seconds: ttl_seconds,
+      max_ttl_seconds: BrokerSettings.current.max_lease_seconds
+    )
+    attestation = CompactJws.sign(
+      {
+        "aud" => "egress",
+        "sub" => stand_in.sandbox_id,
+        "jti" => SecureRandom.hex(16),
+        "iat" => Time.now.to_i,
+        "exp" => stand_in.expires_at.to_i
+      },
+      BrokerSettings.current.lease_key,
+      type: "ap-egress+jwt"
+    )
+    [stand_in, raw_token, attestation]
+  end
+
   def payload(token) = decode_json(token.split(".").fetch(1))
   def decode_json(segment) = JSON.parse(Base64.urlsafe_decode64(segment))
 

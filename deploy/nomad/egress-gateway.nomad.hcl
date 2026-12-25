@@ -6,8 +6,8 @@ variable "image" {
 
 variable "allowed_hosts" {
   type        = string
-  default     = "api.github.com,github.com"
-  description = "Comma-separated allowlist of upstream egress hosts"
+  default     = ""
+  description = "Deprecated (ignored): upstream origin pinning is enforced by Access Broker"
 }
 
 job "egress-gateway" {
@@ -66,8 +66,7 @@ job "egress-gateway" {
       }
 
       env {
-        EGRESS_LISTEN_ADDR   = "0.0.0.0:8081"
-        EGRESS_ALLOWED_HOSTS = var.allowed_hosts
+        EGRESS_LISTEN_ADDR = "0.0.0.0:8081"
       }
 
       template {

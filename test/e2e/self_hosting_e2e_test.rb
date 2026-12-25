@@ -90,6 +90,7 @@ class SelfHostingE2ETest < Minitest::Test
 
     @runtime_events = []
     @harnesses = {}
+    @sandbox_leases = []
     @runtime_mutex = Mutex.new
     start_fake_runtime!
 
@@ -120,6 +121,7 @@ class SelfHostingE2ETest < Minitest::Test
       "BROKER_DISPATCHER_TOKEN" => @dispatcher_token,
       "BROKER_PROVISIONER_TOKEN" => @broker_token,
       "BROKER_EGRESS_TOKEN" => @egress_token,
+      "BROKER_ALLOW_LOOPBACK_UPSTREAMS" => "1",
       "BROKER_GATEWAY_TOKEN" => @gateway_token,
       "BROKER_SESSION_REQUEST_LIMIT" => "100",
       "BROKER_ROUTE_ANTHROPIC_ZDR_API_KEY" => "sk-ant-zdr-real",
@@ -189,25 +191,6 @@ class SelfHostingE2ETest < Minitest::Test
     }, token: @gateway_token)
     assert_equal 403, st, "expected claude-only pass-through route to reject codex: #{r_bad.inspect}"
 
-    st, _ = broker_json("POST", "/v1/connections", {
-      name: "personal-pat",
-      kind: "static_token",
-      service: "github",
-      compartment: @compartment,
-      metadata: {unscoped: true}
-    }, token: @dispatcher_token)
-    assert_equal 201, st
-
-    st, refused = broker_json("POST", "/v1/stand_ins", {
-      sandbox_id: "sbx-self-host-1",
-      compartment: @compartment,
-      env_var: "GH_TOKEN",
-      connection_name: "personal-pat",
-      repository: @repo
-    }, token: @dispatcher_token)
-    assert_equal 422, st, "expected unscoped static token stand-in to be refused: #{refused.inspect}"
-    assert_equal "unscoped_token_disallowed", refused["error"]
-
     st, conn = broker_json("POST", "/v1/connections", {
       name: "agent-plane-gh-app",
       kind: "github_app",
@@ -218,22 +201,24 @@ class SelfHostingE2ETest < Minitest::Test
         app_id: "424242",
         installation_id: "999001",
         api_base_url: "http://127.0.0.1:#{@github_port}",
+        endpoints: {
+          api: "http://127.0.0.1:#{@github_port}",
+          git: "http://127.0.0.1:#{@github_port}"
+        },
         permissions: {contents: "write", pull_requests: "write"}
       }
     }, token: @dispatcher_token)
     assert_equal 201, st, "create github_app connection failed: #{conn.inspect}"
 
-    st, si = broker_json("POST", "/v1/stand_ins", {
-      sandbox_id: "sbx-self-host-1",
-      compartment: @compartment,
-      env_var: "GH_TOKEN",
-      connection_name: "agent-plane-gh-app",
-      repository: @repo
+    st, sb = broker_json("POST", "/v1/sandboxes", {
+      launch: sign_sandbox_launch_jws
     }, token: @dispatcher_token)
-    assert_equal 201, st, "issue stand-in failed: #{si.inspect}"
-    stand_in_token = si.fetch("token")
-    sandbox_attestation = si.fetch("sandbox_attestation")
-    assert stand_in_token.start_with?("ap_si_")
+    assert_equal 200, st, "sandbox launch failed: #{sb.inspect}"
+    sandbox_claims = @runtime_mutex.synchronize { @sandbox_leases.last }
+    refute_nil sandbox_claims, "expected fake runtime to capture signed sandbox lease"
+    stand_in_token = sandbox_claims.dig("git", "stand_in_token")
+    sandbox_attestation = sandbox_claims.fetch("egress_attestation")
+    assert stand_in_token&.start_with?("ap_si_")
 
     basic = ["x-access-token:#{stand_in_token}"].pack("m0")
     eg_status, eg_body = unix_http(@egress_sock, "POST", "/#{@repo}.git/git-receive-pack", {
@@ -384,8 +369,7 @@ class SelfHostingE2ETest < Minitest::Test
     env = {
       "EGRESS_LISTEN_ADDR" => "unix://#{@egress_sock}",
       "EGRESS_BROKER_URL" => "unix://#{@broker_sock}",
-      "EGRESS_BROKER_TOKEN" => @egress_token,
-      "EGRESS_UPSTREAM_URL" => "http://127.0.0.1:#{@github_port}"
+      "EGRESS_BROKER_TOKEN" => @egress_token
     }
     pid = Process.spawn(env, self.class.egress_binary, "egress", out: log_path, err: log_path)
     @pids << pid
@@ -512,6 +496,13 @@ class SelfHostingE2ETest < Minitest::Test
       default_thinking_level: high
       model_set:
         - "*"
+      grants:
+        env:
+          GH_TOKEN:
+            connection: agent-plane-gh-app
+            permissions:
+              contents: write
+              pull_requests: write
     YAML
 
     File.write(File.join(dir, "projects.yml"), <<~YAML)
@@ -534,6 +525,30 @@ class SelfHostingE2ETest < Minitest::Test
     out, _err, st = Open3.capture3("git", "-C", dir, "rev-parse", "HEAD")
     raise "git rev-parse failed" unless st.success?
     out.strip
+  end
+
+  def sign_sandbox_launch_jws
+    now = Time.now.to_i
+    claims = {
+      "aud" => @audience,
+      "compartment" => @compartment,
+      "exp" => now + 120,
+      "iat" => now,
+      "jti" => SecureRandom.hex(16),
+      "lease_seconds" => 300,
+      "policy_revision" => @catalog_rev,
+      "project" => @repo,
+      "repository" => @repo,
+      "template" => "self-host",
+      "command" => "echo self-host",
+      "cpus" => 1,
+      "memory_mib" => 512
+    }
+    header = encode_b64url(JSON.generate({"alg" => "EdDSA", "typ" => "JWT"}))
+    payload = encode_b64url(JSON.generate(claims))
+    signing_input = "#{header}.#{payload}"
+    sig = encode_b64url(@operator_key.sign(nil, signing_input))
+    "#{signing_input}.#{sig}"
   end
 
   def sign_launch_jws(session_id:, harness:, interface:, model_id:)
@@ -669,6 +684,12 @@ class SelfHostingE2ETest < Minitest::Test
       hid = claims.fetch("sub")
       record = {harness_id: hid, status: "running"}
       @runtime_mutex.synchronize { @harnesses[hid] = record; @runtime_events << {action: :create_harness, harness_id: hid} }
+      write_http(conn, 200, record)
+    elsif method == "POST" && path == "/v1/sandboxes"
+      claims = verify_jws!(JSON.parse(body).fetch("lease"))
+      sid = claims.fetch("sub")
+      record = {sandbox_id: sid, status: "running"}
+      @runtime_mutex.synchronize { @sandbox_leases << claims }
       write_http(conn, 200, record)
     elsif method == "GET" && path =~ %r{\A/v1/harnesses/([0-9a-f]{32})\z}
       record = @runtime_mutex.synchronize { @harnesses[Regexp.last_match(1)] }

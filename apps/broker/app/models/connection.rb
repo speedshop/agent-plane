@@ -33,9 +33,17 @@ class Connection < ActiveRecord::Base
     host
     transfer-encoding
   ].freeze
+  ENDPOINT_NAME_FORMAT = /\A[a-z0-9][a-z0-9._-]{0,63}\z/
+  SERVICE_ENDPOINTS = {
+    "github" => {
+      "api" => "https://api.github.com",
+      "git" => "https://github.com"
+    }.freeze
+  }.freeze
 
   class NotFound < ActiveRecord::RecordNotFound; end
   class DecryptionError < StandardError; end
+  class EndpointNotAllowed < StandardError; end
 
   self.filter_attributes += [:secret_value]
 
@@ -219,6 +227,83 @@ class Connection < ActiveRecord::Base
     self.class.extract_static_upstream_headers(metadata["upstream_headers"])
   end
 
+  def allow_private_ips?
+    metadata["allow_private_ips"] == true
+  end
+
+  def configured_endpoints
+    defaults = SERVICE_ENDPOINTS.fetch(service, {})
+    overrides = metadata["endpoints"].is_a?(Hash) ? metadata["endpoints"] : {}
+    merged = defaults.merge(overrides)
+    if service == "github" && !overrides.key?("api") && metadata["api_base_url"].is_a?(String) && !metadata["api_base_url"].strip.empty?
+      merged["api"] = metadata["api_base_url"].strip
+    end
+    if metadata["upstream_url"].is_a?(String) && !metadata["upstream_url"].strip.empty?
+      merged["default"] ||= metadata["upstream_url"].strip
+    end
+    merged
+  end
+
+  def resolve_endpoint_origin(endpoint_name)
+    key = endpoint_name.to_s.strip.downcase
+    raise EndpointNotAllowed, "invalid endpoint name" unless ENDPOINT_NAME_FORMAT.match?(key)
+
+    origin = configured_endpoints[key]
+    raise EndpointNotAllowed, "endpoint #{key} not configured for connection #{name}" if origin.blank?
+
+    uri = URI.parse(origin.to_s.strip)
+    unless (uri.is_a?(URI::HTTP) || uri.is_a?(URI::HTTPS)) && uri.hostname.present? && !uri.userinfo
+      raise EndpointNotAllowed, "invalid origin for endpoint #{key}"
+    end
+
+    origin.to_s.strip
+  rescue URI::InvalidURIError
+    raise EndpointNotAllowed, "invalid origin for endpoint #{key}"
+  end
+
+  def match_pinned_endpoint_url(raw_url)
+    target = URI.parse(raw_url.to_s.strip)
+    unless (target.is_a?(URI::HTTP) || target.is_a?(URI::HTTPS)) &&
+        target.hostname.present? && !target.userinfo && target.fragment.nil?
+      raise BrokerUpstreamClient::BlockedTargetError, "invalid legacy target URL"
+    end
+
+    target_scheme = target.scheme.downcase
+    target_host = target.hostname.downcase
+    target_port = target.port
+    target_path = target.path.to_s.empty? ? "/" : target.path.to_s
+
+    configured_endpoints.each do |ep_name, ep_origin|
+      next unless ENDPOINT_NAME_FORMAT.match?(ep_name.to_s)
+
+      pinned = URI.parse(ep_origin.to_s.strip)
+      next unless (pinned.is_a?(URI::HTTP) || pinned.is_a?(URI::HTTPS)) && pinned.hostname.present? && !pinned.userinfo
+      next unless pinned.scheme.downcase == target_scheme &&
+        pinned.hostname.downcase == target_host &&
+        pinned.port == target_port
+
+      pinned_base = pinned.path.to_s.sub(%r{/\z}, "")
+      rel_path = if pinned_base.empty?
+        target_path
+      elsif target_path == pinned_base
+        "/"
+      elsif target_path.start_with?("#{pinned_base}/")
+        target_path.delete_prefix(pinned_base)
+      else
+        next
+      end
+
+      rel_path = "#{rel_path}?#{target.query}" if target.query.present?
+      return [ep_name, rel_path]
+    rescue URI::InvalidURIError
+      next
+    end
+
+    raise BrokerUpstreamClient::BlockedTargetError, "legacy target URL does not match any pinned endpoint"
+  rescue URI::InvalidURIError
+    raise BrokerUpstreamClient::BlockedTargetError, "invalid legacy target URL"
+  end
+
   def metadata=(value)
     @invalid_metadata = false
     if value.nil?
@@ -322,6 +407,41 @@ class Connection < ActiveRecord::Base
       end
       if flag == true && kind != "static_token"
         errors.add(:metadata_json, "auth_headers is only supported for static_token connections")
+      end
+    end
+
+    if parsed.key?("allow_private_ips")
+      flag = parsed["allow_private_ips"]
+      unless flag == true || flag == false
+        errors.add(:metadata_json, "allow_private_ips must be a boolean")
+      end
+    end
+
+    if parsed.key?("endpoints")
+      endpoints = parsed["endpoints"]
+      unless endpoints.is_a?(Hash)
+        errors.add(:metadata_json, "endpoints must be an object")
+        return
+      end
+      endpoints.each do |ep_name, ep_origin|
+        unless ep_name.is_a?(String) && ENDPOINT_NAME_FORMAT.match?(ep_name)
+          errors.add(:metadata_json, "endpoints contains invalid endpoint name")
+          return
+        end
+        unless ep_origin.is_a?(String) && !ep_origin.strip.empty?
+          errors.add(:metadata_json, "endpoints values must be non-empty URL strings")
+          return
+        end
+        begin
+          uri = URI.parse(ep_origin.strip)
+          unless (uri.is_a?(URI::HTTP) || uri.is_a?(URI::HTTPS)) && uri.hostname.present? && !uri.userinfo
+            errors.add(:metadata_json, "endpoints values must be valid HTTP(S) origins without userinfo")
+            return
+          end
+        rescue URI::InvalidURIError
+          errors.add(:metadata_json, "endpoints values must be valid HTTP(S) origins")
+          return
+        end
       end
     end
   end

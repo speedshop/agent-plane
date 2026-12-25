@@ -74,6 +74,7 @@ class BrokerSettings
     if env.key?("BROKER_EGRESS_TOKEN")
       @egress_token = service_token(env, "BROKER_EGRESS_TOKEN")
     end
+    @allow_loopback_upstreams = env["BROKER_ALLOW_LOOPBACK_UPSTREAMS"] == "1"
     if env.key?("BROKER_OPERATOR_TOKEN")
       @operator_token = service_token(env, "BROKER_OPERATOR_TOKEN")
       if [@dispatcher_token, @provisioner_token, @gateway_token, @egress_token, @preview_token].compact.include?(@operator_token)
@@ -110,6 +111,10 @@ class BrokerSettings
         acc[key.dup.freeze] = value.dup.freeze
       end
     end.freeze
+  end
+
+  def allow_loopback_upstreams?
+    @allow_loopback_upstreams
   end
 
   def catalog

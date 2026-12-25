@@ -111,7 +111,6 @@ func TestApGatewayMCPAndEgressSubcommandsServeHealthAndDrain(t *testing.T) {
 					"EGRESS_LISTEN_ADDR=" + addr,
 					"EGRESS_BROKER_URL=" + broker.URL,
 					"EGRESS_BROKER_TOKEN=" + strings.Repeat("b", 64),
-					"EGRESS_ALLOWED_HOSTS=api.github.com",
 				}
 			},
 		},

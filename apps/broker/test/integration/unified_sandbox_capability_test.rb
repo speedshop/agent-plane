@@ -189,17 +189,13 @@ class UnifiedSandboxCapabilityTest < PlacementsTest
       response.parsed_body
     )
 
-    post "/v1/stand_ins",
-      params: JSON.generate(
-        sandbox_id: child1_id,
-        env_var: "GH_TOKEN",
-        connection_name: "acme-github",
-        repository: "git/git"
-      ),
-      headers: headers
-    assert_response :created
-    child1_stand_in_token = response.parsed_body.fetch("token")
-    assert_equal "sess-child-1", response.parsed_body["session_id"]
+    child1_stand_in, child1_stand_in_token, child1_attest = issue_stand_in_for_test(
+      sandbox_id: child1_id,
+      env_var: "GH_TOKEN",
+      connection_name: "acme-github",
+      repository: "git/git"
+    )
+    assert_equal "sess-child-1", child1_stand_in.session_id
 
     child2_id = SecureRandom.hex(16)
     post "/v1/sandboxes/child",
@@ -216,9 +212,17 @@ class UnifiedSandboxCapabilityTest < PlacementsTest
     assert_equal [child1_id], response.parsed_body["superseded_sandbox_ids"]
     assert_equal "cancelled", SandboxLease.find_by!(sandbox_id: child1_id).status
 
-    post "/v1/stand_ins/egress",
-      params: JSON.generate(repository: "git/git"),
-      headers: headers(child1_stand_in_token)
+    egress_token = SecureRandom.hex(32)
+    @env["BROKER_EGRESS_TOKEN"] = egress_token
+    configure
+    post "/v1/stand_ins/proxy",
+      headers: headers(egress_token).merge(
+        "X-Agent-Plane-Stand-In-Token" => child1_stand_in_token,
+        "X-Agent-Plane-Sandbox-Attestation" => child1_attest,
+        "X-Agent-Plane-Target-Method" => "GET",
+        "X-Agent-Plane-Target-Endpoint" => "api",
+        "X-Agent-Plane-Target-Path" => "/repos/git/git"
+      )
     assert_error 401, "stand_in_revoked"
 
     child3_id = SecureRandom.hex(16)
@@ -243,16 +247,12 @@ class UnifiedSandboxCapabilityTest < PlacementsTest
       headers: provisioner_headers
     assert_error 409, "max_concurrent_exceeded"
 
-    post "/v1/stand_ins",
-      params: JSON.generate(
-        sandbox_id: child3_id,
-        env_var: "GH_TOKEN",
-        connection_name: "acme-github",
-        repository: "git/git"
-      ),
-      headers: headers
-    assert_response :created
-    child3_stand_in_token = response.parsed_body.fetch("token")
+    _child3_stand_in, child3_stand_in_token, child3_attest = issue_stand_in_for_test(
+      sandbox_id: child3_id,
+      env_var: "GH_TOKEN",
+      connection_name: "acme-github",
+      repository: "git/git"
+    )
 
     now = Time.now.to_i
     cancel_token = CompactJws.sign(
@@ -276,9 +276,14 @@ class UnifiedSandboxCapabilityTest < PlacementsTest
     assert_response :ok
     assert_equal "exited", response.parsed_body["status"]
 
-    post "/v1/stand_ins/egress",
-      params: JSON.generate(repository: "git/git"),
-      headers: headers(child3_stand_in_token)
+    post "/v1/stand_ins/proxy",
+      headers: headers(egress_token).merge(
+        "X-Agent-Plane-Stand-In-Token" => child3_stand_in_token,
+        "X-Agent-Plane-Sandbox-Attestation" => child3_attest,
+        "X-Agent-Plane-Target-Method" => "GET",
+        "X-Agent-Plane-Target-Endpoint" => "api",
+        "X-Agent-Plane-Target-Path" => "/repos/git/git"
+      )
     assert_error 401, "stand_in_revoked"
   end
 
@@ -301,16 +306,12 @@ class UnifiedSandboxCapabilityTest < PlacementsTest
       headers: headers(@env.fetch("BROKER_PROVISIONER_TOKEN"))
     assert_response :created
 
-    post "/v1/stand_ins",
-      params: JSON.generate(
-        sandbox_id: child_id,
-        env_var: "GH_TOKEN",
-        connection_name: "acme-github",
-        repository: "git/git"
-      ),
-      headers: headers
-    assert_response :created
-    stand_in_token = response.parsed_body.fetch("token")
+    _stand_in, stand_in_token, stand_in_attest = issue_stand_in_for_test(
+      sandbox_id: child_id,
+      env_var: "GH_TOKEN",
+      connection_name: "acme-github",
+      repository: "git/git"
+    )
 
     @provider.replies << ->(_request) { ["200 OK", JSON.generate(status: "revoked")] }
     post "/v1/sessions/#{session_id}/revoke", headers: headers
@@ -323,9 +324,17 @@ class UnifiedSandboxCapabilityTest < PlacementsTest
 
     assert_equal "cancelled", SandboxLease.find_by!(sandbox_id: child_id).status
 
-    post "/v1/stand_ins/egress",
-      params: JSON.generate(repository: "git/git"),
-      headers: headers(stand_in_token)
+    egress_token = SecureRandom.hex(32)
+    @env["BROKER_EGRESS_TOKEN"] = egress_token
+    configure
+    post "/v1/stand_ins/proxy",
+      headers: headers(egress_token).merge(
+        "X-Agent-Plane-Stand-In-Token" => stand_in_token,
+        "X-Agent-Plane-Sandbox-Attestation" => stand_in_attest,
+        "X-Agent-Plane-Target-Method" => "GET",
+        "X-Agent-Plane-Target-Endpoint" => "api",
+        "X-Agent-Plane-Target-Path" => "/repos/git/git"
+      )
     assert_error 401, "stand_in_revoked"
 
     post "/v1/mcp/authorize",
@@ -472,16 +481,12 @@ class UnifiedSandboxCapabilityTest < PlacementsTest
       headers: headers(@env.fetch("BROKER_PROVISIONER_TOKEN"))
     assert_response :created
 
-    post "/v1/stand_ins",
-      params: JSON.generate(
-        sandbox_id: child_id,
-        env_var: "GH_TOKEN",
-        connection_name: "acme-github",
-        repository: "git/git"
-      ),
-      headers: headers
-    assert_response :created
-    stand_in_token = response.parsed_body.fetch("token")
+    _stand_in, stand_in_token, stand_in_attest = issue_stand_in_for_test(
+      sandbox_id: child_id,
+      env_var: "GH_TOKEN",
+      connection_name: "acme-github",
+      repository: "git/git"
+    )
 
     suspend_now = Time.now.to_i
     suspend_token = CompactJws.sign(
@@ -512,9 +517,17 @@ class UnifiedSandboxCapabilityTest < PlacementsTest
 
     assert_equal "cancelled", SandboxLease.find_by!(sandbox_id: child_id).status
 
-    post "/v1/stand_ins/egress",
-      params: JSON.generate(repository: "git/git"),
-      headers: headers(stand_in_token)
+    egress_token = SecureRandom.hex(32)
+    @env["BROKER_EGRESS_TOKEN"] = egress_token
+    configure
+    post "/v1/stand_ins/proxy",
+      headers: headers(egress_token).merge(
+        "X-Agent-Plane-Stand-In-Token" => stand_in_token,
+        "X-Agent-Plane-Sandbox-Attestation" => stand_in_attest,
+        "X-Agent-Plane-Target-Method" => "GET",
+        "X-Agent-Plane-Target-Endpoint" => "api",
+        "X-Agent-Plane-Target-Path" => "/repos/git/git"
+      )
     assert_error 401, "stand_in_revoked"
 
     post "/v1/mcp/authorize",

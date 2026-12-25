@@ -156,6 +156,13 @@ unless job.match?(/^\s*memory_max\s*=\s*#{profile.fetch("memory_mib")}\s*$/)
   errors << "Nomad harness memory_max must match harnesses/profile.json"
 end
 
+Dir.glob("apps/broker/app/controllers/**/*.rb").sort.each do |controller_path|
+  content = File.read(controller_path)
+  if content.match?(/\bNet::HTTP\.(?:new|start)\b/)
+    errors << "#{controller_path}: controllers must not instantiate Net::HTTP directly; route outbound credentialed HTTP through BrokerUpstreamClient"
+  end
+end
+
 unless errors.empty?
   errors.each { |e| warn "structure-lint error: #{e}" }
   exit 1
