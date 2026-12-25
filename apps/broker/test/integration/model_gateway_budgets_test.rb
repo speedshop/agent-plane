@@ -275,7 +275,6 @@ class ModelGatewayBudgetsTest < PlacementsTest
 
       call = InferenceCall.sole
       assert_equal [1000, 1000, 2000, 4000], [call.input_tokens, call.output_tokens, call.cache_read_tokens, call.cache_creation_tokens]
-      # claude-haiku-5-5: 1000*0.10 + 1000*0.50 + 2000*0.01 + 4000*0.125 = 100 + 500 + 20 + 500 = 1120 micros
       assert_equal 1120, call.cost_usd_micros
 
       get "/v1/sessions/#{lease.session_id}/inference_calls",
@@ -308,7 +307,6 @@ class ModelGatewayBudgetsTest < PlacementsTest
       invoke_stream(ticket, route: "chat/completions", model: "gpt-6.3-astra")
       assert_response :ok
 
-      # Base tier: uncached 2000*8 + cached 8000*0.4 + output 1000*40 = 16_000 + 3_200 + 40_000 = 59_200 micros
       assert_equal 59_200, InferenceCall.sole.cost_usd_micros
     end
 
@@ -331,7 +329,6 @@ class ModelGatewayBudgetsTest < PlacementsTest
       invoke_stream(ticket, route: "chat/completions", model: "gpt-6.3-astra")
       assert_response :ok
 
-      # >272k tier (2x): (uncached 100_000*8 + cached 200_000*0.4 + output 1_000*40) * 2 = (800_000 + 80_000 + 40_000) * 2 = 1_840_000 micros
       assert_equal 1_840_000, InferenceCall.sole.cost_usd_micros
     end
   end
