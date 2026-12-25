@@ -95,6 +95,7 @@ class ModelRouteResolver
     billing = route["billing"]
     auth_mode = winner[:auth_mode]
     raw_auth_header = resolve_auth_header(winner[:name], provider, auth_mode)
+    configured_url = configured_upstream(winner[:name], provider, route, host_auth: auth_mode == "host_auth")
 
     result = {
       "route_name" => winner[:name],
@@ -110,6 +111,7 @@ class ModelRouteResolver
     if include_sealed_auth
       result["sealed_auth_header"] = raw_auth_header ? SealedSecret.new(raw_auth_header) : nil
       result["pricing"] = winner[:pricing] if winner[:pricing].is_a?(Hash)
+      result["allow_private_ips"] = true if route["allow_private_ips"] == true || configured_url.present?
     end
     result
   end

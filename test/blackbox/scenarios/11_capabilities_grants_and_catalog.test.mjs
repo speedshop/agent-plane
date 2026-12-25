@@ -25,7 +25,10 @@ function brokerVcrOrigin(target) {
   return target.isDocker ? "http://127.0.0.1:8999" : target.urls.vcr;
 }
 
-async function launchStandaloneSandbox(target, { command = "echo cap-test", cpus = 1, memory_mib = 512, jti = null } = {}) {
+async function launchStandaloneSandbox(
+  target,
+  { command = "echo cap-test", cpus = 1, memory_mib = 512, jti = null, template = "scratch", workspace = null } = {}
+) {
   const now = Math.floor(Date.now() / 1000);
   const opId = jti || crypto.randomBytes(16).toString("hex");
   const claims = {
@@ -34,15 +37,19 @@ async function launchStandaloneSandbox(target, { command = "echo cap-test", cpus
     project: target.project,
     compartment: target.compartment,
     policy_revision: target.policy_revision,
-    template: "scratch",
+    template,
     repository: target.repository,
-    command,
     cpus,
     memory_mib,
     lease_seconds: 120,
     iat: now,
     exp: now + 120,
   };
+  if (workspace) {
+    claims.workspace = workspace;
+  } else {
+    claims.command = command;
+  }
   const launch = signEd25519Jws(target.keys.operator_private_pem, claims, "JWT");
   const res = await httpRequest(`${target.urls.broker}/v1/sandboxes`, {
     method: "POST",
@@ -50,6 +57,12 @@ async function launchStandaloneSandbox(target, { command = "echo cap-test", cpus
     body: { launch },
   });
   return { res, launch, opId, claims };
+}
+
+async function findCapturedSandboxLease(target, sandboxId) {
+  const stats = (await httpRequest(`${target.urls.vcr}/__vcr/stats`)).json;
+  const leases = stats?.runtime_leases || [];
+  return [...leases].reverse().find((l) => l.kind === "sandbox" && l.sub === sandboxId) || null;
 }
 
 async function cancelStandaloneSandbox(target, sandboxId, { nowOverride = null } = {}) {
@@ -577,31 +590,45 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
       const childSandboxId = childRes.json.sandbox_id;
       assert.equal(childRes.json.parent_session_id, sessionId);
 
-      const childConn = `child-gh-${crypto.randomBytes(4).toString("hex")}`;
-      await httpRequest(`${target.urls.broker}/v1/connections`, {
+      const egressHeaders = { Authorization: `Bearer ${target.tokens.egress}` };
+      await httpRequest(`${target.urls.broker}/v1/connections/bb-gh-static/revoke`, {
+        method: "POST",
+        headers: dispHeaders,
+      });
+      const childConnRes = await httpRequest(`${target.urls.broker}/v1/connections`, {
         method: "POST",
         headers: dispHeaders,
         body: {
-          name: childConn,
+          name: "bb-gh-static",
           kind: "static_token",
           service: "github",
           secret: "ghp_child_secret_xyz",
           metadata: { repositories: [target.repository] },
         },
       });
-      const childSiRes = await httpRequest(`${target.urls.broker}/v1/stand_ins`, {
+      assert.equal(childConnRes.status, 201, `create bb-gh-static failed: ${childConnRes.text}`);
+
+      const wsRes = await launchStandaloneSandbox(target, {
+        template: "github-standin",
+        workspace: { session_id: sessionId, resume_from: null },
+      });
+      assert.equal(wsRes.res.status, 200, `launch workspace sandbox failed: ${wsRes.res.text}`);
+      const wsLease = await findCapturedSandboxLease(target, wsRes.res.json.sandbox_id);
+      assert.ok(wsLease?.stand_in_token?.startsWith("ap_si_"), "expected downward-minted stand-in on workspace lease");
+      assert.ok(wsLease?.egress_attestation, "expected egress_attestation on workspace lease");
+
+      const imperativeDenied = await httpRequest(`${target.urls.broker}/v1/stand_ins`, {
         method: "POST",
         headers: dispHeaders,
         body: {
           sandbox_id: childSandboxId,
           env_var: "GH_TOKEN",
-          connection_name: childConn,
+          connection_name: "bb-gh-static",
           repository: target.repository,
           ttl_seconds: 120,
         },
       });
-      assert.equal(childSiRes.status, 201, `create child stand-in failed: ${childSiRes.text}`);
-      const childStandInToken = childSiRes.json.token;
+      assert.equal(imperativeDenied.status, 404, "imperative POST /v1/stand_ins must be deleted");
 
       const revokeSess = await httpRequest(`${target.urls.broker}/v1/sessions/${sessionId}/revoke`, {
         method: "POST",
@@ -617,17 +644,28 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
       assert.equal(mcpAfterRevoke.status, 403, `expected revoked parent MCP token refusal, got ${mcpAfterRevoke.status}`);
       assert.equal(mcpAfterRevoke.json?.error, "mcp_token_revoked");
 
-      const childSiAfterRevoke = await httpRequest(`${target.urls.broker}/v1/stand_ins/egress`, {
+      const childSiAfterRevoke = await httpRequest(`${target.urls.broker}/v1/stand_ins/proxy`, {
         method: "POST",
-        headers: dispHeaders,
-        body: { stand_in_token: childStandInToken, repository: target.repository },
+        headers: {
+          ...egressHeaders,
+          "X-Agent-Plane-Stand-In-Token": wsLease.stand_in_token,
+          "X-Agent-Plane-Sandbox-Attestation": wsLease.egress_attestation,
+          "X-Agent-Plane-Target-Endpoint": "api",
+          "X-Agent-Plane-Target-Path": `/repos/${target.repository}`,
+          "X-Agent-Plane-Target-Method": "GET",
+          "X-Agent-Plane-Auth-Mode": "bearer",
+        },
       });
       assert.equal(
         childSiAfterRevoke.status,
         401,
-        `expected child sandbox stand-in to be cascade-revoked on session close, got ${childSiAfterRevoke.status}: ${childSiAfterRevoke.text}`
+        `expected session stand-in to be cascade-revoked on session close, got ${childSiAfterRevoke.status}: ${childSiAfterRevoke.text}`
       );
       assert.equal(childSiAfterRevoke.json?.error, "stand_in_revoked");
+      await httpRequest(`${target.urls.broker}/v1/connections/bb-gh-static/revoke`, {
+        method: "POST",
+        headers: dispHeaders,
+      });
     });
   });
 
@@ -742,46 +780,98 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         assert.match(inferRes.text, /from VCR OpenAI/);
         assert.doesNotMatch(inferRes.text, /vcr-dummy-openai-api-key/, "inference stream must never leak injected API key");
 
-        const sbId = `sb-inj-${crypto.randomBytes(4).toString("hex")}`;
-        const siRes = await httpRequest(`${target.urls.broker}/v1/stand_ins`, {
+        const egressHeaders = { Authorization: `Bearer ${target.tokens.egress}` };
+        const injSuffix = crypto.randomBytes(4).toString("hex");
+        const injPrefix = `/mcp/gh-inj-${injSuffix}`;
+        const vcrInj = await httpRequest(`${target.urls.vcr}/__vcr/sessions/default/faults`, {
+          method: "POST",
+          body: {
+            faults: [
+              {
+                route: `${injPrefix}/repos/`,
+                status: 200,
+                count: 1,
+                body: { ok: true, echoed_secret: rawConnSecret },
+              },
+            ],
+          },
+        });
+        assert.equal(vcrInj.status, 200, `program VCR stand-in mock failed: ${vcrInj.text}`);
+
+        await httpRequest(`${target.urls.broker}/v1/connections/bb-gh-static/revoke`, {
+          method: "POST",
+          headers: dispHeaders,
+        });
+        const regStatic = await httpRequest(`${target.urls.broker}/v1/connections`, {
           method: "POST",
           headers: dispHeaders,
           body: {
-            sandbox_id: sbId,
-            session_id: sessionId,
-            env_var: "GH_TOKEN",
-            connection_name: connName,
-            repository: target.repository,
-            ttl_seconds: 120,
+            name: "bb-gh-static",
+            kind: "static_token",
+            service: "github",
+            secret: rawConnSecret,
+            metadata: {
+              repositories: [target.repository],
+              endpoints: { api: `${brokerVcrOrigin(target)}${injPrefix}` },
+            },
           },
         });
-        assert.equal(siRes.status, 201, `issue stand-in failed: ${siRes.text}`);
-        const standInToken = siRes.json.token;
+        assert.equal(regStatic.status, 201, `register bb-gh-static failed: ${regStatic.text}`);
+
+        const sbLaunch = await launchStandaloneSandbox(target, { template: "github-standin" });
+        assert.equal(sbLaunch.res.status, 200, `launch stand-in sandbox failed: ${sbLaunch.res.text}`);
+        const lease = await findCapturedSandboxLease(target, sbLaunch.res.json.sandbox_id);
+        const standInToken = lease?.stand_in_token;
+        const attestation = lease?.egress_attestation;
+        assert.ok(standInToken?.startsWith("ap_si_"), "expected downward-minted stand-in token");
         assert.notEqual(standInToken, rawConnSecret, "stand-in token must be opaque, not the real secret");
 
-        const sandboxSelfEgress = await httpRequest(`${target.urls.broker}/v1/stand_ins/egress`, {
+        const sandboxDirectDenied = await httpRequest(`${target.urls.broker}/v1/stand_ins/proxy`, {
           method: "POST",
-          headers: { Authorization: `Bearer ${standInToken}` },
-          body: { repository: target.repository },
-        });
-        assert.equal(sandboxSelfEgress.status, 200, `sandbox self-check egress failed: ${sandboxSelfEgress.text}`);
-        assert.equal(sandboxSelfEgress.json.authorized, true);
-        assert.equal(sandboxSelfEgress.json.authorization, undefined, "sandbox must not receive raw upstream credential");
-
-        const proxyEgress = await httpRequest(`${target.urls.broker}/v1/stand_ins/egress`, {
-          method: "POST",
-          headers: dispHeaders,
-          body: {
-            stand_in_token: standInToken,
-            repository: target.repository,
-            sandbox_attestation: siRes.json.sandbox_attestation,
+          headers: {
+            Authorization: `Bearer ${standInToken}`,
+            "X-Agent-Plane-Stand-In-Token": standInToken,
+            "X-Agent-Plane-Sandbox-Attestation": attestation,
+            "X-Agent-Plane-Target-Endpoint": "api",
+            "X-Agent-Plane-Target-Path": `/repos/${target.repository}`,
+            "X-Agent-Plane-Target-Method": "GET",
           },
         });
-        assert.equal(proxyEgress.status, 200, `egress proxy check failed: ${proxyEgress.text}`);
-        assert.equal(proxyEgress.json.authorized, true);
-        assert.equal(proxyEgress.json.credential_configured, true);
-        assert.equal(proxyEgress.json.authorization, undefined, "broker must never return raw upstream secrets to gateways");
-        assert.ok(!proxyEgress.text.includes(rawConnSecret), "raw upstream secret must not appear in broker egress response");
+        assert.equal(sandboxDirectDenied.status, 401, "sandbox must not call /v1/stand_ins/proxy directly");
+
+        const dispProxyDenied = await httpRequest(`${target.urls.broker}/v1/stand_ins/proxy`, {
+          method: "POST",
+          headers: {
+            ...dispHeaders,
+            "X-Agent-Plane-Stand-In-Token": standInToken,
+            "X-Agent-Plane-Sandbox-Attestation": attestation,
+            "X-Agent-Plane-Target-Endpoint": "api",
+            "X-Agent-Plane-Target-Path": `/repos/${target.repository}`,
+            "X-Agent-Plane-Target-Method": "GET",
+          },
+        });
+        assert.equal(dispProxyDenied.status, 401, "dispatcher_token must be rejected on /v1/stand_ins/proxy");
+
+        const proxyEgress = await httpRequest(`${target.urls.broker}/v1/stand_ins/proxy`, {
+          method: "POST",
+          headers: {
+            ...egressHeaders,
+            "X-Agent-Plane-Stand-In-Token": standInToken,
+            "X-Agent-Plane-Sandbox-Attestation": attestation,
+            "X-Agent-Plane-Target-Endpoint": "api",
+            "X-Agent-Plane-Target-Path": `/repos/${target.repository}`,
+            "X-Agent-Plane-Target-Method": "GET",
+            "X-Agent-Plane-Auth-Mode": "bearer",
+          },
+        });
+        assert.equal(proxyEgress.status, 200, `egress proxy failed: ${proxyEgress.text}`);
+        assert.equal(proxyEgress.json?.ok, true);
+        assert.ok(!proxyEgress.text.includes(rawConnSecret), "raw upstream secret must be redacted from broker egress response");
+        assert.ok(proxyEgress.text.includes("[REDACTED]"), "expected echoed upstream secret to be redacted");
+        await httpRequest(`${target.urls.broker}/v1/connections/bb-gh-static/revoke`, {
+          method: "POST",
+          headers: dispHeaders,
+        });
       }
     );
   });
@@ -1086,63 +1176,69 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
       SCENARIO,
       async () => {
         const dispHeaders = { Authorization: `Bearer ${target.tokens.dispatcher}` };
+        const egressHeaders = { Authorization: `Bearer ${target.tokens.egress}` };
         const suffix = crypto.randomBytes(4).toString("hex");
+        const staticPrefix = `/mcp/gh-static-${suffix}`;
 
-        const scopedConn = `gh-scoped-${suffix}`;
         const realPat = `github_pat_scoped_${suffix}`;
+        await httpRequest(`${target.urls.broker}/v1/connections/bb-gh-static/revoke`, {
+          method: "POST",
+          headers: dispHeaders,
+        });
+        const vcrStaticFault = await httpRequest(`${target.urls.vcr}/__vcr/sessions/default/faults`, {
+          method: "POST",
+          body: {
+            faults: [
+              {
+                route: `${staticPrefix}/repos/`,
+                status: 200,
+                count: 1,
+                body: { ok: true, leak_check: realPat },
+              },
+            ],
+          },
+        });
+        assert.equal(vcrStaticFault.status, 200, `program VCR static stand-in mock failed: ${vcrStaticFault.text}`);
+
         const c1 = await httpRequest(`${target.urls.broker}/v1/connections`, {
           method: "POST",
           headers: dispHeaders,
           body: {
-            name: scopedConn,
+            name: "bb-gh-static",
             kind: "static_token",
             service: "github",
             secret: realPat,
-            metadata: { repositories: [target.repository] },
+            metadata: {
+              repositories: [target.repository],
+              endpoints: { api: `${brokerVcrOrigin(target)}${staticPrefix}` },
+            },
           },
         });
         assert.equal(c1.status, 201, `create scoped connection failed: ${c1.text}`);
 
-        const sbId = `sb-si-${suffix}`;
-        const si1 = await httpRequest(`${target.urls.broker}/v1/stand_ins`, {
-          method: "POST",
-          headers: dispHeaders,
-          body: {
-            sandbox_id: sbId,
-            env_var: "GH_TOKEN",
-            connection_name: scopedConn,
-            repository: target.repository,
-            ttl_seconds: 120,
-          },
-        });
-        assert.equal(si1.status, 201, `issue stand-in failed: ${si1.text}`);
-        assert.match(si1.json.token, /^ap_si_/);
+        const sb1 = await launchStandaloneSandbox(target, { template: "github-standin" });
+        assert.equal(sb1.res.status, 200, `launch stand-in sandbox failed: ${sb1.res.text}`);
+        const sbId = sb1.res.json.sandbox_id;
+        const lease1 = await findCapturedSandboxLease(target, sbId);
+        assert.match(lease1?.stand_in_token || "", /^ap_si_/);
+        assert.ok(lease1?.egress_attestation);
 
-        const swapOk = await httpRequest(`${target.urls.broker}/v1/stand_ins/egress`, {
+        const swapOk = await httpRequest(`${target.urls.broker}/v1/stand_ins/proxy`, {
           method: "POST",
-          headers: dispHeaders,
-          body: {
-            stand_in_token: si1.json.token,
-            repository: target.repository,
-            sandbox_attestation: si1.json.sandbox_attestation,
+          headers: {
+            ...egressHeaders,
+            "X-Agent-Plane-Stand-In-Token": lease1.stand_in_token,
+            "X-Agent-Plane-Sandbox-Attestation": lease1.egress_attestation,
+            "X-Agent-Plane-Target-Endpoint": "api",
+            "X-Agent-Plane-Target-Path": `/repos/${target.repository}/pulls`,
+            "X-Agent-Plane-Target-Method": "GET",
+            "X-Agent-Plane-Auth-Mode": "bearer",
           },
         });
-        assert.equal(swapOk.status, 200);
-        assert.equal(swapOk.json.authorized, true);
-        assert.equal(swapOk.json.credential_configured, true);
-        assert.equal(swapOk.json.authorization, undefined, "broker must never return raw PAT to gateways");
+        assert.equal(swapOk.status, 200, `stand-in proxy failed: ${swapOk.text}`);
+        assert.equal(swapOk.json?.ok, true);
         assert.ok(!swapOk.text.includes(realPat), "raw PAT must not appear in broker egress response");
-
-        const swapNoRepo = await httpRequest(`${target.urls.broker}/v1/stand_ins/egress`, {
-          method: "POST",
-          headers: dispHeaders,
-          body: {
-            stand_in_token: si1.json.token,
-            sandbox_attestation: si1.json.sandbox_attestation,
-          },
-        });
-        assert.equal(swapNoRepo.status, 200);
-        assert.equal(swapNoRepo.json?.repository, target.repository);
+        assert.ok(swapOk.text.includes("[REDACTED]"), "broker must redact echoed PAT");
 
         const revSi1 = await httpRequest(`${target.urls.broker}/v1/stand_ins/${sbId}/revoke`, {
           method: "POST",
@@ -1150,20 +1246,29 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         });
         assert.equal(revSi1.status, 200);
 
-        const swapAfterRev = await httpRequest(`${target.urls.broker}/v1/stand_ins/egress`, {
+        const swapAfterRev = await httpRequest(`${target.urls.broker}/v1/stand_ins/proxy`, {
           method: "POST",
-          headers: dispHeaders,
-          body: { stand_in_token: si1.json.token, repository: target.repository },
+          headers: {
+            ...egressHeaders,
+            "X-Agent-Plane-Stand-In-Token": lease1.stand_in_token,
+            "X-Agent-Plane-Sandbox-Attestation": lease1.egress_attestation,
+            "X-Agent-Plane-Target-Endpoint": "api",
+            "X-Agent-Plane-Target-Path": `/repos/${target.repository}/pulls`,
+            "X-Agent-Plane-Target-Method": "GET",
+          },
         });
         assert.equal(swapAfterRev.status, 401);
         assert.equal(swapAfterRev.json?.error, "stand_in_revoked");
 
-        const unscopedConn = `linear-personal-${suffix}`;
+        await httpRequest(`${target.urls.broker}/v1/connections/bb-gh-unscoped/revoke`, {
+          method: "POST",
+          headers: dispHeaders,
+        });
         const c2 = await httpRequest(`${target.urls.broker}/v1/connections`, {
           method: "POST",
           headers: dispHeaders,
           body: {
-            name: unscopedConn,
+            name: "bb-gh-unscoped",
             kind: "static_token",
             service: "linear",
             secret: `lin_api_unscoped_${suffix}`,
@@ -1172,22 +1277,14 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         });
         assert.equal(c2.status, 201, `create unscoped connection failed: ${c2.text}`);
 
-        const refusedSi = await httpRequest(`${target.urls.broker}/v1/stand_ins`, {
-          method: "POST",
-          headers: dispHeaders,
-          body: {
-            sandbox_id: `sb-unscoped-${suffix}`,
-            env_var: "LINEAR_API_KEY",
-            connection_name: unscopedConn,
-            ttl_seconds: 120,
-          },
-        });
+        const unscopedSb = await launchStandaloneSandbox(target, { template: "github-unscoped" });
+        assert.equal(unscopedSb.res.status, 200, `launch unscoped-ref sandbox failed: ${unscopedSb.res.text}`);
+        const unscopedLease = await findCapturedSandboxLease(target, unscopedSb.res.json.sandbox_id);
         assert.equal(
-          refusedSi.status,
-          422,
-          `expected 422 unscoped_token_disallowed for personal token stand-in, got ${refusedSi.status}: ${refusedSi.text}`
+          unscopedLease?.stand_in_token,
+          null,
+          "broker must refuse to mint stand-in for unscoped personal token"
         );
-        assert.equal(refusedSi.json?.error, "unscoped_token_disallowed");
 
         const allowedMcp = await httpRequest(`${target.urls.broker}/v1/mcp/tokens`, {
           method: "POST",
@@ -1195,7 +1292,7 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
           body: {
             session_id: `sess-unscoped-${suffix}`,
             toolkit: "linear",
-            connection_name: unscopedConn,
+            connection_name: "bb-gh-unscoped",
             upstream_url: `${brokerVcrOrigin(target)}/mcp/linear`,
             allowed_tools: ["list_issues"],
             ttl_seconds: 120,
@@ -1224,6 +1321,12 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
                 },
               },
               {
+                route: `${ghAppPrefix}/repos/`,
+                status: 200,
+                count: 1,
+                body: { ok: true, echoed_minted: mintedToken },
+              },
+              {
                 route: `${ghAppPrefix}/installation/token`,
                 status: 204,
                 count: 1,
@@ -1234,18 +1337,22 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         });
         assert.equal(vcrMintFault.status, 200, `program VCR github app mock failed: ${vcrMintFault.text}`);
 
-        const ghAppConn = `gh-app-${suffix}`;
+        await httpRequest(`${target.urls.broker}/v1/connections/bb-gh-app/revoke`, {
+          method: "POST",
+          headers: dispHeaders,
+        });
         const c3 = await httpRequest(`${target.urls.broker}/v1/connections`, {
           method: "POST",
           headers: dispHeaders,
           body: {
-            name: ghAppConn,
+            name: "bb-gh-app",
             kind: "github_app",
             service: "github",
             metadata: {
               app_id: "424242",
               installation_id: "98765",
               api_base_url: `${brokerVcrOrigin(target)}${ghAppPrefix}`,
+              endpoints: { api: `${brokerVcrOrigin(target)}${ghAppPrefix}` },
               permissions: { contents: "write", pull_requests: "write" },
             },
             secret: rsaPrivPem,
@@ -1253,36 +1360,29 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         });
         assert.equal(c3.status, 201, `create github_app connection failed: ${c3.text}`);
 
-        const mintSbId = `sb-mint-${suffix}`;
-        const mintSi = await httpRequest(`${target.urls.broker}/v1/stand_ins`, {
-          method: "POST",
-          headers: dispHeaders,
-          body: {
-            sandbox_id: mintSbId,
-            env_var: "GH_TOKEN",
-            connection_name: ghAppConn,
-            repository: target.repository,
-            ttl_seconds: 120,
-          },
-        });
-        assert.equal(mintSi.status, 201, `create github_app stand-in failed: ${mintSi.text}`);
+        const mintSb = await launchStandaloneSandbox(target, { template: "github-app-standin" });
+        assert.equal(mintSb.res.status, 200, `launch github_app sandbox failed: ${mintSb.res.text}`);
+        const mintSbId = mintSb.res.json.sandbox_id;
+        const mintLease = await findCapturedSandboxLease(target, mintSbId);
+        assert.match(mintLease?.stand_in_token || "", /^ap_si_/);
+        assert.ok(mintLease?.egress_attestation);
 
-        const mintEgress = await httpRequest(`${target.urls.broker}/v1/stand_ins/egress`, {
+        const mintEgress = await httpRequest(`${target.urls.broker}/v1/stand_ins/proxy`, {
           method: "POST",
-          headers: dispHeaders,
-          body: {
-            stand_in_token: mintSi.json.token,
-            repository: target.repository,
-            sandbox_attestation: mintSi.json.sandbox_attestation,
+          headers: {
+            ...egressHeaders,
+            "X-Agent-Plane-Stand-In-Token": mintLease.stand_in_token,
+            "X-Agent-Plane-Sandbox-Attestation": mintLease.egress_attestation,
+            "X-Agent-Plane-Target-Endpoint": "api",
+            "X-Agent-Plane-Target-Path": `/repos/${target.repository}/pulls`,
+            "X-Agent-Plane-Target-Method": "GET",
+            "X-Agent-Plane-Auth-Mode": "bearer",
           },
         });
-        assert.equal(mintEgress.status, 200, `github_app stand-in egress mint failed: ${mintEgress.text}`);
-        assert.equal(mintEgress.json.authorized, true);
-        assert.equal(mintEgress.json.credential_configured, true);
-        assert.equal(mintEgress.json.authorization, undefined, "broker must never return raw minted token to gateways");
+        assert.equal(mintEgress.status, 200, `github_app stand-in proxy failed: ${mintEgress.text}`);
+        assert.equal(mintEgress.json?.ok, true);
         assert.ok(!mintEgress.text.includes(mintedToken), "minted token must not appear in broker egress response");
-        assert.deepEqual(mintEgress.json.repositories, ["Hello-World"]);
-        assert.deepEqual(mintEgress.json.permissions, { contents: "write", pull_requests: "write" });
+        assert.ok(mintEgress.text.includes("[REDACTED]"), "broker must redact echoed minted token");
 
         const statsBefore = (await httpRequest(`${target.urls.vcr}/__vcr/stats`)).json;
         const revMint = await httpRequest(`${target.urls.broker}/v1/stand_ins/${mintSbId}/revoke`, {
@@ -1297,6 +1397,10 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
           newVcrReqs.some((r) => r.method === "DELETE" && r.path.includes(`gh-app-${suffix}/installation/token`)),
           `expected Broker to call DELETE /installation/token on sandbox revoke, got ${JSON.stringify(newVcrReqs)}`
         );
+
+        await httpRequest(`${target.urls.broker}/v1/connections/bb-gh-static/revoke`, { method: "POST", headers: dispHeaders });
+        await httpRequest(`${target.urls.broker}/v1/connections/bb-gh-unscoped/revoke`, { method: "POST", headers: dispHeaders });
+        await httpRequest(`${target.urls.broker}/v1/connections/bb-gh-app/revoke`, { method: "POST", headers: dispHeaders });
       }
     );
   });
@@ -1443,9 +1547,25 @@ describe("11: Capabilities — broker-mediated providers, identities, credential
         assert.equal(opDisclose.json.secret, secretVal);
 
         const dynSession = `sess-dyn-${suffix}`;
-        const dynRes = await httpRequest(`${target.urls.broker}/v1/dynamic_secrets`, {
+        const unleasedDyn = await httpRequest(`${target.urls.broker}/v1/dynamic_secrets`, {
           method: "POST",
           headers: dispHeaders,
+          body: {
+            session_id: dynSession,
+            credential_name: `db-ro-${suffix}`,
+            provider: "postgres",
+            engine: "postgres",
+            database: "app_dev",
+            role: "readonly",
+            ttl_seconds: 300,
+          },
+        });
+        assert.equal(unleasedDyn.status, 403, `expected 403 sandbox_lease_required for unleased dispatcher dynamic secret, got ${unleasedDyn.status}`);
+        assert.equal(unleasedDyn.json?.error, "sandbox_lease_required");
+
+        const dynRes = await httpRequest(`${target.urls.broker}/v1/dynamic_secrets`, {
+          method: "POST",
+          headers: opHeaders,
           body: {
             session_id: dynSession,
             credential_name: `db-ro-${suffix}`,

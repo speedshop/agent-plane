@@ -1,0 +1,22 @@
+name: github-unscoped
+scope: reusable
+description: Template referencing an unscoped personal token connection to verify stand-in refusal
+harnesses: [pi, claude]
+grants:
+  sandbox:
+    granted:
+      cpu: 1
+      memory: 512MiB
+      network: none
+  env:
+    GH_TOKEN:
+      connection: bb-gh-unscoped
+  inference:
+    default:
+      model: gpt-5.4
+      thinking: medium
+    models: ["*"]
+    routes: [openai-direct, anthropic-direct]
+    policy: unrestricted
+    budgets:
+      request_limit: 50

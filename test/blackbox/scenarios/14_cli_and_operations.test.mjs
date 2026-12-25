@@ -1132,18 +1132,16 @@ with ReusableTCPServer(('127.0.0.1', ${port}), Handler) as httpd:
             ttl_seconds: 120,
           },
         });
-        assert.equal(standInRes.status, 201, `POST /v1/stand_ins failed: ${standInRes.text}`);
-        const standInToken = standInRes.json?.token;
-        assert.ok(standInToken, "expected stand-in token");
+        assert.equal(standInRes.status, 404, `imperative POST /v1/stand_ins must be deleted, got ${standInRes.status}`);
 
-        const allowedEgress = await httpRequest(`${target.urls.broker}/v1/stand_ins/egress`, {
-          method: "POST",
-          headers: { Authorization: `Bearer ${standInToken}` },
-          body: {},
+        const connsRes = await httpRequest(`${target.urls.broker}/v1/connections?compartment=${target.compartment}`, {
+          headers: brokerHeaders,
         });
-        assert.equal(allowedEgress.status, 200, `expected 200 for active stand-in, got ${allowedEgress.text}`);
-        assert.equal(allowedEgress.json?.authorized, true);
-        assert.equal(allowedEgress.json?.repository, "acme/web-app");
+        assert.equal(connsRes.status, 200, `GET /v1/connections failed: ${connsRes.text}`);
+        const createdConn = (connsRes.json?.connections || []).find((c) => c.name === credName);
+        assert.ok(createdConn, `expected ${credName} in broker connections list`);
+        assert.deepEqual(createdConn.metadata?.repositories, ["acme/web-app"]);
+        assert.equal(connsRes.text.includes(rawToken), false, "GET /v1/connections must never expose secret");
       } finally {
         await httpRequest(`${target.urls.broker}/v1/stand_ins/${sandboxId}/revoke`, {
           method: "POST",

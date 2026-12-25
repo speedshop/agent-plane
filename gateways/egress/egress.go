@@ -217,7 +217,7 @@ func validStandInToken(token string) bool {
 }
 
 func classifyTarget(r *http.Request) (string, string, error) {
-	reqPath := r.URL.Path
+	reqPath := r.URL.EscapedPath()
 	if !strings.HasPrefix(reqPath, "/") {
 		reqPath = "/" + reqPath
 	}
@@ -243,6 +243,9 @@ func classifyTarget(r *http.Request) (string, string, error) {
 }
 
 func classifyGitHubPath(reqPath string) (string, string) {
+	if reqPath == "/api/v3" {
+		return "api", "/"
+	}
 	if rest, ok := strings.CutPrefix(reqPath, "/api/v3/"); ok {
 		return "api", "/" + rest
 	}

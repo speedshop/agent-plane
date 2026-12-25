@@ -40,3 +40,5 @@ AgentPlane/NoRawNetHttpInClients:
   Enabled: true
   Include:
     - "apps/*/app/services/*_client.rb"
+  Exclude:
+    - "apps/broker/app/services/broker_upstream_client.rb"

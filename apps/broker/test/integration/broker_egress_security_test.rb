@@ -235,4 +235,244 @@ class BrokerEgressSecurityTest < PlacementsTest
     assert_response :forbidden
     assert_equal "sandbox_lease_required", response.parsed_body["error"]
   end
+
+  test "rolling-deploy legacy X-Agent-Plane-Target-URL succeeds only for broker-pinned origins and rejects arbitrary URLs" do
+    secret = "FAKE-compat-secret-#{SecureRandom.hex(8)}"
+    received_path = nil
+    received_auth = nil
+    pinned_stub = TCPServer.new("127.0.0.1", 0)
+    pinned_port = pinned_stub.addr[1]
+    attacker_stub = TCPServer.new("127.0.0.1", 0)
+    attacker_port = attacker_stub.addr[1]
+    attacker_hits = 0
+
+    @env["BROKER_ALLOW_LOOPBACK_UPSTREAMS"] = "1"
+    configure
+
+    Connection.create!(
+      name: "compat-github",
+      compartment: "lab",
+      kind: "static_token",
+      service: "github",
+      metadata: {
+        "scopes" => ["repo"],
+        "endpoints" => {"api" => "http://127.0.0.1:#{pinned_port}"}
+      },
+      secret: secret
+    )
+
+    _stand_in, stand_in_token, attestation = issue_stand_in_for_test(
+      sandbox_id: "sbx-compat-1",
+      session_id: "sess-compat-1",
+      env_var: "GH_TOKEN",
+      connection_name: "compat-github"
+    )
+
+    pinned_thread = Thread.new do
+      client = pinned_stub.accept
+      req_line = client.gets
+      received_path = req_line.split(" ")[1] if req_line
+      while (line = client.gets) && line != "\r\n"
+        k, v = line.split(":", 2)
+        received_auth = v.strip if k&.downcase == "authorization"
+      end
+      body = JSON.generate(ok: true, leak: secret)
+      client.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: #{body.bytesize}\r\nConnection: close\r\n\r\n#{body}")
+      client.close
+    end
+
+    attacker_thread = Thread.new do
+      loop do
+        client = attacker_stub.accept
+        attacker_hits += 1
+        client.close
+      end
+    rescue IOError
+      nil
+    end
+
+    post "/v1/stand_ins/proxy",
+      headers: headers(@egress_token).merge(
+        "X-Agent-Plane-Stand-In-Token" => stand_in_token,
+        "X-Agent-Plane-Sandbox-Attestation" => attestation,
+        "X-Agent-Plane-Target-Method" => "GET",
+        "X-Agent-Plane-Target-URL" => "http://127.0.0.1:#{attacker_port}/steal"
+      )
+    assert_error 403, "upstream_not_allowed"
+    assert_equal 0, attacker_hits
+
+    post "/v1/stand_ins/proxy",
+      headers: headers(@egress_token).merge(
+        "X-Agent-Plane-Stand-In-Token" => stand_in_token,
+        "X-Agent-Plane-Sandbox-Attestation" => attestation,
+        "X-Agent-Plane-Target-Method" => "GET",
+        "X-Agent-Plane-Target-URL" => "http://127.0.0.1:#{pinned_port}/repos/acme/app/compare/main...feature?page=2"
+      )
+    pinned_thread.join(5)
+    assert_response :ok
+    assert_equal "/repos/acme/app/compare/main...feature?page=2", received_path
+    assert_equal "Bearer #{secret}", received_auth
+    refute_includes response.body, secret
+    assert_includes response.body, "[REDACTED]"
+  ensure
+    pinned_stub&.close
+    attacker_stub&.close
+    attacker_thread&.kill
+  end
+
+  test "plane MCP toolkits reach broker-configured plane upstreams without global loopback override while untrusted loopback stays blocked" do
+    plane_stub = TCPServer.new("127.0.0.1", 0)
+    plane_port = plane_stub.addr[1]
+    plane_hits = 0
+    plane_thread = Thread.new do
+      loop do
+        client = plane_stub.accept
+        plane_hits += 1
+        headers_in = {}
+        client.gets
+        while (line = client.gets) && line != "\r\n"
+          k, v = line.split(":", 2)
+          headers_in[k.downcase.strip] = v.strip if k && v
+        end
+        len = headers_in["content-length"].to_i
+        client.read(len) if len > 0
+        body = JSON.generate(jsonrpc: "2.0", id: 1, result: {tools: [{name: "get_catalog_config"}]})
+        client.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: #{body.bytesize}\r\nConnection: close\r\n\r\n#{body}")
+        client.close
+      end
+    rescue IOError
+      nil
+    end
+
+    prev_catalog_url = ENV["BROKER_CATALOG_MCP_URL"]
+    prev_ynab_url = ENV["BROKER_MCP_UPSTREAM_YNAB"]
+    ENV["BROKER_CATALOG_MCP_URL"] = "http://127.0.0.1:#{plane_port}/mcp/catalog"
+    ENV["BROKER_MCP_UPSTREAM_YNAB"] = "http://100.117.23.108:23023/mcp"
+
+    @env.delete("BROKER_ALLOW_LOOPBACK_UPSTREAMS")
+    configure
+
+    _catalog_rec, catalog_tok = McpToken.issue!(
+      session_id: "sess-plane-sec",
+      compartment: "lab",
+      toolkit: McpToken::CATALOG_TOOLKIT,
+      allowed_tools: ["get_catalog_config"],
+      settings: BrokerSettings.current
+    )
+    _spoof_rec, spoof_tok = McpToken.issue!(
+      session_id: "sess-plane-sec",
+      compartment: "lab",
+      toolkit: McpToken::CATALOG_TOOLKIT,
+      upstream_url: "http://127.0.0.1:#{plane_port}/other-loopback",
+      allowed_tools: ["get_catalog_config"],
+      settings: BrokerSettings.current
+    )
+
+    _svc, svc_token = ServiceIdentity.register!(
+      service_id: "mcp-gw-plane-#{SecureRandom.hex(4)}",
+      service_kind: "mcp-gateway",
+      compartment: "lab",
+      allowed_audiences: ["broker"]
+    )
+    _ex1, exchanged_catalog = IdentityTokenService.exchange!(
+      gateway_token: svc_token,
+      session_token: catalog_tok,
+      target_audience: "broker"
+    )
+    _ex2, exchanged_spoof = IdentityTokenService.exchange!(
+      gateway_token: svc_token,
+      session_token: spoof_tok,
+      target_audience: "broker"
+    )
+
+    post "/v1/mcp/proxy",
+      params: JSON.generate(jsonrpc: "2.0", id: 1, method: "tools/list"),
+      headers: headers(exchanged_catalog).merge(
+        "X-Agent-Plane-Toolkit" => McpToken::CATALOG_TOOLKIT,
+        "X-Agent-Plane-Mcp-Token" => catalog_tok
+      )
+    assert_response :ok
+    assert_equal 1, plane_hits
+
+    post "/v1/mcp/proxy",
+      params: JSON.generate(jsonrpc: "2.0", id: 2, method: "tools/list"),
+      headers: headers(exchanged_spoof).merge(
+        "X-Agent-Plane-Toolkit" => McpToken::CATALOG_TOOLKIT,
+        "X-Agent-Plane-Mcp-Token" => spoof_tok
+      )
+    assert_error 403, "upstream_not_allowed"
+    assert_equal 1, plane_hits
+
+    Connection.create!(
+      name: "ynab-conn",
+      compartment: "lab",
+      kind: "static_token",
+      service: "ynab",
+      secret: "ynab-secret-1234567890"
+    )
+    _ynab_rec, ynab_tok = McpToken.issue!(
+      session_id: "sess-plane-sec",
+      compartment: "lab",
+      toolkit: "ynab",
+      connection_name: "ynab-conn",
+      upstream_url: "http://100.117.23.108:23023/mcp",
+      allowed_tools: ["list_budgets"],
+      settings: BrokerSettings.current
+    )
+    exchanged_ynab_obj, _ex_ynab = IdentityTokenService.exchange!(
+      gateway_token: svc_token,
+      session_token: ynab_tok,
+      target_audience: "broker"
+    )
+    decision = McpGatewayAuthorizationService.authorize_internal!(
+      exchanged_token: exchanged_ynab_obj,
+      server: "ynab",
+      method: "tools/list",
+      mcp_token_raw: ynab_tok,
+      settings: BrokerSettings.current
+    )
+    assert_equal true, decision["allow_private_ips"]
+  ensure
+    prev_catalog_url.nil? ? ENV.delete("BROKER_CATALOG_MCP_URL") : ENV["BROKER_CATALOG_MCP_URL"] = prev_catalog_url
+    prev_ynab_url.nil? ? ENV.delete("BROKER_MCP_UPSTREAM_YNAB") : ENV["BROKER_MCP_UPSTREAM_YNAB"] = prev_ynab_url
+    plane_stub&.close
+    plane_thread&.kill
+  end
+
+  test "BrokerUpstreamClient rejects path traversal and redacts secrets cleanly in binary response bodies" do
+    secret = "ghs_binary_secret_9876543210"
+    binary_stub = TCPServer.new("127.0.0.1", 0)
+    port = binary_stub.addr[1]
+    thread = Thread.new do
+      client = binary_stub.accept
+      while (line = client.gets) && line != "\r\n"; end
+      raw_body = "\x1f\x8b\x08\x00\xff\xfe#{secret}\x00\xff".b
+      client.write("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: #{raw_body.bytesize}\r\nConnection: close\r\n\r\n".b + raw_body)
+      client.close
+    end
+
+    assert_raises(BrokerUpstreamClient::BlockedTargetError) do
+      BrokerUpstreamClient.request(
+        method: "GET",
+        origin: "http://127.0.0.1:#{port}/api/v3",
+        path: "/../../admin",
+        allow_loopback: true
+      )
+    end
+
+    res = BrokerUpstreamClient.request(
+      method: "GET",
+      origin: "http://127.0.0.1:#{port}",
+      path: "/repos/acme/app/compare/main..feature",
+      sealed_authorization: SealedSecret.new("Bearer #{secret}"),
+      allow_loopback: true
+    )
+    thread.join(5)
+    assert_equal 200, res.status
+    refute_includes res.body, secret.b
+    assert_includes res.body, "[REDACTED]".b
+  ensure
+    binary_stub&.close
+    thread&.kill
+  end
 end

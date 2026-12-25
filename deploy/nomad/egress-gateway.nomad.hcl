@@ -4,6 +4,12 @@ variable "image" {
   description = "Unified Agent Plane gateway container image (pin to @sha256 digest in production)"
 }
 
+variable "allowed_hosts" {
+  type        = string
+  default     = ""
+  description = "Deprecated (ignored): upstream origin pinning is enforced by Access Broker"
+}
+
 job "egress-gateway" {
   region      = "global"
   datacenters = ["dc1"]

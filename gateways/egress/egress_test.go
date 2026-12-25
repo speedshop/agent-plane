@@ -568,42 +568,63 @@ func TestEgressForwardsWithoutPathOrGraphQLParsing(t *testing.T) {
 	defer proxy.Close()
 
 	cases := []struct {
-		name           string
-		method         string
-		path           string
-		body           string
-		wantEndpoint   string
-		wantPath       string
+		name         string
+		method       string
+		path         string
+		body         string
+		wantEndpoint string
+		wantPath     string
 	}{
 		{
-			name:           "ghsa private fork rest",
-			method:         http.MethodGet,
-			path:           "/api/v3/repos/puma/puma-ghsa-1234/pulls",
-			wantEndpoint:   "api",
-			wantPath:       "/repos/puma/puma-ghsa-1234/pulls",
+			name:         "ghsa private fork rest",
+			method:       http.MethodGet,
+			path:         "/api/v3/repos/puma/puma-ghsa-1234/pulls",
+			wantEndpoint: "api",
+			wantPath:     "/repos/puma/puma-ghsa-1234/pulls",
 		},
 		{
-			name:           "multi-repo graphql query",
-			method:         http.MethodPost,
-			path:           "/api/graphql",
-			body:           `{"query":"query { a: repository(owner: \"puma\", name: \"puma\") { id } b: repository(owner: \"puma\", name: \"puma-ghsa-1234\") { id } }"}`,
-			wantEndpoint:   "api",
-			wantPath:       "/graphql",
+			name:         "multi-repo graphql query",
+			method:       http.MethodPost,
+			path:         "/api/graphql",
+			body:         `{"query":"query { a: repository(owner: \"puma\", name: \"puma\") { id } b: repository(owner: \"puma\", name: \"puma-ghsa-1234\") { id } }"}`,
+			wantEndpoint: "api",
+			wantPath:     "/graphql",
 		},
 		{
-			name:           "org search graphql query",
-			method:         http.MethodPost,
-			path:           "/api/graphql",
-			body:           `{"query":"query { search(type: ISSUE, query: \"org:puma is:pr\", first: 5) { issueCount } }"}`,
-			wantEndpoint:   "api",
-			wantPath:       "/graphql",
+			name:         "org search graphql query",
+			method:       http.MethodPost,
+			path:         "/api/graphql",
+			body:         `{"query":"query { search(type: ISSUE, query: \"org:puma is:pr\", first: 5) { issueCount } }"}`,
+			wantEndpoint: "api",
+			wantPath:     "/graphql",
 		},
 		{
-			name:           "user endpoint",
-			method:         http.MethodGet,
-			path:           "/api/v3/user",
-			wantEndpoint:   "api",
-			wantPath:       "/user",
+			name:         "user endpoint",
+			method:       http.MethodGet,
+			path:         "/api/v3/user",
+			wantEndpoint: "api",
+			wantPath:     "/user",
+		},
+		{
+			name:         "api v3 root without trailing slash",
+			method:       http.MethodGet,
+			path:         "/api/v3",
+			wantEndpoint: "api",
+			wantPath:     "/",
+		},
+		{
+			name:         "percent-encoded branch slash preserved",
+			method:       http.MethodGet,
+			path:         "/api/v3/repos/puma/puma/branches/fix%2Fsecurity-505",
+			wantEndpoint: "api",
+			wantPath:     "/repos/puma/puma/branches/fix%2Fsecurity-505",
+		},
+		{
+			name:         "percent-encoded space preserved",
+			method:       http.MethodGet,
+			path:         "/api/v3/repos/puma/puma/contents/docs/my%20file.md",
+			wantEndpoint: "api",
+			wantPath:     "/repos/puma/puma/contents/docs/my%20file.md",
 		},
 	}
 

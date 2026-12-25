@@ -100,6 +100,7 @@ class UnifiedSandboxCapabilityE2ETest < Minitest::Test
       "BROKER_DISPATCHER_TOKEN" => @dispatcher_token,
       "BROKER_PROVISIONER_TOKEN" => @broker_token,
       "BROKER_GATEWAY_TOKEN" => @gateway_token,
+      "BROKER_ALLOW_LOOPBACK_UPSTREAMS" => "1",
       "BROKER_SANDBOX_CAPABILITY_SECRET" => @capability_secret,
       "BROKER_SANDBOX_MCP_URL" => "#{@provisioner_url}/mcp/sandbox",
       "BROKER_PROVISIONER_URL" => @provisioner_url,
@@ -246,19 +247,18 @@ class UnifiedSandboxCapabilityE2ETest < Minitest::Test
     }, token: @dispatcher_token)
     assert_equal 201, st, "connection create failed: #{conn.inspect}"
 
-    st, stand_in = broker_json("POST", "/v1/stand_ins", {
+    st, _stand_in_refused = broker_json("POST", "/v1/stand_ins", {
       sandbox_id: default_id,
       compartment: @compartment,
       env_var: "GITHUB_TOKEN",
       connection_name: "github",
       repository: @repo
     }, token: @dispatcher_token)
-    assert_equal 201, st, "stand_in issue failed: #{stand_in.inspect}"
+    assert_equal 404, st, "imperative POST /v1/stand_ins must be deleted"
 
     st, rev = broker_json("POST", "/v1/sessions/#{session_a}/revoke", {}, token: @dispatcher_token)
     assert_equal 200, st, "session revoke failed: #{rev.inspect}"
     assert_operator rev["revoked_mcp_tokens"], :>=, 1
-    assert_operator rev["revoked_stand_ins"], :>=, 1
     assert_includes rev["cancelled_sandbox_ids"], default_id
 
     status_after, _body = unix_http(

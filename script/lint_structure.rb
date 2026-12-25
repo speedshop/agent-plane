@@ -158,7 +158,7 @@ end
 
 Dir.glob("apps/broker/app/controllers/**/*.rb").sort.each do |controller_path|
   content = File.read(controller_path)
-  if content.match?(/\bNet::HTTP\.new\b/)
+  if content.match?(/\bNet::HTTP\.(?:new|start)\b/)
     errors << "#{controller_path}: controllers must not instantiate Net::HTTP directly; route outbound credentialed HTTP through BrokerUpstreamClient"
   end
 end

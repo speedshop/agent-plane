@@ -1,0 +1,22 @@
+name: github-standin
+scope: reusable
+description: Template granting a scoped static GitHub stand-in for black-box E2E tests
+harnesses: [pi, claude]
+grants:
+  sandbox:
+    granted:
+      cpu: 1
+      memory: 512MiB
+      network: none
+  env:
+    GH_TOKEN:
+      connection: bb-gh-static
+  inference:
+    default:
+      model: gpt-5.4
+      thinking: medium
+    models: ["*"]
+    routes: [openai-direct, anthropic-direct]
+    policy: unrestricted
+    budgets:
+      request_limit: 50

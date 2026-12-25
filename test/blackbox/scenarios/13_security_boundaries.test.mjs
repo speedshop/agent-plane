@@ -301,9 +301,27 @@ describe("13: Security boundaries, credentials, launch verification, isolation, 
           assert.equal(sandboxRes.text.includes(key), false, "sandbox launch response must not contain static credentials");
         }
 
-        const dynRes = await httpRequest(`${target.urls.broker}/v1/dynamic_secrets`, {
+        const unleasedDyn = await httpRequest(`${target.urls.broker}/v1/dynamic_secrets`, {
           method: "POST",
           headers: dispHeaders,
+          body: {
+            session_id: sessionId,
+            sandbox_id: sandboxId,
+            compartment: target.compartment,
+            credential_name: "dev-db",
+            provider: "postgres",
+            engine: "postgres",
+            database: "app_dev",
+            role: "readonly",
+            ttl_seconds: 300,
+          },
+        });
+        assert.equal(unleasedDyn.status, 403, `expected 403 sandbox_lease_required for unassociated dispatcher dynamic secret, got ${unleasedDyn.status}`);
+        assert.equal(unleasedDyn.json?.error, "sandbox_lease_required");
+
+        const dynRes = await httpRequest(`${target.urls.broker}/v1/dynamic_secrets`, {
+          method: "POST",
+          headers: opHeaders,
           body: {
             session_id: sessionId,
             sandbox_id: sandboxId,

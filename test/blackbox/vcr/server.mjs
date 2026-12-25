@@ -544,6 +544,8 @@ export function createVcrServer(options = {}) {
           cpus: claims.cpus,
           memory_mib: claims.memory_mib,
           repository: claims.repository,
+          stand_in_token: claims.git?.stand_in_token || claims.workspace?.git?.stand_in_token || null,
+          egress_attestation: claims.egress_attestation || null,
         });
         return sendJson(res, 200, {
           sandbox_id: record.sandbox_id,

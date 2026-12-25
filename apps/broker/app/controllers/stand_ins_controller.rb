@@ -10,6 +10,9 @@ class StandInsController < ApplicationController
   def proxy
     candidate = bearer_token
     unless egress_service_token?(candidate)
+      if candidate && @settings.dispatcher_token && ActiveSupport::SecurityUtils.secure_compare(@settings.dispatcher_token, candidate)
+        Rails.logger.warn("stand_in egress proxy rejected dispatcher_token; egress service identity required")
+      end
       response.headers["WWW-Authenticate"] = "Bearer"
       return refuse("unauthorized", 401)
     end
@@ -20,18 +23,19 @@ class StandInsController < ApplicationController
     attestation = request.headers["X-Agent-Plane-Sandbox-Attestation"].to_s.strip
     return unless verify_sandbox_attestation(attestation)
 
-    if request.headers["X-Agent-Plane-Target-URL"].present?
-      return refuse("target_url_not_supported", 400)
-    end
-
     target_method = request.headers["X-Agent-Plane-Target-Method"].to_s.strip.upcase
     return refuse("invalid_request", 400) unless ALLOWED_PROXY_METHODS.include?(target_method)
 
+    legacy_target_url = request.headers["X-Agent-Plane-Target-URL"].to_s.strip
     target_endpoint = request.headers["X-Agent-Plane-Target-Endpoint"].to_s.strip.downcase
-    return refuse("invalid_request", 400) if target_endpoint.empty?
-
     target_path = request.headers["X-Agent-Plane-Target-Path"].to_s
-    return refuse("invalid_request", 400) if target_path.empty?
+
+    if legacy_target_url.present? && (target_endpoint.present? || target_path.present?)
+      return refuse("target_url_not_supported", 400)
+    end
+    if legacy_target_url.empty? && (target_endpoint.empty? || target_path.empty?)
+      return refuse("invalid_request", 400)
+    end
 
     raw_body = request.body.read(MAX_PROXY_BODY_BYTES + 1)
     if raw_body && raw_body.bytesize > MAX_PROXY_BODY_BYTES
@@ -40,6 +44,13 @@ class StandInsController < ApplicationController
 
     effective_repository = @stand_in.repository
     connection = @stand_in.resolve_connection!
+    if legacy_target_url.present?
+      target_endpoint, target_path = connection.match_pinned_endpoint_url(legacy_target_url)
+      Rails.logger.warn(
+        "stand_in egress proxy received legacy X-Agent-Plane-Target-URL; upgrade egress-gateway " \
+        "connection=#{connection.name} endpoint=#{target_endpoint}"
+      )
+    end
     origin = connection.resolve_endpoint_origin(target_endpoint)
     credential = resolve_egress_credential!(connection)
     sealed_auth = credential.fetch(:sealed_authorization)

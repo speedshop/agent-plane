@@ -261,6 +261,49 @@ class Connection < ActiveRecord::Base
     raise EndpointNotAllowed, "invalid origin for endpoint #{key}"
   end
 
+  def match_pinned_endpoint_url(raw_url)
+    target = URI.parse(raw_url.to_s.strip)
+    unless (target.is_a?(URI::HTTP) || target.is_a?(URI::HTTPS)) &&
+        target.hostname.present? && !target.userinfo && target.fragment.nil?
+      raise BrokerUpstreamClient::BlockedTargetError, "invalid legacy target URL"
+    end
+
+    target_scheme = target.scheme.downcase
+    target_host = target.hostname.downcase
+    target_port = target.port
+    target_path = target.path.to_s.empty? ? "/" : target.path.to_s
+
+    configured_endpoints.each do |ep_name, ep_origin|
+      next unless ENDPOINT_NAME_FORMAT.match?(ep_name.to_s)
+
+      pinned = URI.parse(ep_origin.to_s.strip)
+      next unless (pinned.is_a?(URI::HTTP) || pinned.is_a?(URI::HTTPS)) && pinned.hostname.present? && !pinned.userinfo
+      next unless pinned.scheme.downcase == target_scheme &&
+        pinned.hostname.downcase == target_host &&
+        pinned.port == target_port
+
+      pinned_base = pinned.path.to_s.sub(%r{/\z}, "")
+      rel_path = if pinned_base.empty?
+        target_path
+      elsif target_path == pinned_base
+        "/"
+      elsif target_path.start_with?("#{pinned_base}/")
+        target_path.delete_prefix(pinned_base)
+      else
+        next
+      end
+
+      rel_path = "#{rel_path}?#{target.query}" if target.query.present?
+      return [ep_name, rel_path]
+    rescue URI::InvalidURIError
+      next
+    end
+
+    raise BrokerUpstreamClient::BlockedTargetError, "legacy target URL does not match any pinned endpoint"
+  rescue URI::InvalidURIError
+    raise BrokerUpstreamClient::BlockedTargetError, "invalid legacy target URL"
+  end
+
   def metadata=(value)
     @invalid_metadata = false
     if value.nil?

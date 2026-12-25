@@ -88,6 +88,7 @@ class McpGatewayAndCutoverE2ETest < Minitest::Test
       "BROKER_DISPATCHER_TOKEN" => @dispatcher_token,
       "BROKER_PROVISIONER_TOKEN" => @broker_token,
       "BROKER_GATEWAY_TOKEN" => @gateway_token,
+      "BROKER_ALLOW_LOOPBACK_UPSTREAMS" => "1",
       "BROKER_SESSION_REQUEST_LIMIT" => "100",
       "BROKER_RUNTIME_ID" => @host_id,
       "BROKER_PROVISIONER_URL" => "unix://#{@provisioner_sock}",

@@ -255,6 +255,9 @@ class InferenceController < ApplicationController
     end
     return if candidate && @settings.gateway_token && ActiveSupport::SecurityUtils.secure_compare(candidate, @settings.gateway_token)
 
+    if candidate && @settings.dispatcher_token && ActiveSupport::SecurityUtils.secure_compare(@settings.dispatcher_token, candidate)
+      Rails.logger.warn("inference #{action_name} rejected dispatcher_token; gateway identity required")
+    end
     response.headers["WWW-Authenticate"] = "Bearer"
     refuse("unauthorized", 401)
   end

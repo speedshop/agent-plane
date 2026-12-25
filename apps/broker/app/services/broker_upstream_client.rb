@@ -3,7 +3,7 @@
 require "base64"
 require "ipaddr"
 require "net/http"
-require "resolv"
+require "socket"
 require "uri"
 
 class BrokerUpstreamClient
@@ -36,6 +36,15 @@ class BrokerUpstreamClient
     IPAddr.new("fc00::/7")
   ].freeze
 
+  CONNECT_FAILOVER_ERRORS = [
+    Errno::ENETUNREACH,
+    Errno::EHOSTUNREACH,
+    Errno::EADDRNOTAVAIL,
+    Errno::EAFNOSUPPORT,
+    Errno::ECONNREFUSED,
+    Net::OpenTimeout
+  ].freeze
+
   Result = Data.define(:status, :headers, :body, :host)
 
   def self.request(
@@ -61,17 +70,11 @@ class BrokerUpstreamClient
     end
 
     uri = resolve_uri(origin: origin, path: path, url: url)
-    resolved_ip = validate_and_resolve_target!(
+    validated_ips = validate_and_resolve_targets!(
       uri,
       allow_private_ips: allow_private_ips,
       allow_loopback: allow_loopback
     )
-
-    http = Net::HTTP.new(uri.host, uri.port, nil)
-    http.ipaddr = resolved_ip
-    http.use_ssl = uri.scheme == "https"
-    http.open_timeout = open_timeout
-    http.read_timeout = read_timeout
 
     req_class = Net::HTTP.const_get(normalized_method.capitalize)
     upstream_req = req_class.new(uri.request_uri)
@@ -138,13 +141,14 @@ class BrokerUpstreamClient
 
     upstream_req.body = body if body && !body.empty?
 
-    upstream_resp = http.request(upstream_req)
-    resp_body = upstream_resp.body.to_s
-    secrets_for_redaction.uniq.each do |secret|
-      if secret.present? && resp_body.include?(secret)
-        resp_body = resp_body.gsub(secret, "[REDACTED]")
-      end
+    http = open_validated_connection(uri, validated_ips, open_timeout: open_timeout, read_timeout: read_timeout)
+    upstream_resp = begin
+      http.request(upstream_req)
+    ensure
+      http.finish if http.started?
     end
+
+    resp_body = redact_secrets(upstream_resp.body.to_s, secrets_for_redaction)
 
     resp_headers = {}
     upstream_resp.each_header { |k, v| resp_headers[k] = v }
@@ -153,7 +157,7 @@ class BrokerUpstreamClient
       status: upstream_resp.code.to_i,
       headers: resp_headers,
       body: resp_body,
-      host: uri.host
+      host: uri.hostname
     )
   rescue BlockedTargetError
     raise
@@ -161,6 +165,38 @@ class BrokerUpstreamClient
     raise BlockedTargetError, "invalid upstream URI"
   rescue SocketError, SystemCallError, IOError, Timeout::Error, OpenSSL::SSL::SSLError => e
     raise UpstreamError, "#{e.class}: #{e.message}"
+  end
+
+  def self.open_validated_connection(uri, validated_ips, open_timeout:, read_timeout:)
+    last_error = nil
+    validated_ips.each do |candidate_ip|
+      http = Net::HTTP.new(uri.hostname, uri.port, nil)
+      http.ipaddr = candidate_ip
+      http.use_ssl = uri.scheme == "https"
+      http.open_timeout = open_timeout
+      http.read_timeout = read_timeout
+      begin
+        http.start
+        return http
+      rescue *CONNECT_FAILOVER_ERRORS => e
+        http.finish if http.started?
+        last_error = e
+      end
+    end
+    raise last_error
+  end
+
+  def self.redact_secrets(body, secrets)
+    result = body
+    binary = result.encoding == Encoding::BINARY
+    replacement = binary ? "[REDACTED]".b : "[REDACTED]"
+    secrets.uniq.each do |secret|
+      next if secret.nil? || secret.empty?
+
+      needle = binary ? secret.b : secret
+      result = result.gsub(needle, replacement) if result.include?(needle)
+    end
+    result
   end
 
   def self.resolve_uri(origin:, path:, url:)
@@ -176,13 +212,17 @@ class BrokerUpstreamClient
     validate_uri_shape!(base)
 
     rel = path.to_s
-    if rel.empty? || !rel.start_with?("/") || rel.start_with?("//") || rel.include?("\r") || rel.include?("\n") || rel.include?("\\")
+    if rel.empty? || !rel.start_with?("/") || rel.start_with?("//") ||
+        rel.include?("\r") || rel.include?("\n") || rel.include?("\0") || rel.include?("\\")
       raise BlockedTargetError, "invalid relative path"
     end
 
     parsed_rel = URI.parse(rel)
     if parsed_rel.scheme || parsed_rel.host || parsed_rel.userinfo
       raise BlockedTargetError, "path must be relative"
+    end
+    if parsed_rel.path.to_s.split("/").any? { |segment| segment == ".." }
+      raise BlockedTargetError, "path traversal is not allowed"
     end
 
     base_path = base.path.to_s.sub(%r{/\z}, "")
@@ -199,12 +239,13 @@ class BrokerUpstreamClient
     end
   end
 
-  def self.validate_and_resolve_target!(uri, allow_private_ips:, allow_loopback:)
+  def self.validate_and_resolve_targets!(uri, allow_private_ips:, allow_loopback:)
     addresses = resolve_host_addresses(uri.hostname)
     raise BlockedTargetError, "upstream host did not resolve" if addresses.empty?
 
     is_https = uri.scheme == "https"
-    selected_ip = nil
+    ipv4_targets = []
+    ipv6_targets = []
 
     addresses.each do |addr_str|
       ip = normalize_ip(IPAddr.new(addr_str))
@@ -215,21 +256,20 @@ class BrokerUpstreamClient
 
       if LOOPBACK_CIDRS.any? { |cidr| cidr.include?(ip) }
         raise BlockedTargetError, "loopback upstream is not allowed" unless allow_loopback
-        selected_ip ||= ip.to_s
-        next
-      end
-
-      if PRIVATE_CIDRS.any? { |cidr| cidr.include?(ip) }
+      elsif PRIVATE_CIDRS.any? { |cidr| cidr.include?(ip) }
         raise BlockedTargetError, "private IP upstream is not allowed" unless allow_private_ips
-        selected_ip ||= ip.to_s
-        next
+      else
+        raise BlockedTargetError, "public upstream requires HTTPS" unless is_https
       end
 
-      raise BlockedTargetError, "public upstream requires HTTPS" unless is_https
-      selected_ip ||= ip.to_s
+      if ip.ipv4?
+        ipv4_targets << ip.to_s
+      else
+        ipv6_targets << ip.to_s
+      end
     end
 
-    selected_ip
+    (ipv4_targets + ipv6_targets).uniq
   end
 
   def self.resolve_host_addresses(hostname)
@@ -240,8 +280,8 @@ class BrokerUpstreamClient
     rescue IPAddr::InvalidAddressError
     end
 
-    Resolv.getaddresses(stripped)
-  rescue Resolv::ResolvError
+    Addrinfo.getaddrinfo(stripped, nil, nil, :STREAM).map(&:ip_address).uniq
+  rescue SocketError
     []
   end
 
@@ -249,6 +289,6 @@ class BrokerUpstreamClient
     ip.ipv4_mapped? ? ip.native : ip
   end
 
-  private_class_method :resolve_uri, :validate_uri_shape!, :validate_and_resolve_target!,
-    :resolve_host_addresses, :normalize_ip
+  private_class_method :open_validated_connection, :redact_secrets, :resolve_uri,
+    :validate_uri_shape!, :validate_and_resolve_targets!, :resolve_host_addresses, :normalize_ip
 end

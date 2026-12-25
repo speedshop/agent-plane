@@ -373,7 +373,8 @@ class McpController < ApplicationController
       end
     end
 
-    allow_private = decision["allow_private_ips"] == true || toolkit == McpToken::SANDBOX_TOOLKIT
+    allow_private = decision["allow_private_ips"] == true
+    allow_loopback = @settings.allow_loopback_upstreams? || decision["allow_loopback"] == true
     upstream_resp = BrokerUpstreamClient.request(
       url: upstream_url,
       method: "POST",
@@ -382,7 +383,7 @@ class McpController < ApplicationController
       sealed_authorization: decision["sealed_authorization"],
       sealed_headers: decision["sealed_secret_headers"],
       allow_private_ips: allow_private,
-      allow_loopback: @settings.allow_loopback_upstreams?,
+      allow_loopback: allow_loopback,
       open_timeout: 10,
       read_timeout: (toolkit == McpToken::SANDBOX_TOOLKIT) ? 300 : 30
     )
@@ -512,6 +513,9 @@ class McpController < ApplicationController
     authorized = candidate && @settings.gateway_token && ActiveSupport::SecurityUtils.secure_compare(@settings.gateway_token, candidate)
     return if authorized
 
+    if candidate && @settings.dispatcher_token && ActiveSupport::SecurityUtils.secure_compare(@settings.dispatcher_token, candidate)
+      Rails.logger.warn("mcp #{action_name} rejected dispatcher_token; gateway identity required")
+    end
     response.headers["WWW-Authenticate"] = "Bearer"
     refuse("unauthorized", 401)
   end
