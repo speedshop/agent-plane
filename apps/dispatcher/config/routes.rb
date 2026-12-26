@@ -68,6 +68,8 @@ Rails.application.routes.draw do
     end
     post "snapshots", to: "project_snapshots#create"
 
+    get "usage/limits", to: "usage_limits#show"
+
     get "models", to: "models#index"
     get "models/preview", to: "models#preview"
     post "models/validate", to: "models#validate"

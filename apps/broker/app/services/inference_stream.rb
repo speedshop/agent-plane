@@ -476,6 +476,7 @@ class InferenceStream
       stream.request.on(:response_started) do |response|
         next if response.is_a?(HTTPX::ErrorResponse)
         @last_activity = monotonic_now
+        SubscriptionQuotaService.record_headers(route_name: @provider.route_name, provider: @provider.provider_name, headers: response.headers)
         ct = response.headers["content-type"].to_s.split(";").first.to_s.strip
         valid_ct = ct == "text/event-stream" ||
           ((@provider.codex_responses_upstream? || @provider.wire_protocol == :codex_responses) && ct.empty?)
