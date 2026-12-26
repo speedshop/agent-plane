@@ -37,6 +37,7 @@ Rails.application.routes.draw do
       post :seal_operation, on: :member
     end
     get "models/discover", to: "models#discover"
+    get "usage/limits", to: "usage_limits#show"
     post "policies/validate_scope", to: "policies#validate_scope"
     get "credentials", to: "credentials#index"
     post "credentials", to: "credentials#create"
